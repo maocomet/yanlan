@@ -47,7 +47,11 @@ describe('4.1 统一错误框架', () => {
     const entries = Object.entries(ERROR_CODES) as [ErrorCode, { httpStatus: number }][];
     expect(entries.length).toBeGreaterThanOrEqual(21);
     for (const [code, meta] of entries) {
-      const res = await app.inject({ method: 'GET', url: `/__test/throw?code=${code}` });
+      const res = await app.inject({
+        method: 'GET',
+        url: `/__test/throw?code=${code}`,
+        headers: { authorization: 'Bearer test-token' },
+      });
       expect(res.statusCode).toBe(meta.httpStatus);
       const body = res.json() as { error: { code: string; request_id: string } };
       expect(body.error.code).toBe(code);
@@ -61,6 +65,7 @@ describe('4.1 统一错误框架', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/__test/validation',
+      headers: { authorization: 'Bearer test-token' },
       payload: { nope: 1 },
     });
     expect(res.statusCode).toBe(400);
@@ -73,7 +78,11 @@ describe('4.1 统一错误框架', () => {
 
   it('未匹配路由 → 404 not_found 信封', async () => {
     const app = appWithThrowRoute();
-    const res = await app.inject({ method: 'GET', url: '/no/such/route' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/no/such/route',
+      headers: { authorization: 'Bearer test-token' },
+    });
     expect(res.statusCode).toBe(404);
     const body = res.json() as { error: { code: string } };
     expect(body.error.code).toBe('not_found');
@@ -82,7 +91,11 @@ describe('4.1 统一错误框架', () => {
 
   it('Secret 不进错误体：technical_details 中敏感键被脱敏', async () => {
     const app = appWithThrowRoute();
-    const res = await app.inject({ method: 'GET', url: '/__test/throw?code=custom' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/__test/throw?code=custom',
+      headers: { authorization: 'Bearer test-token' },
+    });
     expect(res.statusCode).toBe(502);
     const body = res.json() as {
       error: {
@@ -111,7 +124,10 @@ describe('4.1 统一错误框架', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/__test/echo',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer test-token',
+      },
       payload: JSON.stringify({ data: 'x'.repeat(500) }),
     });
     expect(res.statusCode).toBe(413);

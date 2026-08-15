@@ -3,6 +3,7 @@ import { loadConfig, type AppConfig } from '../config/index.js';
 import { registerHealthRoutes } from '../health/routes.js';
 import { loggerOptions } from '../log/logger.js';
 import { ulid } from '../types/ulid.js';
+import { applyAuth } from './plugins/auth.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
 import { applyRequestId } from './plugins/request-id.js';
 
@@ -30,6 +31,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
   applyRequestId(app);
   applyErrorHandler(app);
+  applyAuth(app, config);
 
   registerHealthRoutes(app, { config, startedAt });
 
