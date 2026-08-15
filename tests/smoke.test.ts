@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 function makeApp() {
-  const app = buildApp();
+  const app = buildApp({ logger: false });
   apps.push(app);
   return app;
 }
@@ -20,7 +20,11 @@ describe('4.0 冒烟测试', () => {
     const app = makeApp();
     const res = await app.inject({ method: 'GET', url: '/healthz' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ status: 'ok' });
+    const body = res.json() as { status: string; version: string; build: string; uptime_s: number };
+    expect(body.status).toBe('ok');
+    expect(body.version).toBe(SERVICE_VERSION);
+    expect(typeof body.build).toBe('string');
+    expect(typeof body.uptime_s).toBe('number');
   });
 
   it('GET /meta 返回 service / version / build', async () => {

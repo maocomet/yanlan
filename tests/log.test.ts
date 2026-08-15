@@ -1,0 +1,68 @@
+import { describe, it, expect } from 'vitest';
+import { pino } from 'pino';
+import { Writable } from 'node:stream';
+import type { AppConfig } from '../src/config/types.js';
+import { loggerOptions, createLogger, REDACT_PATHS } from '../src/log/logger.js';
+import { redactSensitive } from '../src/log/redact.js';
+
+const cfg: AppConfig = {
+  host: '127.0.0.1',
+  port: 4000,
+  nodeEnv: 'test',
+  logLevel: 'info',
+  logRedact: true,
+  maxRequestBodyBytes: 1024 * 1024,
+};
+
+function captureLog(level: 'info' | 'error', fields: Record<string, unknown>) {
+  const lines: string[] = [];
+  const stream = new Writable({
+    write(chunk, _enc, cb) {
+      lines.push(String(chunk));
+      cb();
+    },
+  });
+  const log = pino({ ...loggerOptions(cfg), base: undefined }, stream);
+  log[level](fields, 'test-message');
+  return lines.join('');
+}
+
+describe('4.1 结构化日志与脱敏', () => {
+  it('loggerOptions 在 logRedact=true 时携带脱敏路径', () => {
+    const opts = loggerOptions(cfg);
+    expect(opts.redact).toBeDefined();
+    expect(REDACT_PATHS).toContain('req.headers.authorization');
+    expect(REDACT_PATHS).toContain('secret');
+  });
+
+  it('含 secret/token 的日志输出被脱敏为 ***，无明文', () => {
+    const out = captureLog('info', {
+      secret: 'sk-live-abcdef',
+      token: 'JWT-SECRET-VALUE',
+      visible: 'hello',
+    });
+    expect(out).not.toContain('sk-live-abcdef');
+    expect(out).not.toContain('JWT-SECRET-VALUE');
+    expect(out).toContain('***');
+    expect(out).toContain('hello');
+  });
+
+  it('createLogger 可独立创建 pino 实例', () => {
+    const log = createLogger({ ...cfg, logLevel: 'silent' });
+    expect(typeof log.info).toBe('function');
+    log.silent({ secret: 'x' }, 'no-op');
+  });
+
+  it('redactSensitive 递归脱敏敏感键', () => {
+    const result = redactSensitive({
+      provider: 'openrouter',
+      api_key: 'sk-abc',
+      nested: { password: 'p@ss', note: 'keep' },
+    });
+    expect(result).toEqual({
+      provider: 'openrouter',
+      api_key: '***',
+      nested: { password: '***', note: 'keep' },
+    });
+  });
+});
