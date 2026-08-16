@@ -62,26 +62,51 @@ describe('4.1 健康端点', () => {
     await app.close();
   });
 
-  it('/readyz 配置齐全 → 200 + checks.config=ok', async () => {
+  it('/readyz 配置齐全 + DB 可达 → 200 + checks.db=ok', async () => {
     const app = buildApp({
       config: config({
         authToken: 't',
-        authTokenPrevious: undefined,
         secretMasterKey: 'k',
-        databaseUrl: 'postgres://db',
+        databaseUrl: 'postgres://chat_backend:secret@127.0.0.1:5432/chat_backend',
       }),
       logger: false,
+      dbCheck: async () => true,
     });
     const res = await app.inject({ method: 'GET', url: '/readyz' });
     expect(res.statusCode).toBe(200);
     const body = res.json() as {
       status: string;
-      checks: { config: Record<string, string> };
+      checks: { config: Record<string, string>; db: string };
     };
     expect(body.status).toBe('ok');
     expect(body.checks.config.database_url).toBe('ok');
     expect(body.checks.config.auth_token).toBe('ok');
     expect(body.checks.config.secret_master_key).toBe('ok');
+    expect(body.checks.db).toBe('ok');
+    await app.close();
+  });
+
+  it('/readyz DB 不可达 → 503 + checks.db=error（配置齐全）', async () => {
+    const app = buildApp({
+      config: config({
+        authToken: 't',
+        secretMasterKey: 'k',
+        databaseUrl: 'postgres://chat_backend:secret@127.0.0.1:5432/chat_backend',
+      }),
+      logger: false,
+      dbCheck: async () => false,
+    });
+    const res = await app.inject({ method: 'GET', url: '/readyz' });
+    expect(res.statusCode).toBe(503);
+    const body = res.json() as {
+      status: string;
+      checks: { config: Record<string, string>; db: string };
+    };
+    expect(body.status).toBe('not_ready');
+    expect(body.checks.config.database_url).toBe('ok');
+    expect(body.checks.config.auth_token).toBe('ok');
+    expect(body.checks.config.secret_master_key).toBe('ok');
+    expect(body.checks.db).toBe('error');
     await app.close();
   });
 });
