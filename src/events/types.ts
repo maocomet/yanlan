@@ -1,0 +1,117 @@
+/**
+ * 4.8 ChatEvent 事件协议（第三关 §6.2 / 第二关 §3.8）：
+ * 9 种业务事件 + 1 种 ping 心跳（ping 非业务事件、不落库）。
+ * 业务事件带每-Generation 单调递增 `seq`（即 SSE `id:`）。
+ */
+
+export const CHAT_EVENT_TYPES = [
+  'generation.started',
+  'message.started',
+  'text.delta',
+  'message.completed',
+  'tool.started',
+  'tool.completed',
+  'generation.completed',
+  'generation.aborted',
+  'generation.error',
+] as const;
+export type ChatEventType = (typeof CHAT_EVENT_TYPES)[number];
+
+/** 三终态唯一表达（正常完成 / 失败 / 用户中止）。 */
+export const TERMINAL_EVENT_TYPES = ['generation.completed', 'generation.aborted', 'generation.error'] as const;
+export type TerminalEventType = (typeof TERMINAL_EVENT_TYPES)[number];
+
+export const PING_EVENT = 'ping' as const;
+
+// ── 各业务事件 payload（字段与第三关 §6.2 事件表一致） ──────────────
+
+export interface GenerationStartedPayload {
+  generation_id: string;
+  agent_id?: string | null;
+  conversation_id: string;
+  runtime_type?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  started_at: string; // ISO 8601
+}
+
+export interface MessageStartedPayload {
+  generation_id: string;
+  message_id: string;
+  seq_in_generation: number;
+}
+
+export interface TextDeltaPayload {
+  generation_id: string;
+  message_id: string;
+  delta: string;
+}
+
+export interface MessageCompletedPayload {
+  generation_id: string;
+  message_id: string;
+  role: 'assistant';
+  content: string;
+  seq: number;
+}
+
+export interface ToolStartedPayload {
+  generation_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  arguments?: unknown;
+}
+
+export interface ToolCompletedPayload {
+  generation_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  status: string;
+  result?: unknown;
+  error?: unknown;
+}
+
+export interface GenerationCompletedPayload {
+  generation_id: string;
+  status: 'completed';
+  message_ids: string[];
+  usage?: unknown;
+  finished_at: string;
+}
+
+export interface GenerationAbortedPayload {
+  generation_id: string;
+  status: 'aborted';
+  finished_at: string;
+}
+
+export interface GenerationErrorPayload {
+  generation_id: string;
+  status: 'failed';
+  error: { code: string; message?: string };
+  finished_at: string;
+}
+
+export interface PingPayload {
+  t: number;
+}
+
+/** 业务事件 → payload 映射。 */
+export interface ChatEventPayloadMap {
+  'generation.started': GenerationStartedPayload;
+  'message.started': MessageStartedPayload;
+  'text.delta': TextDeltaPayload;
+  'message.completed': MessageCompletedPayload;
+  'tool.started': ToolStartedPayload;
+  'tool.completed': ToolCompletedPayload;
+  'generation.completed': GenerationCompletedPayload;
+  'generation.aborted': GenerationAbortedPayload;
+  'generation.error': GenerationErrorPayload;
+}
+
+/** 统一 SSE 帧：业务事件带 `id`（seq）；ping 无 id（不推进客户端 Last-Event-ID）。 */
+export interface SseFrame {
+  id?: number;
+  event: ChatEventType | typeof PING_EVENT;
+  data: unknown;
+}

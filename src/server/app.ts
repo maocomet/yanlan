@@ -5,7 +5,8 @@ import { checkDatabase, createDbPool } from '../db/client.js';
 import { registerHealthRoutes } from '../health/routes.js';
 import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
-import { IdempotencyRecordRepository } from '../repository/index.js';
+import { GenerationEventRepository, GenerationRepository, IdempotencyRecordRepository } from '../repository/index.js';
+import { registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
@@ -23,6 +24,8 @@ export interface BuildAppOptions {
   db?: Database;
   /** 幂等保留窗口（小时），默认 24（第二关 §5.23）。 */
   idempotencyRetentionHours?: number;
+  /** SSE ping 心跳间隔（ms），默认 15000（测试注入缩短）。 */
+  ssePingIntervalMs?: number;
 }
 
 /**
@@ -58,6 +61,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       opts.idempotencyRetentionHours ?? 24,
     );
     applyIdempotency(app, { service: idempotencyService });
+
+    // 4.8 SSE 基础设施路由（transport / replay；正式 Generation API 属后续关卡）
+    registerSseRoutes(app, {
+      generationRepo: new GenerationRepository(opts.db),
+      eventRepo: new GenerationEventRepository(opts.db),
+      pingIntervalMs: opts.ssePingIntervalMs,
+    });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import pg from 'pg';
 import { createDb, type Database } from '../../src/db/db.js';
 import * as schema from '../../src/db/schema/index.js';
@@ -49,24 +50,45 @@ export function resolveTestDatabaseUrl(): string | undefined {
     return existing;
   }
 
-  // 受控 ssh 读取 VPS 上的正式连接串（仅本进程内存）
-  let line: string;
-  try {
-    line = execFileSync('ssh', [SSH_HOST, `grep '^DATABASE_URL=' ${SSH_ENV_PATH}`], {
-      encoding: 'utf8',
-      timeout: 15000,
-    })
-      .trim();
-  } catch {
-    return undefined; // VPS 不可达 / ssh 未配置 → 调用方应跳过 DB 测试
+  // 宿主机直跑模式：若本地存在 /etc/yanlan.env（即测试直接跑在数据库宿主机/VPS 上），
+  // 直接读取，改写 database 为 chat_backend_test（host/port 不变，无需隧道）。
+  if (existsSync(SSH_ENV_PATH)) {
+    const line = readFileSync(SSH_ENV_PATH, 'utf8')
+      .split('\n')
+      .find((l) => l.startsWith('DATABASE_URL='));
+    if (line !== undefined) {
+      const url = line.slice('DATABASE_URL='.length);
+      const rewritten = url.replace(/\/chat_backend$/, '/chat_backend_test');
+      if (parseDbName(rewritten) === 'chat_backend_test') {
+        process.env.DATABASE_URL = rewritten;
+        return rewritten;
+      }
+    }
+  }
+
+  // 受控 ssh 读取 VPS 上的正式连接串（仅本进程内存）。
+  // 网络抖动时新 SSH 连接可能间歇失败，重试 3 次（间隔 1.5s）骑过瞬时故障。
+  const line = fetchViaSsh();
+  if (line === undefined) {
+    warnSkip('ssh 读取 /etc/yanlan.env 失败（VPS 不可达？重试 3 次仍失败）');
+    return undefined;
   }
   const eq = line.indexOf('=');
-  if (eq <= 0) return undefined;
+  if (eq <= 0) {
+    warnSkip('读取到的 DATABASE_URL 格式异常');
+    return undefined;
+  }
   const url = line.slice(eq + 1);
-  if (!url.startsWith('postgres://') && !url.startsWith('postgresql://')) return undefined;
+  if (!url.startsWith('postgres://') && !url.startsWith('postgresql://')) {
+    warnSkip('DATABASE_URL 不是 postgres 连接串');
+    return undefined;
+  }
 
   const db = parseDbName(url);
-  if (db !== 'chat_backend' && db !== 'chat_backend_test') return undefined;
+  if (db !== 'chat_backend' && db !== 'chat_backend_test') {
+    warnSkip(`DATABASE_URL 目标库不是 chat_backend*（实际 ${db}）`);
+    return undefined;
+  }
 
   // 改写：host:port → 本地隧道 5433；database → chat_backend_test
   const rewritten = url
@@ -74,6 +96,38 @@ export function resolveTestDatabaseUrl(): string | undefined {
     .replace(/\/chat_backend$/, '/chat_backend_test');
   process.env.DATABASE_URL = rewritten;
   return rewritten;
+}
+
+/** 打印警告到 stderr，使 DB 测试"skip"不是静默的（避免假绿）。 */
+function warnSkip(reason: string): void {
+  console.warn(`[test-db] 跳过 DB integration tests：${reason}（可设 TEST_DATABASE_URL 显式提供测试连接串）`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** 经 ssh 抓取 VPS 上的 DATABASE_URL 行；重试 3 次（间隔用 Atomics.wait 同步延时）。返回行内容或 undefined。 */
+function fetchViaSsh(): string | undefined {
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const line = execFileSync('ssh', [SSH_HOST, `grep '^DATABASE_URL=' ${SSH_ENV_PATH}`], {
+        encoding: 'utf8',
+        timeout: 12000,
+      }).trim();
+      if (line !== '') return line;
+    } catch {
+      // 本次失败 → 稍等重试
+    }
+    if (attempt < MAX_ATTEMPTS) {
+      // 同步 sleep（不引入 async 依赖）：Atomics.wait 阻塞当前线程 ms 毫秒
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500 * attempt);
+    }
+  }
+  return undefined;
 }
 
 const DRIZZLE_NAME = Symbol.for('drizzle:Name');
@@ -97,18 +151,36 @@ export interface TestDb {
 /**
  * 建立测试库连接。连接后校验目标确实是 `chat_backend_test`；
  * 校验失败 → 抛错（不执行任何 DDL / DML）。
+ * 隧道链路抖动时建连可能间歇失败，内部重试 3 次（1s/2s 退避）骑过瞬时断连。
  */
 export async function createTestDb(url: string): Promise<TestDb> {
-  const pool = new pg.Pool({ connectionString: url, max: 5 });
-  try {
-    const { rows } = await pool.query('SELECT current_database() AS db');
-    const dbName = (rows[0] as { db?: string }).db;
-    if (dbName !== 'chat_backend_test') {
-      throw new Error(`DB integration test 目标必须为 chat_backend_test，实际为 ${dbName}；拒绝执行`);
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: 5,
+    // 经 SSH 隧道访问，连接建立可能较慢；但隧道抖动时应快速失败而非无限挂起
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 60_000,
+    // 单条语句 20s 上限（正常隧道 ~400ms/查询；防网络异常时挂死）
+    statement_timeout: 20_000,
+  });
+
+  let dbName: string | undefined;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const { rows } = await pool.query('SELECT current_database() AS db');
+      dbName = (rows[0] as { db?: string }).db;
+      break;
+    } catch (err) {
+      if (attempt === 3) {
+        await pool.end();
+        throw err;
+      }
+      await sleep(1000 * attempt);
     }
-  } catch (err) {
+  }
+  if (dbName !== 'chat_backend_test') {
     await pool.end();
-    throw err;
+    throw new Error(`DB integration test 目标必须为 chat_backend_test，实际为 ${dbName}；拒绝执行`);
   }
 
   const db = createDb(pool);
