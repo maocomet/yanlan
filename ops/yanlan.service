@@ -1,0 +1,62 @@
+# /etc/systemd/system/yanlan.service
+# 檐岚 Yanlan Backend v0.1 —— 4.10 systemd 部署骨架
+#
+# 设计要点（对齐 4.10 施工提示词 §十/§十一 与既有 mingwu 硬化范式）：
+#   - 专用系统用户 yanlan（无 sudo、不加无关 group）
+#   - 隔离 Node 22 LTS 运行时：/opt/yanlan/runtime/node/bin/node（不碰系统 Node 20）
+#   - 监听边界：127.0.0.1:4000（HOST/PORT 显式指定；公网入口走 Cloudflare Tunnel）
+#   - 环境变量：/etc/yanlan.env（root:root 0600，EnvironmentFile 必选）
+#   - 工作目录：/opt/yanlan/current（顶层软链 -> releases/<ts>，非原地覆盖）
+#   - hardening：ProtectSystem=strict 等，v0.1 不写本地磁盘（状态全在 PostgreSQL）
+#
+# 安装：
+#   install -o root -g root -m 0644 ops/yanlan.service /etc/systemd/system/yanlan.service
+#   systemctl daemon-reload && systemctl enable --now yanlan.service
+
+[Unit]
+Description=Yanlan Backend
+Documentation=https://github.com/maocomet/mingwu
+After=network-online.target postgresql.service
+Wants=network-online.target
+ConditionPathExists=/opt/yanlan/current/dist/server/index.js
+ConditionFileIsExecutable=/opt/yanlan/runtime/node/bin/node
+
+[Service]
+Type=simple
+User=yanlan
+Group=yanlan
+WorkingDirectory=/opt/yanlan/current
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=4000
+EnvironmentFile=/etc/yanlan.env
+ExecStart=/opt/yanlan/runtime/node/bin/node /opt/yanlan/current/dist/server/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+
+# ---- hardening（§十一）----
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+# v0.1 无本地磁盘写入（状态全在 PostgreSQL）；runtime 目录供潜在 socket/pid 使用
+RuntimeDirectory=yanlan
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target
