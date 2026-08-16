@@ -133,7 +133,6 @@ runIfDb('4.8 · SSE 基础设施（chat_backend_test）', () => {
         repo: new GenerationEventRepository(t.db),
         transport: capture,
       });
-      await writer.init();
       await writer.write('generation.started', { generation_id: gen.id, conversation_id: 'c', started_at: iso() });
       await writer.write('text.delta', { generation_id: gen.id, message_id: 'm1', delta: '你' });
       await writer.write('message.completed', { generation_id: gen.id, message_id: 'm1', role: 'assistant', content: '你', seq: 1 });
@@ -150,14 +149,59 @@ runIfDb('4.8 · SSE 基础设施（chat_backend_test）', () => {
       expect(await countRows(t.pool, 'generation_event')).toBe(3);
     });
 
-    it('writer.init 从当前 maxSeq 继续（seq 单调延续）', async () => {
+    it('write 从 DB 当前 maxSeq 继续分配（seq 单调延续）', async () => {
       const gen = await seedGeneration('running');
       await appendEvents(gen, [[1, 'generation.started', { generation_id: gen.id, started_at: 't' }]]);
       const capture = new CaptureTransport();
       const writer = new StreamEventWriter(gen.id, { repo: new GenerationEventRepository(t.db), transport: capture });
-      await writer.init();
       await writer.write('text.delta', { generation_id: gen.id, message_id: 'm1', delta: 'a' });
-      expect(capture.frames.map((f) => f.id)).toEqual([2]);
+      expect(capture.frames.map((f) => f.id)).toEqual([2]); // 从 DB max=1 续分配 2
+    });
+
+    it('并发 appendNext（同一 generation）：两次都成功、seq 唯一且连续、无 UNIQUE 冲突', async () => {
+      const gen = await seedGeneration('running');
+      const repo = new GenerationEventRepository(t.db);
+      const [r1, r2] = await Promise.all([
+        repo.appendNext(gen.id, 'text.delta', { delta: 'a' }),
+        repo.appendNext(gen.id, 'text.delta', { delta: 'b' }),
+      ]);
+      expect([r1.seq, r2.seq].sort((a, b) => a - b)).toEqual([1, 2]);
+      const rows = await repo.listByGeneration(gen.id);
+      expect(rows.map((r) => r.seq)).toEqual([1, 2]); // 连续、唯一
+    });
+
+    it('并发 appendNext：generation 不存在 → 明确失败（not_found）', async () => {
+      const repo = new GenerationEventRepository(t.db);
+      await expect(repo.appendNext('nonexistent-generation', 'text.delta', {})).rejects.toMatchObject({
+        code: 'not_found',
+      });
+    });
+
+    it('两个独立 StreamEventWriter 并发写同一 generation：都持久化+发送，frame.id == DB seq，seq 单调唯一', async () => {
+      const gen = await seedGeneration('running');
+      const repo = new GenerationEventRepository(t.db);
+      const capA = new CaptureTransport();
+      const capB = new CaptureTransport();
+      const writerA = new StreamEventWriter(gen.id, { repo, transport: capA });
+      const writerB = new StreamEventWriter(gen.id, { repo, transport: capB });
+
+      const [frameA, frameB] = await Promise.all([
+        writerA.write('text.delta', { generation_id: gen.id, message_id: 'm1', delta: 'A' }),
+        writerB.write('text.delta', { generation_id: gen.id, message_id: 'm1', delta: 'B' }),
+      ]);
+
+      // 两边都发送了帧
+      expect(capA.frames).toHaveLength(1);
+      expect(capB.frames).toHaveLength(1);
+      // 帧 id 即 DB 分配的 seq，且两者唯一
+      const ids = [frameA.id, frameB.id].sort((a, b) => a - b);
+      expect(ids).toEqual([1, 2]);
+      // DB 实际落库 seq 与帧 id 一致
+      const rows = await repo.listByGeneration(gen.id);
+      expect(rows.map((r) => r.seq)).toEqual([1, 2]);
+      const bySeq = new Map(rows.map((r) => [r.seq, r.payload]));
+      expect(bySeq.get(frameA.id)).toEqual({ generation_id: gen.id, message_id: 'm1', delta: 'A' });
+      expect(bySeq.get(frameB.id)).toEqual({ generation_id: gen.id, message_id: 'm1', delta: 'B' });
     });
   });
 

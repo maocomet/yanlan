@@ -9,15 +9,15 @@ export interface StreamWriterDeps {
 
 /**
  * StreamEventWriter：**关键状态事件先持久化再 emit**（第三关 §3.8.2 / 第二关 §5.22）。
- * - `write(generationId, type, payload)`：先 INSERT generation_event（与业务状态紧邻提交），
- *   成功后按同一 seq 发送；seq 每 Generation 单调分配（`maxSeq + 1`）。
+ * - `write(type, payload)`：先 INSERT generation_event（与业务状态紧邻提交），成功后按同一 seq 发送；
+ *   **seq 由数据库原子分配**（`GenerationEventRepository.appendNext`：事务 + generation 行锁，
+ *   见 4.8 review 并发边界修复），frame.id 使用数据库实际落库的 `row.seq`，writer 不再自管计数器。
  * - `sendPing()`：心跳不落库，直接 emit。
  * 4.8 中用于 fixture / 测试 harness 模拟 live 事件流；正式 Generation 编排属后续关卡。
  */
 export class StreamEventWriter {
   private readonly repo: GenerationEventRepository;
   private readonly transport: EventTransport;
-  private nextSeq = 0;
   private readonly generationId: string;
 
   constructor(generationId: string, deps: StreamWriterDeps) {
@@ -26,21 +26,10 @@ export class StreamEventWriter {
     this.transport = deps.transport;
   }
 
-  /** 初始化 seq 计数器（从当前 maxSeq 继续）。 */
-  async init(): Promise<void> {
-    this.nextSeq = await this.repo.maxSeq(this.generationId);
-  }
-
-  /** 持久化 → emit。返回已发送帧。 */
+  /** 持久化 → emit。返回已发送帧（`id` = DB 实际分配的 seq）。 */
   async write<T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<SseFrame> {
-    this.nextSeq += 1;
-    await this.repo.append({
-      generationId: this.generationId,
-      seq: this.nextSeq,
-      eventType: type,
-      payload,
-    });
-    const frame: SseFrame = { id: this.nextSeq, event: type, data: payload };
+    const row = await this.repo.appendNext(this.generationId, type, payload);
+    const frame: SseFrame = { id: row.seq, event: type, data: payload };
     this.transport.send(frame);
     return frame;
   }
@@ -48,10 +37,6 @@ export class StreamEventWriter {
   /** 心跳：不落库（ping 非业务事件）。 */
   sendPing(t: number = Date.now()): void {
     this.transport.send({ event: 'ping', data: { t } });
-  }
-
-  get currentSeq(): number {
-    return this.nextSeq;
   }
 }
 
