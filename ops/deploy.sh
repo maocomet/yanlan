@@ -15,9 +15,12 @@
 # 流程（§三/§十三）：
 #   建新 release → 解包/移入 → npm ci --omit=dev → preflight 校验 →
 #   记录 previous current → 原子切 current → restart yanlan →
-#   healthz/readyz → 失败则切回 previous → restart → verify
+#   healthz 与 readyz 均为部署门禁 → 任一失败则切回 previous → restart → verify
 #
 # 原则：additive / reversible / atomic；不 rm 旧 release；不做 DB rollback。
+#
+# 测试钩子（Review 批准的临时 deploy 参数，生产不使用）：
+#   DEPLOY_FORCE_READYZ_FAIL=1  模拟 readyz 失败，验证回滚路径（不动 PG/Secret）。
 # ---------------------------------------------------------------------
 set -euo pipefail
 
@@ -31,6 +34,8 @@ NPM_BIN=/opt/${APP}/runtime/node/bin/npm
 PORT=4000
 HEALTHZ_URL="http://127.0.0.1:${PORT}/healthz"
 READYZ_URL="http://127.0.0.1:${PORT}/readyz"
+# 测试钩子：=1 时模拟 readyz 失败以验证回滚路径（生产禁用）
+FORCE_READYZ_FAIL="${DEPLOY_FORCE_READYZ_FAIL:-0}"
 
 # 颜色（仅 tty 时）
 if [ -t 1 ]; then
@@ -108,43 +113,49 @@ ln -s "$RELEASE_DIR" "${CURRENT}.tmp.$$"
 mv -Tf "${CURRENT}.tmp.$$" "$CURRENT"
 readlink -f "$CURRENT" >/dev/null || die "current 软链异常"
 
-# ── 5. 启动 + health check ────────────────────────────────
+# ── 5. 启动 + health/ready 门禁 ────────────────────────────
+# 部署成功判定：healthz 200 且 readyz 200。任一失败 = 新 release 部署失败。
+# $2=force_readyz_fail：仅用于新 release 主检查的测试钩子（回滚后 previous 验证恒为真实检查）。
 restart_and_check() {
   local target="$1"
+  local force_readyz_fail="${2:-0}"
   systemctl restart ${APP}.service
   for i in $(seq 1 20); do
-    if curl -fsS "$HEALTHZ_URL" >/dev/null 2>&1; then
-      return 0
+    if [ "$force_readyz_fail" = "1" ]; then
+      # 测试钩子：服务可起（healthz 200）但 readyz 判定失败 → 立即判部署失败触发回滚
+      if curl -fsS "$HEALTHZ_URL" >/dev/null 2>&1; then
+        warn "FORCE_READYZ_FAIL=1：模拟 readyz 失败（服务已起，readyz 判 fail）"
+        return 1
+      fi
+    else
+      if curl -fsS "$HEALTHZ_URL" >/dev/null 2>&1 && curl -fsS "$READYZ_URL" >/dev/null 2>&1; then
+        return 0
+      fi
     fi
     sleep 1
   done
   return 1
 }
 
-if restart_and_check "$RELEASE_DIR"; then
+if restart_and_check "$RELEASE_DIR" "$FORCE_READYZ_FAIL"; then
   ok "deploy 成功: current=$RELEASE_DIR"
-  # healthz 是部署门禁（进程存活）；readyz 依赖配置完整（Secret 未配时 503 属预期，
-  # 不阻塞部署；Secret 装配后 readyz 应转 200）
-  if curl -fsS "$READYZ_URL" >/dev/null 2>&1; then
-    ok "readyz 200（127.0.0.1:$PORT）"
-  else
-    warn "readyz 非 200（多为 AUTH_TOKEN/SECRET_MASTER_KEY 未装配，待 Secret 门禁后复核）"
-  fi
+  ok "healthz 200 + readyz 200（127.0.0.1:$PORT）"
 else
-  # ── 6. 失败回滚 ─────────────────────────────────────────
+  # ── 6. 失败回滚（保留失败 release，不删除）───────────────
   if [ -n "$PREVIOUS" ]; then
-    warn "新 release 未通过 health check，切回 previous: $PREVIOUS"
+    warn "新 release 未通过 healthz/readyz 门禁，切回 previous: $PREVIOUS"
     ln -s "$PREVIOUS" "${CURRENT}.tmp.$$"
     mv -Tf "${CURRENT}.tmp.$$" "$CURRENT"
-    if restart_and_check "$PREVIOUS"; then
-      ok "已回滚并恢复 previous health"
+    # 回滚后的 previous 验证恒用真实 healthz+readyz（测试钩子不作用于回滚验证）
+    if restart_and_check "$PREVIOUS" 0; then
+      ok "已回滚并恢复 previous healthz + readyz"
     else
-      die "回滚后 previous 也未通过 health check！请立即人工介入（journalctl -u yanlan）"
+      die "回滚后 previous 也未通过 healthz/readyz 门禁！请立即人工介入（journalctl -u yanlan）"
     fi
   else
     die "首次部署失败且无 previous 可回滚；新 release 保留于 $RELEASE_DIR 待查"
   fi
-  die "deploy 失败（已回滚到 $PREVIOUS）"
+  die "deploy 失败（已回滚到 $PREVIOUS，失败 release 保留于 $RELEASE_DIR）"
 fi
 
 log "完成。旧 release 保留于 ${PREVIOUS:-<none>}（不删除）。"
