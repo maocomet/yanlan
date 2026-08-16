@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { decryptEnvelope, encryptEnvelope, type SecretEnvelope } from './envelope.js';
 import { redactSecretText } from './redact.js';
 import type { SecretRef } from './secret-ref.js';
@@ -18,9 +17,40 @@ export interface SecretStore {
   redact(text: string): string;
 }
 
-/** 主密钥经 SHA-256 归一化为 32 字节（AES-256 要求）。 */
-export function deriveMasterKey(secret: string): Buffer {
-  return createHash('sha256').update(secret).digest();
+/** AES-256-GCM 要求主密钥严格为 32 字节。 */
+export const MASTER_KEY_BYTES = 32;
+
+/**
+ * 解码 SECRET_MASTER_KEY（Base64 或 Base64URL，允许带/不带 padding）。
+ *
+ * SECRET_MASTER_KEY 是服务器机器 Secret，必须是密码学安全随机生成的 32 字节原始密钥，
+ * 推荐经 Base64 / Base64URL 编码后放入环境变量。decode 后必须严格等于 32 字节；
+ * 编码非法 / 长度不对 → fail closed，初始化失败。
+ *
+ * 不再接受任意长度字符串经 SHA-256 扩展为 AES-256 key——短口令经一次哈希并不等同
+ * 256-bit 随机密钥强度；本阶段也不实现 passphrase KDF（scrypt / Argon2id + salt 属后续设计）。
+ */
+export function decodeMasterKey(encoded: string | undefined): Buffer {
+  if (encoded === undefined || encoded.trim() === '') {
+    throw new Error('SECRET_MASTER_KEY 未配置');
+  }
+  const raw = encoded.trim();
+  // base64url 归一化为标准 base64（- → +，_ → /），允许 unpadded
+  const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+    throw new Error('SECRET_MASTER_KEY 编码非法（需 Base64 或 Base64URL 编码的 32 字节密钥）');
+  }
+  const padded = b64.length % 4 === 0 ? b64 : `${b64}${'='.repeat(4 - (b64.length % 4))}`;
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(padded, 'base64');
+  } catch {
+    throw new Error('SECRET_MASTER_KEY 编码非法（需 Base64 或 Base64URL 编码的 32 字节密钥）');
+  }
+  if (buf.length !== MASTER_KEY_BYTES) {
+    throw new Error(`SECRET_MASTER_KEY 解码后必须为 ${MASTER_KEY_BYTES} 字节（当前 ${buf.length}）`);
+  }
+  return buf;
 }
 
 function parseEnvelope(serialized: string): SecretEnvelope {
@@ -50,14 +80,9 @@ export class InMemorySecretStore implements SecretStore {
   private readonly masterKey: Buffer;
   private readonly store = new Map<SecretRef, string>();
 
-  constructor(masterKey: string) {
-    if (masterKey === undefined || masterKey === '') {
-      throw new Error('SECRET_MASTER_KEY 未配置');
-    }
-    if (masterKey.length < 8) {
-      throw new Error('SECRET_MASTER_KEY 过短（至少 8 字符）');
-    }
-    this.masterKey = deriveMasterKey(masterKey);
+  constructor(masterKey: string | undefined) {
+    // 解码 Base64/Base64URL 32 字节密钥；长度不对 / 编码非法 → fail closed
+    this.masterKey = decodeMasterKey(masterKey);
   }
 
   /** 测试用：写入一条明文（模拟持久化层数据）。 */
@@ -83,6 +108,6 @@ export class InMemorySecretStore implements SecretStore {
 }
 
 /** 便捷工厂。 */
-export function createSecretStore(masterKey: string): InMemorySecretStore {
+export function createSecretStore(masterKey: string | undefined): InMemorySecretStore {
   return new InMemorySecretStore(masterKey);
 }
