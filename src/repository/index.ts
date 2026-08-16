@@ -1,0 +1,43 @@
+// 4.6 Repository / Data Access 基础层统一出口（第二关 §3.3）。
+export { BaseRepository } from './base.js';
+export type { Page, PageOptions, ListOptions } from './types.js';
+
+// 4.6-A Core
+export { ActorRepository } from './actor.js';
+export type { ActorRow, ActorNew } from './actor.js';
+export { ConversationRepository, decodeConversationCursor, encodeConversationCursor } from './conversation.js';
+export type { ConversationRow, ConversationNew, ConversationCursor } from './conversation.js';
+export { MessageRepository, decodeMessageCursor, encodeMessageCursor } from './message.js';
+export type { MessageRow, MessageNew, MessageCursor, ListByConversationOptions } from './message.js';
+export { MessageRevisionRepository } from './message-revision.js';
+export type { MessageRevisionRow, MessageRevisionNew } from './message-revision.js';
+export { GenerationRepository, ACTIVE_GENERATION_STATUSES, GENERATION_STATUSES } from './generation.js';
+export type { GenerationRow, GenerationNew, GenerationStatus } from './generation.js';
+export { GenerationMessageLinkRepository } from './generation-message-link.js';
+export type { GenerationMessageLinkRow, GenerationMessageLinkNew, LinkDirection } from './generation-message-link.js';
+export { GenerationUsageRepository } from './generation-usage.js';
+export type { GenerationUsageRow, GenerationUsageNew } from './generation-usage.js';
+export { GenerationEventRepository } from './generation-event.js';
+export type { GenerationEventRow, GenerationEventAppendInput } from './generation-event.js';
+
+// 4.6-B Infra
+export { ToolCallRepository } from './tool-call.js';
+export type { ToolCallRow, ToolCallNew, ToolCallStatus } from './tool-call.js';
+export { ProviderConnectionRepository } from './provider-connection.js';
+export type { ProviderConnectionRow, ProviderConnectionNew } from './provider-connection.js';
+export { RuntimeConfigRepository } from './runtime-config.js';
+export type { RuntimeConfigRow, RuntimeConfigNew } from './runtime-config.js';
+export { MCPServerRepository } from './mcp-server.js';
+export type { MCPServerRow, MCPServerNew } from './mcp-server.js';
+export { AgentMCPLinkRepository } from './agent-mcp-link.js';
+export type { AgentMCPLinkRow, AgentMCPLinkNew } from './agent-mcp-link.js';
+export { SearchProviderConfigRepository } from './search-provider-config.js';
+export type { SearchProviderConfigRow, SearchProviderConfigNew } from './search-provider-config.js';
+export { ExternalRuntimeConfigRepository } from './external-runtime-config.js';
+export type { ExternalRuntimeConfigRow, ExternalRuntimeConfigNew } from './external-runtime-config.js';
+export { SettingsRepository } from './settings.js';
+export type { SettingsRow } from './settings.js';
+export { AuditLogRepository } from './audit-log.js';
+export type { AuditLogRow, AuditLogCreateInput } from './audit-log.js';
+export { IdempotencyRecordRepository } from './idempotency-record.js';
+export type { IdempotencyRecordRow, IdempotencyRecordCreateInput } from './idempotency-record.js';
