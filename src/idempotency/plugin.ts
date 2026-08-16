@@ -1,0 +1,102 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { AppError } from '../errors/AppError.js';
+import { redactSensitive } from '../log/redact.js';
+import { hashRequestBody } from './hash.js';
+import type { IdempotencyService } from './service.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** 幂等上下文：仅在命中幂等路由且带 Idempotency-Key 时存在。 */
+    idem?: IdemContext;
+    /** 幂等路由 handler 创建的 resource id（onSend 落库用）。 */
+    idemResourceId?: string;
+  }
+  interface FastifyContextConfig {
+    /** 标记该 POST 路由启用 Idempotency-Key 基础设施（4.7）。 */
+    idempotent?: boolean;
+    /** 幂等记录 resource_type（创建的资源类型，第三关 §5.23）。 */
+    resourceType?: string;
+  }
+}
+
+export interface IdemContext {
+  scope: string;
+  key: string;
+  requestHash: string;
+  /** true = 本次为重放（不落新记录）；false = 新 key（onSend 落库）。 */
+  replayed: boolean;
+}
+
+export interface IdempotencyDeps {
+  service: IdempotencyService;
+}
+
+/**
+ * Idempotency-Key 基础设施（第三关 §2.3）：
+ * 对标记 `config.idempotent = true` 的 POST 路由生效（本阶段 fixture 路由使用）。
+ * - 带 `Idempotency-Key` 头 → 判重：同 hash 重放原 status + 原 response_snapshot；不同 hash → 409；
+ * - 新 key → 放行 handler；onSend 捕获成功响应（脱敏后）落库。
+ * - 不带 Idempotency-Key → 正常执行（幂等可选，与第三关 §2.3 一致）。
+ */
+export function applyIdempotency(app: FastifyInstance, deps: IdempotencyDeps): void {
+  app.addHook('preHandler', async (req: FastifyRequest, reply: FastifyReply) => {
+    if (req.method !== 'POST') return;
+    if (req.routeOptions?.config.idempotent !== true) return;
+
+    const header = req.headers['idempotency-key'];
+    if (typeof header !== 'string' || header.trim() === '') return;
+
+    const scope = `${req.method} ${req.routeOptions?.url ?? req.url}`;
+    const requestHash = hashRequestBody(req.body);
+    const result = await deps.service.evaluate(scope, header, requestHash);
+
+    if (result.kind === 'replay') {
+      req.idem = { scope, key: header, requestHash, replayed: true };
+      reply.code(result.status).send(result.snapshot ?? {});
+      return; // 期望：preHandler 内 send → 生命周期短路，不再进入 handler
+    }
+    if (result.kind === 'conflict') {
+      throw new AppError('conflict', {
+        message: 'Idempotency-Key 已用于不同请求体（request_hash 不一致）',
+        userMessage: '幂等键冲突：同一 Idempotency-Key 使用了不同请求体',
+      });
+    }
+    req.idem = { scope, key: header, requestHash, replayed: false };
+  });
+
+  app.addHook('onSend', async (req: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+    const idem = req.idem;
+    if (idem === undefined || idem.replayed) return payload;
+    // 仅记录成功响应（2xx）；错误经 error handler 处理，不落幂等记录
+    if (reply.statusCode < 200 || reply.statusCode >= 300) return payload;
+
+    let body: unknown = null;
+    if (typeof payload === 'string') {
+      try {
+        body = JSON.parse(payload) as unknown;
+      } catch {
+        body = null;
+      }
+    } else {
+      body = payload;
+    }
+    // 响应快照入库前统一脱敏（Secret 不入 idempotency_record，第三关 §2.8）
+    const redacted = redactSensitive(body);
+
+    const resourceType = typeof req.routeOptions?.config.resourceType === 'string' ? req.routeOptions.config.resourceType : 'resource';
+    const resourceId = req.idemResourceId ?? '';
+
+    await deps.service.record({
+      scope: idem.scope,
+      key: idem.key,
+      requestHash: idem.requestHash,
+      resourceType,
+      resourceId,
+      status: reply.statusCode,
+      snapshot: redacted,
+    });
+    // 防止 onSend 被多次触发重复落库
+    req.idem = undefined;
+    return payload;
+  });
+}

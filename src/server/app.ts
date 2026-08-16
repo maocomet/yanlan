@@ -1,12 +1,16 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type AppConfig } from '../config/index.js';
+import type { Database } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
 import { registerHealthRoutes } from '../health/routes.js';
+import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
+import { IdempotencyRecordRepository } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
 import { applyRequestId } from './plugins/request-id.js';
+import { registerTestRoutes } from './__test/routes.js';
 
 export interface BuildAppOptions {
   /** 未提供时从 process.env 加载 */
@@ -15,12 +19,17 @@ export interface BuildAppOptions {
   logger?: boolean;
   /** 覆盖 readyz DB 检查（测试注入 mock；默认用真实 pg pool `SELECT 1`） */
   dbCheck?: () => Promise<boolean>;
+  /** 注入 Drizzle 实例（4.7+：Idempotency 持久化 / Repository 使用）。测试注入 chat_backend_test。 */
+  db?: Database;
+  /** 幂等保留窗口（小时），默认 24（第二关 §5.23）。 */
+  idempotencyRetentionHours?: number;
 }
 
 /**
  * 构建 Fastify 应用实例（不含启动监听）。
  * 4.1：配置加载、结构化日志（脱敏）、request_id 贯穿、统一错误信封、healthz/readyz/meta。
  * 4.4：DATABASE_URL 存在时创建最小 pg 连接池供 readyz `SELECT 1` 使用。
+ * 4.7：注入 `db` 时启用 Idempotency 基础设施；`nodeEnv === 'test'` 时注册 `/__test/*` fixture 路由。
  */
 export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   const config = opts.config ?? loadConfig();
@@ -41,6 +50,20 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   applyAuth(app, config);
 
   registerHealthRoutes(app, { config, startedAt, checkDb });
+
+  // 4.7 Idempotency：仅在注入 db 时启用（测试注入 chat_backend_test；生产未接业务路由不使用）
+  if (opts.db !== undefined) {
+    const idempotencyService = new IdempotencyService(
+      new IdempotencyRecordRepository(opts.db),
+      opts.idempotencyRetentionHours ?? 24,
+    );
+    applyIdempotency(app, { service: idempotencyService });
+
+    // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
+    if (config.nodeEnv === 'test') {
+      registerTestRoutes(app, { idempotencyService });
+    }
+  }
 
   if (dbPool !== null) {
     app.addHook('onClose', async () => {
