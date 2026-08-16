@@ -1,0 +1,64 @@
+import { describe, it, expect } from 'vitest';
+import * as schema from '../src/db/schema/index.js';
+
+const TABLE_COUNT = 23;
+const KEY_TABLES = [
+  'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
+  'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
+  'generation_usage', 'provider_connection', 'provider_model', 'runtime_config', 'tool_call',
+  'mcp_server', 'agent_mcp_link', 'search_provider_config', 'external_runtime_config',
+  'audit_log', 'settings', 'generation_event', 'idempotency_record',
+];
+
+const DRIZZLE_NAME = Symbol.for('drizzle:Name');
+const DRIZZLE_COLUMNS = Symbol.for('drizzle:Columns');
+
+interface DrizzleTableLike {
+  [DRIZZLE_NAME]: string;
+  [DRIZZLE_COLUMNS]: Record<string, { name: string }>;
+}
+
+function listTables(): string[] {
+  return Object.values(schema)
+    .filter((v): v is DrizzleTableLike => typeof v === 'object' && v !== null && typeof v[DRIZZLE_NAME] === 'string')
+    .map((v) => v[DRIZZLE_NAME]);
+}
+
+function tableColumns(tableName: string): string[] {
+  const value = Object.values(schema).find(
+    (v): v is DrizzleTableLike => typeof v === 'object' && v !== null && v[DRIZZLE_NAME] === tableName,
+  );
+  if (value === undefined) throw new Error(`schema 中不存在表 ${tableName}`);
+  return Object.values(value[DRIZZLE_COLUMNS]).map((c) => c.name);
+}
+
+describe('4.5 Drizzle schema（第二关 23 张表）', () => {
+  it(`导出 ${TABLE_COUNT} 张表`, () => {
+    expect(listTables()).toHaveLength(TABLE_COUNT);
+  });
+
+  it('23 张表全部存在', () => {
+    const tables = new Set(listTables());
+    for (const name of KEY_TABLES) {
+      expect(tables.has(name), `缺少表 ${name}`).toBe(true);
+    }
+  });
+
+  it('关键列存在（snapshot / is_trigger / content_snapshot / 幂等字段）', () => {
+    const gen = tableColumns('generation');
+    expect(gen).toContain('runtime_snapshot');
+    expect(gen).toContain('system_prompt_snapshot');
+
+    const gml = tableColumns('generation_message_link');
+    expect(gml).toContain('is_trigger');
+    expect(gml).toContain('content_snapshot');
+
+    const ir = tableColumns('idempotency_record');
+    expect(ir).toContain('scope');
+    expect(ir).toContain('idempotency_key');
+    expect(ir).toContain('request_hash');
+    expect(ir).toContain('response_status');
+    expect(ir).toContain('response_snapshot');
+    expect(ir).toContain('expires_at');
+  });
+});

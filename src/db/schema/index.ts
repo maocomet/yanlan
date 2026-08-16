@@ -1,0 +1,511 @@
+import {
+  type AnyPgColumn,
+  boolean,
+  check,
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+
+/**
+ * drizzle-orm 0.45 的 pg-core 无内置 bytea 列类型；用 customType 定义
+ * BYTEA（Buffer 往返）。用于 `provider_connection.api_key_ciphertext`（第二关 §5.12）。
+ */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+/**
+ * 第四关 4.5 唯一 schema 真相源（第二关最终版 23 张表，第三关语义已并入）。
+ * 约定（第二关 §5）：
+ * - id 全 TEXT ULID；时间一律 TIMESTAMPTZ；状态一律 TEXT + CHECK；JSON 语义列 → JSONB；密钥列 → BYTEA / secret_ref。
+ * - 本文件是 Drizzle 的唯一 schema；migration 由 drizzle-kit 生成（PG 方言，进入 Git）。
+ * 禁止自行新增/删除表、改字段、改 FK / ON DELETE（4.5 硬约束）。
+ */
+
+// ── 1. ai_actor ────────────────────────────────────────────────
+export const aiActor = pgTable(
+  'ai_actor',
+  {
+    id: text('id').primaryKey(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('ai'),
+    status: text('status').notNull().default('active'),
+    fuxiaActorId: text('fuxia_actor_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('ai_actor_slug_uq').on(t.slug),
+    uniqueIndex('ai_actor_fuxia_actor_id_uq').on(t.fuxiaActorId),
+    check('ai_actor_kind_check', sql`${t.kind} in ('ai')`),
+    check('ai_actor_status_check', sql`${t.status} in ('active','disabled','archived')`),
+  ],
+);
+
+// ── 2. agent_profile ───────────────────────────────────────────
+export const agentProfile = pgTable(
+  'agent_profile',
+  {
+    agentId: text('agent_id').primaryKey().references(() => aiActor.id, { onDelete: 'cascade' }),
+    tagline: text('tagline'),
+    about: text('about'),
+    avatarEmoji: text('avatar_emoji'),
+    systemPrompt: text('system_prompt').notNull().default(''),
+    aiManaged: jsonb('ai_managed').notNull().default(sql`'{}'::jsonb`),
+    userManaged: jsonb('user_managed').notNull().default(sql`'{}'::jsonb`),
+    lastEditedBy: text('last_edited_by').notNull().default('system'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('agent_profile_last_edited_by_check', sql`${t.lastEditedBy} in ('user','ai','system')`),
+  ],
+);
+
+// ── 3. avatar_asset ────────────────────────────────────────────
+export const avatarAsset = pgTable(
+  'avatar_asset',
+  {
+    id: text('id').primaryKey(),
+    storageKey: text('storage_key').notNull(),
+    originalName: text('original_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    checksumSha256: text('checksum_sha256').notNull(),
+    status: text('status').notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('avatar_asset_storage_key_uq').on(t.storageKey),
+    uniqueIndex('avatar_asset_checksum_sha256_uq').on(t.checksumSha256),
+    index('avatar_asset_status_idx').on(t.status),
+    check('avatar_asset_size_bytes_check', sql`${t.sizeBytes} > 0`),
+    check('avatar_asset_status_check', sql`${t.status} in ('active','deleted')`),
+  ],
+);
+
+// ── 4. agent_avatar_state ──────────────────────────────────────
+export const agentAvatarState = pgTable(
+  'agent_avatar_state',
+  {
+    agentId: text('agent_id').primaryKey().references(() => aiActor.id, { onDelete: 'cascade' }),
+    avatarAssetId: text('avatar_asset_id').references(() => avatarAsset.id, { onDelete: 'restrict' }),
+    changedBy: text('changed_by').notNull(),
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('agent_avatar_state_changed_by_check', sql`${t.changedBy} in ('ai','system')`),
+  ],
+);
+
+// ── 5. agent_avatar_history ────────────────────────────────────
+export const agentAvatarHistory = pgTable(
+  'agent_avatar_history',
+  {
+    id: text('id').primaryKey(),
+    agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'cascade' }),
+    avatarAssetId: text('avatar_asset_id').notNull().references(() => avatarAsset.id, { onDelete: 'restrict' }),
+    changedBy: text('changed_by').notNull(),
+    reason: text('reason'),
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('agent_avatar_history_agent_changed_at_idx').on(t.agentId, t.changedAt),
+    check('agent_avatar_history_changed_by_check', sql`${t.changedBy} in ('ai','system')`),
+  ],
+);
+
+// ── 6. conversation ────────────────────────────────────────────
+export const conversation = pgTable(
+  'conversation',
+  {
+    id: text('id').primaryKey(),
+    agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'restrict' }),
+    title: text('title'),
+    status: text('status').notNull().default('active'),
+    pinned: integer('pinned').notNull().default(0),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('conversation_agent_id_idx').on(t.agentId),
+    index('conversation_last_message_at_idx').on(t.lastMessageAt),
+    check('conversation_status_check', sql`${t.status} in ('active','archived')`),
+    check('conversation_pinned_check', sql`${t.pinned} in (0,1)`),
+  ],
+);
+
+// ── 7. message ─────────────────────────────────────────────────
+export const message = pgTable(
+  'message',
+  {
+    id: text('id').primaryKey(),
+    conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
+    conversationSeq: integer('conversation_seq').notNull(),
+    authorKind: text('author_kind').notNull(),
+    agentId: text('agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
+    role: text('role').notNull().default('user'),
+    contentType: text('content_type').notNull().default('text'),
+    content: text('content').notNull().default(''),
+    status: text('status').notNull().default('complete'),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('message_conversation_seq_uq').on(t.conversationId, t.conversationSeq),
+    index('message_conversation_created_at_idx').on(t.conversationId, t.createdAt),
+    index('message_agent_id_idx').on(t.agentId),
+    check('message_author_kind_check', sql`${t.authorKind} in ('user','ai')`),
+    check('message_role_check', sql`${t.role} in ('user','assistant')`),
+    check('message_content_type_check', sql`${t.contentType} in ('text')`),
+    check('message_status_check', sql`${t.status} in ('pending','streaming','complete','error')`),
+  ],
+);
+
+// ── 8. message_revision ────────────────────────────────────────
+export const messageRevision = pgTable(
+  'message_revision',
+  {
+    id: text('id').primaryKey(),
+    messageId: text('message_id').notNull().references(() => message.id, { onDelete: 'cascade' }),
+    revisionSeq: integer('revision_seq').notNull(),
+    contentBefore: text('content_before').notNull(),
+    editedAt: timestamp('edited_at', { withTimezone: true }).notNull(),
+    editedBy: text('edited_by').notNull().default('user'),
+  },
+  (t) => [
+    uniqueIndex('message_revision_uq').on(t.messageId, t.revisionSeq),
+    check('message_revision_edited_by_check', sql`${t.editedBy} in ('user','ai')`),
+  ],
+);
+
+// ── 9. generation ──────────────────────────────────────────────
+export const generation = pgTable(
+  'generation',
+  {
+    id: text('id').primaryKey(),
+    conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
+    agentId: text('agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
+    runtimeConfigId: text('runtime_config_id').references(() => runtimeConfig.id, { onDelete: 'set null' }),
+    runtimeSnapshot: jsonb('runtime_snapshot').notNull(),
+    systemPromptSnapshot: text('system_prompt_snapshot').notNull(),
+    status: text('status').notNull().default('pending'),
+    parentGenerationId: text('parent_generation_id').references((): AnyPgColumn => generation.id, { onDelete: 'set null' }),
+    errorCode: text('error_code'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('generation_conversation_created_at_idx').on(t.conversationId, t.createdAt),
+    index('generation_status_idx').on(t.status),
+    index('generation_agent_id_idx').on(t.agentId),
+    index('generation_runtime_config_id_idx').on(t.runtimeConfigId),
+    // 数据库级 single active Generation 防线：唯一约束冲突映射 409（第二关 §7.1 / 第三关 §6.1）
+    uniqueIndex('generation_single_active_idx').on(t.conversationId).where(
+      sql`${t.status} in ('pending','running','streaming')`,
+    ),
+    check('generation_status_check', sql`${t.status} in ('pending','running','streaming','completed','failed','aborted')`),
+  ],
+);
+
+// ── 10. generation_message_link ────────────────────────────────
+export const generationMessageLink = pgTable(
+  'generation_message_link',
+  {
+    id: text('id').primaryKey(),
+    generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
+    messageId: text('message_id').notNull().references(() => message.id, { onDelete: 'cascade' }),
+    direction: text('direction').notNull(),
+    seqInGeneration: integer('seq_in_generation').notNull(),
+    isTrigger: boolean('is_trigger').notNull().default(false),
+    roleSnapshot: text('role_snapshot').notNull(),
+    contentSnapshot: text('content_snapshot').notNull(),
+  },
+  (t) => [
+    uniqueIndex('generation_message_link_message_uq').on(t.generationId, t.messageId),
+    uniqueIndex('generation_message_link_seq_uq').on(t.generationId, t.direction, t.seqInGeneration),
+    index('generation_message_link_message_id_idx').on(t.messageId),
+    check('generation_message_link_direction_check', sql`${t.direction} in ('input','output')`),
+  ],
+);
+
+// ── 11. generation_usage ───────────────────────────────────────
+export const generationUsage = pgTable(
+  'generation_usage',
+  {
+    generationId: text('generation_id').primaryKey().references(() => generation.id, { onDelete: 'cascade' }),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    totalTokens: integer('total_tokens'),
+    reasoningTokens: integer('reasoning_tokens'),
+    cacheReadTokens: integer('cache_read_tokens'),
+    cacheCreationTokens: integer('cache_creation_tokens'),
+    costAmount: text('cost_amount'),
+    costCurrency: text('cost_currency').default('USD'),
+    accuracy: text('accuracy').notNull().default('official'),
+    derivedFields: jsonb('derived_fields').notNull().default(sql`'[]'::jsonb`),
+    estimatedFields: jsonb('estimated_fields').notNull().default(sql`'[]'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('generation_usage_accuracy_check', sql`${t.accuracy} in ('official','estimated','unavailable')`),
+  ],
+);
+
+// ── 12. provider_connection ────────────────────────────────────
+export const providerConnection = pgTable(
+  'provider_connection',
+  {
+    id: text('id').primaryKey(),
+    provider: text('provider').notNull(),
+    name: text('name').notNull(),
+    baseUrl: text('base_url'),
+    apiKeyCiphertext: bytea('api_key_ciphertext').notNull(),
+    keyRef: text('key_ref'),
+    status: text('status').notNull().default('untested'),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm')`),
+    check('provider_connection_status_check', sql`${t.status} in ('untested','ok','error')`),
+    check('provider_connection_enabled_check', sql`${t.enabled} in (0,1)`),
+  ],
+);
+
+// ── 13. provider_model ─────────────────────────────────────────
+export const providerModel = pgTable(
+  'provider_model',
+  {
+    id: text('id').primaryKey(),
+    providerConnectionId: text('provider_connection_id').notNull().references(() => providerConnection.id, { onDelete: 'cascade' }),
+    modelId: text('model_id').notNull(),
+    supportsStreaming: integer('supports_streaming').notNull().default(1),
+    supportsTools: integer('supports_tools').notNull().default(0),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('provider_model_uq').on(t.providerConnectionId, t.modelId),
+    check('provider_model_supports_streaming_check', sql`${t.supportsStreaming} in (0,1)`),
+    check('provider_model_supports_tools_check', sql`${t.supportsTools} in (0,1)`),
+  ],
+);
+
+// ── 14. runtime_config ─────────────────────────────────────────
+export const runtimeConfig = pgTable(
+  'runtime_config',
+  {
+    id: text('id').primaryKey(),
+    agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'cascade' }),
+    runtimeType: text('runtime_type').notNull(),
+    providerConnectionId: text('provider_connection_id').references(() => providerConnection.id, { onDelete: 'set null' }),
+    externalRuntimeConfigId: text('external_runtime_config_id').references(() => externalRuntimeConfig.id, { onDelete: 'set null' }),
+    model: text('model').notNull(),
+    params: jsonb('params').notNull().default(sql`'{}'::jsonb`),
+    capabilities: jsonb('capabilities').notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external')`),
+  ],
+);
+
+// ── 15. tool_call ──────────────────────────────────────────────
+export const toolCall = pgTable(
+  'tool_call',
+  {
+    id: text('id').primaryKey(),
+    generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
+    callSeq: integer('call_seq').notNull(),
+    toolName: text('tool_name').notNull(),
+    toolKind: text('tool_kind').notNull(),
+    mcpServerId: text('mcp_server_id').references(() => mcpServer.id, { onDelete: 'set null' }),
+    arguments: jsonb('arguments').notNull().default(sql`'{}'::jsonb`),
+    result: jsonb('result'),
+    errorCode: text('error_code'),
+    errorDetail: jsonb('error_detail'),
+    status: text('status').notNull().default('pending'),
+    idempotencyKey: text('idempotency_key'),
+    parentCallId: text('parent_call_id').references((): AnyPgColumn => toolCall.id, { onDelete: 'set null' }),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('tool_call_generation_seq_uq').on(t.generationId, t.callSeq),
+    index('tool_call_mcp_server_id_idx').on(t.mcpServerId),
+    index('tool_call_status_idx').on(t.status),
+    check('tool_call_tool_kind_check', sql`${t.toolKind} in ('mcp','builtin','external')`),
+    check('tool_call_status_check', sql`${t.status} in ('pending','running','completed','failed','cancelled')`),
+  ],
+);
+
+// ── 16. mcp_server ─────────────────────────────────────────────
+export const mcpServer = pgTable(
+  'mcp_server',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    url: text('url').notNull(),
+    transport: text('transport').notNull().default('streamable-http'),
+    authType: text('auth_type').notNull().default('none'),
+    authTokenRef: text('auth_token_ref'),
+    cachedTools: jsonb('cached_tools'),
+    status: text('status').notNull().default('disconnected'),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('mcp_server_name_uq').on(t.name),
+    check('mcp_server_transport_check', sql`${t.transport} in ('streamable-http','sse','stdio')`),
+    check('mcp_server_auth_type_check', sql`${t.authType} in ('none','bearer','oauth')`),
+    check('mcp_server_status_check', sql`${t.status} in ('disconnected','connected','error')`),
+    check('mcp_server_enabled_check', sql`${t.enabled} in (0,1)`),
+  ],
+);
+
+// ── 17. agent_mcp_link ─────────────────────────────────────────
+export const agentMcpLink = pgTable(
+  'agent_mcp_link',
+  {
+    agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'cascade' }),
+    mcpServerId: text('mcp_server_id').notNull().references(() => mcpServer.id, { onDelete: 'cascade' }),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('agent_mcp_link_uq').on(t.agentId, t.mcpServerId),
+    check('agent_mcp_link_enabled_check', sql`${t.enabled} in (0,1)`),
+  ],
+);
+
+// ── 18. search_provider_config ─────────────────────────────────
+export const searchProviderConfig = pgTable(
+  'search_provider_config',
+  {
+    id: text('id').primaryKey(),
+    provider: text('provider').notNull(),
+    name: text('name').notNull(),
+    apiKeyRef: text('api_key_ref').notNull(),
+    defaultMaxResults: integer('default_max_results').notNull().default(5),
+    status: text('status').notNull().default('untested'),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('search_provider_config_provider_check', sql`${t.provider} in ('tavily')`),
+    check('search_provider_config_status_check', sql`${t.status} in ('untested','ok','error')`),
+    check('search_provider_config_enabled_check', sql`${t.enabled} in (0,1)`),
+  ],
+);
+
+// ── 19. external_runtime_config ────────────────────────────────
+export const externalRuntimeConfig = pgTable(
+  'external_runtime_config',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    baseUrl: text('base_url').notNull(),
+    authTokenRef: text('auth_token_ref').notNull(),
+    capabilities: jsonb('capabilities').notNull().default(sql`'{}'::jsonb`),
+    status: text('status').notNull().default('unknown'),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('external_runtime_config_name_uq').on(t.name),
+    check('external_runtime_config_status_check', sql`${t.status} in ('unknown','ok','error')`),
+    check('external_runtime_config_enabled_check', sql`${t.enabled} in (0,1)`),
+  ],
+);
+
+// ── 20. audit_log ──────────────────────────────────────────────
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: text('id').primaryKey(),
+    actor: text('actor').notNull(),
+    actorAgentId: text('actor_agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
+    action: text('action').notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: text('target_id').notNull(),
+    before: jsonb('before'),
+    after: jsonb('after'),
+    requestId: text('request_id'),
+    ip: text('ip'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('audit_log_created_at_idx').on(t.createdAt),
+    index('audit_log_target_idx').on(t.targetType, t.targetId),
+    index('audit_log_actor_idx').on(t.actor),
+    check('audit_log_actor_check', sql`${t.actor} in ('user','ai','system')`),
+  ],
+);
+
+// ── 21. settings ───────────────────────────────────────────────
+export const settings = pgTable('settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  description: text('description'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+});
+
+// ── 22. generation_event ───────────────────────────────────────
+export const generationEvent = pgTable(
+  'generation_event',
+  {
+    id: text('id').primaryKey(),
+    generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    eventType: text('event_type').notNull(),
+    payload: jsonb('payload').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    // UNIQUE(generation_id, seq) 即断线重放所需索引（第二关 §7.1）
+    uniqueIndex('generation_event_seq_uq').on(t.generationId, t.seq),
+  ],
+);
+
+// ── 23. idempotency_record ─────────────────────────────────────
+export const idempotencyRecord = pgTable(
+  'idempotency_record',
+  {
+    id: text('id').primaryKey(),
+    scope: text('scope').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: text('resource_id').notNull(),
+    responseStatus: integer('response_status').notNull(),
+    responseSnapshot: jsonb('response_snapshot'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('idempotency_record_scope_key_uq').on(t.scope, t.idempotencyKey),
+    index('idempotency_record_expires_at_idx').on(t.expiresAt),
+  ],
+);
