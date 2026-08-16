@@ -1,0 +1,23 @@
+# /etc/systemd/system/yanlan-backup.timer
+# 檐岚 Yanlan Backend v0.1 —— 4.11 每日数据库备份定时器
+#
+# 计划：每天 04:37（本地时间）。
+#   - 错峰：VPS 现有定时任务集中在 00:00–00:51（cloudflared-update / dpkg-db-backup /
+#     fstrim / logrotate）与每周 03:10（e2scrub_all）、06:51（man-db）、08:19
+#     （systemd-tmpfiles-clean），04:37 无高负载冲突。
+#   - Persistent=true：错过执行时间（如关机）后在下次启动补跑。
+#
+# 安装见 yanlan-backup.service 头部注释。
+
+[Unit]
+Description=Yanlan daily database backup timer (04:37)
+Requires=yanlan-backup.service
+After=postgresql.service
+
+[Timer]
+OnCalendar=*-*-* 04:37:00
+Persistent=true
+Unit=yanlan-backup.service
+
+[Install]
+WantedBy=timers.target

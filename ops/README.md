@@ -82,7 +82,29 @@ systemctl restart yanlan.service
 curl -fsS http://127.0.0.1:4000/healthz && curl -fsS http://127.0.0.1:4000/readyz
 ```
 
-4.10 只做应用级 release rollback；**数据库 rollback 不在本轮**（属 4.11）。
+4.10 只做应用级 release rollback；**数据库 rollback 属 4.11**（见下）。
+
+## 备份 / 恢复（4.11）
+
+**备份**：每日 `04:37` 由 `yanlan-backup.timer` 触发 `yanlan-backup.service`，运行 `ops/backup.sh`：
+- `pg_dump -Fc chat_backend` → `/var/backups/yanlan/chat_backend-<UTC ts>.dump`
+- 认证走 `runuser -u postgres`（peer auth），备份路径**不持有 DB 口令**
+- `pg_restore --list` 校验后才原子 rename（`.partial` → `.dump`，同文件系统）
+- retention：14 天，仅删 `chat_backend-*.dump` 且超期文件（不碰其他文件）
+- 手动触发：`systemctl start yanlan-backup.service`
+- 查看：`systemctl list-timers --all | grep yanlan-backup`；`journalctl -u yanlan-backup.service -n 50`
+
+**恢复演练**：`ops/restore.sh`（安全边界：**只允许恢复目标 `chat_backend_restore_test`**，默认拒绝 production）：
+```bash
+ops/restore.sh --status               # 只读三库状态
+ops/restore.sh <dump>                 # CREATE chat_backend_restore_test + pg_restore
+ops/restore.sh --drop                 # 验收后删除 chat_backend_restore_test
+```
+- 恢复目标不存在时自动 CREATE；已存在则 STOP（不自动 DROP，须人工判断遗留）
+- 恢复永不写入 `chat_backend` / `chat_backend_test`
+- 完整演练流程：先备份 → `restore.sh <dump>` → 验证 schema/行数/关键约束 → `restore.sh --drop`
+
+**禁止**：`DROP DATABASE chat_backend` / `chat_backend_test`；`pg_restore` 直接进正式/常规测试库；`rm -rf /var/backups/yanlan`；宽泛 wildcard 删除；修改 PostgreSQL 配置；停止 PostgreSQL。
 
 ## Cloudflare（4.10 已接入，人工面板动作）
 

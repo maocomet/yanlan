@@ -1,0 +1,40 @@
+# /etc/systemd/system/yanlan-backup.service
+# 檐岚 Yanlan Backend v0.1 —— 4.11 每日数据库备份（oneshot）
+#
+# 设计要点（对齐 4.11 施工提示词 §十一 / §八 / §二十五）：
+#   - Type=oneshot：不长期运行；无 Restart，无 restart loop。
+#   - 以 root 运行：需写 /var/backups/yanlan + runuser -u postgres（peer auth）执行 pg_dump。
+#   - 认证走 PostgreSQL local peer auth，unit / 脚本不持有任何 DB 口令（§八 Secret 边界）。
+#   - hardening 刻意适度（§十一：“不要为了 security score 锁死 pg_dump 或 backup root”）：
+#     runuser（setuid 特权转换）要求保留 NoNewPrivileges=false / RestrictSUIDSGID=false /
+#     ProtectSystem≠strict / CapabilityBoundingSet 不收敛，否则备份无法执行。
+#   - 日志走 journald；脚本只输出诊断（start/文件名/size/hash/retention），无 Secret。
+#   - 不依赖 Yanlan 应用停止（仅 After/Wants postgresql）。
+#
+# 安装：
+#   install -o root -g root -m 0755 ops/backup.sh /opt/yanlan/ops/backup.sh
+#   install -o root -g root -m 0644 ops/yanlan-backup.service /etc/systemd/system/yanlan-backup.service
+#   install -o root -g root -m 0644 ops/yanlan-backup.timer   /etc/systemd/system/yanlan-backup.timer
+#   systemctl daemon-reload
+#   systemctl enable --now yanlan-backup.timer
+
+[Unit]
+Description=Yanlan Backend database backup (pg_dump -Fc to /var/backups/yanlan)
+Documentation=https://github.com/maocomet/mingwu
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/yanlan/ops/backup.sh
+PrivateTmp=true
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+LockPersonality=true
+RestrictRealtime=true
+# 注：刻意不设 NoNewPrivileges / RestrictSUIDSGID / ProtectSystem=strict /
+#     CapabilityBoundingSet —— runuser 到 postgres 需保留 setuid 特权转换（见上）。
