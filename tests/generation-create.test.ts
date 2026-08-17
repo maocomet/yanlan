@@ -323,10 +323,11 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(res1.statusCode).toBe(202);
     const genId = (res1.json() as GenerationCreated).generation.generation_id;
 
-    // 幂等记录：resource_type=generation、resource_id=genId
+    // 幂等记录：resource_type=generation、resource_id=genId；scope 含实际 conversation_id
+    //（5.6 Review B：scope 必须含资源 id，不用路由模板）
     const recs = await t.pool.query<{ resource_type: string; resource_id: string }>(
       `SELECT resource_type, resource_id FROM idempotency_record WHERE scope = $1`,
-      [`POST /api/v1/conversations/:conversation_id/generations`],
+      [`POST /api/v1/conversations/${conv.id}/generations`],
     );
     expect(recs.rows).toHaveLength(1);
     expect(recs.rows[0]!.resource_type).toBe('generation');
@@ -344,6 +345,37 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     const res3 = await postGeneration(app, conv.id, { key, body: { message_ids: ['some-other-message'] } });
     expect(res3.statusCode).toBe(409);
     expect((res3.json() as { error: { code: string } }).error.code).toBe('conflict');
+    await app.close();
+  });
+
+  it('幂等 scope 含 conversation_id：不同会话 + 同 key → 独立幂等空间，不得跨会话 replay', async () => {
+    const app = await makeApp();
+    const a = await seedChain(1);
+    const b = await seedChain(1);
+
+    const key = 'idem-cross-conv';
+    const r1 = await postGeneration(app, a.conv.id, { key });
+    expect(r1.statusCode).toBe(202);
+    const genA = (r1.json() as GenerationCreated).generation.generation_id;
+
+    // 会话 B + 同 key（同 body）→ 独立执行，不得 replay 会话 A 的 generation
+    const r2 = await postGeneration(app, b.conv.id, { key });
+    expect(r2.statusCode).toBe(202);
+    const genB = (r2.json() as GenerationCreated).generation.generation_id;
+    expect(genB).not.toBe(genA);
+
+    // 两个独立幂等记录：scope 各含实际 conversation_id
+    const recs = await t.pool.query<{ scope: string; resource_id: string }>(
+      `SELECT scope, resource_id FROM idempotency_record WHERE idempotency_key = $1`,
+      [key],
+    );
+    expect(recs.rows).toHaveLength(2);
+    const scopes = recs.rows.map((r) => r.scope).sort();
+    expect(scopes).toEqual(
+      [`POST /api/v1/conversations/${a.conv.id}/generations`, `POST /api/v1/conversations/${b.conv.id}/generations`].sort(),
+    );
+    expect(recs.rows.map((r) => r.resource_id).sort()).toEqual([genA, genB].sort());
+    expect(await countRows(t.pool, 'generation')).toBe(2);
     await app.close();
   });
 

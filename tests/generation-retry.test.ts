@@ -440,10 +440,11 @@ runIfDb('5.6 · Generation retry（快照复用，chat_backend_test）', () => {
     expect(r1.statusCode).toBe(202);
     const child1 = (r1.json() as GenerationCreated).generation.generation_id;
 
-    // 幂等记录：resource_type=generation、resource_id=child1（scope 为 retry 路由模式）
+    // 幂等记录：resource_type=generation、resource_id=child1；scope 含实际 parent id
+    //（5.6 Review A：scope 必须含 generation_id，不用路由模板）
     const recs = await t.pool.query<{ resource_type: string; resource_id: string }>(
       `SELECT resource_type, resource_id FROM idempotency_record WHERE scope = $1`,
-      [`POST /api/v1/generations/:generation_id/retry`],
+      [`POST /api/v1/generations/${parent.id}/retry`],
     );
     expect(recs.rows).toHaveLength(1);
     expect(recs.rows[0]!.resource_type).toBe('generation');
@@ -459,6 +460,50 @@ runIfDb('5.6 · Generation retry（快照复用，chat_backend_test）', () => {
     const r3 = await postRetry(app, parent.id, { key: 'idem-retry-2' });
     expect(r3.statusCode).toBe(409);
     expect((r3.json() as { error: { code: string } }).error.code).toBe('generation_in_progress');
+    await app.close();
+  });
+
+  it('幂等 scope 含 parent id：G1+K→C1、G1+K 重放 C1、G2+K 独立执行（不得跨 parent replay）', async () => {
+    const app = await makeApp(); // 无编排 → 子代保持 pending（active）
+    const seedParent = async (): Promise<{ parentId: string; convId: string }> => {
+      const { conv, messages } = await seedChain(1);
+      const parent = await seedGeneration(conv.id, conv.agentId, {
+        status: 'failed',
+        runtimeSnapshot: { runtime_type: 'external', base_url: 'http://127.0.0.1:9/x', auth_token_ref: 'r' },
+        inputLinks: [{ messageId: messages[0]!.id, isTrigger: true, seq: 1, content: 'M1' }],
+      });
+      return { parentId: parent.id, convId: conv.id };
+    };
+    const g1 = await seedParent();
+    const g2 = await seedParent();
+
+    const key = 'idem-cross-parent';
+    // 1. G1 + K → C1
+    const r1 = await postRetry(app, g1.parentId, { key });
+    expect(r1.statusCode).toBe(202);
+    const c1 = (r1.json() as GenerationCreated).generation.generation_id;
+    // 2. G1 + K → replay C1（同 parent 同 key，子代 active 也不 409）
+    const r1b = await postRetry(app, g1.parentId, { key });
+    expect(r1b.statusCode).toBe(202);
+    expect((r1b.json() as GenerationCreated).generation.generation_id).toBe(c1);
+    // 3. G2 + K → 独立执行（不得返回 C1）
+    const r2 = await postRetry(app, g2.parentId, { key });
+    expect(r2.statusCode).toBe(202);
+    const c2 = (r2.json() as GenerationCreated).generation.generation_id;
+    expect(c2).not.toBe(c1);
+
+    // 两个独立幂等记录：scope 各含实际 parent id
+    const recs = await t.pool.query<{ scope: string; resource_id: string }>(
+      `SELECT scope, resource_id FROM idempotency_record WHERE idempotency_key = $1`,
+      [key],
+    );
+    expect(recs.rows).toHaveLength(2);
+    const scopes = recs.rows.map((r) => r.scope).sort();
+    expect(scopes).toEqual(
+      [`POST /api/v1/generations/${g1.parentId}/retry`, `POST /api/v1/generations/${g2.parentId}/retry`].sort(),
+    );
+    expect(recs.rows.map((r) => r.resource_id).sort()).toEqual([c1, c2].sort());
+    expect(await countRows(t.pool, 'generation')).toBe(4); // 2 parents + 2 children
     await app.close();
   });
 
