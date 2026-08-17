@@ -54,6 +54,16 @@ export class GenerationRepository extends BaseRepository {
     return row;
   }
 
+  /**
+   * 事务内锁 generation 行（`SELECT ... FOR UPDATE`）。5.5 abort 与 5.4 sink 的
+   * ensureMessageRow / completeMessage 共享该行锁串行化"终态裁决 vs 继续产出"，
+   * 消除 abort 后仍落 progressive 事件 / 仍创建消息行的竞态。
+   */
+  async lockById(id: string): Promise<GenerationRow | undefined> {
+    const [row] = await this.db.select().from(generation).where(eq(generation.id, id)).for('update');
+    return row;
+  }
+
   /** 按状态扫描（任务书 4.6：Generation 按状态扫描），升序返回。 */
   async findByStatus(statuses: GenerationStatus[], opts: PageOptions = {}): Promise<Page<GenerationRow>> {
     const limit = normalizeLimit(opts.limit);
@@ -126,6 +136,24 @@ export class GenerationRepository extends BaseRepository {
       .update(generation)
       .set({ status, ...patch })
       .where(eq(generation.id, id))
+      .returning();
+    return row;
+  }
+
+  /**
+   * 仅当仍 active（pending/running/streaming）时的状态迁移（5.5 竞态防护）：
+   * abort 赢得 CAS 后，sink 的 running/streaming 迁移不得把 terminal 状态回退成 active。
+   * 已终态 → 返回 undefined（无操作）。
+   */
+  async updateStatusIfActive(
+    id: string,
+    status: GenerationStatus,
+    patch: Partial<Pick<GenerationNew, 'errorCode' | 'startedAt' | 'finishedAt'>> = {},
+  ): Promise<GenerationRow | undefined> {
+    const [row] = await this.db
+      .update(generation)
+      .set({ status, ...patch })
+      .where(and(eq(generation.id, id), inArray(generation.status, ACTIVE_GENERATION_STATUSES)))
       .returning();
     return row;
   }

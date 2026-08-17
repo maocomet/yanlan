@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { GenerationCreateService, GenerationLifecycleService } from '../chat/index.js';
+import { GenerationAbortService, GenerationCreateService, GenerationLifecycleService } from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
@@ -169,8 +169,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 5.4 生命周期编排：提供 secretStore 时启用（external runtime 经 snapshot + SecretStore(ref) 解析）。
     let lifecycle: GenerationLifecycleService | undefined;
+    let registry: RuntimeRegistry | undefined;
     if (opts.secretStore !== undefined) {
-      const registry = opts.runtimeRegistry ?? createSnapshotRuntimeRegistry(opts.secretStore);
+      registry = opts.runtimeRegistry ?? createSnapshotRuntimeRegistry(opts.secretStore);
       lifecycle = new GenerationLifecycleService({
         tx,
         generationRepo,
@@ -200,12 +201,24 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       executor,
       log: app.log,
     });
+    // 5.5 abort：与生命周期共用 registry + bus（best-effort runtime.abort 经 snapshot + SecretStore(ref)）。
+    const abortService =
+      lifecycle !== undefined && registry !== undefined
+        ? new GenerationAbortService({
+            tx,
+            generationRepo,
+            bus,
+            registry,
+            log: app.log,
+          })
+        : undefined;
     registerGenerationRoutes(app, {
       createService: generationCreateService,
       generationRepo,
       linkRepo,
       messageRepo,
       usageRepo,
+      abortService,
     });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
   GENERATION_RESOURCE_TYPE,
+  type GenerationAbortService,
   type GenerationCreateService,
 } from '../chat/index.js';
 import type { GenerationCreateResult } from '../chat/index.js';
@@ -21,6 +22,8 @@ export interface GenerationRouteDeps {
   linkRepo?: GenerationMessageLinkRepository;
   messageRepo?: MessageRepository;
   usageRepo?: GenerationUsageRepository;
+  /** 5.5 abort 服务（生命周期启用时注入；缺省未启用 → abort 404 语义由路由映射 internal_error）。 */
+  abortService?: GenerationAbortService;
 }
 
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
@@ -179,5 +182,19 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
         finished_at: gen.finishedAt?.toISOString() ?? null,
       },
     };
+  });
+
+  // 5.5 abort：`POST /api/v1/generations/:generation_id/abort`
+  // 幂等；唯一终态 `generation.aborted`；abort vs complete/failed 竞态由 DB terminal CAS 裁决
+  // （谁先 active → terminal 谁赢；CAS 输方幂等返回当前终态，不补事件，不双终态）。
+  app.post('/api/v1/generations/:generation_id/abort', async (req, reply) => {
+    const service = deps.abortService;
+    if (service === undefined) {
+      throw new AppError('internal_error', { message: 'generation abort 未启用' });
+    }
+    const { generation_id } = req.params as { generation_id: string };
+    const result = await service.abort(generation_id);
+    reply.code(200);
+    return { generation: { generation_id: result.generationId, status: result.status } };
   });
 }

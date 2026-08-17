@@ -19,6 +19,7 @@ import {
   MessageRepository,
   type GenerationRow,
   type GenerationUsageNew,
+  type MessageRow,
 } from '../repository/index.js';
 import { mapProviderError } from '../runtime/errors.js';
 import type { ChatRuntime } from '../runtime/interface.js';
@@ -137,13 +138,18 @@ export class GenerationLifecycleSink {
     switch (type) {
       case 'generation.started':
         await this.persistAndPublish('generation.started', payload as GenerationStartedPayload);
-        await this.deps.generationRepo.updateStatus(this.genId, 'running', { startedAt: new Date() });
+        // 5.5 竞态防护：abort 已赢得 CAS 时不得把 terminal 回退成 running。
+        await this.deps.generationRepo.updateStatusIfActive(this.genId, 'running', { startedAt: new Date() });
         return;
-      case 'message.started':
-        await this.ensureMessageRow(payload as MessageStartedPayload);
-        await this.deps.generationRepo.updateStatus(this.genId, 'streaming');
-        await this.persistAndPublish('message.started', payload as MessageStartedPayload);
+      case 'message.started': {
+        const started = payload as MessageStartedPayload;
+        const row = await this.ensureMessageRow(started);
+        // 5.5 竞态防护：Generation 已被终态（abort 赢）→ 不建行、不迁移、不落事件。
+        if (row === undefined) return;
+        await this.deps.generationRepo.updateStatusIfActive(this.genId, 'streaming');
+        await this.persistAndPublish('message.started', started);
         return;
+      }
       case 'text.delta':
         this.deltaCoalescer.append((payload as TextDeltaPayload).message_id, (payload as TextDeltaPayload).delta);
         return;
@@ -208,16 +214,34 @@ export class GenerationLifecycleSink {
     this.deps.bus.publish(this.genId, { id: seq, event: 'generation.aborted', data: payload });
   }
 
-  /** 关键状态 + 事件同事务（先 INSERT generation_event 再 broadcast）。 */
+  /**
+   * 关键状态 + 事件同事务（先 INSERT generation_event 再 broadcast）。
+   * 5.5 竞态防护：Generation 已被终态（abort 赢）时，后续 progressive 事件不再落库/广播
+   * （终态事件由 CAS 专用路径处理，此处只防"终态后继续产出"）。
+   */
   private async persistAndPublish<T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<void> {
+    if (!(await this.isGenerationActive())) return;
     const row = await this.deps.eventRepo.appendNext(this.genId, type, payload);
     this.deps.bus.publish(this.genId, { id: row.seq, event: type, data: payload });
   }
 
-  /** message.started：创建 assistant 消息行（status=streaming）；conversation_seq 分配与用户侧互斥（行锁）。 */
-  private async ensureMessageRow(payload: MessageStartedPayload): Promise<void> {
-    if (this.createdMessageIds.includes(payload.message_id)) return;
+  /** Generation 是否仍 active（非终态）。5.5 abort/complete 竞态下，终态后流事件不得再持久化。 */
+  private async isGenerationActive(): Promise<boolean> {
+    const gen = await this.deps.generationRepo.findById(this.genId);
+    return gen !== undefined && ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus);
+  }
+
+  /**
+   * message.started：创建 assistant 消息行（status=streaming）；conversation_seq 分配与用户侧互斥（行锁）。
+   * 5.5 竞态防护：先取 generation 行锁（与 abort 终态事务串行化）复查仍 active，否则返回 undefined
+   * （abort 后不创建消息行，避免 orphan streaming 行）。
+   */
+  private async ensureMessageRow(payload: MessageStartedPayload): Promise<MessageRow | undefined> {
+    if (this.createdMessageIds.includes(payload.message_id)) return undefined;
     const row = await this.deps.tx.tx(async (client) => {
+      const genRepo = new GenerationRepository(client);
+      const gen = await genRepo.lockById(this.genId); // 与 abort / completeMessage 共享的行锁
+      if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return undefined;
       await new ConversationRepository(client).lockById(this.deps.gen.conversationId);
       const msgRepo = new MessageRepository(client);
       const cseq = await msgRepo.nextConversationSeq(this.deps.gen.conversationId);
@@ -234,12 +258,21 @@ export class GenerationLifecycleSink {
         createdAt: new Date(),
       });
     });
+    if (row === undefined) return undefined;
     this.createdMessageIds.push(row.id);
+    return row;
   }
 
-  /** message.completed：message 内容 + output link + `message.completed` 事件同事务（先 durable 再 emit）。 */
+  /**
+   * message.completed：message 内容 + output link + `message.completed` 事件同事务（先 durable 再 emit）。
+   * 5.5 竞态防护：先取 generation 行锁（与 abort 终态事务串行化）复查仍 active——abort 已赢得 CAS 时
+   * 返回 null，不落 message.completed（消息已由 abort 终态事务标 error）；已产出事件保留。
+   */
   private async completeMessage(payload: MessageCompletedPayload): Promise<void> {
     const seq = await this.deps.tx.tx(async (client) => {
+      const genRepo = new GenerationRepository(client);
+      const gen = await genRepo.lockById(this.genId); // 与 abort / ensureMessageRow 共享的行锁
+      if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return null;
       const msgRepo = new MessageRepository(client);
       let updated = await msgRepo.update(payload.message_id, { content: payload.content, status: 'complete' });
       if (updated === undefined) {
@@ -273,6 +306,7 @@ export class GenerationLifecycleSink {
       const row = await evtRepo.appendNext(this.genId, 'message.completed', payload);
       return row.seq;
     });
+    if (seq === null) return;
     this.deps.bus.publish(this.genId, { id: seq, event: 'message.completed', data: payload });
   }
 
@@ -397,6 +431,11 @@ export class GenerationLifecycleService {
       await sink.handleError(envelope.code, envelope.message);
       return;
     }
+
+    // 5.5 竞态防护：解析 runtime 后、发起流前，复查 Generation 仍 active（abort 可能已赢得 CAS）。
+    // 若已终态 → 不向 Provider/External 发起本已被中止的请求（防重复扣费 / 防孤儿运行）。
+    const current = await this.deps.generationRepo.findById(generationId);
+    if (current === undefined || !ACTIVE_GENERATION_STATUSES.includes(current.status as GenerationStatus)) return;
 
     let result: StreamResult;
     try {

@@ -145,6 +145,25 @@ export class MessageRepository extends BaseRepository {
       .orderBy(asc(message.conversationSeq));
   }
 
+  /**
+   * 会话内仍 streaming 的 assistant 消息（5.5 abort 终态事务 markPartials 用）。
+   * 同会话 single-active Generation 保证：streaming 的 assistant 消息只属于当前（被中止的）
+   * Generation；与 abort 终态事务共享 generation 行锁后调用，不产生跨 Generation 误标。
+   */
+  async listStreamingByConversation(conversationId: string): Promise<MessageRow[]> {
+    return this.db
+      .select()
+      .from(message)
+      .where(
+        and(
+          eq(message.conversationId, conversationId),
+          eq(message.authorKind, 'ai'),
+          eq(message.status, 'streaming'),
+        ),
+      )
+      .orderBy(asc(message.conversationSeq));
+  }
+
   /** 会话内下一条 conversation_seq（MAX+1）。并发由 `message_conversation_seq_uq` 兜底。 */
   async nextConversationSeq(conversationId: string): Promise<number> {
     const [row] = await this.db
