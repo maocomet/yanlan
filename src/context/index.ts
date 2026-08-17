@@ -7,6 +7,7 @@ export { HistoryBuilder } from './history.js';
 export type { HistoryBuilderDeps } from './history.js';
 export { DEFAULT_CONTEXT_TOKEN_BUDGET, estimateTokens, truncateContext } from './truncation.js';
 export type { TruncateInput, TruncateOutput } from './truncation.js';
+export { ContextBudgetExceededError } from './errors.js';
 export type {
   ContextAssembleInput,
   ContextAssembled,

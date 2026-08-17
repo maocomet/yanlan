@@ -1,4 +1,5 @@
 import type { NormalizedInputMessage } from '../runtime/types.js';
+import { ContextBudgetExceededError } from './errors.js';
 
 /**
  * 确定性截断（第三关 §6.8 / 顺序书 5.2）：System Prompt 必保留 + 优先最近有效因果历史 +
@@ -6,6 +7,9 @@ import type { NormalizedInputMessage } from '../runtime/types.js';
  *
  * v0.1 明确不做：RAG / 自动摘要 / memory ranking / vector / context pruning / context branch（§11）。
  * token 估算为确定性启发式（非精确 tokenizer），保证同一输入永远得到同一输出。
+ *
+ * 5.2 Review：**protected context（System Prompt + 本轮全部 Trigger）超过 tokenBudget 时必须 fail-closed**——
+ * 不截断 System Prompt / Trigger、不返回超预算的成功 Context，抛 `ContextBudgetExceededError`。
  */
 
 /** 默认 Context token 预算（第三关 §12.8"实现期定"，顺序书 §12.1 建议候选；可配，待人工/Codex 定）。 */
@@ -52,7 +56,8 @@ function roundCost(round: NormalizedInputMessage[]): number {
 
 /**
  * 确定性截断算法（v0.1）：
- * 1. System Prompt + Trigger 必保留；若两者已 ≥ 预算 → 历史全丢（确定性，保必保留项）。
+ * 1. **protected context（System Prompt + Trigger）必保留**；若其已 **> 预算** → 抛
+ *    `ContextBudgetExceededError`（fail-closed，不返回超预算的成功 Context）。
  * 2. 否则在剩余预算内，从**最近一轮往前整轮保留**（优先最近有效因果历史，保持轮内因果配对）。
  * 3. 第一个放不下的轮及其更早轮全部丢弃（不再尝试跨轮拆半，保轮内因果完整）。
  * 4. 特例：最新一轮单独就超预算（极端短预算 / 超长消息）→ 取该轮**最近后缀**兜底，
@@ -63,8 +68,13 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
   const triggerCost = input.triggers.reduce((s, m) => s + estimateTokens(m.content), 0);
   const totalHistory = countAll(input.historyRounds);
 
-  if (spCost + triggerCost >= input.tokenBudget) {
-    return { messages: [...input.triggers], droppedHistoryCount: totalHistory };
+  // 5.2 Review：protected context 超预算 → fail-closed（不截断必保留项、不返回部分 Context）。
+  if (spCost + triggerCost > input.tokenBudget) {
+    throw new ContextBudgetExceededError({
+      tokenBudget: input.tokenBudget,
+      systemPromptTokens: spCost,
+      triggerTokens: triggerCost,
+    });
   }
 
   const budget = input.tokenBudget - spCost - triggerCost;

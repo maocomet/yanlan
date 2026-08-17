@@ -19,7 +19,10 @@ import type { ContextAssembled, ContextAssembleInput } from './types.js';
  * 4. 历史过滤：排除本轮 Trigger；全程按 `message_id` 去重（取因果最早的有效出现，消除
  *    "A → 旧 assistant → A → 旧 assistant" 式跨代重复）；
  * 5. 确定性截断（System Prompt / Trigger 必保留 + 最近有效因果历史）；
+ *    **protected context（System Prompt + 全部 Trigger）超预算 → 抛 `ContextBudgetExceededError`**；
  * 6. 输出 = 历史（因果序） + Trigger（`is_trigger=true`）。
+ *
+ * @throws {ContextBudgetExceededError} 当 protected context 本身超过 tokenBudget（5.2 Review fail-closed）。
  */
 
 /** ContextAssembler 依赖（窄接口，可注入真实仓储或测试 fake）。 */

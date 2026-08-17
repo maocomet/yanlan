@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { ContextAssembler, estimateTokens, HistoryBuilder, truncateContext, TriggerSelector } from '../src/context/index.js';
+import {
+  ContextAssembler,
+  ContextBudgetExceededError,
+  estimateTokens,
+  HistoryBuilder,
+  truncateContext,
+  TriggerSelector,
+} from '../src/context/index.js';
 import type {
   AgentProfileRow,
   GenerationRow,
@@ -330,12 +337,12 @@ describe('truncateContext · 确定性截断', () => {
     expect(out.droppedHistoryCount).toBe(2);
   });
 
-  it('System Prompt + Trigger 已 ≥ 预算 → 历史全丢，必保留项不丢', () => {
+  it('System Prompt + Trigger 恰好 == 预算 → 成功（历史全丢，必保留项不丢）', () => {
     const out = truncateContext({
       systemPrompt: 'sp', // 1 token
       historyRounds: [[msgOf('aaaa')]],
       triggers: [msgOf('abcdefghij')], // ceil(10/4)=3 tokens
-      tokenBudget: 4, // 1+3 >= 4
+      tokenBudget: 4, // 1+3 == 4，不超预算 → 成功，历史无剩余预算全丢
     });
     expect(out.messages.map((m) => m.content)).toEqual(['abcdefghij']);
     expect(out.droppedHistoryCount).toBe(1);
@@ -360,5 +367,95 @@ describe('truncateContext · 确定性截断', () => {
     expect(estimateTokens('abcdefgh')).toBe(2);
     // '中文'=2 + ' mixed with english'=19 非CJK → ceil(19/4)=5
     expect(estimateTokens('中文 mixed with english')).toBe(7);
+  });
+});
+
+describe('truncateContext · protected context 超预算 fail-closed（5.2 Review）', () => {
+  function msgOf(content: string): { messageId: string; role: 'user'; content: string; isTrigger: false } {
+    return { messageId: content, role: 'user', content, isTrigger: false };
+  }
+
+  it('超长 System Prompt 单独超预算 → 明确失败（ContextBudgetExceededError）', () => {
+    // sp('a'.repeat(40)) = ceil(40/4)=10 > budget 5，无 Trigger
+    expect(() =>
+      truncateContext({
+        systemPrompt: 'a'.repeat(40),
+        historyRounds: [[msgOf('bbbb')]],
+        triggers: [],
+        tokenBudget: 5,
+      }),
+    ).toThrow(ContextBudgetExceededError);
+  });
+
+  it('System Prompt + 多个超长 Trigger > budget → 明确失败，携带预算明细', () => {
+    // sp 'sp'=1 + t1 'abcdefghij'=3 + t2 'klmnopqrst'=3 = 7 > budget 6
+    let caught: unknown;
+    try {
+      truncateContext({
+        systemPrompt: 'sp',
+        historyRounds: [[msgOf('aaaa')]],
+        triggers: [msgOf('abcdefghij'), msgOf('klmnopqrst')],
+        tokenBudget: 6,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ContextBudgetExceededError);
+    const e = caught as ContextBudgetExceededError;
+    expect(e.code).toBe('context_budget_exceeded');
+    expect(e.details).toEqual({ tokenBudget: 6, systemPromptTokens: 1, triggerTokens: 6 });
+  });
+
+  it('失败时不返回任何部分 Trigger / Context', () => {
+    let caught: unknown;
+    try {
+      truncateContext({
+        systemPrompt: 'sp',
+        historyRounds: [],
+        triggers: [msgOf('abcdefghij')],
+        tokenBudget: 3, // 1 + 3 = 4 > 3
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ContextBudgetExceededError);
+    // 抛错即无返回值：不产生任何 messages / triggers
+    expect(caught).not.toHaveProperty('messages');
+  });
+
+  it('protected == budget 边界：不失败，返回必保留项（无历史）', () => {
+    const out = truncateContext({
+      systemPrompt: 'sp', // 1
+      historyRounds: [[msgOf('aaaa')]],
+      triggers: [msgOf('你好')], // 2
+      tokenBudget: 3, // 1+2 == 3 → 不超预算
+    });
+    expect(out.messages.map((m) => m.content)).toEqual(['你好']);
+  });
+});
+
+describe('ContextAssembler · protected context 超预算 propagate（5.2 Review）', () => {
+  it('assemble 遇超预算 Trigger → reject ContextBudgetExceededError（不返回部分 Context）', async () => {
+    const db: FakeDb = {
+      profiles: new Map([['ag1', profile('ag1', 'sp')]]), // 1 token
+      messages: [msg('m1', { conversationSeq: 1, content: 'abcdefghij' })], // 3 tokens
+      generations: [],
+      links: [],
+    };
+    await expect(
+      makeAssembler(db).assemble({ agentId: 'ag1', conversationId: 'c1', tokenBudget: 3 }), // 1+3=4 > 3
+    ).rejects.toBeInstanceOf(ContextBudgetExceededError);
+  });
+
+  it('超长 System Prompt 单独超预算 → assemble reject', async () => {
+    const db: FakeDb = {
+      profiles: new Map([['ag1', profile('ag1', 'a'.repeat(40))]]), // 10 tokens
+      messages: [msg('m1', { conversationSeq: 1, content: '你好' })],
+      generations: [],
+      links: [],
+    };
+    await expect(
+      makeAssembler(db).assemble({ agentId: 'ag1', conversationId: 'c1', tokenBudget: 5 }), // 10 > 5
+    ).rejects.toBeInstanceOf(ContextBudgetExceededError);
   });
 });
