@@ -5,6 +5,8 @@ export type { Page, PageOptions, ListOptions } from './types.js';
 // 4.6-A Core
 export { ActorRepository } from './actor.js';
 export type { ActorRow, ActorNew } from './actor.js';
+export { AgentProfileRepository } from './agent-profile.js';
+export type { AgentProfileRow, AgentProfileNew } from './agent-profile.js';
 export { ConversationRepository, decodeConversationCursor, encodeConversationCursor } from './conversation.js';
 export type { ConversationRow, ConversationNew, ConversationCursor } from './conversation.js';
 export { MessageRepository, decodeMessageCursor, encodeMessageCursor } from './message.js';

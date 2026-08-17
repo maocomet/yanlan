@@ -1,5 +1,5 @@
-import { and, asc, eq } from 'drizzle-orm';
-import { generationMessageLink } from '../db/schema/index.js';
+import { and, asc, eq, or } from 'drizzle-orm';
+import { generationMessageLink, message } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
 
@@ -8,6 +8,11 @@ export type GenerationMessageLinkRow = typeof generationMessageLink.$inferSelect
 export type GenerationMessageLinkNew = typeof generationMessageLink.$inferInsert;
 
 export type LinkDirection = 'input' | 'output';
+
+/** 历史重建行：link 快照 + message 当前 `deleted_at`（ContextAssembler 排除已删消息）。 */
+export interface LinkWithMessageStatus extends GenerationMessageLinkRow {
+  messageDeletedAt: Date | null;
+}
 
 /**
  * GenerationMessageLinkRepository：Generation ↔ Message 关联（输入/输出快照）。
@@ -52,6 +57,39 @@ export class GenerationMessageLinkRepository extends BaseRepository {
       .from(generationMessageLink)
       .where(
         and(eq(generationMessageLink.generationId, generationId), eq(generationMessageLink.direction, 'input')),
+      )
+      .orderBy(asc(generationMessageLink.seqInGeneration));
+  }
+
+  /**
+   * 历史重建原语（第三关 §6.8 / 顺序书 5.2）：某 Generation 的 **input(仅 is_trigger=true) + 全部 output**
+   * links，按 `seq_in_generation` 升序，join message 带出当前 `deleted_at`。
+   * 只取"本轮真正的新消息 + 对应回复"；`is_trigger=false` 的 input（本轮实际看到的审计事实）
+   * **绝不**再次进入下一轮历史。
+   */
+  async listContextLinksByGeneration(generationId: string): Promise<LinkWithMessageStatus[]> {
+    return this.db
+      .select({
+        id: generationMessageLink.id,
+        generationId: generationMessageLink.generationId,
+        messageId: generationMessageLink.messageId,
+        direction: generationMessageLink.direction,
+        seqInGeneration: generationMessageLink.seqInGeneration,
+        isTrigger: generationMessageLink.isTrigger,
+        roleSnapshot: generationMessageLink.roleSnapshot,
+        contentSnapshot: generationMessageLink.contentSnapshot,
+        messageDeletedAt: message.deletedAt,
+      })
+      .from(generationMessageLink)
+      .innerJoin(message, eq(message.id, generationMessageLink.messageId))
+      .where(
+        and(
+          eq(generationMessageLink.generationId, generationId),
+          or(
+            eq(generationMessageLink.direction, 'output'),
+            and(eq(generationMessageLink.direction, 'input'), eq(generationMessageLink.isTrigger, true)),
+          ),
+        ),
       )
       .orderBy(asc(generationMessageLink.seqInGeneration));
   }

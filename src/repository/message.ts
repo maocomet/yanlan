@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { message } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -108,6 +108,41 @@ export class MessageRepository extends BaseRepository {
       items,
       next_cursor: hasMore && last !== undefined ? encodeMessageCursor({ conversationSeq: last.conversationSeq }) : null,
     };
+  }
+
+  /** 按 id 批量取（历史去重 / 显式 trigger 校验用）。 */
+  async listByIds(ids: string[]): Promise<MessageRow[]> {
+    if (ids.length === 0) return [];
+    return this.db.select().from(message).where(inArray(message.id, ids));
+  }
+
+  /**
+   * 未答复 Trigger 候选（第三关 §6.1 / §6.8 per-message 事实判定）：
+   * `user` 消息且未删，且**不存在** `is_trigger=true` 的 input link 关联到 `status='completed'` 的
+   * Generation——`failed` / `aborted` 不标已回答（水位仅作优化非业务真相）。
+   * 按 `conversation_seq` 升序返回。
+   */
+  async listUnansweredUserMessages(conversationId: string): Promise<MessageRow[]> {
+    return this.db
+      .select()
+      .from(message)
+      .where(
+        and(
+          eq(message.conversationId, conversationId),
+          eq(message.authorKind, 'user'),
+          sql`${message.deletedAt} is null`,
+          sql`not exists (
+            select 1
+            from generation_message_link gml
+            join generation g on g.id = gml.generation_id
+            where gml.message_id = ${message.id}
+              and gml.direction = 'input'
+              and gml.is_trigger = true
+              and g.status = 'completed'
+          )`,
+        ),
+      )
+      .orderBy(asc(message.conversationSeq));
   }
 
   /** 会话内下一条 conversation_seq（MAX+1）。并发由 `message_conversation_seq_uq` 兜底。 */

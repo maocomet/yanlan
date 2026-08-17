@@ -74,6 +74,18 @@ export class GenerationRepository extends BaseRepository {
     return { items, next_cursor: hasMore ? (items.at(-1)?.id ?? null) : null };
   }
 
+  /**
+   * 某会话全部 **completed** Generation，按 `(created_at, id)` 升序（因果轮次序）。
+   * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
+   */
+  async listCompletedByConversation(conversationId: string): Promise<GenerationRow[]> {
+    return this.db
+      .select()
+      .from(generation)
+      .where(and(eq(generation.conversationId, conversationId), eq(generation.status, 'completed')))
+      .orderBy(asc(generation.createdAt), asc(generation.id));
+  }
+
   /** 单会话 active Generation（pending/running/streaming），供并发检查预检。 */
   async findActiveByConversation(conversationId: string): Promise<GenerationRow | undefined> {
     const [row] = await this.db

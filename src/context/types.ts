@@ -1,0 +1,60 @@
+import type { NormalizedInputMessage } from '../runtime/types.js';
+
+/**
+ * ContextAssembler 共享类型（第三关 §6.8 / 顺序书 5.2）。
+ *
+ * 核心语义：
+ * - Trigger Messages ≠ Model Context——Trigger 只代表"本轮要回答的消息"；
+ *   Model Context = System Prompt + Historical Context + Trigger（顺序书 0.2 硬约束 3）。
+ * - Historical Context 按 completed Generation 轮次重建**因果顺序**（不按 conversation_seq 物理顺序）。
+ * - 输出 messages 为 `NormalizedInputMessage[]`，可直接喂 Chat Runtime（5.4 编排）。
+ */
+
+/** ContextAssembler 输入。 */
+export interface ContextAssembleInput {
+  /** 目标 Agent（读取 `agent_profile.system_prompt`）。 */
+  agentId: string;
+  /** 目标会话。 */
+  conversationId: string;
+  /**
+   * 显式 Trigger message_ids；缺省 = 自动 per-message 未答复判定。
+   * 显式给出时只回答选中项；未回答且未选中的用户消息**不进上下文**。
+   */
+  triggerMessageIds?: string[];
+  /**
+   * 组装时排除的 Generation（防御原语：其 link 不计入历史）。
+   * 5.3 创建新 Generation 时通常不传；retry 等复用快照场景由上层决定。
+   */
+  generationId?: string;
+  /** Context token 预算（覆盖默认候选值；缺省用 DEFAULT_CONTEXT_TOKEN_BUDGET）。 */
+  tokenBudget?: number;
+}
+
+/** ContextAssembler 输出（= NormalizedInputMessage[]，可直接喂 runtime）。 */
+export interface ContextAssembled {
+  /** System Prompt（`agent_profile.system_prompt`，缺失为 ''）。 */
+  systemPrompt: string;
+  /** 最终 Model Context：历史（因果序）在前，本轮 Trigger 在后。 */
+  messages: NormalizedInputMessage[];
+  /** 本轮生效的 Trigger message_ids（自动判定 / 显式过滤后，按 conversation_seq 升序）。 */
+  triggerMessageIds: string[];
+  /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
+  truncatedCount: number;
+}
+
+/** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */
+export interface HistoryMessage {
+  messageId: string;
+  role: 'user' | 'assistant';
+  /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */
+  content: string;
+  isTrigger: boolean;
+  /** 轮内提交顺序。 */
+  seqInGeneration: number;
+}
+
+/** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
+export interface HistoryRound {
+  generationId: string;
+  messages: HistoryMessage[];
+}
