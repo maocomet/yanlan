@@ -1,0 +1,211 @@
+import { ContextAssembler } from '../context/index.js';
+import type { DbClient, TransactionManager } from '../db/db.js';
+import { AppError } from '../errors/AppError.js';
+import {
+  ConversationRepository,
+  GenerationMessageLinkRepository,
+  GenerationRepository,
+  MessageRepository,
+  RuntimeConfigRepository,
+} from '../repository/index.js';
+import { ulid } from '../types/ulid.js';
+import type {
+  GenerationCreateInput,
+  GenerationCreateResult,
+  GenerationExecutor,
+  GenerationTriggerDto,
+} from './types.js';
+import { toRuntimeSnapshot } from './types.js';
+
+/**
+ * 5.3 Generation 创建服务（第三关 §6.1 / 顺序书 5.3 · new generation）。
+ *
+ * 检查顺序（硬约束 9：**Idempotency replay 先于 active 检查**）：
+ * - Idempotency replay 由 4.7 插件在 preHandler 短路完成（同 key 同 body 重放原 202，
+ *   **即使原 Generation 正在 running 也不 409**）——本服务只处理"新 key 放行"路径；
+ * - 应用层 active Generation 检查（`findActiveByConversation`）→ 有 → `409 generation_in_progress`；
+ * - 真正并发时由 DB `generation_single_active_idx`（partial unique index）兜底，
+ *   冲突统一映射 `409 generation_in_progress`（不暴露 PG 原始错误）。
+ *
+ * **创建即快照，单事务**：`insert generation`（`status='pending'` + `runtime_snapshot` +
+ * `system_prompt_snapshot` + `runtime_config_id`）+ `insert generation_message_link`
+ * （`direction='input'`、`content_snapshot`、`is_trigger`、`seq_in_generation`）——
+ * 只记录 ContextAssembler 过滤 + 确定性截断后**最终实际提交给 Runtime 的输入**（被截断的不记录）。
+ */
+
+/** 仅创建类 POST 幂等记录 resource_type（第三关 §5.23）。 */
+export const GENERATION_RESOURCE_TYPE = 'generation';
+
+export interface GenerationCreateDeps {
+  tx: TransactionManager;
+  conversationRepo: Pick<ConversationRepository, 'findById'>;
+  generationRepo: Pick<GenerationRepository, 'findActiveByConversation'>;
+  runtimeConfigRepo: Pick<RuntimeConfigRepository, 'findByAgent'>;
+  messageRepo: Pick<MessageRepository, 'listByIds'>;
+  assembler: ContextAssembler;
+  /** 5.4 编排入口；本阶段缺省 stub（测试注入 fake 证明"调度被调用"）。 */
+  executor?: GenerationExecutor;
+  /**
+   * 事务内 link 仓储构造（测试注入失败工厂验证事务回滚；生产缺省按 tx client 构造）。
+   * 必须用事务 client 构造仓储，保证 generation + link 原子回滚。
+   */
+  linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
+  log?: { info: (msg: string) => void };
+}
+
+/** PG unique violation 错误形态（duck-type，不 import pg 类型）。 */
+interface PgUniqueViolationLike {
+  code?: unknown;
+  constraint?: unknown;
+  cause?: unknown;
+}
+
+/**
+ * 是否 `generation_single_active_idx` 冲突（DB partial unique index 兜底）。
+ * drizzle-orm 会把原始 pg 错误包进 `DrizzleQueryError.cause`（code/constraint 在 cause 上），
+ * 因此沿 cause 链查找，避免把真正的并发冲突误报为 500。
+ */
+function isSingleActiveViolation(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur !== null && typeof cur === 'object'; depth += 1) {
+    const e = cur as PgUniqueViolationLike;
+    if (e.code === '23505' && e.constraint === 'generation_single_active_idx') return true;
+    cur = e.cause;
+  }
+  return false;
+}
+
+export class GenerationCreateService {
+  constructor(private readonly deps: GenerationCreateDeps) {}
+
+  async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
+    // 1. 会话存在性 + 历史只读（5.1 最终 Review：deleted Conversation 不建新 Generation）。
+    const conv = await this.deps.conversationRepo.findById(input.conversationId);
+    if (conv === undefined) {
+      throw new AppError('not_found', { message: `conversation not found: ${input.conversationId}` });
+    }
+    if (conv.deletedAt !== null) {
+      throw new AppError('invalid_state', {
+        message: 'conversation is deleted (read-only)',
+        userMessage: '会话已删除，历史只读，不可创建新 Generation',
+      });
+    }
+
+    // 2. 应用层 active Generation 检查（并发兜底由 DB partial unique index，见步骤 5）。
+    const active = await this.deps.generationRepo.findActiveByConversation(input.conversationId);
+    if (active !== undefined) {
+      throw new AppError('generation_in_progress', {
+        message: `conversation ${input.conversationId} already has an active generation ${active.id}`,
+        userMessage: '该会话已有进行中的生成，请等待完成后再试',
+        generationId: active.id,
+      });
+    }
+
+    // 3. 组装 Model Context（只读）：Trigger 选择（自动 / 显式）+ 因果历史 + 确定性截断。
+    const assembled = await this.deps.assembler.assemble({
+      agentId: conv.agentId,
+      conversationId: input.conversationId,
+      triggerMessageIds: input.triggerMessageIds,
+    });
+
+    // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
+    if (assembled.triggerMessageIds.length === 0) {
+      throw new AppError('invalid_state', {
+        message: 'no unanswered user messages to answer',
+        userMessage: '没有待答复的用户消息，无法创建生成',
+      });
+    }
+
+    // 4. 冻结 Runtime 快照（创建即固定；Secret 只存 ref，不读明文 env）。
+    const runtimeConfig = await this.deps.runtimeConfigRepo.findByAgent(conv.agentId);
+    if (runtimeConfig === undefined) {
+      throw new AppError('provider_unconfigured', {
+        message: `agent ${conv.agentId} has no runtime_config`,
+        userMessage: '该 Agent 尚未配置运行环境，无法创建生成',
+      });
+    }
+    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig);
+
+    // 5. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
+    const generationId = ulid();
+    const now = new Date();
+    const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
+    try {
+      await this.deps.tx.tx(async (client) => {
+        const genRepo = new GenerationRepository(client);
+        await genRepo.create({
+          id: generationId,
+          conversationId: input.conversationId,
+          agentId: conv.agentId,
+          runtimeConfigId: runtimeConfig.id,
+          runtimeSnapshot,
+          systemPromptSnapshot: assembled.systemPrompt,
+          status: 'pending',
+          createdAt: now,
+        });
+
+        const linkRepo = linkRepoFactory(client);
+        let seq = 0;
+        for (const m of assembled.messages) {
+          seq += 1;
+          await linkRepo.create({
+            id: ulid(),
+            generationId,
+            messageId: m.messageId,
+            direction: 'input',
+            seqInGeneration: seq,
+            isTrigger: m.isTrigger ?? false,
+            roleSnapshot: m.role,
+            contentSnapshot: m.content,
+          });
+        }
+      });
+    } catch (err) {
+      // DB partial unique index 兜底：真正并发时一条胜出，其余映射 409（不暴露 PG 原始错误）。
+      if (isSingleActiveViolation(err)) {
+        throw new AppError('generation_in_progress', {
+          message: `conversation ${input.conversationId} already has an active generation`,
+          userMessage: '该会话已有进行中的生成，请等待完成后再试',
+        });
+      }
+      throw err;
+    }
+
+    // 6. Trigger 摘要（按 assembled 顺序；显式/自动均已在 ContextAssembler 内排序）。
+    const triggerMessages = await this.loadTriggerMessages(assembled.triggerMessageIds);
+
+    // 7. 创建后调度执行（5.4 编排入口；本阶段 stub 证明"调度被调用"）。
+    if (this.deps.executor !== undefined) {
+      await this.deps.executor(generationId);
+    }
+    this.deps.log?.info(`generation ${generationId} scheduled for execution`);
+
+    return {
+      generationId,
+      status: 'pending',
+      triggerMessages,
+      runtimeSnapshot,
+      systemPromptSnapshot: assembled.systemPrompt,
+      context: {
+        systemPrompt: assembled.systemPrompt,
+        messageCount: assembled.messages.length,
+        assembledBy: 'ContextAssembler',
+      },
+    };
+  }
+
+  /** 按 `triggerMessageIds` 顺序取 Trigger 摘要（`listByIds` 不保序，这里按 id 归位）。 */
+  private async loadTriggerMessages(ids: string[]): Promise<GenerationTriggerDto[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.deps.messageRepo.listByIds(ids);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const out: GenerationTriggerDto[] = [];
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (row !== undefined) {
+        out.push({ messageId: row.id, conversationSeq: row.conversationSeq, content: row.content });
+      }
+    }
+    return out;
+  }
+}

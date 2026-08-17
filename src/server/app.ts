@@ -1,4 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { GenerationCreateService } from '../chat/index.js';
+import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
@@ -7,15 +9,19 @@ import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
 import {
   ActorRepository,
+  AgentProfileRepository,
   ConversationRepository,
   GenerationEventRepository,
+  GenerationMessageLinkRepository,
   GenerationRepository,
   IdempotencyRecordRepository,
   MessageRepository,
   MessageRevisionRepository,
+  RuntimeConfigRepository,
   SettingsRepository,
 } from '../repository/index.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
+import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
 import { registerSseRoutes } from '../sse/index.js';
@@ -38,6 +44,8 @@ export interface BuildAppOptions {
   idempotencyRetentionHours?: number;
   /** SSE ping 心跳间隔（ms），默认 15000（测试注入缩短）。 */
   ssePingIntervalMs?: number;
+  /** 5.3+ 生成创建后的调度入口（5.4 编排注入；缺省 stub，本阶段只证明被调用）。 */
+  generationExecutor?: (generationId: string) => void | Promise<void>;
 }
 
 /**
@@ -92,6 +100,30 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerConversationRoutes(app, { conversationRepo, messageRepo, actorRepo });
     registerMessageRoutes(app, { conversationRepo, messageRepo, revisionRepo, tx });
     registerMessageEditRoutes(app, { conversationRepo, messageRepo, revisionRepo, settingsRepo, tx });
+
+    // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
+    const generationRepo = new GenerationRepository(opts.db);
+    const triggerSelector = new TriggerSelector({ messages: messageRepo });
+    const historyBuilder = new HistoryBuilder({
+      generations: generationRepo,
+      links: new GenerationMessageLinkRepository(opts.db),
+    });
+    const assembler = new ContextAssembler({
+      agentProfile: new AgentProfileRepository(opts.db),
+      triggerSelector,
+      historyBuilder,
+    });
+    const generationCreateService = new GenerationCreateService({
+      tx,
+      conversationRepo,
+      generationRepo,
+      runtimeConfigRepo: new RuntimeConfigRepository(opts.db),
+      messageRepo,
+      assembler,
+      executor: opts.generationExecutor,
+      log: app.log,
+    });
+    registerGenerationRoutes(app, { createService: generationCreateService });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {
