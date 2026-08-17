@@ -40,6 +40,16 @@ import { applyErrorHandler } from './plugins/error-handler.js';
 import { applyRequestId } from './plugins/request-id.js';
 import { registerTestRoutes } from './__test/routes.js';
 
+/** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
+export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
+
+/** 从 FastifyInstance 取启动恢复 handle（未启用生命周期 → undefined）。 */
+export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>) | undefined {
+  return (app as unknown as Record<symbol, unknown>)[APP_RECOVER_ORPHANS] as
+    | (() => Promise<number>)
+    | undefined;
+}
+
 /**
  * 5.4 snapshot 感知 RuntimeRegistry：external 工厂按 Generation `runtime_snapshot` 冻结值
  * （base_url / auth_token_ref）+ SecretStore(ref) 构造 runtime，**不重读 mutable config**。
@@ -173,6 +183,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         secretStore: opts.secretStore,
         log: app.log,
       });
+      // 5.4 Review B：启动恢复 handle 挂到 app（startApp / 生产启动在 DB ready 后、接受请求前调用）。
+      (app as unknown as Record<symbol, unknown>)[APP_RECOVER_ORPHANS] = () => lifecycle!.recoverOrphans();
     }
     const executor = opts.generationExecutor ?? lifecycle?.executor;
 

@@ -94,16 +94,25 @@ function nextWithTimeout(channel: LiveChannel, idleMs: number): Promise<SseFrame
  *   再补发 DB 中缺失事件（防"已 commit 未 publish"丢事件 / 丢终态），随后关闭；
  * - 客户端断开（channel close）→ 退出（生成继续执行并落库，不 abort）。
  */
+/**
+ * live 消费循环（5.4 Review：**DB 是事件真源，bus 只是实时通知层**）：
+ * - `lastSent` 为已发送最高 seq（replay + catch-up + live 帧共用）；
+ * - **按 seq 去重**：`frame.id <= lastSent` 的帧跳过（可能 replay/catch-up 已发）；
+ * - **seq gap 检测**：live 收到 `id > lastSent + 1` 的帧（例如 expected=2 却收到 3）时，
+ *   **不得静默跳过**——先从 DB catch-up 缺失区间 `(lastSent, id)`，再继续 live；
+ * - 空闲回查 watchdog 仅作兜底（publish 彻底失败丢终态），不替代 replay/gap recovery；
+ * - 客户端断开（channel null）→ 退出（生成继续执行并落库，不 abort）。
+ */
 async function liveLoop(
   deps: SseRouteDeps,
   generationId: string,
   transport: SseEventTransport,
   channel: LiveChannel,
-  afterSeq: number,
+  initialLastSent: number,
   pingIntervalMs: number,
   channelIdleMs: number,
 ): Promise<void> {
-  let lastSent = afterSeq;
+  let lastSent = initialLastSent;
   const pingTimer = setInterval(() => {
     transport.send({ event: 'ping', data: { t: Date.now() } });
   }, pingIntervalMs);
@@ -120,16 +129,17 @@ async function liveLoop(
 
       if (frame === null) return; // channel closed（客户端断开）→ 生成继续执行
       if (frame === undefined) {
-        // 空闲：回查 DB（覆盖已 commit 未 publish 的边界）
+        // 空闲：回查 DB（兜底：commit 成功但 publish 失败 / 终态未达）
         const gen = await deps.generationRepo.findById(generationId);
         if (gen === undefined) return;
         const terminalType = terminalEventFor(gen.status);
         if (terminalType === null) continue; // 仍在运行 → 继续等 live
 
-        // 终态已落库：先排空 channel（其中可能有刚 publish 的终态帧，避免重复补发）
+        // 终态已落库：先排空 channel（去重），再 DB catch-up 缺失区间（含终态）
         let terminalSent = false;
         let f: SseFrame | null;
         while ((f = channel.tryNext()) !== null) {
+          if (f.id !== undefined && f.id <= lastSent) continue; // 去重
           transport.send(f);
           if (f.id !== undefined) lastSent = Math.max(lastSent, f.id);
           if (isTerminalEvent(f.event)) {
@@ -139,7 +149,6 @@ async function liveLoop(
         }
         if (terminalSent) return;
 
-        // 补发 DB 缺失事件（publish 失败 / commit 后未 publish）：含终态
         const remaining = await deps.eventRepo.listAfter(generationId, lastSent);
         for (const e of remaining) {
           transport.send({ id: e.seq, event: e.eventType as SseFrame['event'], data: e.payload });
@@ -158,8 +167,21 @@ async function liveLoop(
         return;
       }
 
+      const fid = frame.id;
+      if (fid !== undefined) {
+        if (fid <= lastSent) continue; // 已发 → 去重（replay / catch-up 覆盖）
+        if (fid > lastSent + 1) {
+          // seq gap：DB catch-up 缺失区间 (lastSent, fid)，再继续
+          const missing = await deps.eventRepo.listAfter(generationId, lastSent);
+          for (const e of missing) {
+            if (e.seq >= fid) break; // 只补当前 gap 之前的缺失
+            transport.send({ id: e.seq, event: e.eventType as SseFrame['event'], data: e.payload });
+            lastSent = Math.max(lastSent, e.seq);
+          }
+        }
+      }
       transport.send(frame);
-      if (frame.id !== undefined) lastSent = Math.max(lastSent, frame.id);
+      if (fid !== undefined) lastSent = Math.max(lastSent, fid);
       if (isTerminalEvent(frame.event)) return;
     }
   } finally {
@@ -238,8 +260,12 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
       return;
     }
 
-    // 5.4 live：先订阅取得 high-water mark，再重放，再消费 live
-    const { channel, highWaterMark } = deps.bus.subscribe(generation_id);
+    // 5.4 live（Review：**DB 是事件真源，bus 只是实时通知层**）：
+    // 1. 先 subscribe live bus（仅获取实时通知 channel，不参与 replay 上界）；
+    // 2. 以 DB persisted max seq = Hdb 为 replay 上界；
+    // 3. 重放 `afterSeq < seq <= Hdb`；
+    // 4. live 消费 `seq > Hdb`（按 seq 去重；seq gap → DB catch-up）。
+    const { channel } = deps.bus.subscribe(generation_id);
 
     // 客户端断开 → 关闭 channel（生成继续执行并落库；不 abort）
     const onClientGone = (): void => channel.close();
@@ -247,11 +273,14 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
     socket.on('error', onClientGone);
     socket.on('finish', onClientGone);
 
-    // 重放：`seq > afterSeq` 且 `seq <= highWaterMark`（更高 seq 由 channel 实时送达）
+    // Hdb = DB persisted max seq（进程重启 / 新 bus 下 bus.currentSeq=0 但 DB 已有 seq 也能全量重放）
+    const hdb = await deps.eventRepo.maxSeq(generation_id);
+
+    // 重放：`afterSeq < seq <= Hdb`
     const events = await deps.eventRepo.listAfter(generation_id, afterSeq);
     let replayedTerminal = false;
     for (const e of events) {
-      if (e.seq > highWaterMark) break; // 之后的属于 live 区间（listAfter 升序）
+      if (e.seq > hdb) break; // 更高 seq 由 channel 实时送达（listAfter 升序）
       transport.send({ id: e.seq, event: e.eventType as SseFrame['event'], data: e.payload });
       if (isTerminalEvent(e.eventType)) replayedTerminal = true;
     }
@@ -261,13 +290,19 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
       return;
     }
 
-    // 已终态但终态事件未在重放区间：若事件在 channel（seq > H）→ live 消费；若客户端已持有 → 关闭
+    // 已终态但终态事件未在重放区间：客户端已持有 → 关闭；缺失 → 合成；否则交给 live loop
     const terminal = terminalEventFor(gen.status);
     if (terminal !== null) {
       const terminalEvt = (await deps.eventRepo.listByGeneration(generation_id)).find(
         (e) => e.eventType === terminal,
       );
       if (terminalEvt !== undefined && terminalEvt.seq <= afterSeq) {
+        deps.bus.unsubscribe(generation_id, channel);
+        transport.close();
+        return;
+      }
+      if (terminalEvt !== undefined && terminalEvt.seq <= hdb) {
+        // 已在重放区间（replayedTerminal 应已捕获；防御双保险）
         deps.bus.unsubscribe(generation_id, channel);
         transport.close();
         return;
@@ -284,11 +319,11 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
         transport.close();
         return;
       }
-      // terminalEvt.seq > highWaterMark → 已 publish 进 channel 或即将 publish → 交给 live loop
+      // terminalEvt.seq > hdb（commit 于 Hdb 查询后 / 已 commit 未 publish）→ 交给 live loop（gap / watchdog）
     }
 
-    // active / 终态事件在 live 区间：实时消费
-    await liveLoop(deps, generation_id, transport, channel, Math.max(afterSeq, highWaterMark), pingIntervalMs, channelIdleMs);
+    // active / 终态事件在 live 区间：实时消费（去重 + gap recovery + watchdog 兜底）
+    await liveLoop(deps, generation_id, transport, channel, Math.max(afterSeq, hdb), pingIntervalMs, channelIdleMs);
     transport.close();
   });
 }

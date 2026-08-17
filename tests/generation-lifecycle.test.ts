@@ -18,6 +18,7 @@ import {
 } from '../src/repository/index.js';
 import { InMemorySecretStore, type SecretStore } from '../src/secret/index.js';
 import { buildApp } from '../src/server/app.js';
+import { startApp } from '../src/server/start.js';
 import { GenerationEventBus } from '../src/sse/index.js';
 import { GenerationLifecycleService } from '../src/chat/index.js';
 import { TransactionManager } from '../src/db/db.js';
@@ -445,7 +446,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     await app.close();
   });
 
-  it('SSE 无缝衔接（方案 A）：先订阅取 high-water mark → 重放 seq≤H → live 消费 seq>H，无丢失无重复', async () => {
+  it('SSE 无缝衔接（DB 为真源）：先订阅 → Hdb=DB persisted max seq → 重放 seq≤Hdb → live 消费 seq>Hdb，无丢失无重复', async () => {
     const bus = new GenerationEventBus();
     const app = await makeApp({ bus });
     // seed running generation + 已发布事件 seq1（模拟 orchestrator 已 publish）
@@ -509,6 +510,204 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       'last-event-id': '1',
     });
     expect(parseSse(reconnect).map((f) => Number(f.id))).toEqual([2]);
+    await app.close();
+  });
+
+  // ── 5.4 Review A：DB 是事件真源，bus 只是实时通知层 ─────────────────────────
+
+  it('Review A1（进程重启/新 bus）：bus 从未 publish（H=0）但 DB 已有 seq 1..N → 重连全部重放', async () => {
+    const app = await makeApp({ bus: new GenerationEventBus() });
+    const gen = await new GenerationRepository(t.db).create({
+      conversationId: (await seedConversation((await seedAgent()).id)).id,
+      runtimeSnapshot: { runtime_type: 'external', model: 'mock' },
+      systemPromptSnapshot: 'sp',
+      status: 'completed',
+    });
+    const eventRepo = new GenerationEventRepository(t.db);
+    // 只 append 落库、从不 publish（模拟进程重启后新 bus 无任何已 publish 记录）
+    await eventRepo.append({ generationId: gen.id, seq: 1, eventType: 'generation.started', payload: { generation_id: gen.id, started_at: iso() } });
+    await eventRepo.append({ generationId: gen.id, seq: 2, eventType: 'text.delta', payload: { generation_id: gen.id, message_id: 'm1', delta: '你好' } });
+    await eventRepo.append({ generationId: gen.id, seq: 3, eventType: 'generation.completed', payload: { generation_id: gen.id, status: 'completed', message_ids: [], finished_at: iso() } });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+    const body = await readSse(port, `/api/v1/generations/${gen.id}/stream`, { ...AUTH, accept: 'text/event-stream' });
+    const frames = parseSse(body).filter((f) => f.event !== 'ping');
+    expect(frames.map((f) => Number(f.id))).toEqual([1, 2, 3]);
+    expect(frames.map((f) => f.event)).toEqual(['generation.started', 'text.delta', 'generation.completed']);
+    await app.close();
+  });
+
+  it('Review A2（commit 成功但故意不 publish）：重连仍从 DB 恢复（含未 publish 事件）', async () => {
+    const bus = new GenerationEventBus();
+    const app = await makeApp({ bus });
+    const gen = await new GenerationRepository(t.db).create({
+      conversationId: (await seedConversation((await seedAgent()).id)).id,
+      runtimeSnapshot: { runtime_type: 'external', model: 'mock' },
+      systemPromptSnapshot: 'sp',
+      status: 'completed',
+    });
+    const eventRepo = new GenerationEventRepository(t.db);
+    // seq1 publish，seq2/seq3 只 commit 不 publish
+    const ev1 = await eventRepo.append({ generationId: gen.id, seq: 1, eventType: 'generation.started', payload: { generation_id: gen.id, started_at: iso() } });
+    bus.publish(gen.id, { id: 1, event: 'generation.started', data: ev1.payload });
+    await eventRepo.append({ generationId: gen.id, seq: 2, eventType: 'text.delta', payload: { generation_id: gen.id, message_id: 'm1', delta: '你好' } });
+    await eventRepo.append({ generationId: gen.id, seq: 3, eventType: 'generation.completed', payload: { generation_id: gen.id, status: 'completed', message_ids: [], finished_at: iso() } });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+    const body = await readSse(port, `/api/v1/generations/${gen.id}/stream`, { ...AUTH, accept: 'text/event-stream' });
+    const frames = parseSse(body).filter((f) => f.event !== 'ping');
+    // DB 是真源：未 publish 的 seq 2/3 经 replay 恢复
+    expect(frames.map((f) => Number(f.id))).toEqual([1, 2, 3]);
+    await app.close();
+  });
+
+  it('Review A3（subscribe ↔ Hdb 查询之间注入 commit+publish）：不丢不重，序列完整', async () => {
+    const bus = new GenerationEventBus();
+    const app = await makeApp({ bus });
+    const gen = await new GenerationRepository(t.db).create({
+      conversationId: (await seedConversation((await seedAgent()).id)).id,
+      runtimeSnapshot: { runtime_type: 'external', model: 'mock' },
+      systemPromptSnapshot: 'sp',
+      status: 'running',
+    });
+    const eventRepo = new GenerationEventRepository(t.db);
+    const ev1 = await eventRepo.append({ generationId: gen.id, seq: 1, eventType: 'generation.started', payload: { generation_id: gen.id, started_at: iso() } });
+    bus.publish(gen.id, { id: 1, event: 'generation.started', data: ev1.payload });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+
+    // 启动读的同时注入 commit+publish seq 2/3（subscribe↔Hdb 窗口内落地），断言不丢不重
+    const [body] = await Promise.all([
+      readSse(port, `/api/v1/generations/${gen.id}/stream`, { ...AUTH, accept: 'text/event-stream' }),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        const d = await eventRepo.append({ generationId: gen.id, seq: 2, eventType: 'text.delta', payload: { generation_id: gen.id, message_id: 'm1', delta: '你好' } });
+        bus.publish(gen.id, { id: 2, event: 'text.delta', data: d.payload });
+        const c = await eventRepo.append({ generationId: gen.id, seq: 3, eventType: 'generation.completed', payload: { generation_id: gen.id, status: 'completed', message_ids: [], finished_at: iso() } });
+        bus.publish(gen.id, { id: 3, event: 'generation.completed', data: c.payload });
+      })(),
+    ]);
+    const frames = parseSse(body).filter((f) => f.event !== 'ping');
+    expect(frames.map((f) => Number(f.id))).toEqual([1, 2, 3]); // 无丢失、无重复
+    await app.close();
+  });
+
+  it('Review A4（live 中 seq gap）：不静默跳过，DB catch-up 缺失区间后得到完整单调序列', async () => {
+    const bus = new GenerationEventBus();
+    const app = await makeApp({ bus });
+    const gen = await new GenerationRepository(t.db).create({
+      conversationId: (await seedConversation((await seedAgent()).id)).id,
+      runtimeSnapshot: { runtime_type: 'external', model: 'mock' },
+      systemPromptSnapshot: 'sp',
+      status: 'running',
+    });
+    const eventRepo = new GenerationEventRepository(t.db);
+    const ev1 = await eventRepo.append({ generationId: gen.id, seq: 1, eventType: 'generation.started', payload: { generation_id: gen.id, started_at: iso() } });
+    bus.publish(gen.id, { id: 1, event: 'generation.started', data: ev1.payload });
+
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+
+    const reader = readSse(port, `/api/v1/generations/${gen.id}/stream`, { ...AUTH, accept: 'text/event-stream' });
+    await new Promise((r) => setTimeout(r, 60)); // 等 subscribe + replay(seq1) + 进入 live loop
+    // 故意制造 gap：seq2 只 commit 不 publish；seq3 commit+publish → live 收到 3 时发现缺 2
+    await eventRepo.append({ generationId: gen.id, seq: 2, eventType: 'text.delta', payload: { generation_id: gen.id, message_id: 'm1', delta: '你好' } });
+    const ev3 = await eventRepo.append({ generationId: gen.id, seq: 3, eventType: 'message.completed', payload: { generation_id: gen.id, message_id: 'm1', role: 'assistant', content: '你好', seq: 1 } });
+    bus.publish(gen.id, { id: 3, event: 'message.completed', data: ev3.payload });
+    await new Promise((r) => setTimeout(r, 60)); // 等 gap catch-up 完成
+    const ev4 = await eventRepo.append({ generationId: gen.id, seq: 4, eventType: 'generation.completed', payload: { generation_id: gen.id, status: 'completed', message_ids: [], finished_at: iso() } });
+    bus.publish(gen.id, { id: 4, event: 'generation.completed', data: ev4.payload });
+
+    const body = await reader;
+    const frames = parseSse(body).filter((f) => f.event !== 'ping');
+    expect(frames.map((f) => Number(f.id))).toEqual([1, 2, 3, 4]); // gap 已被 DB catch-up 补齐，单调完整
+    await app.close();
+  });
+
+  it('Review B（启动恢复接入启动路径）：startApp boot 时自动 recoverOrphans，非手动调用 service', async () => {
+    const secretStore = new InMemorySecretStore(KEY_B64);
+    await secretStore.set(TOKEN_REF, TOKEN);
+    const agent = await seedAgent();
+    await seedProfile(agent.id, '你是檐岚');
+    await seedExternalRuntime(agent.id, 'http://127.0.0.1:1/v1'); // 不可达，不应被调用
+    const conv = await seedConversation(agent.id);
+    const msg = await userMsg(conv.id, 'M1');
+    // 3 个遗留 active Generation（pending/running/streaming，跨会话以满足 single-active）
+    const genRepo = new GenerationRepository(t.db);
+    const orphans: Array<{ id: string; status: string }> = [];
+    for (const status of ['pending', 'running', 'streaming'] as const) {
+      const c = await seedConversation(agent.id);
+      const g = await genRepo.create({
+        conversationId: c.id,
+        runtimeSnapshot: { runtime_type: 'external', model: 'mock' },
+        systemPromptSnapshot: 'sp',
+        status,
+      });
+      orphans.push({ id: g.id, status });
+    }
+
+    // 真实启动路径：startApp（DB ready 后、接受请求前执行 recoverOrphans；失败 fail-fast）
+    const app = await startApp({ config: testConfig(), db: t.db, secretStore, logger: false });
+
+    // 全部 orphan 已被恢复为 failed / stream_interrupted
+    for (const o of orphans) {
+      const row = await genRepo.findById(o.id);
+      expect(row!.status).toBe('failed');
+      expect(row!.errorCode).toBe('stream_interrupted');
+      expect(row!.finishedAt).toBeTruthy();
+      const events = await new GenerationEventRepository(t.db).listByGeneration(o.id);
+      expect(events.at(-1)!.eventType).toBe('generation.error');
+    }
+    // 未调用 Runtime（不重放 outbound）
+    expect(await countRows(t.pool, 'generation_usage')).toBe(0);
+    // active 锁释放：可创建新 Generation
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    // Trigger 仍未回答（failed 不标已回答）
+    const unanswered = await new MessageRepository(t.db).listUnansweredUserMessages(conv.id);
+    expect(unanswered.map((x) => x.id)).toContain(msg.id);
+    await app.close();
+  });
+
+  it('Review C（assistant conversation_seq 行锁）：generation message.started 与用户 POST/batch 并发，seq 全唯一', async () => {
+    const m = await startMock({ defaultScenario: 'normal', startDelayMs: 200 });
+    const secretStore = new InMemorySecretStore(KEY_B64);
+    await secretStore.set(TOKEN_REF, TOKEN);
+    const app = await makeApp({ secretStore });
+    const agent = await seedAgent();
+    await seedProfile(agent.id, '你是檐岚');
+    await seedExternalRuntime(agent.id, m.baseUrl);
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M0'); // seq 1
+
+    const genRes = await postGeneration(app, conv.id);
+    expect(genRes.statusCode).toBe(202);
+    const genId = (genRes.json() as { generation: { generation_id: string } }).generation.generation_id;
+
+    // 与 assistant message.started 并发：2 条单条 POST + 1 个 batch（2 条）
+    const [p1, p2, pb] = await Promise.all([
+      app.inject({ method: 'POST', url: `/api/v1/conversations/${conv.id}/messages`, headers: AUTH, payload: { content: 'U1' } }),
+      app.inject({ method: 'POST', url: `/api/v1/conversations/${conv.id}/messages`, headers: AUTH, payload: { content: 'U2' } }),
+      app.inject({ method: 'POST', url: `/api/v1/conversations/${conv.id}/messages:batch`, headers: AUTH, payload: { messages: [{ content: 'B1' }, { content: 'B2' }] } }),
+    ]);
+    expect([p1, p2, pb].map((r) => r.statusCode)).toEqual([201, 201, 201]);
+
+    await waitGenerationTerminal(genId);
+    const all = (await new MessageRepository(t.db).listByConversation(conv.id, { includeDeleted: true, limit: 200 })).items;
+    // 1 (M0) + 2 单条 + 2 batch + 1 assistant = 6 条
+    expect(all).toHaveLength(6);
+    const seqs = all.map((x) => x.conversationSeq).sort((a, b) => a - b);
+    expect(new Set(seqs).size).toBe(seqs.length); // 全部唯一
+    expect(seqs).toEqual([1, 2, 3, 4, 5, 6]); // 无重复、无冲突、连续
+    const ai = all.find((x) => x.authorKind === 'ai')!;
+    expect(ai.status).toBe('complete');
     await app.close();
   });
 
