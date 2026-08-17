@@ -3,6 +3,7 @@ import {
   GenerationAbortService,
   GenerationCreateService,
   GenerationLifecycleService,
+  GenerationRetryService,
   GenerationRunRegistry,
 } from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
@@ -220,8 +221,19 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             log: app.log,
           })
         : undefined;
+    // 5.6 retry：复用原 Generation 快照创建子 Generation（executor 缺省同上，commit 后调度）。
+    const retryService = new GenerationRetryService({
+      tx,
+      generationRepo,
+      conversationRepo,
+      messageRepo,
+      linkRepo,
+      executor,
+      log: app.log,
+    });
     registerGenerationRoutes(app, {
       createService: generationCreateService,
+      retryService,
       generationRepo,
       linkRepo,
       messageRepo,

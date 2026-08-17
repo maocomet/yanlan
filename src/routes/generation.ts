@@ -3,6 +3,7 @@ import {
   GENERATION_RESOURCE_TYPE,
   type GenerationAbortService,
   type GenerationCreateService,
+  type GenerationRetryService,
 } from '../chat/index.js';
 import type { GenerationCreateResult } from '../chat/index.js';
 import { ContextBudgetExceededError } from '../context/index.js';
@@ -17,6 +18,8 @@ import {
 
 export interface GenerationRouteDeps {
   createService: GenerationCreateService;
+  /** 5.6 retry 服务（复用原快照创建子 Generation）。 */
+  retryService: GenerationRetryService;
   /** 5.4 终态快照 GET 依赖。 */
   generationRepo?: GenerationRepository;
   linkRepo?: GenerationMessageLinkRepository;
@@ -71,7 +74,7 @@ function toUsageDto(usage: GenerationUsageRow | undefined) {
  * - **创建即快照**（runtime / system_prompt / 最终 input link）；单会话 active 唯一
  *   （应用层 + DB partial unique index 双保险 → `409 generation_in_progress`）；
  * - Idempotency replay 由 4.7 插件在 preHandler 短路（同 key 同 body 重放原 202 + 原 generation_id）。
- * 本阶段不执行 Runtime 调用（5.4 编排）；不实现 retry / abort（5.5 / 5.6）。
+ * 5.6 追加 `POST /api/v1/generations/:generation_id/retry`（幂等，202）——复用原快照创建子 Generation。
  */
 export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationRouteDeps): void {
   app.post(
@@ -112,6 +115,30 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
         }
         throw err;
       }
+      req.idemResourceId = result.generationId;
+      reply.code(202);
+      return { generation: toGenerationCreatedDto(result) };
+    },
+  );
+
+  // 5.6 retry：`POST /api/v1/generations/:generation_id/retry`（幂等，202）
+  // 复用原 Generation 完整 Context Snapshot（runtime_snapshot / system_prompt_snapshot /
+  // 最终 input snapshot / is_trigger），创建子 Generation（parent_generation_id），不重新拼上下文。
+  // Idempotency replay 先于 active 检查（同 key 重试即使子 Generation running 也重放原 202）。
+  app.post(
+    '/api/v1/generations/:generation_id/retry',
+    {
+      config: { idempotent: true, resourceType: GENERATION_RESOURCE_TYPE },
+      schema: {
+        body: {
+          type: ['object', 'null'],
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      const { generation_id } = req.params as { generation_id: string };
+      const result = await deps.retryService.retry({ generationId: generation_id });
       req.idemResourceId = result.generationId;
       reply.code(202);
       return { generation: toGenerationCreatedDto(result) };

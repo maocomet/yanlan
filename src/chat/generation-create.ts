@@ -84,8 +84,9 @@ interface PgUniqueViolationLike {
  * 是否 `generation_single_active_idx` 冲突（DB partial unique index 兜底）。
  * drizzle-orm 会把原始 pg 错误包进 `DrizzleQueryError.cause`（code/constraint 在 cause 上），
  * 因此沿 cause 链查找，避免把真正的并发冲突误报为 500。
+ * 5.6 retry 复用（创建子 Generation 同样受 single-active 约束）。
  */
-function isSingleActiveViolation(err: unknown): boolean {
+export function isSingleActiveViolation(err: unknown): boolean {
   let cur: unknown = err;
   for (let depth = 0; depth < 5 && cur !== null && typeof cur === 'object'; depth += 1) {
     const e = cur as PgUniqueViolationLike;
