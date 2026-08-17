@@ -20,7 +20,7 @@ import { InMemorySecretStore, type SecretStore } from '../src/secret/index.js';
 import { buildApp } from '../src/server/app.js';
 import { startApp } from '../src/server/start.js';
 import { GenerationEventBus } from '../src/sse/index.js';
-import { GenerationLifecycleService } from '../src/chat/index.js';
+import { GenerationLifecycleService, GenerationRunRegistry } from '../src/chat/index.js';
 import { TransactionManager } from '../src/db/db.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -758,6 +758,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       bus: new GenerationEventBus(),
       registry: new (await import('../src/runtime/index.js')).RuntimeRegistry(),
       secretStore,
+      runRegistry: new GenerationRunRegistry(),
     });
     const recovered = await lifecycle.recoverOrphans();
     expect(recovered).toBe(3);
@@ -850,6 +851,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       bus: new GenerationEventBus(),
       registry: new (await import('../src/runtime/index.js')).RuntimeRegistry(),
       secretStore,
+      runRegistry: new GenerationRunRegistry(),
     });
     await lifecycle.run(gen.id);
 

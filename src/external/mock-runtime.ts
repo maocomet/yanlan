@@ -644,6 +644,9 @@ export function createMockExternalRuntime(options: MockRuntimeOptions = {}): Moc
       if (server !== undefined) {
         await new Promise<void>((resolve) => {
           server!.close(() => resolve());
+          // abort 后 adapter 的连接可能留在 undici keep-alive 池（默认 4s 才回收），
+          // `server.close()` 会等待 → 测试 mock.stop() 挂 ~4s；强制关闭残留连接。
+          server!.closeAllConnections?.();
         });
         server = undefined;
       }

@@ -9,10 +9,16 @@ import type {
   ToolExecutor,
 } from './types.js';
 
-/** ChatRuntime.stream() 依赖：sink 输出归一化 ChatEvent；toolExecutor 桥接 Tool 执行（第六关；Mock 已支持）。 */
+/**
+ * ChatRuntime.stream() 依赖：sink 输出归一化 ChatEvent；toolExecutor 桥接 Tool 执行（第六关；Mock 已支持）；
+ * `signal` 为 generation-scoped 本地取消控制（5.5 Review：executor 在真正 outbound 前注册该 signal，
+ * abort 赢得 DB CAS 后立即触发本地 cancel；**runtime 必须消费该 signal**——已在 outbound 前 aborted 则
+ * 不得创建新的 Provider/External 运行；流中 aborted 则中断读取并产出唯一终态）。
+ */
 export interface RuntimeStreamDeps {
   sink: AdapterEventSink;
   toolExecutor?: ToolExecutor;
+  signal?: AbortSignal;
 }
 
 /**

@@ -36,6 +36,7 @@ import { DeltaCoalescer } from '../sse/stream-writer.js';
 import { ulid } from '../types/ulid.js';
 import type { TransactionManager } from '../db/db.js';
 import type { SecretStore } from '../secret/SecretStore.js';
+import { GenerationRunRegistry } from './run-registry.js';
 import type { RuntimeSnapshot } from './types.js';
 
 /**
@@ -69,6 +70,11 @@ export interface GenerationLifecycleDeps {
   bus: GenerationEventBus;
   registry: RuntimeRegistry;
   secretStore: SecretStore;
+  /**
+   * 5.5 Review A/B：generation-scoped run control。executor 在真正 outbound 前注册，
+   * abort 经同一实例取消；**必须与 GenerationAbortService 共享同一 registry**。
+   */
+  runRegistry: GenerationRunRegistry;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -432,37 +438,51 @@ export class GenerationLifecycleService {
       return;
     }
 
-    // 5.5 竞态防护：解析 runtime 后、发起流前，复查 Generation 仍 active（abort 可能已赢得 CAS）。
-    // 若已终态 → 不向 Provider/External 发起本已被中止的请求（防重复扣费 / 防孤儿运行）。
-    const current = await this.deps.generationRepo.findById(generationId);
-    if (current === undefined || !ACTIVE_GENERATION_STATUSES.includes(current.status as GenerationStatus)) return;
-
-    let result: StreamResult;
+    // 5.5 Review A/B：generation-scoped run control——在真正 outbound 前注册本 generation 的
+    // cancellation handle（runtime 实例 + abortController）。abort 赢得 DB CAS 后经共享
+    // `GenerationRunRegistry.cancel` 立即本地取消（signal）并对**同一实际 runtime handle** 调 abort。
+    // 持有 DB row lock / transaction 跨 Runtime 网络调用被禁止，这里不依赖任何 DB 锁。
+    const abortController = new AbortController();
+    this.deps.runRegistry.register(generationId, runtime, abortController);
     try {
-      result = await runtime.stream(request, { sink: sink.handle });
-    } catch (err) {
-      // stream() 契约不抛业务错误（连接失败归一化 StreamResult）；防御兜底。
-      const envelope = mapProviderError(err);
-      await sink.handleError(envelope.code, envelope.message);
-      return;
-    }
+      // 注册后再复查一次 Generation 仍 active（abort 可能已赢得 CAS → 本地取消 + 不发起 outbound；
+      // 已注册 handle 若被 abort 取消，signal 已 aborted，runtime.stream 在 outbound 前拒绝）。
+      const current = await this.deps.generationRepo.findById(generationId);
+      if (current === undefined || !ACTIVE_GENERATION_STATUSES.includes(current.status as GenerationStatus)) {
+        abortController.abort();
+        return;
+      }
 
-    // 连接阶段失败（流未建立，无 sink 事件）→ 补齐 generation.error 终态
-    if (result.status === 'error' && !sink.terminalHandled) {
-      await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error');
-      return;
-    }
-    if (result.status === 'aborted' && !sink.terminalHandled) {
-      await sink.handleAborted({
-        generation_id: gen.id,
-        status: 'aborted',
-        finished_at: new Date().toISOString(),
-      });
-      return;
-    }
-    // EOF 无终态（防御：adapter 已合成，正常不会触发）
-    if (!sink.terminalHandled) {
-      await sink.handleError('stream_interrupted', 'generation stream ended without terminal event');
+      let result: StreamResult;
+      try {
+        result = await runtime.stream(request, { sink: sink.handle, signal: abortController.signal });
+      } catch (err) {
+        // stream() 契约不抛业务错误（连接失败归一化 StreamResult）；防御兜底。
+        const envelope = mapProviderError(err);
+        await sink.handleError(envelope.code, envelope.message);
+        return;
+      }
+
+      // 连接阶段失败（流未建立，无 sink 事件）→ 补齐 generation.error 终态
+      if (result.status === 'error' && !sink.terminalHandled) {
+        await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error');
+        return;
+      }
+      if (result.status === 'aborted' && !sink.terminalHandled) {
+        await sink.handleAborted({
+          generation_id: gen.id,
+          status: 'aborted',
+          finished_at: new Date().toISOString(),
+        });
+        return;
+      }
+      // EOF 无终态（防御：adapter 已合成，正常不会触发）
+      if (!sink.terminalHandled) {
+        await sink.handleError('stream_interrupted', 'generation stream ended without terminal event');
+      }
+    } finally {
+      // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
+      this.deps.runRegistry.unregister(generationId);
     }
   }
 
@@ -492,6 +512,13 @@ export class GenerationLifecycleService {
           const genRepo = new GenerationRepository(client);
           const updated = await genRepo.casTerminal(g.id, 'failed', new Date(), 'stream_interrupted');
           if (updated === undefined) return null; // 已被并发终结
+          // 5.5 Review C：terminal/recovery 后不得遗留旧 Generation 的 streaming assistant message——
+          // 与 abort/error 终态一致，把仍 streaming 的消息最终化为 error（同事务原子；single-active 下安全）。
+          const msgRepo = new MessageRepository(client);
+          const streaming = await msgRepo.listStreamingByConversation(g.conversationId);
+          for (const m of streaming) {
+            await msgRepo.markStreamingAsError(m.id);
+          }
           const evtRepo = new GenerationEventRepository(client);
           const row = await evtRepo.appendNext(g.id, 'generation.error', payload);
           return row.seq;

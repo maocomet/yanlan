@@ -9,6 +9,8 @@ export { GenerationLifecycleService, GenerationLifecycleSink } from './lifecycle
 export type { GenerationLifecycleDeps, LifecycleLogger } from './lifecycle.js';
 export { GenerationAbortService } from './abort.js';
 export type { GenerationAbortDeps, GenerationAbortResult } from './abort.js';
+export { GenerationRunRegistry } from './run-registry.js';
+export type { ActiveGenerationRun } from './run-registry.js';
 export { toRuntimeSnapshot } from './types.js';
 export type {
   RuntimeSnapshot,

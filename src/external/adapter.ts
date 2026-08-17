@@ -384,6 +384,16 @@ export class ExternalRuntimeAdapter {
     };
   }
 
+  /**
+   * 本地取消（不经远程 POST /abort）：标记 activeCtx.abortRequested + 中断本地读取。
+   * 供 5.5 Review generation-scoped cancellation 使用——executor 传入的外部 signal 触发时
+   * 行为与 `abort()` 的本地部分一致（流侧读到中断 → 产出唯一 `generation.aborted`）。
+   */
+  private cancelLocal(): void {
+    if (this.activeCtx !== null) this.activeCtx.abortRequested = true;
+    this.abortController?.abort();
+  }
+
   /** POST /v1/abort（幂等）：中止运行，返回当前五态。 */
   async abort(generationId: string): Promise<RuntimeRunStatus> {
     const resp = await this.fetchWithTimeout(
@@ -415,7 +425,10 @@ export class ExternalRuntimeAdapter {
    * 返回归一化运行结果（completed / aborted / error，终态唯一）。
    * 连接阶段失败（unreachable / timeout / 非 2xx）→ 抛 ExternalRuntimeError（无事件，流未建立）。
    */
-  async stream(req: NormalizedGenerateRequest, deps: { sink: AdapterEventSink; toolExecutor?: ToolExecutor }): Promise<StreamResult> {
+  async stream(
+    req: NormalizedGenerateRequest,
+    deps: { sink: AdapterEventSink; toolExecutor?: ToolExecutor; signal?: AbortSignal },
+  ): Promise<StreamResult> {
     const generationId = req.generationId;
     const ctx: StreamContext = {
       generationId,
@@ -433,6 +446,17 @@ export class ExternalRuntimeAdapter {
       mark: (s) => this.onRunStatusChange?.(generationId, s),
     };
     ctx.mark('pending');
+
+    // 5.5 Review：消费 generation-scoped 本地取消 signal。
+    // - signal 在进入时已 aborted（abort CAS 赢于真正 outbound 之前）→ **不得创建新运行**，直接 aborted；
+    // - 流中 signal aborted → cancelLocal（标记 abortRequested + 中断本地读取 → 唯一 generation.aborted）。
+    const onSignalAbort = (): void => this.cancelLocal();
+    if (deps.signal !== undefined) {
+      if (deps.signal.aborted) {
+        return { status: 'aborted', messageIds: [], usage: null, error: null };
+      }
+      deps.signal.addEventListener('abort', onSignalAbort, { once: true });
+    }
     this.activeCtx = ctx;
 
     let res: Response;
@@ -440,6 +464,8 @@ export class ExternalRuntimeAdapter {
       res = await this.openStream('/v1/generate', toExternalRequest(req, true));
     } catch (err) {
       ctx.mark('error');
+      if (deps.signal !== undefined) deps.signal.removeEventListener('abort', onSignalAbort);
+      this.activeCtx = null;
       throw err; // 流未建立（runtime_unavailable / runtime_timeout）→ 抛规范化错误
     }
 
@@ -474,6 +500,7 @@ export class ExternalRuntimeAdapter {
         }
       }
     } finally {
+      if (deps.signal !== undefined) deps.signal.removeEventListener('abort', onSignalAbort);
       this.abortController = null;
       this.activeCtx = null;
     }

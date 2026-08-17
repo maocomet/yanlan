@@ -1,5 +1,10 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { GenerationAbortService, GenerationCreateService, GenerationLifecycleService } from '../chat/index.js';
+import {
+  GenerationAbortService,
+  GenerationCreateService,
+  GenerationLifecycleService,
+  GenerationRunRegistry,
+} from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
@@ -168,6 +173,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     });
 
     // 5.4 生命周期编排：提供 secretStore 时启用（external runtime 经 snapshot + SecretStore(ref) 解析）。
+    // 5.5 Review A/B：generation-scoped run control——executor 与 abort 共享**同一** GenerationRunRegistry。
+    const runRegistry = new GenerationRunRegistry();
     let lifecycle: GenerationLifecycleService | undefined;
     let registry: RuntimeRegistry | undefined;
     if (opts.secretStore !== undefined) {
@@ -182,6 +189,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         bus,
         registry,
         secretStore: opts.secretStore,
+        runRegistry,
         log: app.log,
       });
       // 5.4 Review B：启动恢复 handle 挂到 app（startApp / 生产启动在 DB ready 后、接受请求前调用）。
@@ -201,14 +209,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       executor,
       log: app.log,
     });
-    // 5.5 abort：与生命周期共用 registry + bus（best-effort runtime.abort 经 snapshot + SecretStore(ref)）。
+    // 5.5 abort：与生命周期共用 runRegistry（取消 executor 注册的同一 handle）+ bus。
     const abortService =
-      lifecycle !== undefined && registry !== undefined
+      lifecycle !== undefined
         ? new GenerationAbortService({
             tx,
             generationRepo,
             bus,
-            registry,
+            runRegistry,
             log: app.log,
           })
         : undefined;

@@ -57,7 +57,11 @@ export class ExternalRuntimeChatRuntime implements ChatRuntime {
 
   async stream(req: NormalizedGenerateRequest, deps: RuntimeStreamDeps): Promise<StreamResult> {
     try {
-      return await this.adapter.stream(req, { sink: deps.sink, toolExecutor: deps.toolExecutor });
+      return await this.adapter.stream(req, {
+        sink: deps.sink,
+        toolExecutor: deps.toolExecutor,
+        signal: deps.signal,
+      });
     } catch (err) {
       // 连接阶段失败（流未建立）：统一为 error StreamResult（ChatRuntime 契约：stream 不抛业务错误）
       const mapped = mapProviderError(err);

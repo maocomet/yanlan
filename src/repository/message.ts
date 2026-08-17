@@ -146,9 +146,16 @@ export class MessageRepository extends BaseRepository {
   }
 
   /**
-   * 会话内仍 streaming 的 assistant 消息（5.5 abort 终态事务 markPartials 用）。
-   * 同会话 single-active Generation 保证：streaming 的 assistant 消息只属于当前（被中止的）
-   * Generation；与 abort 终态事务共享 generation 行锁后调用，不产生跨 Generation 误标。
+   * 会话内仍 streaming 的 assistant 消息（5.5 abort / 启动恢复终态事务 markPartials 用）。
+   *
+   * **安全性前提（v0.1 single-active）**：同会话同时只有 1 个 active Generation（应用层 + DB
+   * `generation_single_active_idx` 双保险），且 terminal/recovery 会把本代仍 streaming 的消息最终化为
+   * error（不遗留旧 Generation 的 streaming assistant message），因此"按 conversation 找 streaming 的
+   * assistant 消息"在当前模型下只会命中当前（被中止的）Generation 的 in-flight 消息（含尚无 output link
+   * 的部分消息）。调用方（abort / recoverOrphans）与消息行创建方共享 generation 行锁，串行安全。
+   *
+   * **future 多 active / branch 必须改 generation-scoped**（按 generation_message_link / generation_id
+   * 过滤，禁止按 conversation 兜底），本查询届时不可再用。
    */
   async listStreamingByConversation(conversationId: string): Promise<MessageRow[]> {
     return this.db

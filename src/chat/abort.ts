@@ -6,13 +6,10 @@ import {
   GenerationEventRepository,
   GenerationRepository,
   MessageRepository,
-  type GenerationRow,
   type GenerationStatus,
 } from '../repository/index.js';
-import type { ChatRuntime } from '../runtime/interface.js';
-import type { RuntimeRegistry } from '../runtime/registry.js';
 import { GenerationEventBus } from '../sse/live-bus.js';
-import type { RuntimeSnapshot } from './types.js';
+import { GenerationRunRegistry } from './run-registry.js';
 import type { LifecycleLogger } from './lifecycle.js';
 
 /**
@@ -35,8 +32,11 @@ export interface GenerationAbortDeps {
   tx: TransactionManager;
   generationRepo: Pick<GenerationRepository, 'findById'>;
   bus: GenerationEventBus;
-  /** 5.4 snapshot 感知 RuntimeRegistry（best-effort runtime.abort 用；解析失败仅记日志）。 */
-  registry: RuntimeRegistry;
+  /**
+   * 5.5 Review A/B：generation-scoped run control（executor 在 outbound 前注册；abort 取消同一 handle）。
+   * **必须与 GenerationLifecycleService 共享同一 registry 实例**。
+   */
+  runRegistry: GenerationRunRegistry;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -104,22 +104,32 @@ export class GenerationAbortService {
 
     this.deps.bus.publish(generationId, { id: seq, event: 'generation.aborted', data: payload });
 
-    // best-effort runtime.abort()（取消已开始的 Provider/External 流；失败不阻塞 abort 结果）。
-    await this.abortRuntime(gen);
+    // 5.5 Review A/B：abort CAS 赢 → 本地 cancel + 对**同一实际 runtime handle** 调 abort + cleanup。
+    // 不依赖 registry 新实例 + 远程 POST /abort 偶然可用（非 External Runtime 无法靠新实例取消）。
+    await this.cancelActiveRun(generationId);
 
     return { generationId, status: 'aborted', aborted: true };
   }
 
-  /** best-effort 取消 runtime 侧运行（顺序书：仅 abort 赢后才执行；失败仅记日志）。 */
-  private async abortRuntime(gen: GenerationRow): Promise<void> {
+  /**
+   * 取消 generation-scoped run control（顺序书 §5.5：仅 abort 赢后才执行）：
+   * 1. 本地 cancel——触发 executor 注册时传给 `runtime.stream` 的 signal（runtime 在真正 outbound 前
+   *    检查已 aborted → 不创建新运行；流中 aborted → 中断读取并产出唯一 `generation.aborted`）；
+   * 2. 对该**实际** runtime handle best-effort `abort()`（同一实例；非 External 也能取消本进程运行）；
+   * 3. cleanup（terminal 后清理 handle；executor finally 亦幂等清理）。
+   * 失败仅记日志，不阻塞 abort 结果。
+   */
+  private async cancelActiveRun(generationId: string): Promise<void> {
+    const run = this.deps.runRegistry.get(generationId);
+    if (run === undefined) return;
+    run.abortController.abort();
     try {
-      const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;
-      const runtime: ChatRuntime = await this.deps.registry.get(snapshot.runtime_type, snapshot);
-      await runtime.abort(gen.id);
+      await run.runtime.abort(generationId);
     } catch (err) {
       this.deps.log?.warn?.(
-        `[abort] generation ${gen.id} runtime.abort() best-effort failed: ${err instanceof Error ? err.message : String(err)}`,
+        `[abort] generation ${generationId} runtime.abort() best-effort failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    this.deps.runRegistry.unregister(generationId);
   }
 }
