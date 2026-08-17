@@ -4,12 +4,15 @@ import {
   ActorRepository,
   AgentProfileRepository,
   ConversationRepository,
+  ExternalRuntimeConfigRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
+  ProviderConnectionRepository,
   RuntimeConfigRepository,
   type ActorRow,
   type ConversationRow,
+  type ExternalRuntimeConfigRow,
 } from '../src/repository/index.js';
 import { buildApp } from '../src/server/app.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../src/context/index.js';
@@ -18,10 +21,16 @@ import { TransactionManager } from '../src/db/db.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
 /**
- * 5.3 Generation 创建（chat_backend_test）：Trigger 选择 + 创建即快照 +
- * single-active（应用层 + DB partial unique index）+ Idempotency 重放先于并发。
- * 验证真实 SQL：findActiveByConversation、generation_single_active_idx 冲突捕获、
- * generation + generation_message_link 单事务原子性、Idempotency replay 短路。
+ * 5.3 Generation 创建（chat_backend_test）：Trigger 选择 + 创建即快照 + single-active +
+ * Idempotency 重放先于并发 + runtime_snapshot 真正冻结 + executor 调度边界。
+ *
+ * 5.3 Review 覆盖：
+ * - A. runtime_snapshot 冻结执行所需全部非 Secret 配置值 + secret_ref（base_url / key_ref /
+ *   auth_token_ref / provider / model / params / capabilities）；修改原配置后快照不变；
+ *   执行所需字段全部可由 snapshot + SecretStore(ref) 得到。
+ * - B. executor 仅在 commit 后调用；同步 throw / async reject 不反转 202、不 rollback。
+ * - C. message_ids 语义：缺省自动；显式 [] → 409；非空过滤后为空 → 409。
+ * - D. ContextBudgetExceededError → 422 context_budget_exceeded。
  */
 
 const url = resolveTestDatabaseUrl();
@@ -66,7 +75,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     await t.pool.end();
   });
 
-  async function makeApp(executor?: (id: string) => void) {
+  async function makeApp(executor?: (id: string) => void | Promise<void>) {
     return buildApp({ config: testConfig(), db: t.db, logger: false, generationExecutor: executor });
   }
 
@@ -83,14 +92,49 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     return new ConversationRepository(t.db).create({ agentId, title: '会话' });
   }
 
-  async function seedRuntimeConfig(agentId: string): Promise<void> {
-    await new RuntimeConfigRepository(t.db).create({
-      agentId,
-      runtimeType: 'external',
-      model: 'mock',
-      params: { mock_scenario: 'echo' },
+  /** seed 外部 Mock Runtime 配置（external_runtime_config + 关联 runtime_config）。 */
+  async function seedExternalRuntime(
+    agentId: string,
+    opts: { baseUrl?: string; authTokenRef?: string; model?: string; params?: Record<string, unknown> } = {},
+  ): Promise<{ external: ExternalRuntimeConfigRow; config: { id: string } }> {
+    const external = await new ExternalRuntimeConfigRepository(t.db).create({
+      name: `ext-${Math.random().toString(36).slice(2)}`,
+      baseUrl: opts.baseUrl ?? 'http://127.0.0.1:9/mock',
+      authTokenRef: opts.authTokenRef ?? 'mock-ext-token-ref',
       capabilities: {},
     });
+    const config = await new RuntimeConfigRepository(t.db).create({
+      agentId,
+      runtimeType: 'external',
+      model: opts.model ?? 'mock',
+      params: opts.params ?? { mock_scenario: 'echo' },
+      capabilities: {},
+      externalRuntimeConfigId: external.id,
+    });
+    return { external, config };
+  }
+
+  /** seed Provider Runtime 配置（provider_connection + 关联 runtime_config）。 */
+  async function seedProviderRuntime(
+    agentId: string,
+    opts: { baseUrl?: string; keyRef?: string } = {},
+  ): Promise<{ connection: { id: string } }> {
+    const connection = await new ProviderConnectionRepository(t.db).create({
+      provider: 'openrouter',
+      name: 'mock-or',
+      baseUrl: opts.baseUrl ?? 'https://openrouter.ai/api/v1',
+      apiKeyCiphertext: Buffer.from('fake-ciphertext'),
+      keyRef: opts.keyRef ?? 'mock-or-key-ref',
+    });
+    await new RuntimeConfigRepository(t.db).create({
+      agentId,
+      runtimeType: 'openrouter',
+      model: 'mock-or-model',
+      params: {},
+      capabilities: {},
+      providerConnectionId: connection.id,
+    });
+    return { connection };
   }
 
   /** 直接落库用户消息（conversation_seq 自动分配；输入侧 API 已在 5.1 验证）。 */
@@ -105,21 +149,19 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     });
   }
 
-  async function seedBase(agentId: string): Promise<ConversationRow> {
-    await seedProfile(agentId, '你是檐岚');
-    await seedRuntimeConfig(agentId);
-    return seedConversation(agentId);
-  }
-
-  /** 完整 seed：agent + profile + runtime_config + conversation + N 条用户消息。 */
-  async function seedChain(n: number): Promise<{ conv: ConversationRow; messages: Array<{ id: string }> }> {
+  /** 完整 seed：agent + profile + external runtime + conversation + N 条用户消息。 */
+  async function seedChain(
+    n: number,
+  ): Promise<{ conv: ConversationRow; messages: Array<{ id: string }>; external: ExternalRuntimeConfigRow }> {
     const agent = await seedAgent();
-    const conv = await seedBase(agent.id);
+    await seedProfile(agent.id, '你是檐岚');
+    const { external } = await seedExternalRuntime(agent.id);
+    const conv = await seedConversation(agent.id);
     const messages = [];
     for (let i = 1; i <= n; i += 1) {
       messages.push(await userMsg(conv.id, `M${i}`));
     }
-    return { conv, messages };
+    return { conv, messages, external };
   }
 
   async function postGeneration(
@@ -135,9 +177,9 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     });
   }
 
-  it('POST /generations → 202：创建即快照（generation + input links + trigger_messages + context）', async () => {
+  it('POST /generations → 202：创建即快照（generation + input links + runtime_snapshot 冻结执行所需字段）', async () => {
     const app = await makeApp();
-    const { conv, messages } = await seedChain(2);
+    const { conv, messages, external } = await seedChain(2);
 
     const res = await postGeneration(app, conv.id);
     expect(res.statusCode).toBe(202);
@@ -148,13 +190,16 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(gen.trigger_messages.map((m) => m.message_id)).toEqual([messages[0]!.id, messages[1]!.id]);
     expect(gen.trigger_messages.map((m) => m.conversation_seq)).toEqual([1, 2]);
     expect(gen.trigger_messages.map((m) => m.content)).toEqual(['M1', 'M2']);
+    // runtime_snapshot 必须冻结执行所需全部字段（base_url / auth_token_ref / model / params / capabilities）
     expect(gen.runtime_snapshot).toEqual({
       runtime_type: 'external',
       model: 'mock',
       params: { mock_scenario: 'echo' },
       capabilities: {},
       provider_connection_id: null,
-      external_runtime_config_id: null,
+      external_runtime_config_id: external.id,
+      base_url: 'http://127.0.0.1:9/mock',
+      auth_token_ref: 'mock-ext-token-ref',
     });
     expect(gen.system_prompt_snapshot).toBe('你是檐岚');
     expect(gen.context.system_prompt).toBe('你是檐岚');
@@ -176,6 +221,74 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(links.every((l) => l.direction === 'input' && l.isTrigger === true)).toBe(true);
     expect(links.map((l) => l.contentSnapshot)).toEqual(['M1', 'M2']);
     expect(links.every((l) => l.roleSnapshot === 'user')).toBe(true);
+    await app.close();
+  });
+
+  it('runtime_snapshot 真正冻结：修改原 external_runtime_config / runtime_config 后快照不变', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id, '你是檐岚');
+    const { external, config } = await seedExternalRuntime(agent.id, {
+      baseUrl: 'http://orig:9000/v1',
+      authTokenRef: 'ref-ORIG',
+      model: 'mock-orig',
+      params: { mock_scenario: 'echo-orig' },
+    });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const genId = (res.json() as GenerationCreated).generation.generation_id;
+    const createdSnapshot = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
+
+    // 修改 mutable current config（5.4 执行不得据此改变本 Generation）
+    await new ExternalRuntimeConfigRepository(t.db).update(external.id, {
+      baseUrl: 'http://changed:9999/v2',
+      authTokenRef: 'ref-CHANGED',
+    });
+    await new RuntimeConfigRepository(t.db).update(config.id, { model: 'other-model', params: { x: 1 } });
+
+    // 快照必须仍为创建时值（含全部执行所需字段）
+    const after = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
+    expect(after).toEqual(createdSnapshot);
+    expect(after).toEqual({
+      runtime_type: 'external',
+      model: 'mock-orig',
+      params: { mock_scenario: 'echo-orig' },
+      capabilities: {},
+      provider_connection_id: null,
+      external_runtime_config_id: external.id,
+      base_url: 'http://orig:9000/v1',
+      auth_token_ref: 'ref-ORIG',
+    });
+    // 执行所需字段全部可由 snapshot + SecretStore(ref) 得到：base_url / auth_token_ref / model / params
+    expect(after.base_url).toBe('http://orig:9000/v1');
+    expect(after.auth_token_ref).toBe('ref-ORIG');
+    expect(after.model).toBe('mock-orig');
+    expect(after.params).toEqual({ mock_scenario: 'echo-orig' });
+    await app.close();
+  });
+
+  it('runtime_snapshot provider 分支：冻结 provider / base_url / key_ref（secret_ref 不存明文）', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedProviderRuntime(agent.id, { baseUrl: 'https://or.example/v1', keyRef: 'sk-or-ref' });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const gen = (res.json() as GenerationCreated).generation;
+    expect(gen.runtime_snapshot).toMatchObject({
+      runtime_type: 'openrouter',
+      provider: 'openrouter',
+      base_url: 'https://or.example/v1',
+      key_ref: 'sk-or-ref',
+    });
+    // Secret 不存明文：snapshot 无 api_key / 明文 token 字段
+    expect(JSON.stringify(gen.runtime_snapshot)).not.toContain('fake-ciphertext');
     await app.close();
   });
 
@@ -253,7 +366,18 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     await app.close();
   });
 
-  it('显式 message_ids 全不匹配（属其他会话/已答复）→ 409 invalid_state（无待答复）', async () => {
+  it('message_ids 语义：显式空数组 [] → 409 invalid_state（禁止静默退回自动模式）', async () => {
+    const app = await makeApp();
+    const { conv } = await seedChain(2); // 有未答复消息，但显式 [] 必须拒绝
+
+    const res = await postGeneration(app, conv.id, { body: { message_ids: [] } });
+    expect(res.statusCode).toBe(409);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('invalid_state');
+    expect(await countRows(t.pool, 'generation')).toBe(0);
+    await app.close();
+  });
+
+  it('message_ids 语义：非空数组过滤后为空（属其他会话/已答复）→ 409 invalid_state', async () => {
     const app = await makeApp();
     const { conv } = await seedChain(2);
     const res = await postGeneration(app, conv.id, {
@@ -290,6 +414,24 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     await app.close();
   });
 
+  it('Context budget 超限 → 422 context_budget_exceeded（protected context 超默认 8192）', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    // CJK ≈ 1 token/字：9000 字 > 8192 预算 → protected context（SP + Trigger）超限 → fail-closed
+    await seedProfile(agent.id, '你'.repeat(9000));
+    await seedExternalRuntime(agent.id);
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(422);
+    const err = (res.json() as { error: { code: string; message: string } }).error;
+    expect(err.code).toBe('context_budget_exceeded');
+    expect(err.message).toContain('预算超限');
+    expect(await countRows(t.pool, 'generation')).toBe(0);
+    await app.close();
+  });
+
   it('conversation 不存在 → 404', async () => {
     const app = await makeApp();
     const res = await postGeneration(app, '01J00000000000000000000000');
@@ -322,22 +464,73 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     await app.close();
   });
 
-  it('创建后调度执行：注入 executor 证明被调用（生成 id 一致）', async () => {
-    const calls: string[] = [];
-    const app = await makeApp((id) => {
-      calls.push(id);
+  it('runtime_config 无 backend（无 provider/external id）→ 500 provider_unconfigured（fail-closed）', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await new RuntimeConfigRepository(t.db).create({
+      agentId: agent.id,
+      runtimeType: 'external',
+      model: 'mock',
+      params: {},
+      capabilities: {},
+    });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(500);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+    expect(await countRows(t.pool, 'generation')).toBe(0);
+    await app.close();
+  });
+
+  it('executor 仅在 commit 后调用：executor 内可见已落库 Generation（status=pending）', async () => {
+    const seen: string[] = [];
+    const app = await makeApp(async (id) => {
+      const g = await new GenerationRepository(t.db).findById(id);
+      seen.push(g !== undefined ? g.status : 'MISSING');
     });
     const { conv } = await seedChain(1);
+
     const res = await postGeneration(app, conv.id);
     expect(res.statusCode).toBe(202);
     const genId = (res.json() as GenerationCreated).generation.generation_id;
-    expect(calls).toEqual([genId]);
+    // executor 在 commit 后执行 → 能读到 pending 行（若 commit 前调用则为 MISSING）
+    expect(seen).toEqual(['pending']);
+    expect(genId).toBeTruthy();
+    await app.close();
+  });
+
+  it('executor 同步 throw → 202 仍返回、Generation 已创建（不反转创建结果、不 rollback）', async () => {
+    const app = await makeApp(() => {
+      throw new Error('sync executor boom');
+    });
+    const { conv } = await seedChain(1);
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    expect(await countRows(t.pool, 'generation')).toBe(1);
+    await app.close();
+  });
+
+  it('executor async reject → 202 仍返回、Generation 已创建（无 unhandled rejection）', async () => {
+    const app = await makeApp(async () => {
+      throw new Error('async executor boom');
+    });
+    const { conv } = await seedChain(1);
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    expect(await countRows(t.pool, 'generation')).toBe(1);
     await app.close();
   });
 
   it('事务回滚：link 写入失败 → generation 不回写（无脏数据）', async () => {
     const agent = await seedAgent();
-    const conv = await seedBase(agent.id);
+    await seedProfile(agent.id, '你是檐岚');
+    await seedExternalRuntime(agent.id);
+    const conv = await seedConversation(agent.id);
     await userMsg(conv.id, 'M1');
 
     const assembler = new ContextAssembler({
@@ -353,6 +546,8 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       conversationRepo: new ConversationRepository(t.db),
       generationRepo: new GenerationRepository(t.db),
       runtimeConfigRepo: new RuntimeConfigRepository(t.db),
+      providerConnectionRepo: new ProviderConnectionRepository(t.db),
+      externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(t.db),
       messageRepo: new MessageRepository(t.db),
       assembler,
       // 测试注入：link 写入必失败 → generation + link 必须整体回滚

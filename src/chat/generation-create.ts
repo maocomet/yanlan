@@ -3,10 +3,13 @@ import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import {
   ConversationRepository,
+  ExternalRuntimeConfigRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
+  ProviderConnectionRepository,
   RuntimeConfigRepository,
+  type RuntimeConfigRow,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import type {
@@ -14,6 +17,7 @@ import type {
   GenerationCreateResult,
   GenerationExecutor,
   GenerationTriggerDto,
+  RuntimeBackendSnapshot,
 } from './types.js';
 import { toRuntimeSnapshot } from './types.js';
 
@@ -31,16 +35,32 @@ import { toRuntimeSnapshot } from './types.js';
  * `system_prompt_snapshot` + `runtime_config_id`）+ `insert generation_message_link`
  * （`direction='input'`、`content_snapshot`、`is_trigger`、`seq_in_generation`）——
  * 只记录 ContextAssembler 过滤 + 确定性截断后**最终实际提交给 Runtime 的输入**（被截断的不记录）。
+ *
+ * **runtime_snapshot 真正冻结**（5.3 Review）：创建时解析 backend（provider_connection /
+ * external_runtime_config）并把执行所需全部非 Secret 配置值 + secret_ref 冻结进 snapshot；
+ * 5.4 执行据此 + SecretStore(ref) 构造请求，不得按 id 重读 mutable config。
+ *
+ * **调度边界**（5.3 Review）：generation + input links **先 durable commit**，commit 后才调用
+ * executor；executor 的同步 throw / Promise reject **不得**把已成功创建的 Generation 反转成
+ * "创建失败"——捕获并记录，不 rollback/delete 已 commit Generation，不产生 unhandled rejection。
  */
 
 /** 仅创建类 POST 幂等记录 resource_type（第三关 §5.23）。 */
 export const GENERATION_RESOURCE_TYPE = 'generation';
+
+/** 服务日志（pino 子集；warn 用于 executor 调度失败记录）。 */
+export interface GenerationCreateLogger {
+  info: (msg: string) => void;
+  warn?: (msg: string) => void;
+}
 
 export interface GenerationCreateDeps {
   tx: TransactionManager;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
   generationRepo: Pick<GenerationRepository, 'findActiveByConversation'>;
   runtimeConfigRepo: Pick<RuntimeConfigRepository, 'findByAgent'>;
+  providerConnectionRepo: Pick<ProviderConnectionRepository, 'findById'>;
+  externalRuntimeConfigRepo: Pick<ExternalRuntimeConfigRepository, 'findById'>;
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   assembler: ContextAssembler;
   /** 5.4 编排入口；本阶段缺省 stub（测试注入 fake 证明"调度被调用"）。 */
@@ -50,7 +70,7 @@ export interface GenerationCreateDeps {
    * 必须用事务 client 构造仓储，保证 generation + link 原子回滚。
    */
   linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
-  log?: { info: (msg: string) => void };
+  log?: GenerationCreateLogger;
 }
 
 /** PG unique violation 错误形态（duck-type，不 import pg 类型）。 */
@@ -91,7 +111,15 @@ export class GenerationCreateService {
       });
     }
 
-    // 2. 应用层 active Generation 检查（并发兜底由 DB partial unique index，见步骤 5）。
+    // 2. message_ids 语义（5.3 Review）：显式空数组 `[]` → 409，禁止静默退回自动模式。
+    if (input.triggerMessageIds !== undefined && input.triggerMessageIds.length === 0) {
+      throw new AppError('invalid_state', {
+        message: 'message_ids 显式为空数组，禁止静默退回自动模式',
+        userMessage: 'message_ids 不能为空数组（缺省该字段才走自动选择）',
+      });
+    }
+
+    // 3. 应用层 active Generation 检查（并发兜底由 DB partial unique index，见步骤 6）。
     const active = await this.deps.generationRepo.findActiveByConversation(input.conversationId);
     if (active !== undefined) {
       throw new AppError('generation_in_progress', {
@@ -101,7 +129,8 @@ export class GenerationCreateService {
       });
     }
 
-    // 3. 组装 Model Context（只读）：Trigger 选择（自动 / 显式）+ 因果历史 + 确定性截断。
+    // 4. 组装 Model Context（只读）：Trigger 选择（自动 / 显式）+ 因果历史 + 确定性截断。
+    //    ContextBudgetExceededError 为 Chat/Context domain error，由 API 层映射 422。
     const assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
@@ -109,6 +138,7 @@ export class GenerationCreateService {
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
+    // 非空显式 message_ids 过滤后为空同样落到这里。
     if (assembled.triggerMessageIds.length === 0) {
       throw new AppError('invalid_state', {
         message: 'no unanswered user messages to answer',
@@ -116,7 +146,7 @@ export class GenerationCreateService {
       });
     }
 
-    // 4. 冻结 Runtime 快照（创建即固定；Secret 只存 ref，不读明文 env）。
+    // 5. 解析 Runtime backend 并冻结快照（5.3 Review：创建即固定，Secret 只存 ref）。
     const runtimeConfig = await this.deps.runtimeConfigRepo.findByAgent(conv.agentId);
     if (runtimeConfig === undefined) {
       throw new AppError('provider_unconfigured', {
@@ -124,9 +154,10 @@ export class GenerationCreateService {
         userMessage: '该 Agent 尚未配置运行环境，无法创建生成',
       });
     }
-    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig);
+    const backend = await this.resolveBackend(runtimeConfig);
+    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend);
 
-    // 5. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
+    // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
     const generationId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
@@ -171,14 +202,20 @@ export class GenerationCreateService {
       throw err;
     }
 
-    // 6. Trigger 摘要（按 assembled 顺序；显式/自动均已在 ContextAssembler 内排序）。
+    // 7. Trigger 摘要（按 assembled 顺序；显式/自动均已在 ContextAssembler 内排序）。
     const triggerMessages = await this.loadTriggerMessages(assembled.triggerMessageIds);
 
-    // 7. 创建后调度执行（5.4 编排入口；本阶段 stub 证明"调度被调用"）。
+    // 8. **commit 后**调度执行（5.3 Review）：generation + links 已 durable；
+    //    executor 同步 throw / Promise reject 不反转 202 结果、不 rollback、不 unhandled。
     if (this.deps.executor !== undefined) {
-      await this.deps.executor(generationId);
+      try {
+        await this.deps.executor(generationId);
+      } catch (err) {
+        this.deps.log?.warn?.(
+          `generation ${generationId} scheduling failed (ignored, creation committed): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
-    this.deps.log?.info(`generation ${generationId} scheduled for execution`);
 
     return {
       generationId,
@@ -192,6 +229,37 @@ export class GenerationCreateService {
         assembledBy: 'ContextAssembler',
       },
     };
+  }
+
+  /** 解析 Runtime backend（provider_connection 或 external_runtime_config）；缺失 → fail-closed。 */
+  private async resolveBackend(runtimeConfig: RuntimeConfigRow): Promise<RuntimeBackendSnapshot> {
+    const providerId = runtimeConfig.providerConnectionId ?? null;
+    const externalId = runtimeConfig.externalRuntimeConfigId ?? null;
+
+    if (externalId !== null) {
+      const config = await this.deps.externalRuntimeConfigRepo.findById(externalId);
+      if (config === undefined) {
+        throw new AppError('provider_unconfigured', {
+          message: `external_runtime_config ${externalId} not found`,
+          userMessage: '外部运行环境配置缺失，无法创建生成',
+        });
+      }
+      return { kind: 'external', config };
+    }
+    if (providerId !== null) {
+      const connection = await this.deps.providerConnectionRepo.findById(providerId);
+      if (connection === undefined) {
+        throw new AppError('provider_unconfigured', {
+          message: `provider_connection ${providerId} not found`,
+          userMessage: 'Provider 连接配置缺失，无法创建生成',
+        });
+      }
+      return { kind: 'provider', connection };
+    }
+    throw new AppError('provider_unconfigured', {
+      message: `runtime_config for agent has no provider_connection_id or external_runtime_config_id`,
+      userMessage: '该 Agent 的运行环境未绑定任何后端连接，无法创建生成',
+    });
   }
 
   /** 按 `triggerMessageIds` 顺序取 Trigger 摘要（`listByIds` 不保序，这里按 id 归位）。 */

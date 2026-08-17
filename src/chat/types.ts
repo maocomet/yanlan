@@ -1,4 +1,8 @@
-import type { RuntimeConfigRow } from '../repository/index.js';
+import type {
+  ExternalRuntimeConfigRow,
+  ProviderConnectionRow,
+  RuntimeConfigRow,
+} from '../repository/index.js';
 
 /**
  * 5.3 Generation 创建领域类型（Chat Core 层）。
@@ -6,30 +10,63 @@ import type { RuntimeConfigRow } from '../repository/index.js';
  * 核心语义（第三关 §6.1 / 顺序书 5.3）：
  * - **创建即快照**：`runtime_snapshot` / `system_prompt_snapshot` / 最终 input snapshot
  *   在创建事务内固定，之后 Agent 配置变化不影响历史 Generation。
- * - `runtime_snapshot` 冻结 runtime_config 字段；Provider 凭证只存 `secret_ref`
- *   （`provider_connection_id` / `external_runtime_config_id`），**绝不明文**。
- * - 创建后调度执行经 `GenerationExecutor`（5.4 编排入口；本阶段缺省 stub）。
+ * - **runtime_snapshot 真正冻结**（5.3 Review）：除保留 connection/config id 作 provenance 外，
+ *   冻结 Runtime 执行所需的**全部非 Secret 配置值**（base_url / model / params / capabilities /
+ *   provider）；Secret 不存明文，只冻结创建时的 **secret_ref**（`key_ref` / `auth_token_ref`）。
+ *   5.4 执行据此 + SecretStore(ref) 构造请求，**不得**按 snapshot 中的 id 重读 mutable current config
+ *   改变本 Generation；5.6 retry 直接复制该 snapshot，不重新解析当前配置。
  */
 
-/** 冻结的 Runtime 快照（5.4 编排据此组装 `NormalizedGenerateRequest`）。 */
+/** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
   runtime_type: 'openrouter' | 'glm' | 'external';
   model: string;
   params: Record<string, unknown>;
   capabilities: Record<string, unknown>;
+  /** provenance（追溯用；执行不得据此重读 mutable config） */
   provider_connection_id?: string | null;
   external_runtime_config_id?: string | null;
+  /** 冻结：Provider 名（provider-based，如 'openrouter' / 'glm'）。 */
+  provider?: string | null;
+  /** 冻结：服务 base_url（provider_connection.base_url 或 external_runtime_config.base_url）。 */
+  base_url?: string | null;
+  /** 冻结：Provider API Key 的 secret_ref（不存明文）。 */
+  key_ref?: string | null;
+  /** 冻结：外部 Runtime token 的 secret_ref（不存明文）。 */
+  auth_token_ref?: string | null;
 }
 
-/** 从 runtime_config 行冻结快照（创建即固定；Secret 只存 ref，不入明文）。 */
-export function toRuntimeSnapshot(row: RuntimeConfigRow): RuntimeSnapshot {
-  return {
+/** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
+export type RuntimeBackendSnapshot =
+  | { kind: 'provider'; connection: ProviderConnectionRow }
+  | { kind: 'external'; config: ExternalRuntimeConfigRow };
+
+/**
+ * 从 runtime_config 行 + 已解析 backend 冻结快照（创建即固定；Secret 只存 ref，不入明文）。
+ * 覆盖"后续执行所需全部字段"：model / params / capabilities / base_url / secret_ref / provider，
+ * 使 5.4 无需再读 mutable config row。
+ */
+export function toRuntimeSnapshot(row: RuntimeConfigRow, backend: RuntimeBackendSnapshot): RuntimeSnapshot {
+  const base: RuntimeSnapshot = {
     runtime_type: row.runtimeType as RuntimeSnapshot['runtime_type'],
     model: row.model,
     params: (row.params ?? {}) as Record<string, unknown>,
     capabilities: (row.capabilities ?? {}) as Record<string, unknown>,
     provider_connection_id: row.providerConnectionId ?? null,
     external_runtime_config_id: row.externalRuntimeConfigId ?? null,
+  };
+  if (backend.kind === 'provider') {
+    return {
+      ...base,
+      provider: backend.connection.provider,
+      base_url: backend.connection.baseUrl ?? null,
+      key_ref: backend.connection.keyRef ?? null,
+    };
+  }
+  return {
+    ...base,
+    base_url: backend.config.baseUrl,
+    auth_token_ref: backend.config.authTokenRef,
   };
 }
 
@@ -39,7 +76,12 @@ export type GenerationExecutor = (generationId: string) => void | Promise<void>;
 /** 创建请求（服务层输入）。 */
 export interface GenerationCreateInput {
   conversationId: string;
-  /** 显式 Trigger message_ids；缺省 = 自动 per-message 未答复判定（空数组亦走自动）。 */
+  /**
+   * 显式 Trigger message_ids（5.3 Review 语义）：
+   * - 缺省（undefined）→ 自动 per-message 未答复判定；
+   * - 显式空数组 `[]` → `409 invalid_state`（禁止静默退回自动模式）；
+   * - 非空数组 → 显式 Trigger（过滤后为空同样 409）。
+   */
   triggerMessageIds?: string[];
 }
 

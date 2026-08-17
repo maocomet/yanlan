@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { GENERATION_RESOURCE_TYPE, type GenerationCreateService } from '../chat/index.js';
 import type { GenerationCreateResult } from '../chat/index.js';
+import { ContextBudgetExceededError } from '../context/index.js';
+import { AppError } from '../errors/AppError.js';
 
 export interface GenerationRouteDeps {
   createService: GenerationCreateService;
@@ -57,10 +59,23 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
     async (req, reply) => {
       const { conversation_id } = req.params as { conversation_id: string };
       const body = req.body as { message_ids?: string[] } | null;
-      const result = await deps.createService.create({
-        conversationId: conversation_id,
-        triggerMessageIds: body?.message_ids,
-      });
+      let result: GenerationCreateResult;
+      try {
+        result = await deps.createService.create({
+          conversationId: conversation_id,
+          triggerMessageIds: body?.message_ids,
+        });
+      } catch (err) {
+        // 5.3 Review：Context budget 超限为 Chat/Context domain error，在 Generation API 层
+        // 稳定映射为 `422 context_budget_exceeded`（独立错误码，不并入 Provider error 系列）。
+        if (err instanceof ContextBudgetExceededError) {
+          throw new AppError('context_budget_exceeded', {
+            message: err.message,
+            userMessage: '上下文超出 token 预算，请精简会话内容后重试',
+          });
+        }
+        throw err;
+      }
       req.idemResourceId = result.generationId;
       reply.code(202);
       return { generation: toGenerationCreatedDto(result) };

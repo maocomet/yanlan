@@ -24,6 +24,9 @@ export const ERROR_CODES = {
   provider_unconfigured: { httpStatus: 500 },
   payload_too_large: { httpStatus: 413 },
   generation_in_progress: { httpStatus: 409 },
+  // 5.3 Review：Context budget 超限（protected context > token budget）——Chat/Context domain error，
+  // 独立错误码，不并入 Runtime Provider error 系列。
+  context_budget_exceeded: { httpStatus: 422 },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;
