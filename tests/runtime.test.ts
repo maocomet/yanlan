@@ -10,7 +10,10 @@
  *  F. RuntimeRegistry：注册/解析/未注册（openrouter / glm）明确错误
  *  G. createDefaultRuntimeRegistry：external 预注册可用；fake runtime 可注入
  *  H. error 映射：各稳定 code 归一化正确 + Secret 不泄漏
- *  I. createExternalRuntimeChatRuntimeFromConfig：baseUrl 缺省报错；auth_token_ref 经 SecretStore 解析
+ *  I.  factory fail-closed：auth_token_ref 缺失 → provider_unconfigured，无网络请求
+ *  I2. factory fail-closed：SecretStore 解析失败 → provider_unconfigured，无网络请求
+ *  I3. factory 解析成功（secret 存在）→ 走 Mock；baseUrl 缺省仍 fail-closed
+ *  I4. 显式 fake credential 注入仍可走 Mock（fake 仅限 test/mock 显式，不作生产默认）
  *
  * 测试纯本地（Mock HTTP server on 127.0.0.1:0），不依赖真实互联网 / 真实 Provider / DB。
  */
@@ -24,6 +27,7 @@ import {
   ChatRuntimeError,
   type ChatRuntimeErrorKind,
   ExternalRuntimeChatRuntime,
+  FAKE_EXTERNAL_SERVICE_TOKEN,
   RuntimeRegistry,
   createDefaultRuntimeRegistry,
   createExternalRuntimeChatRuntimeFromConfig,
@@ -35,7 +39,7 @@ import {
   type NormalizedToolCall,
   type RuntimeStreamDeps,
 } from '../src/runtime/index.js';
-import { InMemorySecretStore } from '../src/secret/index.js';
+import { InMemorySecretStore, type SecretStore } from '../src/secret/index.js';
 
 const TOKEN = 'mock-service-token-9a2f';
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
@@ -355,32 +359,110 @@ describe('5.0 · Chat Runtime 抽象 + Registry + ExternalRuntimeChatRuntime', (
     expect(env3.message).not.toContain('super-secret-value');
   });
 
-  it('I. createExternalRuntimeChatRuntimeFromConfig：baseUrl 缺省报错；auth_token_ref 经 SecretStore 解析', async () => {
+  it('I. factory fail-closed：auth_token_ref 缺失 → provider_unconfigured，且无网络请求', async () => {
+    const secretStore = new InMemorySecretStore(KEY_B64);
+    let fetchCalls = 0;
+    const spyFetch: typeof fetch = async () => {
+      fetchCalls += 1;
+      throw new Error('should never be called');
+    };
+    // auth_token_ref 缺失（null / 空串）→ 抛出，不构造 runtime，不发出任何请求
+    for (const authTokenRef of [null, '']) {
+      await expect(
+        createExternalRuntimeChatRuntimeFromConfig(
+          { name: 'bad', baseUrl: 'http://127.0.0.1:9/v1', authTokenRef },
+          secretStore,
+          { fetchImpl: spyFetch },
+        ),
+      ).rejects.toBeInstanceOf(ChatRuntimeError);
+    }
+    expect(fetchCalls).toBe(0);
+    // 信封为 provider_unconfigured（HTTP 500 语义）
+    try {
+      await createExternalRuntimeChatRuntimeFromConfig(
+        { name: 'bad', baseUrl: 'http://127.0.0.1:9/v1', authTokenRef: null },
+        secretStore,
+        { fetchImpl: spyFetch },
+      );
+      expect.fail('should throw');
+    } catch (err) {
+      const e = err as ChatRuntimeError;
+      expect(e.kind).toBe('runtime_unavailable');
+      expect(e.code).toBe('provider_unconfigured');
+      expect(e.message).toContain('auth_token_ref');
+    }
+  });
+
+  it('I2. factory fail-closed：SecretStore 解析失败 → provider_unconfigured，且无网络请求', async () => {
+    const secretStore = new InMemorySecretStore(KEY_B64);
+    let fetchCalls = 0;
+    const spyFetch: typeof fetch = async () => {
+      fetchCalls += 1;
+      throw new Error('should never be called');
+    };
+    // secret 未 set → get 返回 undefined（解析失败）→ fail-closed
+    await expect(
+      createExternalRuntimeChatRuntimeFromConfig(
+        { name: 'bad', baseUrl: 'http://127.0.0.1:9/v1', authTokenRef: 'external:missing_token' },
+        secretStore,
+        { fetchImpl: spyFetch },
+      ),
+    ).rejects.toMatchObject({ kind: 'runtime_unavailable', code: 'provider_unconfigured' });
+    expect(fetchCalls).toBe(0);
+
+    // SecretStore.get 抛错 → 同样 fail-closed（provider_unconfigured），无网络请求
+    const throwingStore: SecretStore = {
+      get: async () => {
+        throw new Error('store unavailable');
+      },
+      encrypt: async (s) => s,
+      decrypt: async (s) => s,
+      redact: (s) => s,
+    };
+    await expect(
+      createExternalRuntimeChatRuntimeFromConfig(
+        { name: 'bad', baseUrl: 'http://127.0.0.1:9/v1', authTokenRef: 'external:token' },
+        throwingStore,
+        { fetchImpl: spyFetch },
+      ),
+    ).rejects.toMatchObject({ kind: 'runtime_unavailable', code: 'provider_unconfigured' });
+    expect(fetchCalls).toBe(0);
+  });
+
+  it('I3. factory 解析成功（secret 存在）→ 正常构造并走 Mock；baseUrl 缺省仍 fail-closed', async () => {
     await startMock({ defaultScenario: 'normal' });
     const secretStore = new InMemorySecretStore(KEY_B64);
     await secretStore.set('external:service_token', TOKEN);
 
-    // auth_token_ref 解析 → 真实 token，主链路可跑通
-    const rt1 = await createExternalRuntimeChatRuntimeFromConfig(
+    const rt = await createExternalRuntimeChatRuntimeFromConfig(
       { name: 'xiaoke-prod', baseUrl: mock!.baseUrl, authTokenRef: 'external:service_token' },
       secretStore,
     );
-    expect(rt1.runtimeType).toBe('external');
+    expect(rt.runtimeType).toBe('external');
     const sink = new CaptureSink();
-    const result = await rt1.stream(makeRequest(), { sink: sink.sink });
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
     expect(result.status).toBe('completed');
 
-    // 未配置 auth_token_ref → fake token（本阶段），可构造
-    const rt2 = await createExternalRuntimeChatRuntimeFromConfig(
-      { name: 'xiaoke-fake', baseUrl: mock!.baseUrl, authTokenRef: null },
-      secretStore,
-    );
-    expect(rt2.runtimeType).toBe('external');
-
-    // baseUrl 缺省 → ChatRuntimeError（runtime_unavailable）
     await expect(
       createExternalRuntimeChatRuntimeFromConfig({ name: 'bad', baseUrl: '' }, secretStore),
     ).rejects.toBeInstanceOf(ChatRuntimeError);
+  });
+
+  it('I4. 显式 fake credential（test/mock 注入）仍可正常走 Mock（无鉴权 Mock）', async () => {
+    // Mock 不配置 serviceToken（无鉴权）→ 显式 fake token 注入可走通；fake 仅限 test/mock 显式注入
+    const noAuthMock = createMockExternalRuntime({ defaultScenario: 'normal' });
+    await noAuthMock.start();
+    try {
+      const rt = new ExternalRuntimeChatRuntime({
+        baseUrl: noAuthMock.baseUrl,
+        serviceToken: FAKE_EXTERNAL_SERVICE_TOKEN,
+      });
+      const sink = new CaptureSink();
+      const result = await rt.stream(makeRequest(), { sink: sink.sink });
+      expect(result.status).toBe('completed');
+    } finally {
+      await noAuthMock.stop();
+    }
   });
 
   it('J. deps 类型：RuntimeStreamDeps 契约可被调用方使用', async () => {

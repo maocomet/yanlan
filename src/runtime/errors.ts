@@ -28,9 +28,17 @@ export function isRuntimeStableCode(code: unknown): code is RuntimeStableCode {
   return typeof code === 'string' && (RUNTIME_STABLE_CODES as readonly string[]).includes(code);
 }
 
-/** ChatRuntimeError 内部类别（kind → 稳定 code 信封）。 */
+/**
+ * ChatRuntimeError 内部类别（kind → 稳定 code 信封）。
+ * 语义约定：
+ * - `runtime_unavailable` = **配置层**缺失 / 未注册 / 凭证无法解析（baseUrl / auth_token_ref /
+ *   SecretStore 失败；registry 未注册）→ 信封 `provider_unconfigured`（HTTP 500），**fail-closed，
+ *   不发出外部请求**。
+ * - "运行期连接不可达 / 网络失败"不归此 kind——External 侧的 `runtime_unavailable`（adapter 五态之一）
+ *   经 mapProviderError 的 EXTERNAL_KIND_TO_CODE 映射为 `external_runtime_error`（HTTP 502）。
+ */
 export const CHAT_RUNTIME_ERROR_KINDS = [
-  'runtime_unavailable', // Runtime 不可达 / 未注册
+  'runtime_unavailable', // 配置缺失 / 未注册 / 凭证不可解析（信封 provider_unconfigured，500）
   'provider_error',
   'provider_overloaded',
   'timeout',
@@ -42,6 +50,7 @@ export const CHAT_RUNTIME_ERROR_KINDS = [
 export type ChatRuntimeErrorKind = (typeof CHAT_RUNTIME_ERROR_KINDS)[number];
 
 const KIND_TO_CODE: Record<ChatRuntimeErrorKind, ErrorCode> = {
+  // 配置层缺失（baseUrl/auth_token_ref/secret 不可解析、registry 未注册）→ provider_unconfigured（500）
   runtime_unavailable: 'provider_unconfigured',
   provider_error: 'provider_error',
   provider_overloaded: 'provider_overloaded',

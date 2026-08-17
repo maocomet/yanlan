@@ -16,8 +16,14 @@ import type {
 
 /**
  * 5.0 ExternalRuntimeChatRuntime：把 4.9 ExternalRuntimeAdapter 包一层为统一 ChatRuntime，
- * 注册为 `external`。构造参数来自 external_runtime_config（baseUrl / auth_token_ref 经
- * SecretStore 解析，本阶段用 fake token）。
+ * 注册为 `external`。
+ *
+ * - 生产路径经 createExternalRuntimeChatRuntimeFromConfig（baseUrl / auth_token_ref 经
+ *   SecretStore 解析，**fail-closed**：baseUrl / auth_token_ref 缺失或 SecretStore 解析失败
+ *   → ChatRuntimeError('runtime_unavailable' → 信封 provider_unconfigured)，不构造 runtime、
+ *   不发出任何外部请求）。
+ * - fake token（FAKE_EXTERNAL_SERVICE_TOKEN）仅供 test / mock **显式注入**，不作生产默认；
+ *   构造器要求显式传入已解析的 serviceToken，无隐式 fallback。
  *
  * 契约（对齐 ChatRuntime）：
  * - stream()：连接阶段失败（流未建立）→ StreamResult{status:'error'}，不抛；已建立流 →
@@ -25,7 +31,7 @@ import type {
  * - generate() / status() / usage() / abort()：透传 adapter，业务错误抛 ChatRuntimeError。
  */
 
-/** 本阶段（未接真实 Secret）默认 service token（fake）。 */
+/** 仅供 test / mock 显式注入的 fake service token；不得作为生产 factory 隐式默认。 */
 export const FAKE_EXTERNAL_SERVICE_TOKEN = 'fake-external-service-token';
 
 export interface ExternalRuntimeChatRuntimeOptions {
@@ -82,21 +88,34 @@ export class ExternalRuntimeChatRuntime implements ChatRuntime {
 }
 
 /**
- * 由 external_runtime_config 行构造 ExternalRuntimeChatRuntime：
- * baseUrl 取 config.baseUrl；service token 经 SecretStore 按 auth_token_ref 解析，
- * 未配置（本阶段尚未接真实凭证）用 fake token。
+ * 由 external_runtime_config 行构造 ExternalRuntimeChatRuntime（**fail-closed**）：
+ * baseUrl 取 config.baseUrl；service token 经 SecretStore 按 auth_token_ref 解析。
+ * - baseUrl 缺失 / auth_token_ref 缺失 / SecretStore 解析失败（返回 undefined 或抛错）
+ *   → ChatRuntimeError('runtime_unavailable' → 信封 provider_unconfigured)，不构造 runtime、不发出外部请求。
+ * - 不做任何隐式 fake 兜底：fake credential 只能由调用方（test / mock）显式注入构造器。
  */
 export async function createExternalRuntimeChatRuntimeFromConfig(
   config: { baseUrl?: string | null; authTokenRef?: string | null; name?: string },
   secretStore: SecretStore,
   opts: Partial<Pick<ExternalRuntimeChatRuntimeOptions, 'serviceId' | 'requestTimeoutMs' | 'fetchImpl' | 'onRunStatusChange'>> = {},
 ): Promise<ExternalRuntimeChatRuntime> {
+  const name = config.name ?? '(unnamed)';
   const baseUrl = config.baseUrl ?? '';
   if (baseUrl === '') {
-    throw new ChatRuntimeError('runtime_unavailable', `external_runtime_config "${config.name ?? '(unnamed)'}" has no baseUrl`);
+    throw new ChatRuntimeError('runtime_unavailable', `external_runtime_config "${name}" has no baseUrl`);
   }
   const authTokenRef = config.authTokenRef ?? '';
-  const serviceToken =
-    authTokenRef !== '' ? (await secretStore.get(authTokenRef)) ?? FAKE_EXTERNAL_SERVICE_TOKEN : FAKE_EXTERNAL_SERVICE_TOKEN;
+  if (authTokenRef === '') {
+    throw new ChatRuntimeError('runtime_unavailable', `external_runtime_config "${name}" has no auth_token_ref`);
+  }
+  let serviceToken: string | undefined;
+  try {
+    serviceToken = await secretStore.get(authTokenRef);
+  } catch {
+    throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" lookup failed in SecretStore`);
+  }
+  if (serviceToken === undefined) {
+    throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" not resolvable from SecretStore`);
+  }
   return new ExternalRuntimeChatRuntime({ baseUrl, serviceToken, ...opts });
 }
