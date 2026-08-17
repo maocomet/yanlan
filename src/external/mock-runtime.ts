@@ -361,7 +361,11 @@ export function createMockExternalRuntime(options: MockRuntimeOptions = {}): Moc
     const stream = streams.get(gen);
     const internal = internals.get(gen);
     if (run === undefined || stream === undefined || internal === undefined || stream.closed) return;
-    if (run.status === 'aborted' || run.status === 'error') return;
+    if (run.status === 'aborted' || run.status === 'error') {
+      // 终态（error/aborted）已写事件 → 关闭 SSE 响应（避免连接泄漏，server.close() 挂起）
+      endStream(gen);
+      return;
+    }
     if (internal.stepIndex >= internal.steps.length) {
       endStream(gen);
       return;
