@@ -82,7 +82,7 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       provider,
       name: provider,
       apiKeyCiphertext: Buffer.from('fake-envelope'),
-      keyRef: `${provider}:key`,
+      keyRef: `${provider}:sk_fake`,
       status: 'ok',
       enabled: 1,
     });

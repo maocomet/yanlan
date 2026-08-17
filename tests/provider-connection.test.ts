@@ -4,9 +4,11 @@ import { AuditLogRepository, ProviderConnectionRepository } from '../src/reposit
 import {
   createSecretStore,
   ProviderConnectionSecretService,
+  SECRET_VERSION_PREFIX,
   testProviderConnection,
   type SecretStore,
 } from '../src/secret/index.js';
+import { toRuntimeSnapshot } from '../src/chat/types.js';
 import { buildApp } from '../src/server/app.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -83,12 +85,12 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(await svc.getDecryptedApiKey(row)).toBe(FAKE_KEY);
     });
 
-    it('密文落库不透明文：api_key_ciphertext 为 BYTEA(Buffer)，key_ref=openrouter:key', async () => {
+    it('密文落库不透明文：api_key_ciphertext 为 BYTEA(Buffer)，key_ref 唯一指向本行', async () => {
       const svc = makeService();
       const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
       expect(row.apiKeyCiphertext).toBeInstanceOf(Buffer);
       expect(row.apiKeyCiphertext.toString('utf8')).not.toContain(FAKE_KEY);
-      expect(row.keyRef).toBe('openrouter:key');
+      expect(row.keyRef).toMatch(new RegExp(`^openrouter:${SECRET_VERSION_PREFIX}${row.id}$`));
       // 重新读取仍为密文
       const loaded = await svc.findById(row.id);
       expect(loaded!.apiKeyCiphertext.toString('utf8')).not.toContain(FAKE_KEY);
@@ -157,7 +159,7 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
         provider: 'openrouter',
         name: 'corrupt',
         apiKeyCiphertext: Buffer.from('not-a-valid-envelope'),
-        keyRef: 'openrouter:key',
+        keyRef: 'openrouter:sk_corrupt',
         status: 'untested',
         enabled: 1,
       });
@@ -185,7 +187,7 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       const pc = body.provider_connection;
       expect(pc.id).toBeTruthy();
       expect(pc.provider).toBe('openrouter');
-      expect(pc.key_ref).toBe('openrouter:key');
+      expect(pc.key_ref).toMatch(new RegExp(`^openrouter:${SECRET_VERSION_PREFIX}`));
       expect(pc.status).toBe('untested');
       expect(JSON.stringify(body)).not.toContain(FAKE_KEY);
       expect(JSON.stringify(body)).not.toContain('api_key_ciphertext');
@@ -302,6 +304,60 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(rows.some((r) => r.action === 'provider_connection.create')).toBe(true);
       expect(rows.some((r) => r.action === 'provider_connection.test')).toBe(true);
       await app.close();
+    });
+  });
+
+  describe('Secret snapshot 生命周期（5.7 Review A）', () => {
+    it('同 provider 两个 connection 的 secret_ref 不同（唯一）', async () => {
+      const svc = makeService();
+      const c1 = await svc.create({ provider: 'openrouter', name: 'c1', apiKey: 'sk-rot-a-111' });
+      const c2 = await svc.create({ provider: 'openrouter', name: 'c2', apiKey: 'sk-rot-b-222' });
+      expect(c1.keyRef).not.toBe(c2.keyRef);
+      expect(c1.keyRef).toMatch(new RegExp(`^openrouter:${SECRET_VERSION_PREFIX}`));
+      expect(c2.keyRef).toMatch(new RegExp(`^openrouter:${SECRET_VERSION_PREFIX}`));
+      expect(await svc.getDecryptedApiKey(c1)).toBe('sk-rot-a-111');
+      expect(await svc.getDecryptedApiKey(c2)).toBe('sk-rot-b-222');
+    });
+
+    it('旋转 Key（新建连接）→ 新 secret_ref；旧 Generation snapshot 的 key_ref 仍解析旧 Key', async () => {
+      const svc = makeService();
+      const KEY_A = 'sk-rot-key-a-aaaa';
+      const KEY_B = 'sk-rot-key-b-bbbb';
+      // KEY_A → 连接 A；G1 snapshot 冻结 key_ref=ref_A（复用 5.3 toRuntimeSnapshot 真实冻结路径）
+      const connA = await svc.create({ provider: 'openrouter', name: 'A', apiKey: KEY_A });
+      const runtimeConfigRow = {
+        id: 'rc-g1',
+        agentId: 'agent-g1',
+        runtimeType: 'openrouter',
+        model: 'm',
+        params: {},
+        capabilities: {},
+        providerConnectionId: connA.id,
+        externalRuntimeConfigId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never;
+      const snapG1 = toRuntimeSnapshot(runtimeConfigRow, { kind: 'provider', connection: connA });
+      expect(snapG1.key_ref).toBe(connA.keyRef);
+      expect(snapG1.key_ref).not.toContain(KEY_A); // 快照不存明文
+
+      // rotate：新建连接 B（KEY_B），新 secret_ref
+      const connB = await svc.create({ provider: 'openrouter', name: 'B', apiKey: KEY_B });
+      expect(connB.keyRef).not.toBe(connA.keyRef);
+      expect(await svc.getDecryptedApiKey(connB)).toBe(KEY_B);
+
+      // G1 retry 用 snapshot 原 key_ref → 旧连接不可变密文 → 仍解析 KEY_A（不跟随 connB）
+      expect(await svc.resolveApiKeyByRef(snapG1.key_ref!)).toBe(KEY_A);
+      // 新 Generation（绑定 connB）用 KEY_B
+      expect(await svc.resolveApiKeyByRef(connB.keyRef)).toBe(KEY_B);
+      // 旧连接密文未被覆盖（不可变）
+      expect(await svc.getDecryptedApiKey(connA)).toBe(KEY_A);
+    });
+
+    it('resolveApiKeyByRef：非法 ref / 不存在的连接 → undefined（fail-closed）', async () => {
+      const svc = makeService();
+      expect(await svc.resolveApiKeyByRef('bad-ref')).toBeUndefined();
+      expect(await svc.resolveApiKeyByRef('openrouter:sk_no-such-connection')).toBeUndefined();
     });
   });
 });

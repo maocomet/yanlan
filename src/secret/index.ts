@@ -8,7 +8,9 @@ export type { SecretStore } from './SecretStore.js';
 export {
   ProviderConnectionSecretService,
   keyRefFor,
+  parseKeyRef,
   PROVIDER_CONNECTION_PROVIDERS,
+  SECRET_VERSION_PREFIX,
 } from './provider-connection-secret.js';
 export type {
   ProviderConnectionProvider,

@@ -34,9 +34,31 @@ export interface ProviderConnectionUpdateInput {
   enabled?: boolean;
 }
 
-/** secret_ref：`<provider>:key`（第二关 §3.10；脱敏日志 / runtime 解析用）。 */
-export function keyRefFor(provider: ProviderConnectionProvider): string {
-  return `${provider}:key`;
+/**
+ * secret_ref 前缀：`<provider>:sk_<connection_id>`（5.7 Review A）——
+ * **secret_ref 唯一 + 不可变**：连接 id 即不可变 Secret version id（该行 ciphertext 写后不改）。
+ * 满足第二关 §3.10 `<provider>:<key>` 约定；`sk_` 前缀保证 key 段以字母开头（isSecretRef 正则）。
+ */
+export const SECRET_VERSION_PREFIX = 'sk_';
+
+/**
+ * 生成 secret_ref：`<provider>:sk_<connection_id>`。
+ * 每个 ProviderConnection 一个唯一 ref（同 provider 多 connection 不碰撞；换 Key = 新建连接 → 新 ref）。
+ */
+export function keyRefFor(provider: ProviderConnectionProvider, connectionId: string): string {
+  return `${provider}:${SECRET_VERSION_PREFIX}${connectionId}`;
+}
+
+/** 解析 secret_ref → `{ provider, connectionId }`；格式不符返回 undefined。 */
+export function parseKeyRef(ref: string): { provider: string; connectionId: string } | undefined {
+  const idx = ref.indexOf(':');
+  if (idx <= 0) return undefined;
+  const provider = ref.slice(0, idx);
+  const key = ref.slice(idx + 1);
+  if (!key.startsWith(SECRET_VERSION_PREFIX)) return undefined;
+  const connectionId = key.slice(SECRET_VERSION_PREFIX.length);
+  if (connectionId === '') return undefined;
+  return { provider, connectionId };
 }
 
 /**
@@ -44,8 +66,12 @@ export function keyRefFor(provider: ProviderConnectionProvider): string {
  *
  * Secret 边界（§0.2 硬约束 14：业务层只拿 secret_ref；真实 Provider 凭证必须经 SecretStore persistence adapter）：
  * - 创建：`SecretStore.encrypt(明文 apiKey)` → `provider_connection.api_key_ciphertext`（BYTEA）落库；
- *   `key_ref` 记 secret_ref（脱敏日志用）；**api_key 明文只在请求体内瞬时存在，绝不落库 / 日志 / 返回 / 审计**；
+ *   `key_ref` = `<provider>:sk_<connection_id>`（**唯一 + 指向本行的不可变 Secret version**，脱敏日志 / runtime 解析用）；
+ *   **api_key 明文只在请求体内瞬时存在，绝不落库 / 日志 / 返回 / 审计**；
  * - 读取：`api_key_ciphertext` → `SecretStore.decrypt` 供 runtime / 连接测试；
+ * - **Secret version 不可变（5.7 Review A）**：`api_key_ciphertext` 创建后**禁止覆盖**——
+ *   **换 Key = 新建 ProviderConnection（新 key_ref）并保留旧连接**（旧连接密文不动，旧 Generation snapshot 的
+ *   key_ref 仍解析旧 Key）；不得原地覆盖 ciphertext 后声称 snapshot immutable。本服务**不提供 updateApiKey**；
  * - **adapter 本身不区分 provider（通用）**：5.7 实际接入 provider=openrouter，5.9 GLM 复用同一 adapter
  *   （仅 provider 参数不同）；不扩展到 mcp / tavily / external（各自接真实凭证时再实现，不设漂浮 TODO）。
  */
@@ -82,13 +108,15 @@ export class ProviderConnectionSecretService {
     }
     const ciphertext = await this.secretStore.encrypt(apiKey);
     const now = new Date();
+    // connection id 即不可变 Secret version id：key_ref 唯一（同 provider 多连接不碰撞）。
+    const connectionId = ulid();
     return this.repo.create({
-      id: ulid(),
+      id: connectionId,
       provider: input.provider,
       name,
       baseUrl: baseUrl === '' ? null : baseUrl,
       apiKeyCiphertext: Buffer.from(ciphertext, 'utf8'),
-      keyRef: keyRefFor(input.provider),
+      keyRef: keyRefFor(input.provider, connectionId),
       status: 'untested',
       enabled: input.enabled === false ? 0 : 1,
       createdAt: now,
@@ -136,12 +164,18 @@ export class ProviderConnectionSecretService {
     return this.secretStore.decrypt(connection.apiKeyCiphertext.toString('utf8'));
   }
 
-  /** 更换 Key：重新加密落库（旧 Generation 快照只存 key_ref，不存明文，天然不受影响）。 */
-  async updateApiKey(id: string, apiKey: string): Promise<ProviderConnectionRow | undefined> {
-    const key = apiKey.trim();
-    if (key === '') throw new AppError('validation_error', { message: 'api_key 不能为空' });
-    const ciphertext = await this.secretStore.encrypt(key);
-    return this.repo.update(id, { apiKeyCiphertext: Buffer.from(ciphertext, 'utf8') });
+  /**
+   * 按 secret_ref 解析明文 Key（5.7 Review A）：ref → 连接 id → 该行**不可变** ciphertext → decrypt。
+   * **旧 ref 永远解析旧 Key**（换 Key = 新建连接，旧连接密文不动）；
+   * 历史 Generation / retry 用其 snapshot 中原 key_ref，不会自动跟随当前 ProviderConnection 的新 Key。
+   * ref 格式不符 / 连接不存在 → undefined（fail-closed，不抛明文相关错误）。
+   */
+  async resolveApiKeyByRef(ref: string): Promise<string | undefined> {
+    const parsed = parseKeyRef(ref);
+    if (parsed === undefined) return undefined;
+    const conn = await this.repo.findById(parsed.connectionId);
+    if (conn === undefined) return undefined;
+    return this.getDecryptedApiKey(conn);
   }
 
   /**
