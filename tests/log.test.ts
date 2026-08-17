@@ -65,4 +65,29 @@ describe('4.1 结构化日志与脱敏', () => {
       nested: { password: '***', note: 'keep' },
     });
   });
+
+  it('5.1 Review 回归：author_* 不误伤；Authorization/authToken/api_key/password/secret 仍脱敏', () => {
+    const result = redactSensitive({
+      author_kind: 'user',
+      author_id: 'abc-123',
+      conversation_id: 'c1',
+      authorization: 'Bearer sk-live',
+      authToken: 'tok-secret',
+      api_key: 'sk-abc',
+      password: 'p@ss',
+      secret: 's-value',
+      auth_token_ref: 'openrouter:key',
+    });
+    expect(result).toEqual({
+      author_kind: 'user',
+      author_id: 'abc-123',
+      conversation_id: 'c1',
+      authorization: '***',
+      authToken: '***',
+      api_key: '***',
+      password: '***',
+      secret: '***',
+      auth_token_ref: '***',
+    });
+  });
 });

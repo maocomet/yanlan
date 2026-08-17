@@ -99,7 +99,9 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
   );
 
   app.post(
-    '/api/v1/conversations/:id/messages:batch',
+    // find-my-way 双冒号 `::` = 静态冒号字面量：外部 API 仍为 `/messages:batch`，
+    // 精确匹配，`/messagesXYZ` → 404（不把 `:batch` 当路径参数）。
+    '/api/v1/conversations/:id/messages::batch',
     {
       config: { idempotent: true, resourceType: 'message' },
       schema: {
@@ -124,12 +126,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       },
     },
     async (req, reply) => {
-      // find-my-way 把 `messages:batch` 末尾的 `:batch` 解析为路径参数，
-      // 这里收紧为字面量：仅精确 `/messages:batch` 放行（见完成报告）。
-      const { id, batch } = req.params as { id: string; batch?: string };
-      if (batch !== ':batch') {
-        throw new AppError('not_found', { message: 'Not Found' });
-      }
+      const { id } = req.params as { id: string };
       const body = req.body as { messages: Array<{ content: string }> };
       const created = await appendUserMessages(
         deps,

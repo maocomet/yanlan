@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
-import { ActorRepository, ConversationRepository, MessageRepository } from '../src/repository/index.js';
+import {
+  ActorRepository,
+  ConversationRepository,
+  GenerationRepository,
+  MessageRepository,
+} from '../src/repository/index.js';
 import { buildApp } from '../src/server/app.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -218,6 +223,26 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
     await app.close();
   });
 
+  it('batch 路由静态冒号：/messagesXYZ → 404；/messages 单条不受影响', async () => {
+    const app = await makeApp();
+    const agentId = await seedAgent();
+    const conv = await createConversation(app, agentId);
+
+    // 精确 /messages:batch 正常（既有测试已覆盖）；误拼 /messagesXYZ → 404
+    const xyz = await app.inject({
+      method: 'POST',
+      url: `/api/v1/conversations/${conv.id}/messagesXYZ`,
+      headers: AUTH,
+      payload: { messages: [{ content: 'x' }] },
+    });
+    expect(xyz.statusCode).toBe(404);
+
+    // /messages 单条不受影响（seq 从 1 起）
+    const single = await postMessage(app, conv.id, 'single');
+    expect(single.conversation_seq).toBe(1);
+    await app.close();
+  });
+
   it('并发 seq 分配互斥：并发 POST + batch → 无重复 seq、区间连续', async () => {
     const app = await makeApp();
     const agentId = await seedAgent();
@@ -318,6 +343,67 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
 
     const missing = await app.inject({ method: 'GET', url: '/api/v1/conversations/nope', headers: AUTH });
     expect(missing.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it('DELETE /conversations/:id 软删：置 deleted_at、幂等重删、列表/详情仍可见（既有 repo 语义）', async () => {
+    const app = await makeApp();
+    const agentId = await seedAgent();
+    const conv = await createConversation(app, agentId);
+
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(del.statusCode).toBe(200);
+    expect((del.json().conversation as ConversationLike).deleted_at).toBeTruthy();
+
+    // 幂等重删
+    const del2 = await app.inject({ method: 'DELETE', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(del2.statusCode).toBe(200);
+    expect((del2.json().conversation as ConversationLike).deleted_at).toBeTruthy();
+
+    // 既有 4.6 Repository 语义：deleted 会话在详情 / 列表仍返回并携带 deleted_at
+    const detail = await app.inject({ method: 'GET', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(detail.statusCode).toBe(200);
+    expect((detail.json().conversation as ConversationLike).deleted_at).toBeTruthy();
+
+    const list = await app.inject({ method: 'GET', url: `/api/v1/conversations?agent_id=${agentId}`, headers: AUTH });
+    const listed = (list.json().conversations as ConversationLike[]).find((c) => c.id === conv.id);
+    expect(listed?.deleted_at).toBeTruthy();
+    await app.close();
+  });
+
+  it('DELETE /conversations/:id：不存在 → 404', async () => {
+    const app = await makeApp();
+    const res = await app.inject({ method: 'DELETE', url: '/api/v1/conversations/nope', headers: AUTH });
+    expect(res.statusCode).toBe(404);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('not_found');
+    await app.close();
+  });
+
+  it('DELETE /conversations/:id 软删不物理删除：关联 Message / Generation 历史保留', async () => {
+    const app = await makeApp();
+    const agentId = await seedAgent();
+    const conv = await createConversation(app, agentId);
+    await postMessage(app, conv.id, 'm1');
+    await postMessage(app, conv.id, 'm2');
+
+    const genRepo = new GenerationRepository(t.db);
+    await genRepo.create({
+      conversationId: conv.id,
+      runtimeSnapshot: { runtime_type: 'external' },
+      systemPromptSnapshot: 'sp',
+      status: 'completed',
+    });
+
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(del.statusCode).toBe(200);
+    expect((del.json().conversation as ConversationLike).deleted_at).toBeTruthy();
+
+    // 物理删除未发生：message / generation 行仍在，历史 API 仍可读
+    expect(await countRows(t.pool, 'message')).toBe(2);
+    expect(await countRows(t.pool, 'generation')).toBe(1);
+    const list = await app.inject({ method: 'GET', url: `/api/v1/conversations/${conv.id}/messages`, headers: AUTH });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().messages.length).toBe(2);
     await app.close();
   });
 

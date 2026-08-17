@@ -90,4 +90,21 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       recent_messages: recent.items.slice().reverse().map(toMessageDto),
     };
   });
+
+  // 会话软删（第三关 §5.1 / 5.1 Review）：只置 deleted_at，不物理删除；
+  // 幂等重删返回当前状态；不存在 → 404。不级联删除 Message / Generation 历史。
+  // 列表/详情可见性沿用 4.6 ConversationRepository 既有语义（deleted 仍返回并携带 deleted_at，
+  // 见完成报告 §8 说明）。
+  app.delete('/api/v1/conversations/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const conv = await deps.conversationRepo.findById(id);
+    if (conv === undefined) {
+      throw new AppError('not_found', { message: `conversation not found: ${id}` });
+    }
+    if (conv.deletedAt !== null) {
+      return { conversation: toConversationDto(conv) }; // 幂等软删：已删返回当前状态
+    }
+    const deleted = await deps.conversationRepo.softDelete(id);
+    return { conversation: toConversationDto(deleted!) };
+  });
 }

@@ -54,8 +54,9 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
         throw new AppError('not_found', { message: 'message not found' });
       }
 
-      // 限时编辑窗口（自 created_at 起算；created_at 不可变，事务外判断即可）。
-      const windowSeconds = await readEditWindowSeconds(deps.settingsRepo);
+      // 限时编辑窗口（决策：自 created_at 起算；created_at 不可变，事务外判断即可。
+      // 缺失/非法值回退默认 300s 并记 warning，见 edit-window.ts）。
+      const windowSeconds = await readEditWindowSeconds(deps.settingsRepo, req.log);
       const ageSeconds = (new Date().getTime() - msg.createdAt.getTime()) / 1000;
       if (ageSeconds > windowSeconds) {
         throw new AppError('edit_window_expired', {
