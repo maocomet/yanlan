@@ -1,0 +1,19 @@
+/**
+ * 5.0 Chat Runtime 核心层统一出口：接口 + canonical types + Registry + error 映射框架
+ * + ExternalRuntimeChatRuntime（4.9 adapter 包装，注册为 external）。
+ *
+ * 依赖方向：Chat Core（ContextAssembler / Generation 编排）只 import 本模块；
+ * External 是 adapter（src/external/types.ts 依赖本文件并 re-export 保 4.9 兼容），
+ * Chat Core 不得反向依赖 External。
+ */
+export * from './types.js';
+export * from './errors.js';
+export type { ChatRuntime, RuntimeStreamDeps } from './interface.js';
+export { RuntimeRegistry, createDefaultRuntimeRegistry, RUNTIME_TYPES } from './registry.js';
+export type { RuntimeType, ChatRuntimeFactory } from './registry.js';
+export {
+  ExternalRuntimeChatRuntime,
+  createExternalRuntimeChatRuntimeFromConfig,
+  FAKE_EXTERNAL_SERVICE_TOKEN,
+} from './external-adapter-runtime.js';
+export type { ExternalRuntimeChatRuntimeOptions } from './external-adapter-runtime.js';
