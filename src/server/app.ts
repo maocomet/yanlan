@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { GenerationCreateService } from '../chat/index.js';
+import { GenerationCreateService, GenerationLifecycleService } from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
@@ -15,6 +15,7 @@ import {
   GenerationEventRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
+  GenerationUsageRepository,
   IdempotencyRecordRepository,
   MessageRepository,
   MessageRevisionRepository,
@@ -22,16 +23,42 @@ import {
   RuntimeConfigRepository,
   SettingsRepository,
 } from '../repository/index.js';
+import {
+  ChatRuntimeError,
+  createExternalRuntimeChatRuntimeFromConfig,
+  RuntimeRegistry,
+} from '../runtime/index.js';
+import type { SecretStore } from '../secret/SecretStore.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
-import { registerSseRoutes } from '../sse/index.js';
+import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
 import { applyRequestId } from './plugins/request-id.js';
 import { registerTestRoutes } from './__test/routes.js';
+
+/**
+ * 5.4 snapshot 感知 RuntimeRegistry：external 工厂按 Generation `runtime_snapshot` 冻结值
+ * （base_url / auth_token_ref）+ SecretStore(ref) 构造 runtime，**不重读 mutable config**。
+ * openrouter / glm 未注册（5.8 / 5.9），registry.get 抛 provider_unconfigured fail-closed。
+ */
+export function createSnapshotRuntimeRegistry(secretStore: SecretStore): RuntimeRegistry {
+  const registry = new RuntimeRegistry();
+  registry.register('external', (config) => {
+    const snapshot = config as { base_url?: string | null; auth_token_ref?: string | null } | undefined;
+    if (snapshot === undefined) {
+      throw new ChatRuntimeError('runtime_unavailable', 'external runtime requires generation runtime_snapshot');
+    }
+    return createExternalRuntimeChatRuntimeFromConfig(
+      { name: 'external-runtime', baseUrl: snapshot.base_url ?? null, authTokenRef: snapshot.auth_token_ref ?? null },
+      secretStore,
+    );
+  });
+  return registry;
+}
 
 export interface BuildAppOptions {
   /** 未提供时从 process.env 加载 */
@@ -46,7 +73,15 @@ export interface BuildAppOptions {
   idempotencyRetentionHours?: number;
   /** SSE ping 心跳间隔（ms），默认 15000（测试注入缩短）。 */
   ssePingIntervalMs?: number;
-  /** 5.3+ 生成创建后的调度入口（5.4 编排注入；缺省 stub，本阶段只证明被调用）。 */
+  /** 5.4 SSE live 空闲轮询（ms），默认 2000。 */
+  sseChannelIdleMs?: number;
+  /** 5.4 in-process per-generation 实时总线（缺省新建）。 */
+  bus?: GenerationEventBus;
+  /** 5.4 SecretStore（提供时启用生命周期编排；缺省不启用，external 无法解析 token）。 */
+  secretStore?: SecretStore;
+  /** 5.4 snapshot 感知 RuntimeRegistry（缺省按 secretStore 构造 external）。 */
+  runtimeRegistry?: RuntimeRegistry;
+  /** 5.3+ 生成创建后的调度入口（优先显式注入；缺省用 5.4 生命周期 executor）。 */
   generationExecutor?: (generationId: string) => void | Promise<void>;
 }
 
@@ -84,37 +119,63 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     );
     applyIdempotency(app, { service: idempotencyService });
 
-    // 4.8 SSE 基础设施路由（transport / replay；正式 Generation API 属后续关卡）
-    registerSseRoutes(app, {
-      generationRepo: new GenerationRepository(opts.db),
-      eventRepo: new GenerationEventRepository(opts.db),
-      pingIntervalMs: opts.ssePingIntervalMs,
-    });
-
-    // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
+    // 5.4 in-process per-generation 实时总线（SSE live 订阅 + 编排发布共用）
+    const bus = opts.bus ?? new GenerationEventBus();
     const tx: TransactionManager = new TransactionManager(opts.db);
     const conversationRepo = new ConversationRepository(opts.db);
     const messageRepo = new MessageRepository(opts.db);
     const revisionRepo = new MessageRevisionRepository(opts.db);
     const actorRepo = new ActorRepository(opts.db);
     const settingsRepo = new SettingsRepository(opts.db);
+    const generationRepo = new GenerationRepository(opts.db);
+    const linkRepo = new GenerationMessageLinkRepository(opts.db);
+    const usageRepo = new GenerationUsageRepository(opts.db);
+    const eventRepo = new GenerationEventRepository(opts.db);
 
+    // 4.8 SSE 基础设施路由 + 5.4 live 实时接线（transport / replay / seamless handoff）。
+    // bus 仅在实际发布方存在（生命周期已启用 / 显式注入）时启用 live；否则退化 4.8 重放+ping
+    // （保持 4.8 既有 fixture 测试语义：事件经 append 落库、不依赖 bus 发布）。
+    registerSseRoutes(app, {
+      generationRepo,
+      eventRepo,
+      pingIntervalMs: opts.ssePingIntervalMs,
+      bus: opts.secretStore !== undefined || opts.bus !== undefined ? bus : undefined,
+      channelIdleMs: opts.sseChannelIdleMs,
+    });
+
+    // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
     registerConversationRoutes(app, { conversationRepo, messageRepo, actorRepo });
     registerMessageRoutes(app, { conversationRepo, messageRepo, revisionRepo, tx });
     registerMessageEditRoutes(app, { conversationRepo, messageRepo, revisionRepo, settingsRepo, tx });
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
-    const generationRepo = new GenerationRepository(opts.db);
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
-    const historyBuilder = new HistoryBuilder({
-      generations: generationRepo,
-      links: new GenerationMessageLinkRepository(opts.db),
-    });
+    const historyBuilder = new HistoryBuilder({ generations: generationRepo, links: linkRepo });
     const assembler = new ContextAssembler({
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
       historyBuilder,
     });
+
+    // 5.4 生命周期编排：提供 secretStore 时启用（external runtime 经 snapshot + SecretStore(ref) 解析）。
+    let lifecycle: GenerationLifecycleService | undefined;
+    if (opts.secretStore !== undefined) {
+      const registry = opts.runtimeRegistry ?? createSnapshotRuntimeRegistry(opts.secretStore);
+      lifecycle = new GenerationLifecycleService({
+        tx,
+        generationRepo,
+        linkRepo,
+        messageRepo,
+        usageRepo,
+        eventRepo,
+        bus,
+        registry,
+        secretStore: opts.secretStore,
+        log: app.log,
+      });
+    }
+    const executor = opts.generationExecutor ?? lifecycle?.executor;
+
     const generationCreateService = new GenerationCreateService({
       tx,
       conversationRepo,
@@ -124,10 +185,16 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(opts.db),
       messageRepo,
       assembler,
-      executor: opts.generationExecutor,
+      executor,
       log: app.log,
     });
-    registerGenerationRoutes(app, { createService: generationCreateService });
+    registerGenerationRoutes(app, {
+      createService: generationCreateService,
+      generationRepo,
+      linkRepo,
+      messageRepo,
+      usageRepo,
+    });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

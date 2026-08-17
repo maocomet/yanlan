@@ -130,6 +130,26 @@ export class GenerationRepository extends BaseRepository {
     return row;
   }
 
+  /**
+   * terminal CAS（5.4 编排 / 5.5 abort 竞态裁决）：仅当当前状态仍为 active
+   * （pending/running/streaming）时迁移为 terminal（completed / failed / aborted），
+   * 返回更新后的行；已是 terminal → 返回 undefined（不产生双终态）。
+   * 并发写终态只允许一方胜出（行级条件更新）。
+   */
+  async casTerminal(
+    id: string,
+    status: 'completed' | 'failed' | 'aborted',
+    finishedAt: Date,
+    errorCode?: string,
+  ): Promise<GenerationRow | undefined> {
+    const [row] = await this.db
+      .update(generation)
+      .set({ status, finishedAt, ...(errorCode !== undefined ? { errorCode } : {}) })
+      .where(and(eq(generation.id, id), inArray(generation.status, ACTIVE_GENERATION_STATUSES)))
+      .returning();
+    return row;
+  }
+
   /** 按状态计数（状态扫描辅助）。 */
   async countByStatus(statuses: GenerationStatus[]): Promise<number> {
     const [row] = await this.db

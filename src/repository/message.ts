@@ -168,6 +168,11 @@ export class MessageRepository extends BaseRepository {
     return this.update(id, { deletedAt: at });
   }
 
+  /** 仅当消息仍为 streaming（未 completed）时标记为 error（5.4 终态部分消息清理；不覆盖已完成）。 */
+  async markStreamingAsError(id: string): Promise<void> {
+    await this.db.update(message).set({ status: 'error' }).where(and(eq(message.id, id), eq(message.status, 'streaming')));
+  }
+
   /** 硬删除（仅测试/运维；FK CASCADE 会连带 revision / generation_message_link）。 */
   async delete(id: string): Promise<boolean> {
     const [row] = await this.db.delete(message).where(eq(message.id, id)).returning({ id: message.id });

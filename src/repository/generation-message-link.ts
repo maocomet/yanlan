@@ -61,6 +61,17 @@ export class GenerationMessageLinkRepository extends BaseRepository {
       .orderBy(asc(generationMessageLink.seqInGeneration));
   }
 
+  /** 按 generation 拉取 output links（assistant 消息），按 `seq_in_generation` 升序（5.4 落库 / 终态快照）。 */
+  async listOutputsByGeneration(generationId: string): Promise<GenerationMessageLinkRow[]> {
+    return this.db
+      .select()
+      .from(generationMessageLink)
+      .where(
+        and(eq(generationMessageLink.generationId, generationId), eq(generationMessageLink.direction, 'output')),
+      )
+      .orderBy(asc(generationMessageLink.seqInGeneration));
+  }
+
   /**
    * 历史重建原语（第三关 §6.8 / 顺序书 5.2）：某 Generation 的 **input(仅 is_trigger=true) + 全部 output**
    * links，按 `seq_in_generation` 升序，join message 带出当前 `deleted_at`。

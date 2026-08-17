@@ -14,7 +14,12 @@ import type { ChatRuntime } from './interface.js';
 export const RUNTIME_TYPES = ['openrouter', 'glm', 'external'] as const;
 export type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
-export type ChatRuntimeFactory = () => ChatRuntime | Promise<ChatRuntime>;
+/**
+ * ChatRuntime 工厂。`config` 为可选解析上下文（5.4：Generation 的 `runtime_snapshot`，
+ * 使工厂可据此 + SecretStore(ref) 按快照构造 runtime，不重读 mutable config）。
+ * 无配置需要的工厂（`() => runtime`）仍可注册（少参数函数可赋值给本类型，向后兼容）。
+ */
+export type ChatRuntimeFactory = (config?: unknown) => ChatRuntime | Promise<ChatRuntime>;
 
 export class RuntimeRegistry {
   private readonly factories = new Map<string, ChatRuntimeFactory>();
@@ -28,15 +33,18 @@ export class RuntimeRegistry {
     return this.factories.has(runtimeType);
   }
 
-  /** 解析 runtime_type → ChatRuntime；未注册抛明确错误（provider_unconfigured 信封）。 */
-  async get(runtimeType: string): Promise<ChatRuntime> {
+  /**
+   * 解析 runtime_type → ChatRuntime；未注册抛明确错误（provider_unconfigured 信封）。
+   * 可选 `config` 透传给工厂（5.4：Generation `runtime_snapshot` 冻结值）。
+   */
+  async get(runtimeType: string, config?: unknown): Promise<ChatRuntime> {
     const factory = this.factories.get(runtimeType);
     if (factory === undefined) {
       throw new ChatRuntimeError('runtime_unavailable', `runtime type "${runtimeType}" is not registered`, {
         technicalDetails: { runtime_type: runtimeType, registered: this.registered() },
       });
     }
-    return factory();
+    return factory(config);
   }
 
   /** 已注册 runtime_type（排序，稳定输出）。 */

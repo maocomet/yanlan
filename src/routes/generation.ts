@@ -1,11 +1,26 @@
 import type { FastifyInstance } from 'fastify';
-import { GENERATION_RESOURCE_TYPE, type GenerationCreateService } from '../chat/index.js';
+import {
+  GENERATION_RESOURCE_TYPE,
+  type GenerationCreateService,
+} from '../chat/index.js';
 import type { GenerationCreateResult } from '../chat/index.js';
 import { ContextBudgetExceededError } from '../context/index.js';
 import { AppError } from '../errors/AppError.js';
+import {
+  GenerationMessageLinkRepository,
+  GenerationRepository,
+  GenerationUsageRepository,
+  type GenerationUsageRow,
+  MessageRepository,
+} from '../repository/index.js';
 
 export interface GenerationRouteDeps {
   createService: GenerationCreateService;
+  /** 5.4 终态快照 GET 依赖。 */
+  generationRepo?: GenerationRepository;
+  linkRepo?: GenerationMessageLinkRepository;
+  messageRepo?: MessageRepository;
+  usageRepo?: GenerationUsageRepository;
 }
 
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
@@ -25,6 +40,24 @@ function toGenerationCreatedDto(result: GenerationCreateResult) {
       message_count: result.context.messageCount,
       assembled_by: result.context.assembledBy,
     },
+  };
+}
+
+/** generation_usage 行 → snake_case usage DTO（缺值 NULL 不伪造；wire 契约与事件 payload 对齐）。 */
+function toUsageDto(usage: GenerationUsageRow | undefined) {
+  if (usage === undefined) return null;
+  return {
+    input_tokens: usage.inputTokens,
+    output_tokens: usage.outputTokens,
+    total_tokens: usage.totalTokens,
+    reasoning_tokens: usage.reasoningTokens,
+    cache_read_tokens: usage.cacheReadTokens,
+    cache_creation_tokens: usage.cacheCreationTokens,
+    cost_amount: usage.costAmount,
+    cost_currency: usage.costCurrency,
+    accuracy: usage.accuracy,
+    derived_fields: usage.derivedFields,
+    estimated_fields: usage.estimatedFields,
   };
 }
 
@@ -81,4 +114,70 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
       return { generation: toGenerationCreatedDto(result) };
     },
   );
+
+  // 5.4 终态快照 GET：`GET /api/v1/generations/:generation_id`
+  // 权威快照（runtime_snapshot / system_prompt_snapshot / trigger / context / output / usage / error）。
+  app.get('/api/v1/generations/:generation_id', async (req) => {
+    const repo = deps.generationRepo;
+    if (repo === undefined || deps.linkRepo === undefined || deps.messageRepo === undefined || deps.usageRepo === undefined) {
+      throw new AppError('internal_error', { message: 'generation snapshot GET 未启用' });
+    }
+    const { generation_id } = req.params as { generation_id: string };
+    const gen = await repo.findById(generation_id);
+    if (gen === undefined) {
+      throw new AppError('not_found', { message: `Generation ${generation_id} 不存在` });
+    }
+
+    const links = await deps.linkRepo.listByGeneration(generation_id);
+    const inputLinks = links.filter((l) => l.direction === 'input');
+    const outputLinks = links.filter((l) => l.direction === 'output');
+
+    // Trigger 摘要（input links is_trigger=true，按 seq_in_generation）
+    const triggerIds = inputLinks.filter((l) => l.isTrigger).map((l) => l.messageId);
+    const triggerMsgs = triggerIds.length > 0 ? await deps.messageRepo.listByIds(triggerIds) : [];
+    const triggerById = new Map(triggerMsgs.map((m) => [m.id, m]));
+    const trigger_messages = inputLinks
+      .filter((l) => l.isTrigger)
+      .map((l) => {
+        const m = triggerById.get(l.messageId);
+        return { message_id: l.messageId, conversation_seq: m?.conversationSeq ?? null, content: l.contentSnapshot };
+      });
+
+    // output 消息（output links + message 行）
+    const outputIds = outputLinks.map((l) => l.messageId);
+    const outputMsgs = outputIds.length > 0 ? await deps.messageRepo.listByIds(outputIds) : [];
+    const outputById = new Map(outputMsgs.map((m) => [m.id, m]));
+    const output_messages = outputLinks.map((l) => {
+      const m = outputById.get(l.messageId);
+      return {
+        message_id: l.messageId,
+        conversation_seq: m?.conversationSeq ?? null,
+        role: l.roleSnapshot,
+        content: l.contentSnapshot,
+        seq_in_generation: l.seqInGeneration,
+      };
+    });
+
+    const usage = await deps.usageRepo.getByGeneration(generation_id);
+
+    return {
+      generation: {
+        generation_id: gen.id,
+        status: gen.status,
+        runtime_snapshot: gen.runtimeSnapshot,
+        system_prompt_snapshot: gen.systemPromptSnapshot,
+        trigger_messages,
+        context: {
+          system_prompt: gen.systemPromptSnapshot,
+          message_count: inputLinks.length,
+          assembled_by: 'ContextAssembler',
+        },
+        output_messages,
+        usage: toUsageDto(usage),
+        error: gen.status === 'failed' ? { code: gen.errorCode ?? 'internal_error', message: 'generation failed' } : null,
+        started_at: gen.startedAt?.toISOString() ?? null,
+        finished_at: gen.finishedAt?.toISOString() ?? null,
+      },
+    };
+  });
 }
