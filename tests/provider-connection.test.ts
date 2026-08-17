@@ -1,0 +1,307 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { AppConfig } from '../src/config/types.js';
+import { AuditLogRepository, ProviderConnectionRepository } from '../src/repository/index.js';
+import {
+  createSecretStore,
+  ProviderConnectionSecretService,
+  testProviderConnection,
+  type SecretStore,
+} from '../src/secret/index.js';
+import { buildApp } from '../src/server/app.js';
+import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+
+const url = resolveTestDatabaseUrl();
+const runIfDb = url !== undefined ? describe : describe.skip;
+
+const AUTH = { authorization: 'Bearer test-token' };
+/** 测试用 32 字节主密钥（占位，非真实 Secret）。 */
+const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
+/** 测试用假 OpenRouter Key（占位明文，断言只验证"不透出"，不依赖真实密钥）。 */
+const FAKE_KEY = 'sk-or-test-1234567890abcdef';
+
+function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
+  return {
+    host: '127.0.0.1',
+    port: 4000,
+    nodeEnv: 'test',
+    logLevel: 'silent',
+    logRedact: true,
+    maxRequestBodyBytes: 1024 * 1024,
+    authToken: 'test-token',
+    ...partial,
+  };
+}
+
+/** 注入 fake fetch：status 数字 → 返回对应 HTTP 响应；函数 → 抛错（模拟网络故障）。 */
+function fakeFetch(statusOrThrow: number | (() => never)): typeof fetch {
+  return (async () => {
+    if (typeof statusOrThrow === 'function') throw statusOrThrow();
+    return {
+      ok: statusOrThrow >= 200 && statusOrThrow < 300,
+      status: statusOrThrow,
+    } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
+runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backend_test）', () => {
+  let t: TestDb;
+  let secretStore: SecretStore;
+
+  beforeAll(async () => {
+    t = await createTestDb(url!);
+    secretStore = createSecretStore(KEY_B64);
+  });
+  beforeEach(async () => {
+    await t.truncateAll();
+  });
+  afterAll(async () => {
+    await t.pool.end();
+  });
+
+  function makeService(fetchImpl?: typeof fetch): ProviderConnectionSecretService {
+    return new ProviderConnectionSecretService(
+      new ProviderConnectionRepository(t.db),
+      secretStore,
+      { fetchImpl, timeoutMs: 2000 },
+    );
+  }
+
+  async function makeApp(fetchImpl?: typeof fetch) {
+    return buildApp({
+      config: testConfig(),
+      db: t.db,
+      secretStore,
+      providerConnectionService: makeService(fetchImpl),
+      logger: false,
+    });
+  }
+
+  describe('通用 provider_connection Secret persistence adapter（服务层）', () => {
+    it('create → encrypt→decrypt 往返：getDecryptedApiKey 还原原始 Key', async () => {
+      const svc = makeService();
+      const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
+      expect(await svc.getDecryptedApiKey(row)).toBe(FAKE_KEY);
+    });
+
+    it('密文落库不透明文：api_key_ciphertext 为 BYTEA(Buffer)，key_ref=openrouter:key', async () => {
+      const svc = makeService();
+      const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
+      expect(row.apiKeyCiphertext).toBeInstanceOf(Buffer);
+      expect(row.apiKeyCiphertext.toString('utf8')).not.toContain(FAKE_KEY);
+      expect(row.keyRef).toBe('openrouter:key');
+      // 重新读取仍为密文
+      const loaded = await svc.findById(row.id);
+      expect(loaded!.apiKeyCiphertext.toString('utf8')).not.toContain(FAKE_KEY);
+    });
+
+    it('连接测试用同一 adapter：openrouter + fake ok → status=ok', async () => {
+      const svc = makeService(fakeFetch(200));
+      const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.status).toBe('ok');
+      expect((await svc.findById(row.id))!.status).toBe('ok');
+    });
+
+    it('create：空 api_key / 空 name / 非法 provider / 非法 base_url → validation_error', async () => {
+      const svc = makeService();
+      await expect(svc.create({ provider: 'openrouter', name: 'x', apiKey: '  ' })).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(svc.create({ provider: 'openrouter', name: '  ', apiKey: 'k' })).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(svc.create({ provider: 'hacker' as never, name: 'x', apiKey: 'k' })).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(
+        svc.create({ provider: 'openrouter', name: 'x', apiKey: 'k', baseUrl: 'not-a-url' }),
+      ).rejects.toMatchObject({ code: 'validation_error' });
+    });
+
+    it('连接测试失败路径：401 → error（认证失败）；网络异常 → error；5xx → error', async () => {
+      for (const [fetchImpl, expectDetail] of [
+        [fakeFetch(401), '认证失败'],
+        [fakeFetch(500), 'Provider 服务错误'],
+        [fakeFetch(() => {
+          throw new Error('network down');
+        }), '连接失败'],
+      ] as const) {
+        const svc = makeService(fetchImpl);
+        const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
+        const { result } = await svc.testConnection(row.id);
+        expect(result.status).toBe('error');
+        expect(result.detail).toContain(expectDetail);
+        expect((await svc.findById(row.id))!.status).toBe('error');
+      }
+    });
+
+    it('连接测试失败映射不泄漏 Key（detail 不含明文）', async () => {
+      const svc = makeService(fakeFetch(401));
+      const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.detail).not.toContain(FAKE_KEY);
+      expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
+    });
+
+    it('GLM 连接测试尚未接入（5.9）：status=error 且不抛', async () => {
+      const svc = makeService();
+      const row = await svc.create({ provider: 'glm', name: 'GLM', apiKey: FAKE_KEY });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.status).toBe('error');
+      expect(result.detail).toContain('5.9');
+    });
+
+    it('解密失败（密文损坏）→ status=error，不外泄异常', async () => {
+      const svc = makeService(fakeFetch(200));
+      const row = await new ProviderConnectionRepository(t.db).create({
+        provider: 'openrouter',
+        name: 'corrupt',
+        apiKeyCiphertext: Buffer.from('not-a-valid-envelope'),
+        keyRef: 'openrouter:key',
+        status: 'untested',
+        enabled: 1,
+      });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.status).toBe('error');
+    });
+
+    it('testProviderConnection 独立可用：GLM 分支 → error', async () => {
+      const res = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k');
+      expect(res.status).toBe('error');
+    });
+  });
+
+  describe('ProviderConnection HTTP API', () => {
+    it('POST /provider-connections → 201；响应无 api_key / ciphertext，含 key_ref', async () => {
+      const app = await makeApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'OR 主连接', api_key: FAKE_KEY },
+      });
+      expect(res.statusCode).toBe(201);
+      const body = res.json() as { provider_connection: Record<string, unknown> };
+      const pc = body.provider_connection;
+      expect(pc.id).toBeTruthy();
+      expect(pc.provider).toBe('openrouter');
+      expect(pc.key_ref).toBe('openrouter:key');
+      expect(pc.status).toBe('untested');
+      expect(JSON.stringify(body)).not.toContain(FAKE_KEY);
+      expect(JSON.stringify(body)).not.toContain('api_key_ciphertext');
+      await app.close();
+    });
+
+    it('POST 空 api_key → 400；provider 非法 → 400', async () => {
+      const app = await makeApp();
+      const r1 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'x', api_key: '   ' },
+      });
+      expect(r1.statusCode).toBe(400);
+      const r2 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'hacker', name: 'x', api_key: 'k' },
+      });
+      expect(r2.statusCode).toBe(400);
+      await app.close();
+    });
+
+    it('GET list / GET :id → DTO 无 Key；404 合理', async () => {
+      const app = await makeApp();
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'OR', api_key: FAKE_KEY },
+      });
+      const id = (created.json() as { provider_connection: { id: string } }).provider_connection.id;
+
+      const list = await app.inject({ method: 'GET', url: '/api/v1/provider-connections', headers: AUTH });
+      expect(list.statusCode).toBe(200);
+      const listBody = JSON.stringify(list.json());
+      expect(listBody).not.toContain(FAKE_KEY);
+      expect(listBody).not.toContain('ciphertext');
+
+      const one = await app.inject({ method: 'GET', url: `/api/v1/provider-connections/${id}`, headers: AUTH });
+      expect(one.statusCode).toBe(200);
+      expect(JSON.stringify(one.json())).not.toContain(FAKE_KEY);
+
+      const nf = await app.inject({ method: 'GET', url: '/api/v1/provider-connections/no-such', headers: AUTH });
+      expect(nf.statusCode).toBe(404);
+      await app.close();
+    });
+
+    it('PATCH 软下 enabled=0 / status；404 合理', async () => {
+      const app = await makeApp();
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'OR', api_key: FAKE_KEY },
+      });
+      const id = (created.json() as { provider_connection: { id: string } }).provider_connection.id;
+
+      const patch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${id}`,
+        headers: AUTH,
+        payload: { enabled: 0 },
+      });
+      expect(patch.statusCode).toBe(200);
+      expect((patch.json() as { provider_connection: { enabled: number } }).provider_connection.enabled).toBe(0);
+
+      const nf = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/provider-connections/no-such',
+        headers: AUTH,
+        payload: { enabled: 1 },
+      });
+      expect(nf.statusCode).toBe(404);
+      await app.close();
+    });
+
+    it('POST :id/test（fake ok）→ status=ok，连接 status 落库为 ok', async () => {
+      const app = await makeApp(fakeFetch(200));
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'OR', api_key: FAKE_KEY },
+      });
+      const id = (created.json() as { provider_connection: { id: string } }).provider_connection.id;
+
+      const test = await app.inject({ method: 'POST', url: `/api/v1/provider-connections/${id}/test`, headers: AUTH });
+      expect(test.statusCode).toBe(200);
+      const body = test.json() as { test: { status: string }; provider_connection: { status: string } };
+      expect(body.test.status).toBe('ok');
+      expect(body.provider_connection.status).toBe('ok');
+      await app.close();
+    });
+
+    it('AuditLog：create/test 写审计，before/after 无 Secret 明文', async () => {
+      const app = await makeApp(fakeFetch(200));
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'openrouter', name: 'OR', api_key: FAKE_KEY },
+      });
+      const id = (created.json() as { provider_connection: { id: string } }).provider_connection.id;
+      await app.inject({ method: 'POST', url: `/api/v1/provider-connections/${id}/test`, headers: AUTH });
+
+      const audit = new AuditLogRepository(t.db);
+      const rows = await audit.listByTarget('provider_connection', id);
+      const joined = JSON.stringify(rows);
+      expect(joined).not.toContain(FAKE_KEY);
+      expect(joined).not.toContain('ciphertext');
+      expect(rows.some((r) => r.action === 'provider_connection.create')).toBe(true);
+      expect(rows.some((r) => r.action === 'provider_connection.test')).toBe(true);
+      await app.close();
+    });
+  });
+});

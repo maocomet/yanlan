@@ -16,6 +16,7 @@ import { loggerOptions } from '../log/logger.js';
 import {
   ActorRepository,
   AgentProfileRepository,
+  AuditLogRepository,
   ConversationRepository,
   ExternalRuntimeConfigRepository,
   GenerationEventRepository,
@@ -35,10 +36,14 @@ import {
   RuntimeRegistry,
 } from '../runtime/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
+import { ProviderConnectionSecretService } from '../secret/index.js';
+import { registerAgentRoutes } from '../routes/agent.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
+import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
+import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
@@ -99,6 +104,12 @@ export interface BuildAppOptions {
   runtimeRegistry?: RuntimeRegistry;
   /** 5.3+ 生成创建后的调度入口（优先显式注入；缺省用 5.4 生命周期 executor）。 */
   generationExecutor?: (generationId: string) => void | Promise<void>;
+  /** 5.7 ProviderConnectionSecretService（优先显式注入；缺省按 secretStore + fetch 构造）。 */
+  providerConnectionService?: ProviderConnectionSecretService;
+  /** 5.7 连接测试 fetch（测试注入 fake 端点模拟成功/失败；缺省用 global fetch）。 */
+  providerConnectionFetch?: typeof fetch;
+  /** 5.7 连接测试超时（ms），缺省 10s。 */
+  providerConnectionTestTimeoutMs?: number;
 }
 
 /**
@@ -240,6 +251,39 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       usageRepo,
       abortService,
     });
+
+    // 5.7 配置管理与通用 Secret persistence adapter（Agent / RuntimeConfig / ProviderConnection）。
+    // 写操作记 AuditLog；ProviderConnection 需 SecretStore 才能加密落库（未提供则不注册该组路由）。
+    const auditRepo = new AuditLogRepository(opts.db);
+    const profileRepo = new AgentProfileRepository(opts.db);
+    const runtimeConfigRepo = new RuntimeConfigRepository(opts.db);
+    const providerConnRepo = new ProviderConnectionRepository(opts.db);
+    const externalRuntimeConfigRepo = new ExternalRuntimeConfigRepository(opts.db);
+    registerAgentRoutes(app, {
+      tx,
+      actorRepo,
+      profileRepo,
+      auditRepo,
+      runtimeConfigRepo,
+      providerConnectionRepo: providerConnRepo,
+      externalRuntimeConfigRepo,
+    });
+    registerRuntimeConfigRoutes(app, {
+      actorRepo,
+      runtimeConfigRepo,
+      providerConnectionRepo: providerConnRepo,
+      externalRuntimeConfigRepo,
+      auditRepo,
+    });
+    if (opts.secretStore !== undefined) {
+      const providerConnectionService =
+        opts.providerConnectionService ??
+        new ProviderConnectionSecretService(providerConnRepo, opts.secretStore, {
+          fetchImpl: opts.providerConnectionFetch,
+          timeoutMs: opts.providerConnectionTestTimeoutMs,
+        });
+      registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo });
+    }
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

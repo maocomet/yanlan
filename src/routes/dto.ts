@@ -1,5 +1,13 @@
 import { AppError } from '../errors/AppError.js';
-import type { ConversationRow, MessageRevisionRow, MessageRow } from '../repository/index.js';
+import type {
+  ActorRow,
+  AgentProfileRow,
+  ConversationRow,
+  MessageRevisionRow,
+  MessageRow,
+  ProviderConnectionRow,
+  RuntimeConfigRow,
+} from '../repository/index.js';
 
 /**
  * 5.1 路由 DTO 序列化（snake_case 对外契约，第三关 §2.5）与 query 解析辅助。
@@ -45,6 +53,65 @@ export function toRevisionDto(row: MessageRevisionRow) {
     content_before: row.contentBefore,
     edited_at: row.editedAt.toISOString(),
     edited_by: row.editedBy,
+  };
+}
+
+/** Agent（ai_actor）DTO（5.7 Agent API 最小集）。 */
+export function toAgentDto(row: ActorRow) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    kind: row.kind,
+    status: row.status,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/** AgentProfile DTO（5.7 PATCH /agents/:id/profile 返回）。 */
+export function toAgentProfileDto(row: AgentProfileRow) {
+  return {
+    agent_id: row.agentId,
+    tagline: row.tagline,
+    about: row.about,
+    avatar_emoji: row.avatarEmoji,
+    system_prompt: row.systemPrompt,
+    last_edited_by: row.lastEditedBy,
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/** RuntimeConfig DTO（5.7 PUT /agents/:id/runtime 返回；不含任何 Secret）。 */
+export function toRuntimeConfigDto(row: RuntimeConfigRow) {
+  return {
+    id: row.id,
+    agent_id: row.agentId,
+    runtime_type: row.runtimeType,
+    provider_connection_id: row.providerConnectionId ?? null,
+    external_runtime_config_id: row.externalRuntimeConfigId ?? null,
+    model: row.model,
+    params: row.params,
+    capabilities: row.capabilities,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * ProviderConnection DTO（5.7；**永不包含 api_key / ciphertext**，key_ref 仅为脱敏日志用引用）。
+ */
+export function toProviderConnectionDto(row: ProviderConnectionRow) {
+  return {
+    id: row.id,
+    provider: row.provider,
+    name: row.name,
+    base_url: row.baseUrl ?? null,
+    key_ref: row.keyRef ?? null,
+    status: row.status,
+    enabled: row.enabled,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
   };
 }
 
