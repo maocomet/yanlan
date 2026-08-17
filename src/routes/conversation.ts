@@ -1,0 +1,93 @@
+import type { FastifyInstance } from 'fastify';
+import { AppError } from '../errors/AppError.js';
+import { ActorRepository, ConversationRepository, MessageRepository } from '../repository/index.js';
+import { ulid } from '../types/ulid.js';
+import { guardCursor, parseIntQuery, toConversationDto, toMessageDto } from './dto.js';
+
+export interface ConversationRouteDeps {
+  conversationRepo: ConversationRepository;
+  messageRepo: MessageRepository;
+  actorRepo: ActorRepository;
+}
+
+/**
+ * 会话 API（第三关 §5.2 / §5.6，顺序书 5.1 · Chat Core 输入侧）：
+ * - POST 创建会话（幂等 201；不在空会话随意设置 last_message_at，由首条消息写入时同事务更新）；
+ * - GET 游标列表（按 agent_id，newest-first，基于 `(last_message_at, id)`，第三关 §2.4）；
+ * - GET :id 含最近 N 条消息（默认 20，上限 100）。
+ */
+export function registerConversationRoutes(app: FastifyInstance, deps: ConversationRouteDeps): void {
+  app.post(
+    '/api/v1/conversations',
+    {
+      config: { idempotent: true, resourceType: 'conversation' },
+      schema: {
+        body: {
+          type: 'object',
+          required: ['agent_id'],
+          additionalProperties: false,
+          properties: {
+            agent_id: { type: 'string', minLength: 1 },
+            title: { type: 'string', maxLength: 200 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = req.body as { agent_id: string; title?: string };
+      const agent = await deps.actorRepo.findById(body.agent_id);
+      if (agent === undefined) {
+        throw new AppError('not_found', { message: `agent not found: ${body.agent_id}` });
+      }
+      const now = new Date();
+      const row = await deps.conversationRepo.create({
+        id: ulid(),
+        agentId: body.agent_id,
+        title: body.title ?? null,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      req.idemResourceId = row.id;
+      reply.code(201);
+      return { conversation: toConversationDto(row) };
+    },
+  );
+
+  app.get('/api/v1/conversations', async (req) => {
+    const query = req.query as { agent_id?: string; limit?: string; cursor?: string };
+    if (typeof query.agent_id !== 'string' || query.agent_id === '') {
+      throw new AppError('validation_error', { message: 'agent_id 必填' });
+    }
+    const agent = await deps.actorRepo.findById(query.agent_id);
+    if (agent === undefined) {
+      throw new AppError('not_found', { message: `agent not found: ${query.agent_id}` });
+    }
+    guardCursor(query.cursor, 'conv');
+    const page = await deps.conversationRepo.listByAgent(query.agent_id, {
+      limit: parseIntQuery(query.limit, 50),
+      cursor: query.cursor,
+    });
+    return { conversations: page.items.map(toConversationDto), next_cursor: page.next_cursor };
+  });
+
+  app.get('/api/v1/conversations/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { limit?: string };
+    const conv = await deps.conversationRepo.findById(id);
+    if (conv === undefined) {
+      throw new AppError('not_found', { message: `conversation not found: ${id}` });
+    }
+    const limit = Math.min(parseIntQuery(query.limit, 20), 100);
+    const recent = await deps.messageRepo.listByConversation(id, {
+      order: 'desc',
+      limit,
+      includeDeleted: true,
+    });
+    return {
+      conversation: toConversationDto(conv),
+      // 最近 N 条按 conversation_seq 升序返回（客户端直接渲染），软删消息携带 deleted_at。
+      recent_messages: recent.items.slice().reverse().map(toMessageDto),
+    };
+  });
+}

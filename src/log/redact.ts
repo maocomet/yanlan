@@ -1,7 +1,23 @@
-const SENSITIVE_KEY_RE = /(key|token|secret|password|authorization|credential|master|auth)/i;
+/** 敏感键名词表（词尾边界匹配，见 isSensitiveKey）。 */
+const SENSITIVE_WORDS = ['key', 'token', 'secret', 'password', 'authorization', 'credential', 'master', 'auth'];
 
+/**
+ * 敏感键名判定：敏感词须作为"完整 token"出现——词尾为键名结束 / `_` / 大写 / 数字。
+ * 避免 `auth` 子串误伤 `author_kind` / `author_id` 等普通字段（5.1：幂等快照不该把 author_kind 打码成 ***）。
+ * 词首不设边界，以保留 camelCase 覆盖（apiKey / authToken / privateKey）。
+ */
 export function isSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEY_RE.test(key);
+  const lower = key.toLowerCase();
+  for (const word of SENSITIVE_WORDS) {
+    let idx = lower.indexOf(word);
+    while (idx !== -1) {
+      // charAt：越界返回 ''（键名结尾）；`author` 后接小写字母（'or'）→ 不是词尾边界 → 不判敏感
+      const after = key.charAt(idx + word.length);
+      if (after === '' || !/[a-z]/.test(after)) return true;
+      idx = lower.indexOf(word, idx + 1);
+    }
+  }
+  return false;
 }
 
 /**

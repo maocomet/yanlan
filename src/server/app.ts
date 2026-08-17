@@ -1,11 +1,23 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type AppConfig } from '../config/index.js';
-import type { Database } from '../db/db.js';
+import { type Database, TransactionManager } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
 import { registerHealthRoutes } from '../health/routes.js';
 import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
-import { GenerationEventRepository, GenerationRepository, IdempotencyRecordRepository } from '../repository/index.js';
+import {
+  ActorRepository,
+  ConversationRepository,
+  GenerationEventRepository,
+  GenerationRepository,
+  IdempotencyRecordRepository,
+  MessageRepository,
+  MessageRevisionRepository,
+  SettingsRepository,
+} from '../repository/index.js';
+import { registerConversationRoutes } from '../routes/conversation.js';
+import { registerMessageEditRoutes } from '../routes/message-edit.js';
+import { registerMessageRoutes } from '../routes/message.js';
 import { registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
@@ -68,6 +80,18 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       eventRepo: new GenerationEventRepository(opts.db),
       pingIntervalMs: opts.ssePingIntervalMs,
     });
+
+    // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
+    const tx: TransactionManager = new TransactionManager(opts.db);
+    const conversationRepo = new ConversationRepository(opts.db);
+    const messageRepo = new MessageRepository(opts.db);
+    const revisionRepo = new MessageRevisionRepository(opts.db);
+    const actorRepo = new ActorRepository(opts.db);
+    const settingsRepo = new SettingsRepository(opts.db);
+
+    registerConversationRoutes(app, { conversationRepo, messageRepo, actorRepo });
+    registerMessageRoutes(app, { conversationRepo, messageRepo, revisionRepo, tx });
+    registerMessageEditRoutes(app, { messageRepo, revisionRepo, settingsRepo, tx });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

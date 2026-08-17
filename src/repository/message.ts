@@ -65,6 +65,12 @@ export class MessageRepository extends BaseRepository {
     return row;
   }
 
+  /** 事务内锁行（`SELECT ... FOR UPDATE`）：并发编辑下 revision_seq 分配互斥（顺序书 5.1）。 */
+  async lockById(id: string): Promise<MessageRow | undefined> {
+    const [row] = await this.db.select().from(message).where(eq(message.id, id)).for('update');
+    return row;
+  }
+
   /**
    * 按 (conversation_id, conversation_seq) 游标分页。
    * `after_seq`（cursor）语义：返回严格 `conversation_seq > cursor`（asc）或 `< cursor`（desc）的消息。

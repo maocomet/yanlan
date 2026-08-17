@@ -72,6 +72,12 @@ export class ConversationRepository extends BaseRepository {
     return row;
   }
 
+  /** 事务内锁行（`SELECT ... FOR UPDATE`）：并发 conversation_seq 分配互斥（第三关 §5.9 / 顺序书 5.1）。 */
+  async lockById(id: string): Promise<ConversationRow | undefined> {
+    const [row] = await this.db.select().from(conversation).where(eq(conversation.id, id)).for('update');
+    return row;
+  }
+
   /**
    * 按 agent 分页列出会话（第三关 §2.4）。newest-first。
    * 返回 `{ items, next_cursor }`；cursor 为 `(last_message_at, id)` 的 ISO|id 编码。
