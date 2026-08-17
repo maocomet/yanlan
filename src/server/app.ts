@@ -91,7 +91,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     registerConversationRoutes(app, { conversationRepo, messageRepo, actorRepo });
     registerMessageRoutes(app, { conversationRepo, messageRepo, revisionRepo, tx });
-    registerMessageEditRoutes(app, { messageRepo, revisionRepo, settingsRepo, tx });
+    registerMessageEditRoutes(app, { conversationRepo, messageRepo, revisionRepo, settingsRepo, tx });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

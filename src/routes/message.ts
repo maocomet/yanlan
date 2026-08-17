@@ -42,6 +42,14 @@ async function appendUserMessages(
     if (conv === undefined) {
       throw new AppError('not_found', { message: `conversation not found: ${conversationId}` });
     }
+    // 历史只读（5.1 最终 Review）：deleted Conversation 拒绝一切业务写入。
+    // 在已持有 conversation 行锁内判定，与并发软删互斥（POST 单条 / batch 共用本路径）。
+    if (conv.deletedAt !== null) {
+      throw new AppError('invalid_state', {
+        message: 'conversation is deleted (read-only)',
+        userMessage: '会话已删除，历史只读，不可继续写入',
+      });
+    }
 
     const base = await msgRepo.nextConversationSeq(conversationId);
     const now = new Date();
@@ -161,6 +169,14 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     const msg = await deps.messageRepo.findById(mid);
     if (msg === undefined || msg.conversationId !== id) {
       throw new AppError('not_found', { message: 'message not found' });
+    }
+    // 历史只读（5.1 最终 Review）：deleted Conversation 下消息软删统一拒绝（软删属业务写入）。
+    const conv = await deps.conversationRepo.findById(id);
+    if (conv !== undefined && conv.deletedAt !== null) {
+      throw new AppError('invalid_state', {
+        message: 'conversation is deleted (read-only)',
+        userMessage: '会话已删除，历史只读，不可删除消息',
+      });
     }
     if (msg.deletedAt !== null) {
       return { message: toMessageDto(msg) }; // 幂等软删：已删返回当前状态

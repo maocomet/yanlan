@@ -1,12 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
-import { MessageRepository, MessageRevisionRepository, SettingsRepository } from '../repository/index.js';
+import {
+  ConversationRepository,
+  MessageRepository,
+  MessageRevisionRepository,
+  SettingsRepository,
+} from '../repository/index.js';
 import { readEditWindowSeconds } from '../settings/edit-window.js';
 import { ulid } from '../types/ulid.js';
 import { toMessageDto } from './dto.js';
 
 export interface MessageEditRouteDeps {
+  conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   revisionRepo: MessageRevisionRepository;
   settingsRepo: SettingsRepository;
@@ -68,8 +74,22 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
 
       const now = new Date();
       const updated = await deps.tx.tx(async (client) => {
+        const convRepo = new ConversationRepository(client);
         const msgRepo = new MessageRepository(client);
         const revRepo = new MessageRevisionRepository(client);
+
+        // 历史只读（5.1 最终 Review）：锁 conversation 行校验 deleted 状态，
+        // 与消息写入路径同一锁语义（防并发软删竞态）。
+        const conv = await convRepo.lockById(id);
+        if (conv === undefined) {
+          throw new AppError('not_found', { message: `conversation not found: ${id}` });
+        }
+        if (conv.deletedAt !== null) {
+          throw new AppError('invalid_state', {
+            message: 'conversation is deleted (read-only)',
+            userMessage: '会话已删除，历史只读，不可编辑消息',
+          });
+        }
 
         // 锁 message 行：并发编辑下 revision_seq 分配互斥（`message_revision_uq` 兜底）。
         const locked = await msgRepo.lockById(mid);

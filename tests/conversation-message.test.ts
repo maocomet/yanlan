@@ -407,6 +407,75 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
     await app.close();
   });
 
+  it('deleted Conversation 历史只读：POST/batch/PATCH/DELETE 写入均 409 invalid_state，历史完全不变', async () => {
+    const app = await makeApp();
+    const agentId = await seedAgent();
+    const conv = await createConversation(app, agentId);
+    const m1 = await postMessage(app, conv.id, 'keep-1');
+    await postMessage(app, conv.id, 'keep-2');
+
+    // 软删会话 → 历史只读
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(del.statusCode).toBe(200);
+
+    // POST 单条 → 409 invalid_state
+    const post = await app.inject({
+      method: 'POST',
+      url: `/api/v1/conversations/${conv.id}/messages`,
+      headers: AUTH,
+      payload: { content: 'x' },
+    });
+    expect(post.statusCode).toBe(409);
+    expect((post.json() as { error: { code: string } }).error.code).toBe('invalid_state');
+
+    // POST batch → 409 invalid_state
+    const batch = await app.inject({
+      method: 'POST',
+      url: `/api/v1/conversations/${conv.id}/messages:batch`,
+      headers: AUTH,
+      payload: { messages: [{ content: 'y' }] },
+    });
+    expect(batch.statusCode).toBe(409);
+    expect((batch.json() as { error: { code: string } }).error.code).toBe('invalid_state');
+
+    // PATCH 编辑 → 409 invalid_state
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/conversations/${conv.id}/messages/${m1.id}`,
+      headers: AUTH,
+      payload: { content: 'edited' },
+    });
+    expect(patch.statusCode).toBe(409);
+    expect((patch.json() as { error: { code: string } }).error.code).toBe('invalid_state');
+
+    // DELETE 该会话下 message → 409 invalid_state
+    const delMsg = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/conversations/${conv.id}/messages/${m1.id}`,
+      headers: AUTH,
+    });
+    expect(delMsg.statusCode).toBe(409);
+    expect((delMsg.json() as { error: { code: string } }).error.code).toBe('invalid_state');
+
+    // 历史完全不变：2 条消息原样（content 未改、未软删、无 revision）
+    const list = await app.inject({ method: 'GET', url: `/api/v1/conversations/${conv.id}/messages`, headers: AUTH });
+    expect(list.statusCode).toBe(200);
+    const msgs = list.json().messages as MessageLike[];
+    expect(msgs.length).toBe(2);
+    expect(msgs.map((m) => m.content).sort()).toEqual(['keep-1', 'keep-2']);
+    expect(msgs.every((m) => m.deleted_at === null)).toBe(true);
+
+    const revisions = await app.inject({ method: 'GET', url: `/api/v1/messages/${m1.id}/revisions`, headers: AUTH });
+    expect(revisions.statusCode).toBe(200);
+    expect(revisions.json().revisions.length).toBe(0);
+
+    // GET 只读仍允许（详情含最近消息）
+    const detail = await app.inject({ method: 'GET', url: `/api/v1/conversations/${conv.id}`, headers: AUTH });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().recent_messages.length).toBe(2);
+    await app.close();
+  });
+
   it('DELETE 软删：历史 API 仍返回该消息并携带 deleted_at；幂等重删', async () => {
     const app = await makeApp();
     const agentId = await seedAgent();

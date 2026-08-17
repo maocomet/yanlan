@@ -95,6 +95,9 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
   // 幂等重删返回当前状态；不存在 → 404。不级联删除 Message / Generation 历史。
   // 列表/详情可见性沿用 4.6 ConversationRepository 既有语义（deleted 仍返回并携带 deleted_at，
   // 见完成报告 §8 说明）。
+  // 历史只读约束（5.1 最终 Review）：deleted Conversation 拒绝消息业务写入
+  // （POST /messages、POST /messages:batch、PATCH /messages/:mid、DELETE /messages/:mid → 409 invalid_state）。
+  // 5.3 约束：deleted Conversation 后续不得创建新 Generation（历史只读）。
   app.delete('/api/v1/conversations/:id', async (req) => {
     const { id } = req.params as { id: string };
     const conv = await deps.conversationRepo.findById(id);
