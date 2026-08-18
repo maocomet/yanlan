@@ -72,6 +72,10 @@ export function parseKeyRef(ref: string): { provider: string; connectionId: stri
  * - **Secret version 不可变（5.7 Review A）**：`api_key_ciphertext` 创建后**禁止覆盖**——
  *   **换 Key = 新建 ProviderConnection（新 key_ref）并保留旧连接**（旧连接密文不动，旧 Generation snapshot 的
  *   key_ref 仍解析旧 Key）；不得原地覆盖 ciphertext 后声称 snapshot immutable。本服务**不提供 updateApiKey**；
+ * - **enabled=0 = 凭证已撤销（5.7 Final Review 授权门禁）**：`enabled` 是**实时撤销门禁**（不入 snapshot，
+ *   快照仍只冻结 key_ref）——`resolveApiKeyByRef` 对 enabled=0 的连接 fail-closed 返回 undefined，
+ *   `resolveApiKeyByRefOrThrow` 抛明确 `provider_unconfigured`；旧连接撤销后，其 ciphertext / key_ref
+ *   历史**仍保留**（软撤销，不物理删除），新连接 KEY_B 不受影响；
  * - **adapter 本身不区分 provider（通用）**：5.7 实际接入 provider=openrouter，5.9 GLM 复用同一 adapter
  *   （仅 provider 参数不同）；不扩展到 mcp / tavily / external（各自接真实凭证时再实现，不设漂浮 TODO）。
  */
@@ -165,17 +169,48 @@ export class ProviderConnectionSecretService {
   }
 
   /**
-   * 按 secret_ref 解析明文 Key（5.7 Review A）：ref → 连接 id → 该行**不可变** ciphertext → decrypt。
-   * **旧 ref 永远解析旧 Key**（换 Key = 新建连接，旧连接密文不动）；
-   * 历史 Generation / retry 用其 snapshot 中原 key_ref，不会自动跟随当前 ProviderConnection 的新 Key。
-   * ref 格式不符 / 连接不存在 → undefined（fail-closed，不抛明文相关错误）。
+   * 按 secret_ref 解析明文 Key（5.7 Review A + Final Review 撤销门禁）：
+   * ref → 连接 id → 该行**不可变** ciphertext → decrypt。
+   * - **旧 ref 永远解析旧 Key**（换 Key = 新建连接，旧连接密文不动）；
+   *   历史 Generation / retry 用其 snapshot 中原 key_ref，不会自动跟随当前 ProviderConnection 的新 Key；
+   * - **enabled=0 = 凭证已撤销（Final Review 授权门禁）**：ref 指向的连接已禁用 → fail-closed 返回
+   *   undefined，不得用于真实 Runtime 出站；snapshot 只冻结 key_ref，enabled 是**实时**撤销门禁（不入 snapshot）；
+   * - ref 格式不符 / 连接不存在 / **连接已禁用** → undefined（fail-closed，不抛明文相关错误）。
+   * 需要"明确配置错误"的 runtime 执行路径用 {@link resolveApiKeyByRefOrThrow}。
    */
   async resolveApiKeyByRef(ref: string): Promise<string | undefined> {
+    const conn = await this.findConnectionByRef(ref);
+    if (conn === undefined) return undefined;
+    if (conn.enabled === 0) return undefined;
+    return this.getDecryptedApiKey(conn);
+  }
+
+  /**
+   * runtime 执行解析（5.8 OpenRouter factory 使用）：ref → 连接不可变密文 → decrypt。
+   * 失败（非法 ref / 连接不存在 / **enabled=0 凭证已撤销**）→ 抛 `provider_unconfigured`（**明确配置错误**，
+   * fail-closed）。调用方拿到 key 才允许构造 outbound；本方法抛错即不会产生网络请求。
+   */
+  async resolveApiKeyByRefOrThrow(ref: string): Promise<string> {
+    const conn = await this.findConnectionByRef(ref);
+    if (conn === undefined) {
+      throw new AppError('provider_unconfigured', {
+        message: `无法解析 secret_ref（非法或连接不存在）：${ref}`,
+      });
+    }
+    if (conn.enabled === 0) {
+      throw new AppError('provider_unconfigured', {
+        message: `provider_connection ${conn.id} 已禁用（凭证已撤销，fail-closed）`,
+        userMessage: '该 Agent 的运行环境凭证已被撤销，请重新绑定有效 Provider 连接',
+      });
+    }
+    return this.getDecryptedApiKey(conn);
+  }
+
+  /** 按 ref 解析连接行（共用：非法格式 / 连接不存在 → undefined）。 */
+  private async findConnectionByRef(ref: string): Promise<ProviderConnectionRow | undefined> {
     const parsed = parseKeyRef(ref);
     if (parsed === undefined) return undefined;
-    const conn = await this.repo.findById(parsed.connectionId);
-    if (conn === undefined) return undefined;
-    return this.getDecryptedApiKey(conn);
+    return this.repo.findById(parsed.connectionId);
   }
 
   /**

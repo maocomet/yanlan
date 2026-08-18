@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import { AuditLogRepository, ProviderConnectionRepository } from '../src/repository/index.js';
 import {
@@ -352,6 +352,87 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(await svc.resolveApiKeyByRef(connB.keyRef)).toBe(KEY_B);
       // 旧连接密文未被覆盖（不可变）
       expect(await svc.getDecryptedApiKey(connA)).toBe(KEY_A);
+    });
+
+    it('旋转后旧连接仍 enabled → retry/历史 snapshot 解析 KEY_A（撤销门禁放行）', async () => {
+      const svc = makeService();
+      const KEY_A = 'sk-rot-key-a-aaaa';
+      const KEY_B = 'sk-rot-key-b-bbbb';
+      const connA = await svc.create({ provider: 'openrouter', name: 'A', apiKey: KEY_A });
+      await svc.create({ provider: 'openrouter', name: 'B', apiKey: KEY_B }); // rotate → 新 ref
+      const runtimeConfigRow = {
+        id: 'rc-g1',
+        agentId: 'agent-g1',
+        runtimeType: 'openrouter',
+        model: 'm',
+        params: {},
+        capabilities: {},
+        providerConnectionId: connA.id,
+        externalRuntimeConfigId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never;
+      const snapG1 = toRuntimeSnapshot(runtimeConfigRow, { kind: 'provider', connection: connA });
+      // 旧连接仍 enabled（创建默认 1，未被软下）→ 门禁放行：retry/历史 execution 用 snapshot 原 key_ref 解析 KEY_A（不跟随 connB）
+      expect(connA.enabled).toBe(1);
+      expect(await svc.resolveApiKeyByRef(snapG1.key_ref!)).toBe(KEY_A);
+      expect(await svc.resolveApiKeyByRefOrThrow(snapG1.key_ref!)).toBe(KEY_A);
+    });
+
+    it('disable 旧连接 → retry/execute 零 outbound + 明确配置错误（fail-closed）', async () => {
+      const svc = makeService();
+      const KEY_A = 'sk-rot-key-a-aaaa';
+      const connA = await svc.create({ provider: 'openrouter', name: 'A', apiKey: KEY_A });
+      const runtimeConfigRow = {
+        id: 'rc-g1',
+        agentId: 'agent-g1',
+        runtimeType: 'openrouter',
+        model: 'm',
+        params: {},
+        capabilities: {},
+        providerConnectionId: connA.id,
+        externalRuntimeConfigId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never;
+      const snapG1 = toRuntimeSnapshot(runtimeConfigRow, { kind: 'provider', connection: connA });
+      const refA = snapG1.key_ref!;
+
+      // 撤销：软下 enabled=0；ciphertext / key_ref 历史仍保留（不物理删除）
+      await svc.update(connA.id, { enabled: false });
+      const loaded = await svc.findById(connA.id);
+      expect(loaded!.enabled).toBe(0);
+      expect(loaded!.keyRef).toBe(connA.keyRef); // key_ref 历史保留
+      expect(loaded!.apiKeyCiphertext).toBeInstanceOf(Buffer); // 密文历史保留
+
+      // fail-closed 原始解析：disabled → undefined（不得用于真实 Runtime 出站）
+      expect(await svc.resolveApiKeyByRef(refA)).toBeUndefined();
+      // 明确配置错误：runtime 执行解析抛 provider_unconfigured
+      await expect(svc.resolveApiKeyByRefOrThrow(refA)).rejects.toMatchObject({ code: 'provider_unconfigured' });
+
+      // 零 outbound：execution 只有拿到 key 才允许 fetch；门禁在 outbound 前拦截
+      const fetchSpy = vi.fn(() => Promise.resolve({ ok: true, status: 200 }));
+      try {
+        const key = await svc.resolveApiKeyByRefOrThrow(refA);
+        fetchSpy(`https://openrouter.ai/api/v1/models?key=${encodeURIComponent(key)}`); // 永不执行
+      } catch {
+        // fail-closed：不产生网络请求
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('新连接 KEY_B 不受旧连接 revoke 影响', async () => {
+      const svc = makeService();
+      const KEY_A = 'sk-rot-key-a-aaaa';
+      const KEY_B = 'sk-rot-key-b-bbbb';
+      const connA = await svc.create({ provider: 'openrouter', name: 'A', apiKey: KEY_A });
+      const connB = await svc.create({ provider: 'openrouter', name: 'B', apiKey: KEY_B });
+      await svc.update(connA.id, { enabled: false }); // 撤销旧连接
+      // 新连接 KEY_B 正常：ref 解析 + 明确解析均放行（enabled=1）
+      expect(await svc.resolveApiKeyByRef(connB.keyRef)).toBe(KEY_B);
+      expect(await svc.resolveApiKeyByRefOrThrow(connB.keyRef)).toBe(KEY_B);
+      // 旧连接仍 fail-closed
+      expect(await svc.resolveApiKeyByRef(connA.keyRef)).toBeUndefined();
     });
 
     it('resolveApiKeyByRef：非法 ref / 不存在的连接 → undefined（fail-closed）', async () => {
