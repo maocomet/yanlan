@@ -124,7 +124,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       name: 'mock-or',
       baseUrl: opts.baseUrl ?? 'https://openrouter.ai/api/v1',
       apiKeyCiphertext: Buffer.from('fake-ciphertext'),
-      keyRef: opts.keyRef ?? 'mock-or-key-ref',
+      keyRef: opts.keyRef ?? 'openrouter:sk_mock-or',
     });
     await new RuntimeConfigRepository(t.db).create({
       agentId,
@@ -274,7 +274,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     const app = await makeApp();
     const agent = await seedAgent();
     await seedProfile(agent.id);
-    await seedProviderRuntime(agent.id, { baseUrl: 'https://or.example/v1', keyRef: 'sk-or-ref' });
+    await seedProviderRuntime(agent.id, { baseUrl: 'https://or.example/v1', keyRef: 'openrouter:sk_or' });
     const conv = await seedConversation(agent.id);
     await userMsg(conv.id, 'M1');
 
@@ -285,7 +285,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       runtime_type: 'openrouter',
       provider: 'openrouter',
       base_url: 'https://or.example/v1',
-      key_ref: 'sk-or-ref',
+      key_ref: 'openrouter:sk_or',
     });
     // Secret 不存明文：snapshot 无 api_key / 明文 token 字段
     expect(JSON.stringify(gen.runtime_snapshot)).not.toContain('fake-ciphertext');

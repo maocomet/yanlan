@@ -67,7 +67,7 @@ runIfDb('4.6-B · Infrastructure Repositories（chat_backend_test）', () => {
         provider: 'openrouter',
         name: 'OR 主连接',
         apiKeyCiphertext: cipher,
-        keyRef: 'openrouter:key',
+        keyRef: 'openrouter:sk_repo-test',
       });
 
       // 仓储只承载密文 Buffer：不解析、不解密、不回吐明文
