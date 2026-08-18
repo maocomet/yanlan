@@ -1,5 +1,6 @@
 import { redactSecretText } from '../../secret/redact.js';
 import { ChatRuntimeError, type ChatRuntimeErrorKind } from '../errors.js';
+import { shouldRetryHttpStatus } from '../retry.js';
 
 /**
  * GLM（智谱 BigModel）错误映射（5.9 · 顺序书 §5.9 "错误映射"）：
@@ -57,6 +58,50 @@ export function glmStatusToEnvelopeCode(status: number): string {
 /** 由非 2xx 响应状态构造 ChatRuntimeError（generate() 抛出；消息已脱敏）。 */
 export function glmHttpError(status: number, message: string, cause?: unknown): ChatRuntimeError {
   return new ChatRuntimeError(glmStatusToKind(status), message, { cause });
+}
+
+/**
+ * GLM 确定性 business code（5.9 Review A：**不得因 HTTP status 被误 retry**）：
+ * - 认证（HTTP 401）：1000 身份验证失败 / 1001 未收到 Authentication / 1003 Token 过期 / 1005 二次认证；
+ * - **账户欠费（HTTP 429）：1113**——智谱官方"您的账户已欠费，请充值后重试"，**fail fast 不 retry**；
+ * - 参数 / 模型（HTTP 400）：1210 参数错误 / 1211 模型不存在 / 1212 调用方式不支持 / 1213 缺参 /
+ *   1214 参数非法 / 1215 参数冲突 / 1261 Prompt 超长；
+ * - 内容安全（HTTP 400）：1301 输入/生成内容不安全。
+ * 不在本集合的 business code（或缺失）视为 **transient**（有限重试，次数上限兜底）。
+ */
+const DETERMINISTIC_GLM_BUSINESS_CODES: ReadonlySet<number> = new Set([
+  1000, 1001, 1003, 1005, // 认证
+  1113, // 账户欠费（HTTP 429，智谱官方）
+  1210, 1211, 1212, 1213, 1214, 1215, 1261, // 参数 / 模型
+  1301, // 内容安全
+]);
+
+/** business code（数值或数值字符串）是否属确定性（不可 retry）集合；未知/缺失 → false（transient）。 */
+export function isGlmDeterministicBusinessCode(code: unknown): boolean {
+  const n = typeof code === 'number' ? code : typeof code === 'string' ? Number(code) : NaN;
+  return Number.isFinite(n) && DETERMINISTIC_GLM_BUSINESS_CODES.has(n);
+}
+
+/** 从 GLM error body（`{ error: { code, message } }`）解析 business code；非 JSON / 缺失 → undefined。 */
+export function parseGlmBusinessCode(bodyText: string): unknown {
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: { code?: unknown } };
+    return parsed?.error?.code;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GLM 连接阶段重试判定（5.9 Review A）：
+ * - HTTP 非 429/5xx → 不重试（401/400 等确定性状态本身不重试）；
+ * - 429/5xx **且** business code 确定性（欠费 1113 / 认证 / 参数 / 内容安全）→ **不重试（fail fast）**；
+ * - 429/5xx 且 business code 未知/缺失 → 视为真正 transient，**才**按 Retry-After / exponential backoff 重试。
+ * 共享 `shouldRetryHttpStatus` 行为不变（OpenRouter 不受影响）。
+ */
+export function glmShouldRetry(status: number, businessCode: unknown): boolean {
+  if (!shouldRetryHttpStatus(status)) return false;
+  return !isGlmDeterministicBusinessCode(businessCode);
 }
 
 /** 文本脱敏：剥离 API Key 明文 + 常见密钥形态 + stack（Secret 不入错误体）。 */

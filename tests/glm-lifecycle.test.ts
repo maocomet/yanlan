@@ -396,9 +396,9 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
     }
   });
 
-  it('GLM 连接测试（5.9 接入）：provider=glm 创建 → POST /:id/test → status=ok（fake GET /models）', async () => {
-    // 连接测试用独立 fake（GET /models 返回 200）
-    const connMock = createMockGlmServer({ modelsOk: true });
+  it('GLM 连接测试（5.9 接入，capability probe）：provider=glm 创建 → POST /:id/test → status=ok（fake GET /models 200）', async () => {
+    // 连接测试用独立 fake（GET /models 返回 200，probe 确认凭据有效）
+    const connMock = createMockGlmServer({ modelsStatus: 200 });
     await connMock.start();
     const app = await makeApp();
     try {
@@ -426,8 +426,8 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
     }
   });
 
-  it('GLM 连接测试失败路径：fake 401 → status=error（不泄漏 Key）', async () => {
-    const connMock = createMockGlmServer({ modelsOk: false });
+  it('GLM 连接测试认证失败：fake 401 → status=error（真实凭据判定，不泄漏 Key）', async () => {
+    const connMock = createMockGlmServer({ modelsStatus: 401 });
     await connMock.start();
     const app = await makeApp();
     try {
@@ -448,6 +448,39 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
       const t = test.json() as { test: { status: string; detail: string | null } };
       expect(t.test.status).toBe('error');
       expect(t.test.detail).toContain('认证失败');
+      expect(JSON.stringify(test.json())).not.toContain(GLM_KEY);
+    } finally {
+      await connMock.stop();
+      await app.close();
+    }
+  });
+
+  it('GLM /models 能力探测未确认：fake 404 → indeterminate（不覆盖 DB 状态，不得把有效凭据标成 error）', async () => {
+    const connMock = createMockGlmServer({ modelsStatus: 404 });
+    await connMock.start();
+    const app = await makeApp();
+    try {
+      const createConn = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'glm', name: 'glm-conn', base_url: connMock.baseUrl, api_key: GLM_KEY },
+      });
+      const connId = (createConn.json() as { provider_connection: { id: string } }).provider_connection.id;
+
+      const test = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${connId}/test`,
+        headers: AUTH,
+      });
+      expect(test.statusCode).toBe(200);
+      const body = test.json() as { provider_connection: { status: string }; test: { status: string; indeterminate?: boolean; detail: string | null } };
+      // test 响应标记 indeterminate，detail 说明非凭据判定
+      expect(body.test.status).toBe('error');
+      expect(body.test.indeterminate).toBe(true);
+      expect(body.test.detail).toContain('不作为凭据判定');
+      // **DB 状态未被覆盖为 error**（保留 untested）——不得把有效凭据标成 error
+      expect(body.provider_connection.status).toBe('untested');
       expect(JSON.stringify(test.json())).not.toContain(GLM_KEY);
     } finally {
       await connMock.stop();

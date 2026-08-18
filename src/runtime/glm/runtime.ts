@@ -22,8 +22,10 @@ import type {
 } from '../types.js';
 import {
   GlmApiError,
+  glmShouldRetry,
   glmStatusToEnvelopeCode,
   glmStatusToKind,
+  parseGlmBusinessCode,
   sanitizeGlmText,
 } from './errors.js';
 import {
@@ -232,11 +234,19 @@ export class GlmRuntime implements ChatRuntime {
   }
 
   /**
-   * 连接阶段 POST + 有限重试（仅显式 429/5xx；连接/超时/已中止不重试）。返回 res（!ok 也不抛，调用方判定）。
+   * 连接阶段 POST + 有限重试。返回 `{ res, preReadBody? }`（!ok 也不抛，调用方判定）。
    * 注意：fetch 直接用 `controller.signal`（**不**经内层 controller 转发）——这样 abort 联动在响应头
    * 到达后仍保持（读取阶段 abort 可中断 body reader，5.5 契约）。
+   *
+   * 5.9 Review A（GLM 特有重试判定）：显式 429/5xx 未达上限时，**先解析 GLM error body 的 business code
+   * 再决定是否重试**——智谱官方 `429 + code=1113` = 账户欠费等**确定性错误不得因 HTTP status 被误 retry**
+   * （fail fast，outbound count=1）；真正 transient 429/5xx 才按 Retry-After / exponential backoff 重试
+   * （请求未被接受，不会重复扣费；幂等语义见 retry.ts）。共享 `shouldRetryHttpStatus` 行为不变（OpenRouter 不受影响）。
    */
-  private async postWithRetry(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
+  private async postWithRetry(
+    body: Record<string, unknown>,
+    controller: AbortController,
+  ): Promise<{ res: Response; preReadBody?: string }> {
     let attempt = 0;
     for (;;) {
       let res: Response;
@@ -247,10 +257,20 @@ export class GlmRuntime implements ChatRuntime {
         throw err;
       }
       if (res.ok || !shouldRetryHttpStatus(res.status) || attempt >= this.retry.maxRetries) {
-        return res;
+        return { res };
       }
-      // 显式 429 / 5xx 且未达上限 → 退避重试（请求未被接受，不会重复扣费；幂等语义见 retry.ts）
-      // 429 含 Retry-After → 优先遵守（封顶 maxRetryAfterMs）；否则 exponential backoff。
+      // 429/5xx 且未达上限：先解析 error body 的 business code（1113 欠费等确定性错误 → fail fast）。
+      let bodyText = '';
+      try {
+        bodyText = await res.text();
+      } catch {
+        /* ignore */
+      }
+      if (!glmShouldRetry(res.status, parseGlmBusinessCode(bodyText))) {
+        // 确定性 business code（欠费 / 认证 / 参数 / 内容安全）→ 不再重试；预读 body 供错误构造。
+        return { res, preReadBody: bodyText };
+      }
+      // 真正 transient 429/5xx → 退避重试；429 含 Retry-After → 优先遵守（封顶 maxRetryAfterMs）。
       attempt += 1;
       const delay = this.retryDelayFor(res, attempt);
       await sleep(delay);
@@ -286,13 +306,15 @@ export class GlmRuntime implements ChatRuntime {
     }
   }
 
-  /** 读响应体（最佳努力）并构造 GlmApiError（消息已脱敏）。 */
-  private async apiErrorFromResponse(res: Response): Promise<GlmApiError> {
-    let raw = '';
-    try {
-      raw = await res.text();
-    } catch {
-      /* ignore */
+  /** 读响应体（最佳努力；preReadBody 优先复用已预读 body）并构造 GlmApiError（消息已脱敏）。 */
+  private async apiErrorFromResponse(res: Response, preReadBody?: string): Promise<GlmApiError> {
+    let raw = preReadBody ?? '';
+    if (preReadBody === undefined) {
+      try {
+        raw = await res.text();
+      } catch {
+        /* ignore */
+      }
     }
     let message = `GLM API 返回 HTTP ${res.status}`;
     try {
@@ -311,19 +333,19 @@ export class GlmRuntime implements ChatRuntime {
   async generate(req: NormalizedGenerateRequest, deps?: { sink?: AdapterEventSink }): Promise<NormalizedGenerateResult> {
     const controller = new AbortController();
     const body = this.buildBody(req, false);
-    let res: Response;
+    let post: { res: Response; preReadBody?: string };
     try {
-      res = await this.postWithRetry(body, controller);
+      post = await this.postWithRetry(body, controller);
     } catch (err) {
       throw this.connectErrorToChatRuntimeError(err);
     }
-    if (!res.ok) {
-      const apiErr = await this.apiErrorFromResponse(res);
+    if (!post.res.ok) {
+      const apiErr = await this.apiErrorFromResponse(post.res, post.preReadBody);
       throw new ChatRuntimeError(glmStatusToKind(apiErr.status), apiErr.message, { cause: apiErr });
     }
     let data: unknown;
     try {
-      data = await res.json();
+      data = await post.res.json();
     } catch {
       throw new ChatRuntimeError('invalid_runtime_response', 'GLM 响应不是合法 JSON');
     }
@@ -410,9 +432,9 @@ export class GlmRuntime implements ChatRuntime {
     this.activeCtx = ctx;
 
     const body = this.buildBody(req, true);
-    let res: Response;
+    let post: { res: Response; preReadBody?: string };
     try {
-      res = await this.postWithRetry(body, controller);
+      post = await this.postWithRetry(body, controller);
     } catch (err) {
       ctx.mark('error');
       this.clearActive(deps.signal, onSignalAbort);
@@ -423,9 +445,10 @@ export class GlmRuntime implements ChatRuntime {
     }
 
     try {
-      if (!res.ok) {
-        const apiErr = await this.apiErrorFromResponse(res);
-        // 重试已耗尽仍非 2xx → 连接阶段错误（流未建立，无 sink 事件；生命周期补齐 generation.error）
+      if (!post.res.ok) {
+        const apiErr = await this.apiErrorFromResponse(post.res, post.preReadBody);
+        // 重试已耗尽 / 确定性 business code（1113 欠费等）→ 连接阶段错误（流未建立，无 sink 事件；
+        // 生命周期补齐 generation.error）
         return {
           status: 'error',
           messageIds: [],
@@ -433,7 +456,7 @@ export class GlmRuntime implements ChatRuntime {
           error: { code: glmStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
         };
       }
-      await this.readSseStream(res, ctx);
+      await this.readSseStream(post.res, ctx);
     } catch {
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {

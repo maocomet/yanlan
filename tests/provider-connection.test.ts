@@ -145,7 +145,7 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
     });
 
-    it('GLM 连接测试（5.9 接入）：复用同一 adapter + 官方 models 端点 → fake 200 status=ok；401 status=error 不泄漏 Key', async () => {
+    it('GLM 连接测试（5.9 接入，capability probe）：fake 200 ok / 401 error（不泄漏 Key）/ 404 indeterminate（不覆盖 DB 状态）', async () => {
       const svc = makeService(fakeFetch(200));
       const row = await svc.create({ provider: 'glm', name: 'GLM', apiKey: FAKE_KEY });
       const { result } = await svc.testConnection(row.id);
@@ -158,6 +158,15 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(rBad.result.status).toBe('error');
       expect(rBad.result.detail).toContain('认证失败');
       expect(rBad.result.detail).not.toContain(FAKE_KEY);
+
+      // 404（/models 未确认）→ indeterminate：不覆盖 DB 状态（保留 untested，不得把有效凭据标成 error）
+      const probe = makeService(fakeFetch(404));
+      const rowProbe = await probe.create({ provider: 'glm', name: 'GLM', apiKey: FAKE_KEY });
+      const rProbe = await probe.testConnection(rowProbe.id);
+      expect(rProbe.result.status).toBe('error');
+      expect(rProbe.result.indeterminate).toBe(true);
+      expect(rProbe.result.detail).toContain('不作为凭据判定');
+      expect((await probe.findById(rowProbe.id))!.status).toBe('untested');
     });
 
     it('解密失败（密文损坏）→ status=error，不外泄异常', async () => {
@@ -174,12 +183,16 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(result.status).toBe('error');
     });
 
-    it('testProviderConnection 独立可用：GLM 分支 → fake 200 ok / fake 401 error', async () => {
+    it('testProviderConnection 独立可用：GLM 分支 → fake 200 ok / fake 401 error / fake 404 indeterminate', async () => {
       const ok = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k', { fetchImpl: fakeFetch(200) });
       expect(ok.status).toBe('ok');
       const bad = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k', { fetchImpl: fakeFetch(401) });
       expect(bad.status).toBe('error');
       expect(bad.detail).not.toContain('k');
+      const probe = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k', { fetchImpl: fakeFetch(404) });
+      expect(probe.status).toBe('error');
+      expect(probe.indeterminate).toBe(true);
+      expect(probe.detail).not.toContain('k');
     });
   });
 

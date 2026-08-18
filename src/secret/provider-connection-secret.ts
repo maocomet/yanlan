@@ -231,7 +231,10 @@ export class ProviderConnectionSecretService {
     } catch {
       result = { status: 'error', detail: '存储的 api_key 解密失败' };
     }
-    const updated = await this.repo.update(id, { status: result.status });
-    return { connection: updated!, result };
+    // 5.9 Review B：indeterminate（GLM /models capability probe 未确认，非凭据判定）→ **不覆盖 DB 状态**，
+    // 不得把有效凭据标成 error；真实 Key 有效性由最小成本 chat completion 门禁证明。
+    const updated =
+      result.indeterminate === true ? conn : ((await this.repo.update(id, { status: result.status })) ?? conn);
+    return { connection: updated, result };
   }
 }

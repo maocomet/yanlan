@@ -134,7 +134,13 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
     reply.code(200);
     return {
       provider_connection: toProviderConnectionDto(connection),
-      test: { status: result.status, detail: result.detail ?? null, tested_at: new Date().toISOString() },
+      test: {
+        status: result.status,
+        detail: result.detail ?? null,
+        // 5.9 Review B：GLM /models capability probe 未确认 → indeterminate（非凭据判定，DB 状态未覆盖）
+        ...(result.indeterminate === true ? { indeterminate: true } : {}),
+        tested_at: new Date().toISOString(),
+      },
     };
   });
 }

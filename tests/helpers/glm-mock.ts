@@ -22,6 +22,7 @@ export type GlmMockScenario =
   | 'error-401'
   | 'error-429'
   | 'error-500'
+  | 'error-500-1301'
   | 'malformed'
   | 'sensitive';
 
@@ -60,8 +61,8 @@ export interface GlmMockOptions {
   midStreamError?: GlmMidStreamError;
   /** 是否校验 Authorization 头（默认不校验）。 */
   expectAuth?: string;
-  /** GET /models 是否返回 200（连接测试）；缺省 200。 */
-  modelsOk?: boolean;
+  /** GET /models 状态码（连接测试 / capability probe）；缺省 200。401=认证失败 / 404=probe 未确认。 */
+  modelsStatus?: number;
 }
 
 const SSE_HEADERS = {
@@ -146,17 +147,17 @@ export function createMockGlmServer(opts: GlmMockOptions = {}): MockGlmServer {
   const connectDelayMs = opts.connectDelayMs ?? 0;
   const chunkDelayMs = opts.chunkDelayMs ?? 0;
   const midStreamError = opts.midStreamError;
-  const modelsOk = opts.modelsOk ?? true;
+  const modelsStatus = opts.modelsStatus ?? 200;
   const requests: MockGlmServer['requests'] = [];
   let requestCount = 0;
   let requestSeq = 0;
 
   const server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    // GET /models：连接测试（只读、无生成成本）
+    // GET /models：连接测试 / capability probe（只读、无生成成本）
     if (req.method === 'GET' && req.url !== undefined && req.url.endsWith('/models')) {
-      if (!modelsOk) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid API key' } }));
+      if (modelsStatus !== 200) {
+        res.writeHead(modelsStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 1000, message: 'Invalid API key or endpoint' } }));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -182,19 +183,19 @@ export function createMockGlmServer(opts: GlmMockOptions = {}): MockGlmServer {
 
     if (connectDelayMs > 0) await sleep(connectDelayMs);
 
-    // 429 重试测试：前 errorCount429 次返回 429（可带 Retry-After header）
+    // 429 重试测试（5.9 Review A）：transient 429 **无确定性 business code**（可带 Retry-After header）→ 按策略重试
     if (requestCount <= errorCount429) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (retryAfterSeconds !== undefined) headers['Retry-After'] = String(retryAfterSeconds);
       res.writeHead(429, headers);
-      res.end(JSON.stringify({ error: { code: 1113, message: 'Rate limit exceeded' } }));
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded' } }));
       return;
     }
 
-    // 500 重试测试：前 errorCount 次返回 500
+    // 500 重试测试：前 errorCount 次返回 500（transient，无确定性 business code）
     if (requestCount <= errorCount) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { code: 1300, message: 'upstream temporary failure' } }));
+      res.end(JSON.stringify({ error: { message: 'upstream temporary failure' } }));
       return;
     }
 
@@ -204,15 +205,22 @@ export function createMockGlmServer(opts: GlmMockOptions = {}): MockGlmServer {
       return;
     }
     if (scenario === 'error-429') {
+      // 5.9 Review A：智谱官方 `429 + code=1113` = 账户欠费 → **确定性，fail fast 不重试**
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (retryAfterSeconds !== undefined) headers['Retry-After'] = String(retryAfterSeconds);
       res.writeHead(429, headers);
-      res.end(JSON.stringify({ error: { code: 1113, message: 'Rate limit exceeded' } }));
+      res.end(JSON.stringify({ error: { code: 1113, message: '您的账户已欠费，请充值后重试' } }));
       return;
     }
     if (scenario === 'error-500') {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { code: 1300, message: 'Internal server error' } }));
+      return;
+    }
+    if (scenario === 'error-500-1301') {
+      // 5.9 Review A：确定性 business code（内容安全 1301）随 5xx 返回 → 同样不得因 HTTP status 被误 retry
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 1301, message: '输入或生成内容可能包含不安全或敏感内容' } }));
       return;
     }
     if (scenario === 'malformed') {

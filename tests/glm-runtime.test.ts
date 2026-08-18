@@ -387,6 +387,55 @@ describe('5.9 · GLM Runtime（fake 端点）', () => {
     expect(m429.requests).toHaveLength(2); // 429(R-A:0) → 立即重试 → 成功
   });
 
+  it('A1. Review A：429+code=1113（账户欠费）→ fail fast：1 次 outbound、无 retry、rate_limit、Secret 不泄漏', async () => {
+    // 智谱官方：1113 + HTTP 429 = 账户欠费，确定性错误不得因 HTTP status 被误 retry。
+    const m = await startMock({ defaultScenario: 'error-429' });
+    const rt = makeRuntime(m.baseUrl, { retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 1000 } });
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+
+    expect(result.status).toBe('error');
+    expect(result.error!.code).toBe('rate_limit');
+    expect(result.error!.message).not.toContain(API_KEY); // Secret 不泄漏
+    expect(m.requests).toHaveLength(1); // fail fast，outbound count=1，无 retry
+    expect(sink.types()).toHaveLength(0); // 流未建立，无事件
+
+    // generate() 同样 fail fast：1 次 outbound，抛 ChatRuntimeError kind=rate_limit
+    const m2 = await startMock({ defaultScenario: 'error-429' });
+    const rt2 = makeRuntime(m2.baseUrl, { retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 1000 } });
+    try {
+      await rt2.generate(makeRequest());
+      expect.fail('should throw');
+    } catch (err) {
+      const e = err as ChatRuntimeError;
+      expect(e.kind).toBe('rate_limit');
+      expect(e.message).not.toContain(API_KEY);
+    }
+    expect(m2.requests).toHaveLength(1);
+  });
+
+  it('A2. Review A：transient 429（无确定性 business code）→ 仍按现有策略重试（指数退避）', async () => {
+    // 真正 transient rate-limit：errorCount429 前 2 次返回 429（无 business code）→ 按退避重试后成功。
+    const m = await startMock({ defaultScenario: 'normal', errorCount429: 2 });
+    const rt = makeRuntime(m.baseUrl, { retry: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 10 } });
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+    expect(result.status).toBe('completed');
+    expect(m.requests).toHaveLength(3); // 初始 + 2 次 transient 429 重试
+  });
+
+  it('A3. Review A：确定性 business code（500+1301 内容安全）→ 同样 fail fast，不因 HTTP status 被误 retry', async () => {
+    const m = await startMock({ defaultScenario: 'error-500-1301' });
+    const rt = makeRuntime(m.baseUrl, { retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 1000 } });
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+
+    expect(result.status).toBe('error');
+    expect(result.error!.code).toBe('provider_error');
+    expect(result.error!.message).not.toContain(API_KEY);
+    expect(m.requests).toHaveLength(1); // 确定性 5xx → fail fast，无 retry
+  });
+
   it('P. params.cache 本地配置字段不发送；无 cache_control / session_id（GLM 无 OpenRouter 缓存参数）', async () => {
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = makeRuntime(m.baseUrl, { params: { temperature: 0.7, cache: { enabled: true, target_ttl: '1h' } } });
