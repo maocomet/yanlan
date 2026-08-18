@@ -19,6 +19,10 @@ export {
   DEFAULT_RETRY_POLICY,
   shouldRetryHttpStatus,
   retryDelayMs,
+  parseRetryAfterSeconds,
+  retryAfterDelayMs,
   sleep,
 } from './retry.js';
 export type { RetryPolicy } from './retry.js';
+export { parseCacheConfig, buildCacheControl, deriveSessionId } from './cache.js';
+export type { PromptCacheConfig } from './cache.js';

@@ -18,12 +18,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatEventPayloadMap, ChatEventType } from '../src/events/types.js';
 import {
+  buildCacheControl,
   ChatRuntimeError,
   OpenRouterRuntime,
   createOpenRouterRuntimeFromSnapshot,
+  deriveSessionId,
   normalizeOpenRouterUsage,
   openRouterStatusToEnvelopeCode,
   openRouterStatusToKind,
+  parseCacheConfig,
+  parseRetryAfterSeconds,
+  retryAfterDelayMs,
   type AdapterEventSink,
   type NormalizedGenerateRequest,
 } from '../src/runtime/index.js';
@@ -153,8 +158,10 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     expect(completed.usage.inputTokens).toBe(25);
     expect(completed.usage.totalTokens).toBe(32);
     expect(completed.usage.reasoningTokens).toBe(0);
+    expect(completed.usage.cacheReadTokens).toBe(0);
     expect(completed.usage.costAmount).toBe(0.000123);
-    expect(completed.usage.currency).toBe('USD');
+    // Review A：OpenRouter 不返回 currency → 不伪造 USD
+    expect(completed.usage.currency).toBeNull();
 
     // message.started / completed 的 message_id 一致（单气泡）
     const started = sink.payloads('message.started')[0];
@@ -197,23 +204,30 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     expect(m.requests[0]!.authorization).toBe(`Bearer ${API_KEY}`);
   });
 
-  it('D. Usage 解析：缺失 → unavailable 不伪造；官方 → official', () => {
-    const absent = normalizeOpenRouterUsage(undefined, null);
+  it('D. Usage 解析（官方 shape）：缺失 → unavailable 不伪造；官方 → official（reasoning/cached/cost 从嵌套字段）', () => {
+    const absent = normalizeOpenRouterUsage(undefined);
     expect(absent.accuracy).toBe('unavailable');
     expect(absent.inputTokens).toBeNull();
     expect(absent.totalTokens).toBeNull();
     expect(absent.costAmount).toBeNull();
+    expect(absent.currency).toBeNull();
 
-    const present = normalizeOpenRouterUsage(
-      { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, reasoning_tokens: 2, cache_read_input_tokens: 1 },
-      0.001,
-    );
+    // 官方 shape：reasoning 在 completion_tokens_details、cached 在 prompt_tokens_details、cost 在 usage.cost
+    const present = normalizeOpenRouterUsage({
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      completion_tokens_details: { reasoning_tokens: 2 },
+      prompt_tokens_details: { cached_tokens: 1 },
+      cost: 0.001,
+    });
     expect(present.accuracy).toBe('official');
     expect(present.inputTokens).toBe(10);
     expect(present.outputTokens).toBe(5);
     expect(present.reasoningTokens).toBe(2);
     expect(present.cacheReadTokens).toBe(1);
     expect(present.costAmount).toBe(0.001);
+    expect(present.currency).toBeNull(); // 不伪造 USD
   });
 
   it('E. 错误映射：401 → provider_unconfigured；429 → rate_limit；503 → provider_overloaded；5xx → provider_error', async () => {
@@ -319,6 +333,181 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     const result = await p;
     expect(result.status).toBe('aborted');
     expect(terminalTypes(sink.types())).toEqual(['generation.aborted']);
+  });
+
+  it('B1. mid-stream SSE error 429 → generation.error(rate_limit)；部分内容保留；无 generation.completed；不重试', async () => {
+    const m = await startMock({ defaultScenario: 'normal', midStreamError: { code: 429, message: 'rate limited' }, chunkDelayMs: 5 });
+    const rt = makeRuntime(m.baseUrl);
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+
+    // 唯一终态 generation.error（rate_limit），无 generation.completed
+    expect(result.status).toBe('error');
+    expect(result.error!.code).toBe('rate_limit');
+    expect(terminalTypes(sink.types())).toEqual(['generation.error']);
+    expect(sink.types()).not.toContain('generation.completed');
+    expect(sink.types()).not.toContain('message.completed');
+
+    // 已产出的 delta 保留（首段内容 = 完整输出的真前缀，非全量）
+    const deltas = sink.payloads('text.delta').map((p) => p.delta).join('');
+    expect(deltas).not.toBe('');
+    expect('你好，我是 OpenRouter。'.startsWith(deltas)).toBe(true);
+    expect(deltas).not.toBe('你好，我是 OpenRouter。');
+    // 不自动重试（无第二次 outbound）
+    expect(m.requests).toHaveLength(1);
+  });
+
+  it('B2. mid-stream SSE provider error（error_type 路径）→ generation.error(provider_error)，[DONE] 不完成', async () => {
+    // mock 在错误事件后仍发送 [DONE]——运行时不得把 Generation 错误完成
+    const m = await startMock({ defaultScenario: 'normal', midStreamError: { errorType: 'internal_error', message: 'boom' } });
+    const rt = makeRuntime(m.baseUrl);
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+
+    expect(result.status).toBe('error');
+    expect(result.error!.code).toBe('provider_error');
+    expect(terminalTypes(sink.types())).toEqual(['generation.error']);
+    expect(sink.types()).not.toContain('generation.completed');
+    // 错误消息脱敏（不含 Key）
+    expect(result.error!.message).not.toContain(API_KEY);
+    expect(m.requests).toHaveLength(1); // 无第二次 outbound
+  });
+
+  it('B3. mid-stream SSE provider error（HTTP 500 code 路径）→ generation.error(provider_error)', async () => {
+    const m = await startMock({ defaultScenario: 'normal', midStreamError: { code: 500, message: 'internal' } });
+    const rt = makeRuntime(m.baseUrl);
+    const sink = new CaptureSink();
+    const result = await rt.stream(makeRequest(), { sink: sink.sink });
+
+    expect(result.status).toBe('error');
+    expect(result.error!.code).toBe('provider_error');
+    expect(terminalTypes(sink.types())).toEqual(['generation.error']);
+    expect(sink.types()).not.toContain('generation.completed');
+    expect(m.requests).toHaveLength(1);
+  });
+
+  it('C. Retry-After：429 含 header → 遵守（封顶）；否则 exponential backoff；5xx 有限 backoff', async () => {
+    // parseRetryAfterSeconds / retryAfterDelayMs 纯函数
+    expect(parseRetryAfterSeconds('1')).toBe(1);
+    expect(parseRetryAfterSeconds('3600')).toBe(3600);
+    expect(parseRetryAfterSeconds(null)).toBeUndefined();
+    expect(parseRetryAfterSeconds('abc')).toBeUndefined();
+    expect(parseRetryAfterSeconds('')).toBeUndefined();
+    expect(parseRetryAfterSeconds('Mon, 01 Jan 2026 00:00:00 GMT')).toBeDefined();
+    expect(retryAfterDelayMs('1', 200)).toBe(200); // 封顶
+    expect(retryAfterDelayMs('1', 5000)).toBe(1000); // 未超上限
+    expect(retryAfterDelayMs(null, 5000)).toBeUndefined(); // 无 header → 走 exponential
+
+    // 429 带 Retry-After: 0 → 立即重试成功（2 次请求，验证 header 被遵守而非 exponential 基时）
+    const m429 = await startMock({ defaultScenario: 'normal', errorCount429: 1, retryAfterSeconds: 0 });
+    const rt429 = makeRuntime(m429.baseUrl, { retry: { maxRetries: 1, baseDelayMs: 5000, maxDelayMs: 5000 } });
+    const sink429 = new CaptureSink();
+    const r429 = await rt429.stream(makeRequest(), { sink: sink429.sink });
+    expect(r429.status).toBe('completed');
+    expect(m429.requests).toHaveLength(2); // 429(R-A:0) → 立即重试 → 成功
+  });
+
+  it('Cache-E1. cache disabled（缺省 params）→ 请求与现有完全一致（无 cache_control / session_id）', async () => {
+    const m = await startMock({ defaultScenario: 'normal' });
+    const rt = makeRuntime(m.baseUrl, { params: { temperature: 0.7 } });
+    await rt.generate(makeRequest());
+    const body = m.requests[0]!.body;
+    expect(body.cache_control).toBeUndefined();
+    expect(body.session_id).toBeUndefined();
+    // 配置字段 `cache` 不泄漏进请求体
+    expect('cache' in body).toBe(false);
+    expect(parseCacheConfig({ temperature: 0.7 })).toBeUndefined();
+    expect(parseCacheConfig({ cache: { enabled: false } })).toBeUndefined();
+    expect(parseCacheConfig({ cache: { enabled: true, target_ttl: '1h' } })).toEqual({ enabled: true, target_ttl: '1h' });
+  });
+
+  it('Cache-E2. cache enabled + target_ttl=1h → 发送官方 cache_control + session_id（sticky routing）', async () => {
+    const m = await startMock({ defaultScenario: 'normal' });
+    const rt = makeRuntime(m.baseUrl, {
+      params: { cache: { enabled: true, target_ttl: '1h' } },
+      sessionId: 'sess-test',
+    });
+    await rt.generate(makeRequest());
+    const body = m.requests[0]!.body;
+    expect(body.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' }); // 官方契约
+    expect(body.session_id).toBe('sess-test');
+    // 配置字段 `cache` 不发送给 Provider（只映射为 cache_control）
+    expect('cache' in body).toBe(false);
+    // target_ttl 缺省 → 仅 type（Provider 默认 TTL）
+    expect(buildCacheControl({ enabled: true })).toEqual({ type: 'ephemeral' });
+  });
+
+  it('Cache-E5/6. session routing key：同会话同 key、跨会话不同、不暴露内部 conversation_id', async () => {
+    // 纯函数：同会话稳定、跨会话不同、非内部 id 明文、<256 字符
+    const kA = deriveSessionId('conv_01J');
+    expect(deriveSessionId('conv_01J')).toBe(kA);
+    expect(deriveSessionId('conv_02J')).not.toBe(kA);
+    expect(kA).not.toContain('conv_01J');
+    expect(kA.length).toBeLessThanOrEqual(64);
+
+    // runtime：factory 从冻结 snapshot.conversation_id 派生 session_id
+    const m = await startMock({ defaultScenario: 'normal' });
+    const rt = await createOpenRouterRuntimeFromSnapshot(
+      {
+        runtime_type: 'openrouter',
+        model: 'fake-model',
+        base_url: m.baseUrl,
+        key_ref: 'openrouter:sk_ok',
+        params: { cache: { enabled: true, target_ttl: '1h' } },
+        conversation_id: 'conv_01J',
+      },
+      { resolveApiKey: async () => API_KEY },
+    );
+    await rt.stream(makeRequest({ conversationId: 'conv_01J', model: 'fake-model' }), { sink: new CaptureSink().sink });
+    expect(m.requests[0]!.body.session_id).toBe(deriveSessionId('conv_01J'));
+
+    const m2 = await startMock({ defaultScenario: 'normal' });
+    const rt2 = await createOpenRouterRuntimeFromSnapshot(
+      {
+        runtime_type: 'openrouter',
+        model: 'fake-model',
+        base_url: m2.baseUrl,
+        key_ref: 'openrouter:sk_ok',
+        params: { cache: { enabled: true } },
+        conversation_id: 'conv_02J',
+      },
+      { resolveApiKey: async () => API_KEY },
+    );
+    await rt2.stream(makeRequest({ conversationId: 'conv_02J', model: 'fake-model' }), { sink: new CaptureSink().sink });
+    expect(m2.requests[0]!.body.session_id).not.toBe(m.requests[0]!.body.session_id);
+  });
+
+  it('Cache-E7/8. cached_tokens：官方值解析 / 缺失 → null', () => {
+    const withCached = normalizeOpenRouterUsage({
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      prompt_tokens_details: { cached_tokens: 4 },
+      completion_tokens_details: { reasoning_tokens: 2 },
+    });
+    expect(withCached.cacheReadTokens).toBe(4);
+    expect(withCached.accuracy).toBe('official');
+    const withoutCached = normalizeOpenRouterUsage({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
+    expect(withoutCached.cacheReadTokens).toBeNull();
+  });
+
+  it('Cache-E9. Response Cache 未启用：同会话 cache 启用两次均真实出站（绝不返回旧 assistant 响应）', async () => {
+    const m = await startMock({ defaultScenario: 'normal' });
+    const rt = makeRuntime(m.baseUrl, {
+      params: { cache: { enabled: true, target_ttl: '1h' } },
+      sessionId: 'sess-x',
+    });
+    const r1 = await rt.generate(makeRequest());
+    const r2 = await rt.generate(makeRequest());
+    expect(m.requests).toHaveLength(2); // 两次均真实 outbound，无 Response Cache 复用
+    expect(r1.content).toBe('你好，我是 OpenRouter。');
+    expect(r2.content).toBe('你好，我是 OpenRouter。');
+    // 请求体仅含 Prompt Cache 官方参数，无 Response Cache 字段
+    const body = m.requests[0]!.body;
+    expect(body.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    for (const key of ['response_cache', 'cache']) {
+      expect(key in body).toBe(false);
+    }
   });
 
   it('I. factory fail-closed：key_ref 缺失 / resolveApiKey 失败 → provider_unconfigured，零 outbound', async () => {

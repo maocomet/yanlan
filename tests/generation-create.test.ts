@@ -191,6 +191,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(gen.trigger_messages.map((m) => m.conversation_seq)).toEqual([1, 2]);
     expect(gen.trigger_messages.map((m) => m.content)).toEqual(['M1', 'M2']);
     // runtime_snapshot 必须冻结执行所需全部字段（base_url / auth_token_ref / model / params / capabilities）
+    // + 5.8 Review D `conversation_id`（最小稳定执行字段，sticky routing session key 派生用）。
     expect(gen.runtime_snapshot).toEqual({
       runtime_type: 'external',
       model: 'mock',
@@ -200,6 +201,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       external_runtime_config_id: external.id,
       base_url: 'http://127.0.0.1:9/mock',
       auth_token_ref: 'mock-ext-token-ref',
+      conversation_id: conv.id,
     });
     expect(gen.system_prompt_snapshot).toBe('你是檐岚');
     expect(gen.context.system_prompt).toBe('你是檐岚');
@@ -261,6 +263,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       external_runtime_config_id: external.id,
       base_url: 'http://orig:9000/v1',
       auth_token_ref: 'ref-ORIG',
+      conversation_id: conv.id, // 5.8 Review D：最小稳定执行字段冻结
     });
     // 执行所需字段全部可由 snapshot + SecretStore(ref) 得到：base_url / auth_token_ref / model / params
     expect(after.base_url).toBe('http://orig:9000/v1');

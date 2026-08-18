@@ -156,7 +156,8 @@ export class GenerationCreateService {
       });
     }
     const backend = await this.resolveBackend(runtimeConfig);
-    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend);
+    // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
+    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, { conversationId: input.conversationId });
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
     const generationId = ulid();

@@ -106,7 +106,8 @@ function usageToRow(u: NormalizedUsage | undefined, generationId: string): Gener
     cacheReadTokens: num(any.cacheReadTokens),
     cacheCreationTokens: num(any.cacheCreationTokens),
     costAmount: u.costAmount != null ? String(u.costAmount) : null,
-    costCurrency: u.currency ?? 'USD',
+    // 5.8 Review A：currency 缺省存 NULL（Provider 不返回货币时**不伪造 USD**）。
+    costCurrency: u.currency ?? null,
     accuracy: u.accuracy,
     derivedFields: u.derivedFields ?? [],
     estimatedFields: u.estimatedFields ?? [],

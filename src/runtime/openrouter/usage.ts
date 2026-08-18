@@ -1,27 +1,31 @@
 import type { NormalizedUsage } from '../types.js';
 
 /**
- * OpenRouter Usage 解析（5.8 · 顺序书 §5.8 "Usage 解析"）。
+ * OpenRouter Usage 解析（5.8 Review A：对齐 OpenRouter 官方 Usage Accounting shape）。
  *
- * OpenRouter 响应为 OpenAI 兼容结构：`usage` 含 prompt/completion/total + reasoning/cache
- * （OpenRouter 扩展）；非流响应顶层还有 OpenRouter 扩展字段 `cost`（USD）。
- * - 缺值置 null（**不伪造成 0**）；
- * - usage 缺失（未返回）→ accuracy='unavailable'；
- * - OpenRouter token 均为官方计数 → accuracy='official'；
- * - 不做字符级估算（v0.1 策略：不伪造）。
+ * 官方 shape（usage 位于 response / chunk 顶层 `usage`，5.8 Review A 列明）：
+ * - `prompt_tokens` / `completion_tokens` / `total_tokens`（usage 顶层）
+ * - `completion_tokens_details.reasoning_tokens`（推理 token，**非顶层**）
+ * - `prompt_tokens_details.cached_tokens`（缓存命中，**非顶层**）
+ * - `usage.cost`（OpenRouter 成本，**位于 usage 内，非响应顶层**）
+ *
+ * 语义诚实（Review A）：
+ * - 缺值置 null（**不伪造成 0**）；usage 缺失 → accuracy='unavailable'；不做字符级估算；
+ * - OpenRouter 不返回 currency 字段 → **不伪造 USD**：costAmount 保存 Provider 返回的原始值，
+ *   currency=null（unit/currency 语义由外部契约如实定义，本阶段不在运行时硬编码货币）。
  */
 
-/** OpenRouter usage 对象（OpenAI 兼容 + OpenRouter 扩展）。 */
+/** OpenRouter usage 对象（官方 shape）。 */
 export interface OpenRouterUsage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
-  /** OpenRouter/推理模型扩展。 */
-  reasoning_tokens?: number;
-  cache_read_input_tokens?: number;
-  cache_creation_input_tokens?: number;
-  prompt_tokens_details?: unknown;
-  completion_tokens_details?: unknown;
+  /** 推理 token 位于 completion_tokens_details 内（官方 shape）。 */
+  completion_tokens_details?: { reasoning_tokens?: number; [k: string]: unknown };
+  /** 缓存命中 token 位于 prompt_tokens_details 内（官方 shape）。 */
+  prompt_tokens_details?: { cached_tokens?: number; [k: string]: unknown };
+  /** OpenRouter 扩展：本次调用成本（位于 usage 内）。 */
+  cost?: number;
   [k: string]: unknown;
 }
 
@@ -35,12 +39,13 @@ export interface OpenRouterChatResponse {
     finish_reason?: string | null;
   }>;
   usage?: OpenRouterUsage;
-  /** OpenRouter 扩展：本次调用成本（USD）。 */
-  cost?: number;
   [k: string]: unknown;
 }
 
-/** 流式 chunk（choices[].delta 携带增量文本；usage-only chunk 的 choices 为空数组）。 */
+/**
+ * 流式 chunk：choices[].delta 携带增量文本；usage-only chunk 的 choices 为空数组；
+ * **mid-stream Provider 错误以普通 data: JSON 返回，chunk.error 显式存在**（Review B）。
+ */
 export interface OpenRouterChatCompletionChunk {
   id?: string;
   choices?: Array<{
@@ -49,18 +54,16 @@ export interface OpenRouterChatCompletionChunk {
     finish_reason?: string | null;
   }>;
   usage?: OpenRouterUsage;
-  cost?: number;
+  /** mid-stream Provider error 对象（`{ code?, message?, metadata?: { error_type? } }`）。 */
+  error?: { code?: unknown; message?: unknown; metadata?: { error_type?: unknown } } | null;
   [k: string]: unknown;
 }
 
 /**
  * 归一化 OpenRouter usage → NormalizedUsage。
- * usage 缺失 → accuracy='unavailable'（null 字段，不伪造成 0）；cost 缺失 → costAmount null。
+ * usage 缺失 → accuracy='unavailable'（null 字段，不伪造成 0）；cost/currency 缺失 → null（不伪造 USD）。
  */
-export function normalizeOpenRouterUsage(
-  usage: OpenRouterUsage | undefined,
-  cost: number | null | undefined,
-): NormalizedUsage {
+export function normalizeOpenRouterUsage(usage: OpenRouterUsage | undefined): NormalizedUsage {
   if (usage === undefined) {
     return {
       inputTokens: null,
@@ -70,21 +73,21 @@ export function normalizeOpenRouterUsage(
       cacheReadTokens: null,
       cacheCreationTokens: null,
       accuracy: 'unavailable',
-      costAmount: cost ?? null,
-      currency: 'USD',
+      costAmount: null,
+      currency: null,
     };
   }
   return {
     inputTokens: usage.prompt_tokens ?? null,
     outputTokens: usage.completion_tokens ?? null,
     totalTokens: usage.total_tokens ?? null,
-    reasoningTokens: usage.reasoning_tokens ?? null,
-    cacheReadTokens: usage.cache_read_input_tokens ?? null,
-    cacheCreationTokens: usage.cache_creation_input_tokens ?? null,
+    reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? null,
+    cacheReadTokens: usage.prompt_tokens_details?.cached_tokens ?? null,
+    cacheCreationTokens: null,
     accuracy: 'official',
     derivedFields: [],
     estimatedFields: [],
-    costAmount: cost ?? null,
-    currency: 'USD',
+    costAmount: usage.cost ?? null,
+    currency: null, // OpenRouter 不返回 currency；如实不声明（DB cost_currency 存 NULL）
   };
 }

@@ -89,7 +89,11 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
 
-  async function seedChain(openRouterBaseUrl: string, messageCount = 3): Promise<{ conv: ConversationRow }> {
+  async function seedChain(
+    openRouterBaseUrl: string,
+    messageCount = 3,
+    params: Record<string, unknown> = { temperature: 0.7 },
+  ): Promise<{ conv: ConversationRow }> {
     const actorRepo = new ActorRepository(t.db);
     const agent: ActorRow = await actorRepo.create({ slug: fakeSlug('ag'), name: '测试 Agent' });
     await new AgentProfileRepository(t.db).upsert({ agentId: agent.id, systemPrompt: '你是檐岚，一个友好的 AI 助手。' });
@@ -109,7 +113,7 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
       agentId: agent.id,
       runtimeType: 'openrouter',
       model: 'fake-model',
-      params: { temperature: 0.7 },
+      params,
       capabilities: {},
       providerConnectionId: conn.id,
     });
@@ -304,6 +308,53 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
     }
   });
 
+  it('mid-stream error：delta 后 SSE error → generation.error(rate_limit)；部分消息保留；无 generation.completed', async () => {
+    mock = createMockOpenRouterServer({ defaultScenario: 'normal', midStreamError: { code: 429, message: 'rate limited' } });
+    await mock.start();
+    const { conv } = await seedChain(mock.baseUrl, 2);
+    const app = await makeApp();
+    try {
+      const create = await app.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/generations`,
+        headers: AUTH,
+      });
+      expect(create.statusCode).toBe(202);
+      const genId = (create.json() as { generation: { generation_id: string } }).generation.generation_id;
+      await waitGenerationTerminal(genId);
+
+      // 快照：failed + error.code=rate_limit；无 usage（error 不写 usage）
+      const snap = await app.inject({ method: 'GET', url: `/api/v1/generations/${genId}`, headers: AUTH });
+      const body = snap.json();
+      expect(body.generation.status).toBe('failed');
+      expect(body.generation.error.code).toBe('rate_limit');
+      expect(body.generation.usage).toBeNull();
+
+      // SSE 事件：generation.started → message.started → text.delta → generation.error（无 completed）
+      const streamRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/generations/${genId}/stream`,
+        headers: { ...AUTH, accept: 'text/event-stream' },
+      });
+      const events = parseSse(streamRes.body).filter((f) => f.event !== 'ping').map((f) => f.event);
+      expect(events).toEqual(['generation.started', 'message.started', 'text.delta', 'generation.error']);
+      expect(events).not.toContain('generation.completed');
+      expect(events).not.toContain('message.completed');
+
+      // 落库：assistant 消息行已建且标 error（部分内容经 text.delta 事件保留）
+      const allMsgs = await new MessageRepository(t.db).listByConversation(conv.id, { includeDeleted: true, limit: 200 });
+      const aiMsg = allMsgs.items.find((mm) => mm.authorKind === 'ai')!;
+      expect(aiMsg.status).toBe('error');
+      // 部分 delta 落库（生成事件），不是完整输出
+      const evts = await new GenerationEventRepository(t.db).listByGeneration(genId);
+      const deltas = evts.filter((e) => e.eventType === 'text.delta').map((e) => (e.payload as { delta: string }).delta);
+      expect(deltas.length).toBeGreaterThan(0);
+      expect(deltas.join('')).not.toBe('你好，我是 OpenRouter。');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('usage 落库：官方 usage + cost_amount 文本列（generation_usage 不伪造）', async () => {
     mock = createMockOpenRouterServer({ defaultScenario: 'normal' });
     await mock.start();
@@ -324,8 +375,77 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
       expect(usageRow!.outputTokens).toBe(7);
       expect(usageRow!.totalTokens).toBe(32);
       expect(usageRow!.costAmount).toBe('0.000123');
-      expect(usageRow!.costCurrency).toBe('USD');
+      // Review A：OpenRouter 不返回 currency → cost_currency 存 NULL（不伪造 USD）
+      expect(usageRow!.costCurrency).toBeNull();
       expect(await countRows(t.pool, 'generation_usage')).toBe(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Cache-E3. snapshot 冻结 cache 配置（target_ttl=1h）：runtime_snapshot.params.cache + 请求发官方 cache_control + session_id', async () => {
+    mock = createMockOpenRouterServer({ defaultScenario: 'normal' });
+    await mock.start();
+    const { conv } = await seedChain(mock.baseUrl, 2, { temperature: 0.7, cache: { enabled: true, target_ttl: '1h' } });
+    const app = await makeApp();
+    try {
+      const create = await app.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/generations`,
+        headers: AUTH,
+      });
+      expect(create.statusCode).toBe(202);
+      const genId = (create.json() as { generation: { generation_id: string } }).generation.generation_id;
+      await waitGenerationTerminal(genId);
+
+      // 快照冻结 cache 配置 + conversation_id（snapshot-only，retry 可直接复用）
+      const snap = await app.inject({ method: 'GET', url: `/api/v1/generations/${genId}`, headers: AUTH });
+      const body = snap.json();
+      expect(body.generation.runtime_snapshot.params.cache).toEqual({ enabled: true, target_ttl: '1h' });
+      expect(body.generation.runtime_snapshot.conversation_id).toBe(conv.id);
+
+      // 真实出站请求：官方 cache_control（含 ttl 1h）+ session_id（sticky routing），无 `cache` 配置字段泄漏
+      const sent = mock.requests[0]!.body;
+      expect(sent.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+      expect(typeof sent.session_id).toBe('string');
+      expect(sent.session_id!.length).toBeLessThanOrEqual(64);
+      expect(sent.session_id).not.toContain(conv.id); // 不暴露内部 conversation_id
+      expect('cache' in sent).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Cache-E4. retry 完整复用父代 cache snapshot（不改 mutable config 后不重读）', async () => {
+    mock = createMockOpenRouterServer({ defaultScenario: 'normal' });
+    await mock.start();
+    const { conv } = await seedChain(mock.baseUrl, 2, { temperature: 0.7, cache: { enabled: true, target_ttl: '1h' } });
+    const app = await makeApp();
+    try {
+      const create = await app.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/generations`,
+        headers: AUTH,
+      });
+      const parentId = (create.json() as { generation: { generation_id: string } }).generation.generation_id;
+      await waitGenerationTerminal(parentId);
+
+      const retry = await app.inject({
+        method: 'POST',
+        url: `/api/v1/generations/${parentId}/retry`,
+        headers: AUTH,
+      });
+      expect(retry.statusCode).toBe(202);
+      const childId = (retry.json() as { generation: { generation_id: string } }).generation.generation_id;
+
+      const parent = await new GenerationRepository(t.db).findById(parentId);
+      const child = await new GenerationRepository(t.db).findById(childId);
+      const parentCache = (parent!.runtimeSnapshot as { params: Record<string, unknown> }).params.cache;
+      const childCache = (child!.runtimeSnapshot as { params: Record<string, unknown> }).params.cache;
+      expect(childCache).toEqual(parentCache); // retry 复用原 cache snapshot
+      expect(childCache).toEqual({ enabled: true, target_ttl: '1h' });
+      // conversation_id 同样冻结复用
+      expect((child!.runtimeSnapshot as { conversation_id?: string | null }).conversation_id).toBe(conv.id);
     } finally {
       await app.close();
     }

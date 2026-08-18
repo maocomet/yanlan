@@ -5,8 +5,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
  * 不依赖真实互联网 / 真实 Key；用于 OpenRouterRuntime 契约测试与 DB 端到端测试。
  *
  * - `POST /chat/completions`：body.stream=false → JSON 响应；stream=true → SSE（`data: {...}` + `[DONE]`）；
+ * - **usage shape 与官方一致（5.8 Review A）**：reasoning 在 `completion_tokens_details.reasoning_tokens`、
+ *   cached 在 `prompt_tokens_details.cached_tokens`、cost 在 `usage.cost`（非响应顶层）；
  * - 场景（scenario）：normal / empty（choices 无 content）/ error-401 / error-429 / error-500 / malformed；
- * - 重试测试：`errorCount` 指定前 N 次返回 500，之后成功（验证重试策略）；
+ * - 重试测试：`errorCount` 指定前 N 次返回 500，之后成功；`errorCount429` 指定前 N 次返回 429（可带 Retry-After）；
+ * - **mid-stream error（Review B）**：`midStreamError` 指定流中在产出 delta 后发送 `chunk.error` + `[DONE]`；
  * - 断言：记录每次请求的 path / body / headers（含 system 角色传递 / apiKey）。
  */
 
@@ -17,6 +20,14 @@ export type OpenRouterMockScenario =
   | 'error-429'
   | 'error-500'
   | 'malformed';
+
+export interface OpenRouterMidStreamError {
+  /** 数值 HTTP 状态（如 429 / 500）或 error_type 二选一。 */
+  code?: number;
+  /** OpenRouter 稳定 error_type（如 rate_limit_exceeded / invalid_api_key）。 */
+  errorType?: string;
+  message?: string;
+}
 
 export interface MockOpenRouterServer {
   baseUrl: string;
@@ -33,10 +44,16 @@ export interface OpenRouterMockOptions {
   content?: string;
   /** 前 N 次请求返回 500（重试测试），之后按 scenario 正常响应。 */
   errorCount?: number;
+  /** 前 N 次请求返回 429（Retry-After 测试），之后正常。 */
+  errorCount429?: number;
+  /** 429 响应的 `Retry-After` header（秒）。 */
+  retryAfterSeconds?: number;
   /** 响应前延迟（ms，超时测试用）。 */
   connectDelayMs?: number;
   /** 每个流式 chunk 之间的延迟（ms，abort 测试用：让流在 abort 前保持打开）。 */
   chunkDelayMs?: number;
+  /** mid-stream error（Review B）：流中产出 delta 后发送 chunk.error。 */
+  midStreamError?: OpenRouterMidStreamError;
   /** 是否校验 Authorization 头（默认不校验）。 */
   expectAuth?: string;
 }
@@ -46,6 +63,16 @@ const SSE_HEADERS = {
   'Cache-Control': 'no-cache',
   Connection: 'keep-alive',
 } as const;
+
+/** 官方 usage shape（Review A）。 */
+const OFFICIAL_USAGE = {
+  prompt_tokens: 25,
+  completion_tokens: 7,
+  total_tokens: 32,
+  completion_tokens_details: { reasoning_tokens: 0 },
+  prompt_tokens_details: { cached_tokens: 0 },
+  cost: 0.000123,
+};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -63,25 +90,40 @@ function sseChunk(id: string, delta: string, index = 0): string {
   })}\n\n`;
 }
 
-function sseUsageChunk(id: string, usage: Record<string, unknown>, cost?: number): string {
-  const payload: Record<string, unknown> = {
+function sseUsageChunk(id: string, usage: Record<string, unknown>): string {
+  return `data: ${JSON.stringify({
     id,
     object: 'chat.completion.chunk',
     created: 1_700_000_000,
     model: 'fake-model',
     choices: [],
     usage,
-  };
-  if (cost !== undefined) payload.cost = cost;
-  return `data: ${JSON.stringify(payload)}\n\n`;
+  })}\n\n`;
+}
+
+function sseErrorChunk(id: string, err: OpenRouterMidStreamError): string {
+  const error: Record<string, unknown> = { message: err.message ?? 'upstream stream error' };
+  if (err.code !== undefined) error.code = err.code;
+  if (err.errorType !== undefined) error.metadata = { error_type: err.errorType };
+  return `data: ${JSON.stringify({
+    id,
+    object: 'chat.completion.chunk',
+    created: 1_700_000_000,
+    model: 'fake-model',
+    error,
+    choices: [{ index: 0, delta: {}, finish_reason: 'error' }],
+  })}\n\n`;
 }
 
 export function createMockOpenRouterServer(opts: OpenRouterMockOptions = {}): MockOpenRouterServer {
   const scenario = opts.defaultScenario ?? 'normal';
   const content = opts.content ?? '你好，我是 OpenRouter。';
   const errorCount = opts.errorCount ?? 0;
+  const errorCount429 = opts.errorCount429 ?? 0;
+  const retryAfterSeconds = opts.retryAfterSeconds;
   const connectDelayMs = opts.connectDelayMs ?? 0;
   const chunkDelayMs = opts.chunkDelayMs ?? 0;
+  const midStreamError = opts.midStreamError;
   const requests: MockOpenRouterServer['requests'] = [];
   let requestCount = 0;
   let requestSeq = 0;
@@ -106,7 +148,16 @@ export function createMockOpenRouterServer(opts: OpenRouterMockOptions = {}): Mo
 
     if (connectDelayMs > 0) await sleep(connectDelayMs);
 
-    // 重试测试：前 errorCount 次返回 500，之后正常
+    // 429 重试测试：前 errorCount429 次返回 429（可带 Retry-After header）
+    if (requestCount <= errorCount429) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (retryAfterSeconds !== undefined) headers['Retry-After'] = String(retryAfterSeconds);
+      res.writeHead(429, headers);
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded' } }));
+      return;
+    }
+
+    // 500 重试测试：前 errorCount 次返回 500
     if (requestCount <= errorCount) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'upstream temporary failure' } }));
@@ -119,7 +170,9 @@ export function createMockOpenRouterServer(opts: OpenRouterMockOptions = {}): Mo
       return;
     }
     if (scenario === 'error-429') {
-      res.writeHead(429, { 'Content-Type': 'application/json' });
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (retryAfterSeconds !== undefined) headers['Retry-After'] = String(retryAfterSeconds);
+      res.writeHead(429, headers);
       res.end(JSON.stringify({ error: { message: 'Rate limit exceeded' } }));
       return;
     }
@@ -152,15 +205,7 @@ export function createMockOpenRouterServer(opts: OpenRouterMockOptions = {}): Mo
               finish_reason: 'stop',
             },
           ],
-          usage: {
-            prompt_tokens: 25,
-            completion_tokens: 7,
-            total_tokens: 32,
-            reasoning_tokens: 0,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-          },
-          cost: 0.000123,
+          usage: OFFICIAL_USAGE,
         }),
       );
       return;
@@ -181,26 +226,22 @@ export function createMockOpenRouterServer(opts: OpenRouterMockOptions = {}): Mo
     }
     res.write(sseChunk(completionId, first));
     await sleep(chunkDelayMs);
+
+    // Review B：mid-stream error——产出部分 delta 后发送 chunk.error + [DONE]（后续 [DONE] 不得完成）。
+    if (midStreamError !== undefined) {
+      res.write(sseErrorChunk(completionId, midStreamError));
+      await sleep(chunkDelayMs);
+      res.end(`data: [DONE]\n\n`);
+      return;
+    }
+
     res.write(sseChunk(completionId, second));
     await sleep(chunkDelayMs);
     res.write(
       `data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', created: 1_700_000_000, model: 'fake-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
     );
     await sleep(chunkDelayMs);
-    res.write(
-      sseUsageChunk(
-        completionId,
-        {
-          prompt_tokens: 25,
-          completion_tokens: 7,
-          total_tokens: 32,
-          reasoning_tokens: 0,
-          cache_read_input_tokens: 0,
-          cache_creation_input_tokens: 0,
-        },
-        0.000123,
-      ),
-    );
+    res.write(sseUsageChunk(completionId, OFFICIAL_USAGE));
     await sleep(chunkDelayMs);
     res.end(`data: [DONE]\n\n`);
   });

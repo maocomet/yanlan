@@ -34,6 +34,12 @@ export interface RuntimeSnapshot {
   key_ref?: string | null;
   /** 冻结：外部 Runtime token 的 secret_ref（不存明文）。 */
   auth_token_ref?: string | null;
+  /**
+   * 5.8 Review D：冻结 conversation_id（**最小稳定执行字段**，snapshot-only）——
+   * 供 OpenRouter sticky routing session key 派生；不重读 mutable Conversation 数据。
+   * conversation_id 为不可变主键（一个 Generation 永远属于同一会话），冻结进快照即 snapshot-only。
+   */
+  conversation_id?: string | null;
 }
 
 /** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
@@ -43,10 +49,14 @@ export type RuntimeBackendSnapshot =
 
 /**
  * 从 runtime_config 行 + 已解析 backend 冻结快照（创建即固定；Secret 只存 ref，不入明文）。
- * 覆盖"后续执行所需全部字段"：model / params / capabilities / base_url / secret_ref / provider，
- * 使 5.4 无需再读 mutable config row。
+ * 覆盖"后续执行所需全部字段"：model / params / capabilities / base_url / secret_ref / provider
+ * + 5.8 Review D `conversation_id`（最小稳定执行字段），使 5.4 无需再读 mutable config row。
  */
-export function toRuntimeSnapshot(row: RuntimeConfigRow, backend: RuntimeBackendSnapshot): RuntimeSnapshot {
+export function toRuntimeSnapshot(
+  row: RuntimeConfigRow,
+  backend: RuntimeBackendSnapshot,
+  opts: { conversationId?: string | null } = {},
+): RuntimeSnapshot {
   const base: RuntimeSnapshot = {
     runtime_type: row.runtimeType as RuntimeSnapshot['runtime_type'],
     model: row.model,
@@ -54,6 +64,7 @@ export function toRuntimeSnapshot(row: RuntimeConfigRow, backend: RuntimeBackend
     capabilities: (row.capabilities ?? {}) as Record<string, unknown>,
     provider_connection_id: row.providerConnectionId ?? null,
     external_runtime_config_id: row.externalRuntimeConfigId ?? null,
+    conversation_id: opts.conversationId ?? null,
   };
   if (backend.kind === 'provider') {
     return {

@@ -22,7 +22,8 @@ export class GenerationUsageRepository extends BaseRepository {
       cacheReadTokens: input.cacheReadTokens,
       cacheCreationTokens: input.cacheCreationTokens,
       costAmount: input.costAmount,
-      costCurrency: input.costCurrency ?? 'USD',
+      // 5.8 Review A：currency 缺省存 NULL（Provider 不返回货币时**不伪造 USD**）。
+      costCurrency: input.costCurrency ?? null,
       accuracy: input.accuracy ?? 'official',
       derivedFields: input.derivedFields ?? [],
       estimatedFields: input.estimatedFields ?? [],

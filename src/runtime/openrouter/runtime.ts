@@ -2,6 +2,7 @@ import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
 import type { RuntimeStreamDeps } from '../interface.js';
+import { buildCacheControl, deriveSessionId, parseCacheConfig } from './cache.js';
 import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
@@ -17,7 +18,14 @@ import {
   openRouterStatusToKind,
   sanitizeOpenRouterText,
 } from './errors.js';
-import { DEFAULT_RETRY_POLICY, retryDelayMs, shouldRetryHttpStatus, sleep, type RetryPolicy } from './retry.js';
+import {
+  DEFAULT_RETRY_POLICY,
+  retryAfterDelayMs,
+  retryDelayMs,
+  shouldRetryHttpStatus,
+  sleep,
+  type RetryPolicy,
+} from './retry.js';
 import { OPENROUTER_DONE, OpenRouterSseParser, type OpenRouterSseFrame } from './sse.js';
 import {
   normalizeOpenRouterUsage,
@@ -28,6 +36,13 @@ import {
 
 /** OpenRouter 默认 base_url（与 5.7 连接测试常量一致）。 */
 export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+
+/** 从 chunk.error 对象提取错误文本（脱敏在调用方）；无则 undefined。 */
+function midStreamErrorText(errorObj: unknown): string | undefined {
+  if (typeof errorObj !== 'object' || errorObj === null) return undefined;
+  const m = (errorObj as { message?: unknown }).message;
+  return typeof m === 'string' && m !== '' ? m : undefined;
+}
 
 /** OpenRouterRuntime 构造选项。 */
 export interface OpenRouterRuntimeOptions {
@@ -49,6 +64,8 @@ export interface OpenRouterRuntimeOptions {
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
   /** 流式请求是否请求 usage chunk（stream_options.include_usage）；缺省 true。 */
   streamIncludeUsage?: boolean;
+  /** Review D：稳定 session routing key（OpenRouter 顶层 `session_id`）；缺省不发送。 */
+  sessionId?: string;
 }
 
 /** 工厂输入：Generation `runtime_snapshot` 的结构子集（**不 import chat 层**，避免 runtime→chat 反向依赖）。 */
@@ -58,6 +75,8 @@ export interface OpenRouterSnapshotInput {
   params?: Record<string, unknown>;
   base_url?: string | null;
   key_ref?: string | null;
+  /** Review D：冻结的 conversation_id（最小稳定执行字段；sticky routing session key 派生用）。 */
+  conversation_id?: string | null;
 }
 
 export interface OpenRouterRuntimeFactoryDeps {
@@ -104,6 +123,8 @@ export async function createOpenRouterRuntimeFromSnapshot(
     baseUrl: snapshot.base_url ?? undefined,
     model: snapshot.model,
     params: snapshot.params,
+    // Review D：sticky routing session key 从冻结的 conversation_id 派生（snapshot-only，不重读 mutable）。
+    sessionId: snapshot.conversation_id != null ? deriveSessionId(snapshot.conversation_id) : undefined,
     fetchImpl: deps.fetchImpl,
     connectTimeoutMs: deps.connectTimeoutMs,
     retry: deps.retry,
@@ -125,12 +146,11 @@ interface StreamContext {
   mark: (status: RuntimeRunStatus) => void;
 }
 
-/** 流式读取的可变状态（跨帧累积）。 */
+/** 流式读取的可变状态（跨帧累积）。cost 在 usage.cost 内（Review A）。 */
 interface StreamState {
   messageId?: string;
   content: string;
   usage?: OpenRouterUsage;
-  cost?: number | null;
 }
 
 /**
@@ -156,7 +176,11 @@ export class OpenRouterRuntime implements ChatRuntime {
   private readonly connectTimeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly retry: RetryPolicy;
+  /** 429 Retry-After 的最大等待上限（ms）（Review C）。 */
+  private readonly maxRetryAfterMs: number;
   private readonly streamIncludeUsage: boolean;
+  /** Review D：稳定 session routing key（OpenRouter 顶层 `session_id`）。 */
+  private readonly sessionId?: string;
   private readonly onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
 
   /** 当前活动流的本地取消控制器（signal 触发 / abort() 触发）。 */
@@ -176,7 +200,9 @@ export class OpenRouterRuntime implements ChatRuntime {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.retry = options.retry ?? DEFAULT_RETRY_POLICY;
+    this.maxRetryAfterMs = this.retry.maxRetryAfterMs ?? DEFAULT_RETRY_POLICY.maxRetryAfterMs ?? 30_000;
     this.streamIncludeUsage = options.streamIncludeUsage ?? true;
+    this.sessionId = options.sessionId;
     this.onRunStatusChange = options.onRunStatusChange;
   }
 
@@ -195,14 +221,24 @@ export class OpenRouterRuntime implements ChatRuntime {
   }
 
   private buildBody(req: NormalizedGenerateRequest, stream: boolean): Record<string, unknown> {
+    // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
+    const params: Record<string, unknown> = { ...this.params };
+    delete params.cache;
     const body: Record<string, unknown> = {
-      ...this.params,
+      ...params,
       model: req.model || this.model,
       messages: this.buildMessages(req),
       stream,
     };
     if (stream && this.streamIncludeUsage) {
       body.stream_options = { include_usage: true };
+    }
+    // Review D：Prompt Cache（仅显式启用时发官方参数；禁用 → 请求与现有完全一致）。
+    // 官方机制：top-level `cache_control`（automatic caching，支持 `ttl: '1h'`）+ `session_id`（sticky routing）。
+    const cache = parseCacheConfig(this.params);
+    if (cache !== undefined) {
+      body.cache_control = buildCacheControl(cache);
+      if (this.sessionId !== undefined) body.session_id = this.sessionId;
     }
     return body;
   }
@@ -226,14 +262,25 @@ export class OpenRouterRuntime implements ChatRuntime {
         return res;
       }
       // 显式 429 / 5xx 且未达上限 → 退避重试（请求未被接受，不会重复扣费；幂等语义见 retry.ts）
+      // Review C：429 含 Retry-After → 优先遵守（封顶 maxRetryAfterMs）；否则 exponential backoff。
       attempt += 1;
-      await sleep(retryDelayMs(this.retry, attempt));
+      const delay = this.retryDelayFor(res, attempt);
+      await sleep(delay);
       if (controller.signal.aborted) {
         const e = new Error('aborted during retry backoff');
         e.name = 'AbortError';
         throw e;
       }
     }
+  }
+
+  /** 第 attempt 次重试的延时：429 有 Retry-After → 遵守（封顶）；否则 exponential backoff（5xx 同）。 */
+  private retryDelayFor(res: Response, attempt: number): number {
+    if (res.status === 429) {
+      const retryAfter = retryAfterDelayMs(res.headers.get('retry-after'), this.maxRetryAfterMs);
+      if (retryAfter !== undefined) return retryAfter;
+    }
+    return retryDelayMs(this.retry, attempt);
   }
 
   /** 带连接/首字节超时的 POST（超时即 abort 调用方 controller；响应头到达后清除超时定时器）。 */
@@ -294,7 +341,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     }
     const parsed = data as Partial<OpenRouterChatResponse>;
     const content = parsed.choices?.[0]?.message?.content ?? '';
-    const usage = normalizeOpenRouterUsage(parsed.usage, parsed.cost);
+    const usage = normalizeOpenRouterUsage(parsed.usage);
     // Backend 分配本地 canonical message_id（OpenRouter 只拥有外部 completion id）。
     const localMessageId = ulid();
 
@@ -519,7 +566,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     return mid;
   }
 
-  /** 处理一帧 SSE；返回 true 表示提前结束（[DONE] / 已终态）。 */
+  /** 处理一帧 SSE；返回 true 表示提前结束（[DONE] / 已终态 / mid-stream error）。 */
   private async processFrame(frame: OpenRouterSseFrame, ctx: StreamContext, state: StreamState): Promise<boolean> {
     if (frame.data === OPENROUTER_DONE) return true;
     let chunk: OpenRouterChatCompletionChunk;
@@ -527,6 +574,14 @@ export class OpenRouterRuntime implements ChatRuntime {
       chunk = JSON.parse(frame.data) as OpenRouterChatCompletionChunk;
     } catch {
       throw new OpenRouterApiError(0, 'OpenRouter SSE 帧不是合法 JSON');
+    }
+    // Review B：mid-stream Provider error——流已建立后错误以普通 data: JSON 返回（chunk.error 显式存在）。
+    // 一旦收到 → 立即终态 error；已产出 delta 保留（经 sink 已持久化）；不重试；后续 [DONE] 不得完成。
+    if (chunk.error != null) {
+      const code = this.midStreamErrorCode(chunk.error);
+      const message = this.sanitize(midStreamErrorText(chunk.error) ?? 'OpenRouter 流中 Provider 错误');
+      await this.emitError(ctx, code, message);
+      return true;
     }
     const choice = chunk.choices?.[0];
     const deltaContent = choice?.delta?.content;
@@ -537,9 +592,37 @@ export class OpenRouterRuntime implements ChatRuntime {
       state.content += deltaContent;
       await ctx.sink('text.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: deltaContent });
     }
+    // Review A：cost 位于 usage.cost（非 chunk 顶层）；usage 整块透传供归一化。
     if (chunk.usage !== undefined) state.usage = chunk.usage;
-    if (typeof chunk.cost === 'number') state.cost = chunk.cost;
+    // 无 error 对象但 finish_reason='error'（防御）：视为 Provider 流错误。
+    if (choice?.finish_reason === 'error' && ctx.terminal === null) {
+      await this.emitError(ctx, 'provider_error', this.sanitize('OpenRouter 流以 finish_reason=error 结束'));
+      return true;
+    }
     return false;
+  }
+
+  /**
+   * mid-stream chunk.error → 稳定 code（Review B）：
+   * - error.code 为数值（HTTP 状态）→ 按 openRouterStatusToEnvelopeCode 映射（429 → rate_limit 等）；
+   * - 否则按 error.metadata.error_type 稳定分类（OpenRouter 当前稳定 error_type；不穷举）；
+   * - 兜底 provider_error。
+   */
+  private midStreamErrorCode(errorObj: unknown): string {
+    const e = errorObj as { code?: unknown; metadata?: { error_type?: unknown } };
+    if (typeof e.code === 'number' && Number.isFinite(e.code) && e.code > 0) {
+      return openRouterStatusToEnvelopeCode(e.code);
+    }
+    const errorType = typeof e.metadata?.error_type === 'string' ? e.metadata.error_type : '';
+    switch (errorType) {
+      case 'rate_limit_exceeded':
+      case 'insufficient_quota':
+        return 'rate_limit';
+      case 'invalid_api_key':
+        return 'provider_unconfigured';
+      default:
+        return 'provider_error';
+    }
   }
 
   /** 读取 SSE 响应体并产出 9 业务事件（唯一终态 completed）。 */
@@ -591,7 +674,7 @@ export class OpenRouterRuntime implements ChatRuntime {
       seq: 1,
     });
     ctx.messageIds.push(messageId);
-    ctx.usage = normalizeOpenRouterUsage(state.usage, state.cost);
+    ctx.usage = normalizeOpenRouterUsage(state.usage);
     await ctx.sink('generation.completed', {
       generation_id: ctx.generationId,
       status: 'completed',
