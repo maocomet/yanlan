@@ -1,0 +1,609 @@
+import { ulid } from '../../types/ulid.js';
+import { ChatRuntimeError, mapProviderError } from '../errors.js';
+import type { ChatRuntime } from '../interface.js';
+import type { RuntimeStreamDeps } from '../interface.js';
+import type {
+  AdapterEventSink,
+  NormalizedGenerateRequest,
+  NormalizedGenerateResult,
+  NormalizedUsage,
+  RuntimeHealthStatus,
+  RuntimeRunStatus,
+  StreamResult,
+} from '../types.js';
+import {
+  OpenRouterApiError,
+  openRouterStatusToEnvelopeCode,
+  openRouterStatusToKind,
+  sanitizeOpenRouterText,
+} from './errors.js';
+import { DEFAULT_RETRY_POLICY, retryDelayMs, shouldRetryHttpStatus, sleep, type RetryPolicy } from './retry.js';
+import { OPENROUTER_DONE, OpenRouterSseParser, type OpenRouterSseFrame } from './sse.js';
+import {
+  normalizeOpenRouterUsage,
+  type OpenRouterChatCompletionChunk,
+  type OpenRouterChatResponse,
+  type OpenRouterUsage,
+} from './usage.js';
+
+/** OpenRouter 默认 base_url（与 5.7 连接测试常量一致）。 */
+export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+
+/** OpenRouterRuntime 构造选项。 */
+export interface OpenRouterRuntimeOptions {
+  /** Provider API Key（真实 Secret；仅构造时持有，绝不落库 / 日志 / 错误体）。 */
+  apiKey: string;
+  /** base_url（兼容含/不含尾部斜杠）；缺省 OPENROUTER_DEFAULT_BASE_URL。 */
+  baseUrl?: string;
+  /** 缺省模型（可被 NormalizedGenerateRequest.model 覆盖）。 */
+  model?: string;
+  /** 缺省参数（可被请求覆盖；标准字段 model/messages/stream 恒优先）。 */
+  params?: Record<string, unknown>;
+  /** 连接 / 首字节超时（ms），缺省 30s。 */
+  connectTimeoutMs?: number;
+  /** 测试注入 fetch；缺省 global fetch。 */
+  fetchImpl?: typeof fetch;
+  /** 连接阶段重试策略（§13 #10）；缺省 DEFAULT_RETRY_POLICY。 */
+  retry?: RetryPolicy;
+  /** 五态变化回调（status 测试）。 */
+  onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  /** 流式请求是否请求 usage chunk（stream_options.include_usage）；缺省 true。 */
+  streamIncludeUsage?: boolean;
+}
+
+/** 工厂输入：Generation `runtime_snapshot` 的结构子集（**不 import chat 层**，避免 runtime→chat 反向依赖）。 */
+export interface OpenRouterSnapshotInput {
+  runtime_type?: string;
+  model: string;
+  params?: Record<string, unknown>;
+  base_url?: string | null;
+  key_ref?: string | null;
+}
+
+export interface OpenRouterRuntimeFactoryDeps {
+  /** 按 snapshot 冻结的 key_ref 解析 API Key（fail-closed；非法/已撤销 → 抛错）。 */
+  resolveApiKey: (ref: string) => Promise<string>;
+  fetchImpl?: typeof fetch;
+  connectTimeoutMs?: number;
+  retry?: RetryPolicy;
+  onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+}
+
+/**
+ * 由 Generation runtime_snapshot 构造 OpenRouterRuntime（**fail-closed**）：
+ * - runtime_type 必须为 openrouter；key_ref 缺失 / resolveApiKey 失败 → ChatRuntimeError
+ *   'runtime_unavailable'（信封 provider_unconfigured，500），不构造 runtime、零 outbound；
+ * - 只冻结 snapshot 内的非 Secret 值（base_url / model / params）+ key_ref（不存明文）；
+ *   不按 snapshot 中的 id 重读 mutable config（5.3 快照语义）。
+ */
+export async function createOpenRouterRuntimeFromSnapshot(
+  snapshot: OpenRouterSnapshotInput,
+  deps: OpenRouterRuntimeFactoryDeps,
+): Promise<OpenRouterRuntime> {
+  if (snapshot.runtime_type !== undefined && snapshot.runtime_type !== 'openrouter') {
+    throw new ChatRuntimeError(
+      'runtime_unavailable',
+      `OpenRouter runtime cannot serve runtime_type "${snapshot.runtime_type}"`,
+    );
+  }
+  const keyRef = snapshot.key_ref ?? '';
+  if (keyRef === '') {
+    throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter runtime requires key_ref in generation runtime_snapshot');
+  }
+  let apiKey: string;
+  try {
+    apiKey = await deps.resolveApiKey(keyRef);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'unknown error';
+    throw new ChatRuntimeError('runtime_unavailable', `cannot resolve OpenRouter API key from snapshot (${detail})`, {
+      cause: err,
+    });
+  }
+  return new OpenRouterRuntime({
+    apiKey,
+    baseUrl: snapshot.base_url ?? undefined,
+    model: snapshot.model,
+    params: snapshot.params,
+    fetchImpl: deps.fetchImpl,
+    connectTimeoutMs: deps.connectTimeoutMs,
+    retry: deps.retry,
+    onRunStatusChange: deps.onRunStatusChange,
+  });
+}
+
+/** 一次 stream() 的可变上下文（abort() 经 activeCtx 标记）。 */
+interface StreamContext {
+  generationId: string;
+  req: NormalizedGenerateRequest;
+  sink: AdapterEventSink;
+  messageIds: string[];
+  usage: NormalizedUsage | null;
+  error: { code: string; message: string } | null;
+  terminal: 'completed' | 'aborted' | 'error' | null;
+  startedEmitted: boolean;
+  abortRequested: boolean;
+  mark: (status: RuntimeRunStatus) => void;
+}
+
+/** 流式读取的可变状态（跨帧累积）。 */
+interface StreamState {
+  messageId?: string;
+  content: string;
+  usage?: OpenRouterUsage;
+  cost?: number | null;
+}
+
+/**
+ * OpenRouter Runtime（5.8 · 第一个正式 Provider，顺序书 §5.8）。
+ *
+ * 实现方式（§13 #9 建议）：**直接 fetch**（无新增 SDK 依赖，与 4.9 Adapter 同法）。
+ *
+ * ChatRuntime 契约：
+ * - `stream()`：连接阶段失败（流未建立）→ 返回 `StreamResult{status:'error'}`（不抛），
+ *   由生命周期 sink 补齐 generation.error 终态；SSE 建立后 → 产出 9 业务 ChatEvent +
+ *   唯一终态（completed / aborted / error，经 sink）。
+ * - `generate()` / `abort()` / `status()` / `usage()`：失败抛 ChatRuntimeError（已脱敏）。
+ *
+ * 5.5 Review 信号契约：`stream()` 必须消费 `deps.signal`——进入时已 aborted 不得创建新 outbound；
+ * 流中 aborted → 中断读取并产出唯一 `generation.aborted`。
+ */
+export class OpenRouterRuntime implements ChatRuntime {
+  readonly runtimeType = 'openrouter';
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly model?: string;
+  private readonly params: Record<string, unknown>;
+  private readonly connectTimeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly retry: RetryPolicy;
+  private readonly streamIncludeUsage: boolean;
+  private readonly onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+
+  /** 当前活动流的本地取消控制器（signal 触发 / abort() 触发）。 */
+  private abortController: AbortController | null = null;
+  /** 当前活动流上下文（abort() 标记 abortRequested）。 */
+  private activeCtx: StreamContext | null = null;
+
+  constructor(options: OpenRouterRuntimeOptions) {
+    const apiKey = options.apiKey.trim();
+    if (apiKey === '') {
+      throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter apiKey 为空');
+    }
+    this.apiKey = apiKey;
+    this.baseUrl = (options.baseUrl ?? OPENROUTER_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    this.model = options.model;
+    this.params = options.params ?? {};
+    this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.retry = options.retry ?? DEFAULT_RETRY_POLICY;
+    this.streamIncludeUsage = options.streamIncludeUsage ?? true;
+    this.onRunStatusChange = options.onRunStatusChange;
+  }
+
+  // ── 请求构造 ─────────────────────────────────────────────────────
+
+  private headers(): Record<string, string> {
+    return { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` };
+  }
+
+  /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
+  private buildMessages(req: NormalizedGenerateRequest): Array<{ role: string; content: string }> {
+    return [
+      { role: 'system', content: req.systemPrompt },
+      ...req.messages.map((m) => ({ role: m.role, content: m.content })),
+    ];
+  }
+
+  private buildBody(req: NormalizedGenerateRequest, stream: boolean): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      ...this.params,
+      model: req.model || this.model,
+      messages: this.buildMessages(req),
+      stream,
+    };
+    if (stream && this.streamIncludeUsage) {
+      body.stream_options = { include_usage: true };
+    }
+    return body;
+  }
+
+  /**
+   * 连接阶段 POST + 有限重试（仅显式 429/5xx；连接/超时/已中止不重试）。返回 res（!ok 也不抛，调用方判定）。
+   * 注意：fetch 直接用 `controller.signal`（**不**经内层 controller 转发）——这样 abort 联动在响应头
+   * 到达后仍保持（读取阶段 abort 可中断 body reader，5.5 契约）。
+   */
+  private async postWithRetry(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
+    let attempt = 0;
+    for (;;) {
+      let res: Response;
+      try {
+        res = await this.openChatStream(body, controller);
+      } catch (err) {
+        // 本地超时 / 连接中断 / 已中止：无法判定请求是否被上游接受 → 不盲重试，直接抛
+        throw err;
+      }
+      if (res.ok || !shouldRetryHttpStatus(res.status) || attempt >= this.retry.maxRetries) {
+        return res;
+      }
+      // 显式 429 / 5xx 且未达上限 → 退避重试（请求未被接受，不会重复扣费；幂等语义见 retry.ts）
+      attempt += 1;
+      await sleep(retryDelayMs(this.retry, attempt));
+      if (controller.signal.aborted) {
+        const e = new Error('aborted during retry backoff');
+        e.name = 'AbortError';
+        throw e;
+      }
+    }
+  }
+
+  /** 带连接/首字节超时的 POST（超时即 abort 调用方 controller；响应头到达后清除超时定时器）。 */
+  private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
+    const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
+    try {
+      return await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 读响应体（最佳努力）并构造 OpenRouterApiError（消息已脱敏）。 */
+  private async apiErrorFromResponse(res: Response): Promise<OpenRouterApiError> {
+    let raw = '';
+    try {
+      raw = await res.text();
+    } catch {
+      /* ignore */
+    }
+    let message = `OpenRouter API 返回 HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
+      const m = parsed?.error?.message ?? parsed?.message;
+      if (typeof m === 'string' && m !== '') message = m;
+    } catch {
+      /* not json */
+    }
+    return new OpenRouterApiError(res.status, this.sanitize(message));
+  }
+
+  // ── ChatRuntime 实现 ─────────────────────────────────────────────
+
+  /** 非流生成（stream:false）：POST → JSON → NormalizedGenerateResult；可选经 sink 映射完整事件序列。 */
+  async generate(req: NormalizedGenerateRequest, deps?: { sink?: AdapterEventSink }): Promise<NormalizedGenerateResult> {
+    const controller = new AbortController();
+    const body = this.buildBody(req, false);
+    let res: Response;
+    try {
+      res = await this.postWithRetry(body, controller);
+    } catch (err) {
+      throw this.connectErrorToChatRuntimeError(err);
+    }
+    if (!res.ok) {
+      const apiErr = await this.apiErrorFromResponse(res);
+      throw new ChatRuntimeError(openRouterStatusToKind(apiErr.status), apiErr.message, { cause: apiErr });
+    }
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch {
+      throw new ChatRuntimeError('invalid_runtime_response', 'OpenRouter 响应不是合法 JSON');
+    }
+    const parsed = data as Partial<OpenRouterChatResponse>;
+    const content = parsed.choices?.[0]?.message?.content ?? '';
+    const usage = normalizeOpenRouterUsage(parsed.usage, parsed.cost);
+    // Backend 分配本地 canonical message_id（OpenRouter 只拥有外部 completion id）。
+    const localMessageId = ulid();
+
+    if (deps?.sink !== undefined) {
+      const g = req.generationId;
+      await deps.sink('generation.started', {
+        generation_id: g,
+        agent_id: req.agentId,
+        conversation_id: req.conversationId,
+        runtime_type: 'openrouter',
+        provider: 'openrouter',
+        model: req.model,
+        started_at: new Date().toISOString(),
+      });
+      await deps.sink('message.started', { generation_id: g, message_id: localMessageId, seq_in_generation: 1 });
+      if (content !== '') {
+        await deps.sink('text.delta', { generation_id: g, message_id: localMessageId, delta: content });
+      }
+      await deps.sink('message.completed', {
+        generation_id: g,
+        message_id: localMessageId,
+        role: 'assistant',
+        content,
+        seq: 1,
+      });
+      await deps.sink('generation.completed', {
+        generation_id: g,
+        status: 'completed',
+        message_ids: [localMessageId],
+        usage,
+        finished_at: new Date().toISOString(),
+      });
+    }
+
+    return {
+      status: 'completed',
+      externalMessageId: parsed.id ?? '',
+      messageId: localMessageId,
+      content,
+      usage,
+    };
+  }
+
+  /**
+   * 流式生成（主链路）：OpenRouter SSE → 9 业务 ChatEvent（经 sink）。
+   * 连接阶段失败（unreachable / timeout / 非 2xx 重试耗尽）→ StreamResult{status:'error'}（不抛，
+   * 生命周期补齐 generation.error）；流中失败 / 中止 → 经 sink 产出唯一终态。
+   */
+  async stream(req: NormalizedGenerateRequest, deps: RuntimeStreamDeps): Promise<StreamResult> {
+    const generationId = req.generationId;
+    const ctx: StreamContext = {
+      generationId,
+      req,
+      sink: deps.sink,
+      messageIds: [],
+      usage: null,
+      error: null,
+      terminal: null,
+      startedEmitted: false,
+      abortRequested: false,
+      mark: (s) => this.onRunStatusChange?.(generationId, s),
+    };
+    ctx.mark('pending');
+
+    // 5.5 Review：消费 generation-scoped 本地取消 signal——进入时已 aborted 不得创建新 outbound。
+    const onSignalAbort = (): void => {
+      ctx.abortRequested = true;
+      this.abortController?.abort();
+    };
+    if (deps.signal !== undefined) {
+      if (deps.signal.aborted) {
+        return { status: 'aborted', messageIds: [], usage: null, error: null };
+      }
+      deps.signal.addEventListener('abort', onSignalAbort, { once: true });
+    }
+    const controller = new AbortController();
+    this.abortController = controller;
+    this.activeCtx = ctx;
+
+    const body = this.buildBody(req, true);
+    let res: Response;
+    try {
+      res = await this.postWithRetry(body, controller);
+    } catch (err) {
+      ctx.mark('error');
+      this.clearActive(deps.signal, onSignalAbort);
+      if (ctx.abortRequested) {
+        return { status: 'aborted', messageIds: [], usage: null, error: null };
+      }
+      return { status: 'error', messageIds: [], usage: null, error: this.connectErrorEnvelope(err) };
+    }
+
+    try {
+      if (!res.ok) {
+        const apiErr = await this.apiErrorFromResponse(res);
+        // 重试已耗尽仍非 2xx → 连接阶段错误（流未建立，无 sink 事件；生命周期补齐 generation.error）
+        return {
+          status: 'error',
+          messageIds: [],
+          usage: null,
+          error: { code: openRouterStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
+        };
+      }
+      await this.readSseStream(res, ctx);
+    } catch {
+      if (ctx.terminal === null) {
+        if (ctx.abortRequested) {
+          await this.emitAborted(ctx);
+        } else {
+          await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流读取中断'));
+        }
+      }
+    } finally {
+      this.clearActive(deps.signal, onSignalAbort);
+    }
+
+    // EOF 无终态（正常关闭但缺 terminal 事件）→ 防御性合成
+    if (ctx.terminal === null) {
+      if (ctx.abortRequested) {
+        await this.emitAborted(ctx);
+      } else {
+        await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流结束但无终态事件'));
+      }
+    }
+
+    const status: 'completed' | 'aborted' | 'error' = ctx.terminal ?? 'error';
+    ctx.mark(status);
+    return { status, messageIds: [...ctx.messageIds], usage: ctx.usage, error: ctx.error };
+  }
+
+  /** 中止运行（幂等，本地取消）：标记当前流 abortRequested + 中断读取；返回当前活动态。 */
+  async abort(generationId: string): Promise<RuntimeRunStatus> {
+    const ctx = this.activeCtx;
+    if (ctx !== null && ctx.generationId === generationId) {
+      ctx.abortRequested = true;
+      this.abortController?.abort();
+      return 'aborted';
+    }
+    // 无活动流：无法确认当前态（DB terminal CAS 为真源）。防御返回 'error'，不误报。
+    return 'error';
+  }
+
+  /** 运行级健康状态：配置存在即 ok（不发起网络探测）。 */
+  async status(): Promise<RuntimeHealthStatus> {
+    return { status: 'ok', service: 'openrouter' };
+  }
+
+  /** 运行级 usage 查询：无独立端点；per-generation usage 在 stream/generate 结果中。返回 unavailable（不伪造）。 */
+  async usage(): Promise<NormalizedUsage> {
+    return { inputTokens: null, outputTokens: null, totalTokens: null, accuracy: 'unavailable' };
+  }
+
+  // ── 内部 ─────────────────────────────────────────────────────────
+
+  /** 清理活动流状态（幂等；finally 用）。 */
+  private clearActive(signal: AbortSignal | undefined, onSignalAbort: () => void): void {
+    if (signal !== undefined) signal.removeEventListener('abort', onSignalAbort);
+    this.abortController = null;
+    this.activeCtx = null;
+  }
+
+  /** 连接阶段失败 → 稳定错误信封（含 401 → provider_unconfigured；连接/超时 → timeout）。 */
+  private connectErrorEnvelope(err: unknown): { code: string; message: string } {
+    if (err instanceof OpenRouterApiError) {
+      return { code: openRouterStatusToEnvelopeCode(err.status), message: this.sanitize(err.message) };
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { code: 'timeout', message: this.sanitize('连接 OpenRouter 超时或已取消') };
+    }
+    const mapped = mapProviderError(err);
+    return { code: 'timeout', message: this.sanitize(mapped.message) };
+  }
+
+  /** 连接阶段失败 → ChatRuntimeError（generate() 抛出；连接/超时 → timeout kind）。 */
+  private connectErrorToChatRuntimeError(err: unknown): ChatRuntimeError {
+    if (err instanceof OpenRouterApiError) {
+      return new ChatRuntimeError(openRouterStatusToKind(err.status), this.sanitize(err.message), { cause: err });
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      return new ChatRuntimeError('timeout', this.sanitize('连接 OpenRouter 超时或已取消'), { cause: err });
+    }
+    return new ChatRuntimeError('timeout', this.sanitize('连接 OpenRouter 失败'), { cause: err });
+  }
+
+  private async emitAborted(ctx: StreamContext): Promise<void> {
+    ctx.terminal = 'aborted';
+    await ctx.sink('generation.aborted', {
+      generation_id: ctx.generationId,
+      status: 'aborted',
+      finished_at: new Date().toISOString(),
+    });
+  }
+
+  private async emitError(ctx: StreamContext, code: string, message: string): Promise<void> {
+    ctx.error = { code, message };
+    ctx.terminal = 'error';
+    await ctx.sink('generation.error', {
+      generation_id: ctx.generationId,
+      status: 'failed',
+      error: { code, message },
+      finished_at: new Date().toISOString(),
+    });
+  }
+
+  /** 首个内容增量时发射 generation.started + message.started；返回本地 canonical message_id。 */
+  private async emitMessageStart(ctx: StreamContext): Promise<string> {
+    ctx.mark('running');
+    if (!ctx.startedEmitted) {
+      ctx.startedEmitted = true;
+      await ctx.sink('generation.started', {
+        generation_id: ctx.generationId,
+        agent_id: ctx.req.agentId,
+        conversation_id: ctx.req.conversationId,
+        runtime_type: 'openrouter',
+        provider: 'openrouter',
+        model: ctx.req.model,
+        started_at: new Date().toISOString(),
+      });
+    }
+    const mid = ulid();
+    await ctx.sink('message.started', { generation_id: ctx.generationId, message_id: mid, seq_in_generation: 1 });
+    return mid;
+  }
+
+  /** 处理一帧 SSE；返回 true 表示提前结束（[DONE] / 已终态）。 */
+  private async processFrame(frame: OpenRouterSseFrame, ctx: StreamContext, state: StreamState): Promise<boolean> {
+    if (frame.data === OPENROUTER_DONE) return true;
+    let chunk: OpenRouterChatCompletionChunk;
+    try {
+      chunk = JSON.parse(frame.data) as OpenRouterChatCompletionChunk;
+    } catch {
+      throw new OpenRouterApiError(0, 'OpenRouter SSE 帧不是合法 JSON');
+    }
+    const choice = chunk.choices?.[0];
+    const deltaContent = choice?.delta?.content;
+    if (typeof deltaContent === 'string' && deltaContent !== '') {
+      if (state.messageId === undefined) {
+        state.messageId = await this.emitMessageStart(ctx);
+      }
+      state.content += deltaContent;
+      await ctx.sink('text.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: deltaContent });
+    }
+    if (chunk.usage !== undefined) state.usage = chunk.usage;
+    if (typeof chunk.cost === 'number') state.cost = chunk.cost;
+    return false;
+  }
+
+  /** 读取 SSE 响应体并产出 9 业务事件（唯一终态 completed）。 */
+  private async readSseStream(res: Response, ctx: StreamContext): Promise<void> {
+    const body = res.body;
+    if (body === null) {
+      throw new OpenRouterApiError(0, 'OpenRouter 流式响应无 body');
+    }
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    const parser = new OpenRouterSseParser();
+    const state: StreamState = { content: '' };
+
+    const consume = async (frame: OpenRouterSseFrame): Promise<boolean> => {
+      if (ctx.terminal !== null) return true;
+      return this.processFrame(frame, ctx, state);
+    };
+
+    let done = false;
+    for (;;) {
+      const { done: readerDone, value } = await reader.read();
+      if (readerDone) break;
+      for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
+        if (await consume(frame)) {
+          done = true;
+          break;
+        }
+      }
+      if (done) break;
+    }
+    if (!done) {
+      for (const frame of parser.finish()) {
+        if (await consume(frame)) break;
+      }
+    }
+
+    if (ctx.terminal !== null) return;
+
+    // 无任何输出但流正常结束 → 空消息兜底（仍产出完整事件序列，message.content=''）。
+    if (state.messageId === undefined) {
+      state.messageId = await this.emitMessageStart(ctx);
+    }
+    const messageId = state.messageId;
+    await ctx.sink('message.completed', {
+      generation_id: ctx.generationId,
+      message_id: messageId,
+      role: 'assistant',
+      content: state.content,
+      seq: 1,
+    });
+    ctx.messageIds.push(messageId);
+    ctx.usage = normalizeOpenRouterUsage(state.usage, state.cost);
+    await ctx.sink('generation.completed', {
+      generation_id: ctx.generationId,
+      status: 'completed',
+      message_ids: [messageId],
+      usage: ctx.usage,
+      finished_at: new Date().toISOString(),
+    });
+    ctx.terminal = 'completed';
+  }
+
+  /** 文本脱敏：剥离 API Key 明文 + 常见密钥形态 + stack。 */
+  private sanitize(text: string): string {
+    return sanitizeOpenRouterText(this.apiKey, text);
+  }
+}

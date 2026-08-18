@@ -33,7 +33,9 @@ import {
 import {
   ChatRuntimeError,
   createExternalRuntimeChatRuntimeFromConfig,
+  createOpenRouterRuntimeFromSnapshot,
   RuntimeRegistry,
+  type OpenRouterSnapshotInput,
 } from '../runtime/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { ProviderConnectionSecretService } from '../secret/index.js';
@@ -64,9 +66,14 @@ export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>)
 /**
  * 5.4 snapshot 感知 RuntimeRegistry：external 工厂按 Generation `runtime_snapshot` 冻结值
  * （base_url / auth_token_ref）+ SecretStore(ref) 构造 runtime，**不重读 mutable config**。
- * openrouter / glm 未注册（5.8 / 5.9），registry.get 抛 provider_unconfigured fail-closed。
+ * 5.8：注册 `openrouter` 工厂（需 `resolveOpenRouterApiKey` 回调，见 buildApp）；
+ * 提供回调才注册，否则 registry.get('openrouter') 抛 provider_unconfigured fail-closed。
+ * glm 未注册（5.9）。
  */
-export function createSnapshotRuntimeRegistry(secretStore: SecretStore): RuntimeRegistry {
+export function createSnapshotRuntimeRegistry(
+  secretStore: SecretStore,
+  opts: { resolveOpenRouterApiKey?: (ref: string) => Promise<string> } = {},
+): RuntimeRegistry {
   const registry = new RuntimeRegistry();
   registry.register('external', (config) => {
     const snapshot = config as { base_url?: string | null; auth_token_ref?: string | null } | undefined;
@@ -78,6 +85,17 @@ export function createSnapshotRuntimeRegistry(secretStore: SecretStore): Runtime
       secretStore,
     );
   });
+  if (opts.resolveOpenRouterApiKey !== undefined) {
+    registry.register('openrouter', (config) => {
+      const snapshot = config as OpenRouterSnapshotInput | undefined;
+      if (snapshot === undefined) {
+        throw new ChatRuntimeError('runtime_unavailable', 'openrouter runtime requires generation runtime_snapshot');
+      }
+      // 5.7 Final Review：resolveApiKeyByRefOrThrow 对非法/已撤销 ref fail-closed（provider_unconfigured），
+      // factory 包装为 ChatRuntimeError('runtime_unavailable')（同一信封），零 outbound。
+      return createOpenRouterRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveOpenRouterApiKey! });
+    });
+  }
   return registry;
 }
 
@@ -158,6 +176,16 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const linkRepo = new GenerationMessageLinkRepository(opts.db);
     const usageRepo = new GenerationUsageRepository(opts.db);
     const eventRepo = new GenerationEventRepository(opts.db);
+    // 5.7 / 5.8：ProviderConnection 仓储 + 通用 Secret persistence service（5.8 OpenRouter factory 解析 key_ref 用）。
+    const providerConnRepo = new ProviderConnectionRepository(opts.db);
+    const providerConnectionService =
+      opts.providerConnectionService ??
+      (opts.secretStore !== undefined
+        ? new ProviderConnectionSecretService(providerConnRepo, opts.secretStore, {
+            fetchImpl: opts.providerConnectionFetch,
+            timeoutMs: opts.providerConnectionTestTimeoutMs,
+          })
+        : undefined);
 
     // 4.8 SSE 基础设施路由 + 5.4 live 实时接线（transport / replay / seamless handoff）。
     // bus 仅在实际发布方存在（生命周期已启用 / 显式注入）时启用 live；否则退化 4.8 重放+ping
@@ -190,7 +218,18 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let lifecycle: GenerationLifecycleService | undefined;
     let registry: RuntimeRegistry | undefined;
     if (opts.secretStore !== undefined) {
-      registry = opts.runtimeRegistry ?? createSnapshotRuntimeRegistry(opts.secretStore);
+      // 5.8：注册 openrouter 工厂（经 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow
+      // 解析 snapshot 冻结的 key_ref，fail-closed：非法/已撤销 → provider_unconfigured，零 outbound）。
+      registry =
+        opts.runtimeRegistry ??
+        createSnapshotRuntimeRegistry(opts.secretStore, {
+          resolveOpenRouterApiKey: (ref) => {
+            if (providerConnectionService === undefined) {
+              throw new ChatRuntimeError('runtime_unavailable', 'no provider connection service available');
+            }
+            return providerConnectionService.resolveApiKeyByRefOrThrow(ref);
+          },
+        });
       lifecycle = new GenerationLifecycleService({
         tx,
         generationRepo,
@@ -257,7 +296,6 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const auditRepo = new AuditLogRepository(opts.db);
     const profileRepo = new AgentProfileRepository(opts.db);
     const runtimeConfigRepo = new RuntimeConfigRepository(opts.db);
-    const providerConnRepo = new ProviderConnectionRepository(opts.db);
     const externalRuntimeConfigRepo = new ExternalRuntimeConfigRepository(opts.db);
     registerAgentRoutes(app, {
       tx,
@@ -275,13 +313,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       externalRuntimeConfigRepo,
       auditRepo,
     });
-    if (opts.secretStore !== undefined) {
-      const providerConnectionService =
-        opts.providerConnectionService ??
-        new ProviderConnectionSecretService(providerConnRepo, opts.secretStore, {
-          fetchImpl: opts.providerConnectionFetch,
-          timeoutMs: opts.providerConnectionTestTimeoutMs,
-        });
+    if (providerConnectionService !== undefined) {
       registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo });
     }
 
