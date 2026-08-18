@@ -24,5 +24,5 @@ export {
   sleep,
 } from './retry.js';
 export type { RetryPolicy } from './retry.js';
-export { parseCacheConfig, buildCacheControl, deriveSessionId } from './cache.js';
-export type { PromptCacheConfig } from './cache.js';
+export { parseCacheConfig, buildCacheControl, shouldSendSessionId, deriveSessionId } from './cache.js';
+export type { PromptCacheConfig, PromptCacheMode } from './cache.js';

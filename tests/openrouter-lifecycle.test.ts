@@ -383,10 +383,14 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
     }
   });
 
-  it('Cache-E3. snapshot 冻结 cache 配置（target_ttl=1h）：runtime_snapshot.params.cache + 请求发官方 cache_control + session_id', async () => {
+  it('Cache-E3. snapshot 冻结 cache 配置（target_ttl=1h + mode=explicit）：runtime_snapshot.params.cache + 请求发官方 cache_control + session_id', async () => {
     mock = createMockOpenRouterServer({ defaultScenario: 'normal' });
     await mock.start();
-    const { conv } = await seedChain(mock.baseUrl, 2, { temperature: 0.7, cache: { enabled: true, target_ttl: '1h' } });
+    // mode=explicit：调用方声明该模型官方支持显式 1h TTL → 才发送 cache_control.ttl（Cache Review）
+    const { conv } = await seedChain(mock.baseUrl, 2, {
+      temperature: 0.7,
+      cache: { enabled: true, target_ttl: '1h', mode: 'explicit' },
+    });
     const app = await makeApp();
     try {
       const create = await app.inject({
@@ -398,13 +402,13 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
       const genId = (create.json() as { generation: { generation_id: string } }).generation.generation_id;
       await waitGenerationTerminal(genId);
 
-      // 快照冻结 cache 配置 + conversation_id（snapshot-only，retry 可直接复用）
+      // 快照冻结 cache 配置（原始 params.cache 原样冻结）+ conversation_id（snapshot-only，retry 可直接复用）
       const snap = await app.inject({ method: 'GET', url: `/api/v1/generations/${genId}`, headers: AUTH });
       const body = snap.json();
-      expect(body.generation.runtime_snapshot.params.cache).toEqual({ enabled: true, target_ttl: '1h' });
+      expect(body.generation.runtime_snapshot.params.cache).toEqual({ enabled: true, target_ttl: '1h', mode: 'explicit' });
       expect(body.generation.runtime_snapshot.conversation_id).toBe(conv.id);
 
-      // 真实出站请求：官方 cache_control（含 ttl 1h）+ session_id（sticky routing），无 `cache` 配置字段泄漏
+      // 真实出站请求：官方 cache_control（含 ttl 1h，仅 explicit mode）+ session_id（sticky routing），无 `cache` 配置字段泄漏
       const sent = mock.requests[0]!.body;
       expect(sent.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
       expect(typeof sent.session_id).toBe('string');

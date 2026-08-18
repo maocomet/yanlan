@@ -2,7 +2,7 @@ import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
 import type { RuntimeStreamDeps } from '../interface.js';
-import { buildCacheControl, deriveSessionId, parseCacheConfig } from './cache.js';
+import { buildCacheControl, deriveSessionId, parseCacheConfig, shouldSendSessionId } from './cache.js';
 import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
@@ -233,12 +233,18 @@ export class OpenRouterRuntime implements ChatRuntime {
     if (stream && this.streamIncludeUsage) {
       body.stream_options = { include_usage: true };
     }
-    // Review D：Prompt Cache（仅显式启用时发官方参数；禁用 → 请求与现有完全一致）。
-    // 官方机制：top-level `cache_control`（automatic caching，支持 `ttl: '1h'`）+ `session_id`（sticky routing）。
+    // Review D：Prompt Cache（cache.mode 能力门禁，Cache Review）：
+    // - 未启用 → 请求与现有完全一致（无 cache_control / session_id）；
+    // - explicit → 官方 cache_control + ttl（仅当该模型官方支持显式 1h TTL，由调用方声明）；
+    // - prompt-cache → 官方 cache_control（无伪造 ttl）；
+    // - implicit（缺省）→ 不发送 cache_control（隐式缓存自动生效）；
+    // - unsupported → 无任何缓存参数（含 session_id）。
+    // session_id（sticky routing）仅 unsupported 不发送。
     const cache = parseCacheConfig(this.params);
     if (cache !== undefined) {
-      body.cache_control = buildCacheControl(cache);
-      if (this.sessionId !== undefined) body.session_id = this.sessionId;
+      const cacheControl = buildCacheControl(cache);
+      if (cacheControl !== undefined) body.cache_control = cacheControl;
+      if (shouldSendSessionId(cache) && this.sessionId !== undefined) body.session_id = this.sessionId;
     }
     return body;
   }

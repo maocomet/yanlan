@@ -418,23 +418,62 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     expect('cache' in body).toBe(false);
     expect(parseCacheConfig({ temperature: 0.7 })).toBeUndefined();
     expect(parseCacheConfig({ cache: { enabled: false } })).toBeUndefined();
-    expect(parseCacheConfig({ cache: { enabled: true, target_ttl: '1h' } })).toEqual({ enabled: true, target_ttl: '1h' });
+    // 启用但无 mode → 保守缺省 implicit（mode 落位）
+    expect(parseCacheConfig({ cache: { enabled: true, target_ttl: '1h' } })).toEqual({
+      enabled: true,
+      target_ttl: '1h',
+      mode: 'implicit',
+    });
   });
 
-  it('Cache-E2. cache enabled + target_ttl=1h → 发送官方 cache_control + session_id（sticky routing）', async () => {
-    const m = await startMock({ defaultScenario: 'normal' });
-    const rt = makeRuntime(m.baseUrl, {
+  it('Cache-E2. cache mode 能力门禁：explicit→官方 ttl；prompt-cache→无 ttl；implicit 缺省→无 cache_control；unsupported→无任何参数', async () => {
+    // explicit：仅当该模型官方支持显式 1h TTL 时由调用方声明 → 官方 cache_control + ttl + session_id
+    const mE = await startMock({ defaultScenario: 'normal' });
+    const rtE = makeRuntime(mE.baseUrl, {
+      params: { cache: { enabled: true, target_ttl: '1h', mode: 'explicit' } },
+      sessionId: 'sess-test',
+    });
+    await rtE.generate(makeRequest());
+    const bodyE = mE.requests[0]!.body;
+    expect(bodyE.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' }); // 官方显式 TTL 参数
+    expect(bodyE.session_id).toBe('sess-test');
+    expect('cache' in bodyE).toBe(false);
+
+    // prompt-cache：支持 prompt caching 但无显式 1h → 官方提示无伪造 ttl + session_id
+    const mP = await startMock({ defaultScenario: 'normal' });
+    const rtP = makeRuntime(mP.baseUrl, {
+      params: { cache: { enabled: true, target_ttl: '1h', mode: 'prompt-cache' } },
+      sessionId: 'sess-test',
+    });
+    await rtP.generate(makeRequest());
+    expect(mP.requests[0]!.body.cache_control).toEqual({ type: 'ephemeral' }); // 无 ttl
+    expect(mP.requests[0]!.body.session_id).toBe('sess-test');
+
+    // implicit（缺省）：不发送 cache_control（隐式缓存自动生效），仅 sticky routing session_id
+    const mI = await startMock({ defaultScenario: 'normal' });
+    const rtI = makeRuntime(mI.baseUrl, {
       params: { cache: { enabled: true, target_ttl: '1h' } },
       sessionId: 'sess-test',
     });
-    await rt.generate(makeRequest());
-    const body = m.requests[0]!.body;
-    expect(body.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' }); // 官方契约
-    expect(body.session_id).toBe('sess-test');
-    // 配置字段 `cache` 不发送给 Provider（只映射为 cache_control）
-    expect('cache' in body).toBe(false);
-    // target_ttl 缺省 → 仅 type（Provider 默认 TTL）
-    expect(buildCacheControl({ enabled: true })).toEqual({ type: 'ephemeral' });
+    await rtI.generate(makeRequest());
+    expect(mI.requests[0]!.body.cache_control).toBeUndefined(); // 不伪造 ttl / 不发 cache_control
+    expect(mI.requests[0]!.body.session_id).toBe('sess-test');
+
+    // unsupported：无任何缓存参数（无 cache_control、无 session_id）
+    const mU = await startMock({ defaultScenario: 'normal' });
+    const rtU = makeRuntime(mU.baseUrl, {
+      params: { cache: { enabled: true, target_ttl: '1h', mode: 'unsupported' } },
+      sessionId: 'sess-test',
+    });
+    await rtU.generate(makeRequest());
+    expect(mU.requests[0]!.body.cache_control).toBeUndefined();
+    expect(mU.requests[0]!.body.session_id).toBeUndefined();
+
+    // 纯函数
+    expect(buildCacheControl({ enabled: true, mode: 'explicit', target_ttl: '1h' })).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(buildCacheControl({ enabled: true, mode: 'prompt-cache' })).toEqual({ type: 'ephemeral' });
+    expect(buildCacheControl({ enabled: true })).toBeUndefined(); // implicit 缺省
+    expect(buildCacheControl({ enabled: true, mode: 'unsupported' })).toBeUndefined();
   });
 
   it('Cache-E5/6. session routing key：同会话同 key、跨会话不同、不暴露内部 conversation_id', async () => {
@@ -494,7 +533,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
   it('Cache-E9. Response Cache 未启用：同会话 cache 启用两次均真实出站（绝不返回旧 assistant 响应）', async () => {
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = makeRuntime(m.baseUrl, {
-      params: { cache: { enabled: true, target_ttl: '1h' } },
+      params: { cache: { enabled: true, target_ttl: '1h', mode: 'explicit' } },
       sessionId: 'sess-x',
     });
     const r1 = await rt.generate(makeRequest());
@@ -504,7 +543,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     expect(r2.content).toBe('你好，我是 OpenRouter。');
     // 请求体仅含 Prompt Cache 官方参数，无 Response Cache 字段
     const body = m.requests[0]!.body;
-    expect(body.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(body.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' }); // 仅 Prompt Cache 官方提示
     for (const key of ['response_cache', 'cache']) {
       expect(key in body).toBe(false);
     }
