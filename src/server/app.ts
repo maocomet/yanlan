@@ -33,8 +33,10 @@ import {
 import {
   ChatRuntimeError,
   createExternalRuntimeChatRuntimeFromConfig,
+  createGlmRuntimeFromSnapshot,
   createOpenRouterRuntimeFromSnapshot,
   RuntimeRegistry,
+  type GlmSnapshotInput,
   type OpenRouterSnapshotInput,
 } from '../runtime/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
@@ -67,12 +69,15 @@ export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>)
  * 5.4 snapshot 感知 RuntimeRegistry：external 工厂按 Generation `runtime_snapshot` 冻结值
  * （base_url / auth_token_ref）+ SecretStore(ref) 构造 runtime，**不重读 mutable config**。
  * 5.8：注册 `openrouter` 工厂（需 `resolveOpenRouterApiKey` 回调，见 buildApp）；
- * 提供回调才注册，否则 registry.get('openrouter') 抛 provider_unconfigured fail-closed。
- * glm 未注册（5.9）。
+ * 5.9：注册 `glm` 工厂（需 `resolveGlmApiKey` 回调，见 buildApp）；
+ * 提供回调才注册，否则 registry.get('openrouter'/'glm') 抛 provider_unconfigured fail-closed。
  */
 export function createSnapshotRuntimeRegistry(
   secretStore: SecretStore,
-  opts: { resolveOpenRouterApiKey?: (ref: string) => Promise<string> } = {},
+  opts: {
+    resolveOpenRouterApiKey?: (ref: string) => Promise<string>;
+    resolveGlmApiKey?: (ref: string) => Promise<string>;
+  } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
   registry.register('external', (config) => {
@@ -94,6 +99,17 @@ export function createSnapshotRuntimeRegistry(
       // 5.7 Final Review：resolveApiKeyByRefOrThrow 对非法/已撤销 ref fail-closed（provider_unconfigured），
       // factory 包装为 ChatRuntimeError('runtime_unavailable')（同一信封），零 outbound。
       return createOpenRouterRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveOpenRouterApiKey! });
+    });
+  }
+  if (opts.resolveGlmApiKey !== undefined) {
+    registry.register('glm', (config) => {
+      const snapshot = config as GlmSnapshotInput | undefined;
+      if (snapshot === undefined) {
+        throw new ChatRuntimeError('runtime_unavailable', 'glm runtime requires generation runtime_snapshot');
+      }
+      // 5.7 Final Review fail-closed 同 openrouter：resolveApiKeyByRefOrThrow 对非法/已撤销 ref
+      // 抛 provider_unconfigured，factory 包装为 ChatRuntimeError('runtime_unavailable')，零 outbound。
+      return createGlmRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveGlmApiKey! });
     });
   }
   return registry;
@@ -218,17 +234,20 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let lifecycle: GenerationLifecycleService | undefined;
     let registry: RuntimeRegistry | undefined;
     if (opts.secretStore !== undefined) {
-      // 5.8：注册 openrouter 工厂（经 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow
-      // 解析 snapshot 冻结的 key_ref，fail-closed：非法/已撤销 → provider_unconfigured，零 outbound）。
+      // 5.8：注册 openrouter 工厂；5.9：注册 glm 工厂。均经 ProviderConnectionSecretService.
+      // resolveApiKeyByRefOrThrow 解析 snapshot 冻结的 key_ref，fail-closed（非法/已撤销 → provider_unconfigured，
+      // 零 outbound）。
+      const resolveKeyByRef = (ref: string): Promise<string> => {
+        if (providerConnectionService === undefined) {
+          throw new ChatRuntimeError('runtime_unavailable', 'no provider connection service available');
+        }
+        return providerConnectionService.resolveApiKeyByRefOrThrow(ref);
+      };
       registry =
         opts.runtimeRegistry ??
         createSnapshotRuntimeRegistry(opts.secretStore, {
-          resolveOpenRouterApiKey: (ref) => {
-            if (providerConnectionService === undefined) {
-              throw new ChatRuntimeError('runtime_unavailable', 'no provider connection service available');
-            }
-            return providerConnectionService.resolveApiKeyByRefOrThrow(ref);
-          },
+          resolveOpenRouterApiKey: resolveKeyByRef,
+          resolveGlmApiKey: resolveKeyByRef,
         });
       lifecycle = new GenerationLifecycleService({
         tx,

@@ -145,12 +145,19 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
     });
 
-    it('GLM 连接测试尚未接入（5.9）：status=error 且不抛', async () => {
-      const svc = makeService();
+    it('GLM 连接测试（5.9 接入）：复用同一 adapter + 官方 models 端点 → fake 200 status=ok；401 status=error 不泄漏 Key', async () => {
+      const svc = makeService(fakeFetch(200));
       const row = await svc.create({ provider: 'glm', name: 'GLM', apiKey: FAKE_KEY });
       const { result } = await svc.testConnection(row.id);
-      expect(result.status).toBe('error');
-      expect(result.detail).toContain('5.9');
+      expect(result.status).toBe('ok');
+      expect((await svc.findById(row.id))!.status).toBe('ok');
+
+      const bad = makeService(fakeFetch(401));
+      const rowBad = await bad.create({ provider: 'glm', name: 'GLM', apiKey: FAKE_KEY });
+      const rBad = await bad.testConnection(rowBad.id);
+      expect(rBad.result.status).toBe('error');
+      expect(rBad.result.detail).toContain('认证失败');
+      expect(rBad.result.detail).not.toContain(FAKE_KEY);
     });
 
     it('解密失败（密文损坏）→ status=error，不外泄异常', async () => {
@@ -167,9 +174,12 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(result.status).toBe('error');
     });
 
-    it('testProviderConnection 独立可用：GLM 分支 → error', async () => {
-      const res = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k');
-      expect(res.status).toBe('error');
+    it('testProviderConnection 独立可用：GLM 分支 → fake 200 ok / fake 401 error', async () => {
+      const ok = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k', { fetchImpl: fakeFetch(200) });
+      expect(ok.status).toBe('ok');
+      const bad = await testProviderConnection({ provider: 'glm', baseUrl: null }, 'k', { fetchImpl: fakeFetch(401) });
+      expect(bad.status).toBe('error');
+      expect(bad.detail).not.toContain('k');
     });
   });
 
