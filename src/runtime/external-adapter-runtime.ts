@@ -94,14 +94,19 @@ export class ExternalRuntimeChatRuntime implements ChatRuntime {
 /**
  * 由 external_runtime_config 行构造 ExternalRuntimeChatRuntime（**fail-closed**）：
  * baseUrl 取 config.baseUrl；service token 经 SecretStore 按 auth_token_ref 解析。
- * - baseUrl 缺失 / auth_token_ref 缺失 / SecretStore 解析失败（返回 undefined 或抛错）
+ * - baseUrl 缺失 / auth_token_ref 缺失 / 解析失败（返回 undefined 或抛错）
  *   → ChatRuntimeError('runtime_unavailable' → 信封 provider_unconfigured)，不构造 runtime、不发出外部请求。
  * - 不做任何隐式 fake 兜底：fake credential 只能由调用方（test / mock）显式注入构造器。
+ *
+ * 7.3（§16 §13 ④）：可选 `resolveTokenByRef` 回调（**加法**）——调用方传入时用它解析 token
+ * （如经 ExternalRuntimeSecretService.resolveAuthTokenByRefOrThrow，enabled=0 / 非法 ref fail-closed），
+ * 不传则保持既有 `secretStore.get(authTokenRef)` 路径（fake/test 显式注入兼容）。
  */
 export async function createExternalRuntimeChatRuntimeFromConfig(
   config: { baseUrl?: string | null; authTokenRef?: string | null; name?: string },
   secretStore: SecretStore,
   opts: Partial<Pick<ExternalRuntimeChatRuntimeOptions, 'serviceId' | 'requestTimeoutMs' | 'fetchImpl' | 'onRunStatusChange'>> = {},
+  resolveTokenByRef?: (ref: string) => Promise<string | undefined>,
 ): Promise<ExternalRuntimeChatRuntime> {
   const name = config.name ?? '(unnamed)';
   const baseUrl = config.baseUrl ?? '';
@@ -113,13 +118,22 @@ export async function createExternalRuntimeChatRuntimeFromConfig(
     throw new ChatRuntimeError('runtime_unavailable', `external_runtime_config "${name}" has no auth_token_ref`);
   }
   let serviceToken: string | undefined;
-  try {
-    serviceToken = await secretStore.get(authTokenRef);
-  } catch {
-    throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" lookup failed in SecretStore`);
+  if (resolveTokenByRef !== undefined) {
+    // 7.3：生产经 ExternalRuntimeSecretService 按 ref 解析（enabled=0 fail-closed）；回调抛错同样 fail-closed。
+    try {
+      serviceToken = await resolveTokenByRef(authTokenRef);
+    } catch {
+      throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" lookup failed via resolveTokenByRef`);
+    }
+  } else {
+    try {
+      serviceToken = await secretStore.get(authTokenRef);
+    } catch {
+      throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" lookup failed in SecretStore`);
+    }
   }
   if (serviceToken === undefined) {
-    throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" not resolvable from SecretStore`);
+    throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" not resolvable`);
   }
   return new ExternalRuntimeChatRuntime({ baseUrl, serviceToken, ...opts });
 }

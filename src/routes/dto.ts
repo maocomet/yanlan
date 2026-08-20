@@ -6,6 +6,7 @@ import type {
   AgentProfileRow,
   AvatarAssetRow,
   ConversationRow,
+  ExternalRuntimeConfigRow,
   MCPServerRow,
   MessageRevisionRow,
   MessageRow,
@@ -151,6 +152,24 @@ export function toAgentMcpLinkDto(row: AgentMCPLinkRow) {
     mcp_server_id: row.mcpServerId,
     enabled: row.enabled,
     created_at: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * ExternalRuntimeConfig DTO（7.3；**永不包含 auth_token / auth_token_ciphertext**，
+ * auth_token_ref 仅为脱敏日志用引用——镜像 6.4 mcp_server DTO 形态）。
+ */
+export function toExternalRuntimeConfigDto(row: ExternalRuntimeConfigRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    base_url: row.baseUrl,
+    auth_token_ref: row.authTokenRef,
+    capabilities: row.capabilities,
+    status: row.status,
+    enabled: row.enabled,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
   };
 }
 

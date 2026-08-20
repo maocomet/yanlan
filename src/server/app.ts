@@ -48,9 +48,10 @@ import {
   type ToolExecutor,
 } from '../runtime/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
-import { ProviderConnectionSecretService } from '../secret/index.js';
+import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
 import { McpClientService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
+import { EXTERNAL_RUNTIME_REF_PREFIX, ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import {
   createListAvatarGalleryHandler,
   createSetMyAvatarHandler,
@@ -66,6 +67,7 @@ import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
 import { registerAvatarRoutes } from '../routes/avatar.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
+import { registerExternalRuntimeConfigRoutes } from '../routes/external-runtime-config.js';
 import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMcpServerRoutes } from '../routes/mcp-server.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
@@ -115,6 +117,12 @@ export function createSnapshotRuntimeRegistry(
   opts: {
     resolveOpenRouterApiKey?: (ref: string) => Promise<string>;
     resolveGlmApiKey?: (ref: string) => Promise<string>;
+    /**
+     * 7.3（§16 §13 ④）：external token 解析回调（经 ExternalRuntimeSecretService
+     * resolveAuthTokenByRefOrThrow，enabled=0 / 非法 ref fail-closed）。提供时 external factory
+     * 用它替换 `secretStore.get` 路径；不提供则保持既有路径（fake/test 显式注入兼容）。
+     */
+    resolveExternalTokenByRef?: (ref: string) => Promise<string | undefined>;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -123,9 +131,12 @@ export function createSnapshotRuntimeRegistry(
     if (snapshot === undefined) {
       throw new ChatRuntimeError('runtime_unavailable', 'external runtime requires generation runtime_snapshot');
     }
+    // 7.3 加法：传入 resolveTokenByRef（提供时经 Secret persistence 解析；不传 → secretStore.get 路径）
     return createExternalRuntimeChatRuntimeFromConfig(
       { name: 'external-runtime', baseUrl: snapshot.base_url ?? null, authTokenRef: snapshot.auth_token_ref ?? null },
       secretStore,
+      undefined,
+      opts.resolveExternalTokenByRef,
     );
   });
   if (opts.resolveOpenRouterApiKey !== undefined) {
@@ -306,6 +317,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.4/6.5 MCP Server Secret persistence service + 工具发现服务（6.5 注册 MCP handler + 启动水合）。
     let mcpServerService: McpServerSecretService | undefined;
     let mcpDiscovery: MCPToolDiscoveryService | undefined;
+    // 7.3 External Runtime Secret persistence service（配置管理 API + external runtime 解析 token）。
+    let externalRuntimeService: ExternalRuntimeSecretService | undefined;
     if (opts.secretStore !== undefined) {
       // 5.8：注册 openrouter 工厂；5.9：注册 glm 工厂。均经 ProviderConnectionSecretService.
       // resolveApiKeyByRefOrThrow 解析 snapshot 冻结的 key_ref，fail-closed（非法/已撤销 → provider_unconfigured，
@@ -316,11 +329,40 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         }
         return providerConnectionService.resolveApiKeyByRefOrThrow(ref);
       };
+      // 7.3：external token 经 Secret persistence 加密落库 + 按 ref 解析（enabled=0 fail-closed）。
+      externalRuntimeService = new ExternalRuntimeSecretService(
+        new ExternalRuntimeConfigRepository(opts.db),
+        opts.secretStore,
+      );
+      // §13 #4 兼容（保 fake/test 显式注入路径）：仅 `external:sk_<id>` 格式的真实 ref 走 DB 密文
+      // fail-closed 路径（resolveAuthTokenByRefOrThrow：enabled=0 / 非法 / 不存在 → provider_unconfigured）；
+      // 其它格式（legacy 测试 / 显式注入的任意 ref，如 `mock-ext-token-ref`）回退 `secretStore.get`
+      // （旧行为，测试兼容；真实生产 external ref 均为 external:sk_<id>，不会回退，安全边界不变）。
+      const secretStore = opts.secretStore;
+      const resolveExternalTokenByRef = async (ref: string): Promise<string | undefined> => {
+        if (externalRuntimeService === undefined) {
+          throw new ChatRuntimeError('runtime_unavailable', 'no external runtime secret service available');
+        }
+        const parsed = parseKeyRef(ref);
+        // 仅「真实 DB 密文行」走 fail-closed 解析（enabled=0 / 非法 / 不存在 → provider_unconfigured）：
+        // 配置行存在且含 ciphertext 才是生产 external 配置（7.3 起经 ExternalRuntimeSecretService.create 落库）。
+        // legacy 测试 / 显式注入（external:sk_ 前缀但无密文行，如 `external:sk_mock-token-ref` 存内存 secretStore）
+        // 一律回退 `secretStore.get`（旧行为兼容，§13 #4「保 fake/test 显式注入路径」；安全边界不变——
+        // 真实生产配置必有密文行，始终走 fail-closed）。
+        if (parsed !== undefined && parsed.provider === EXTERNAL_RUNTIME_REF_PREFIX) {
+          const cfg = await externalRuntimeService.findById(parsed.connectionId);
+          if (cfg !== undefined && cfg.authTokenCiphertext !== null) {
+            return externalRuntimeService.resolveAuthTokenByRefOrThrow(ref);
+          }
+        }
+        return secretStore.get(ref);
+      };
       registry =
         opts.runtimeRegistry ??
         createSnapshotRuntimeRegistry(opts.secretStore, {
           resolveOpenRouterApiKey: resolveKeyByRef,
           resolveGlmApiKey: resolveKeyByRef,
+          resolveExternalTokenByRef,
         });
       // 6.3：web_search 内置工具——SearchProviderSecretService（5.7 模式 Secret persistence）+ Tavily
       // provider + handler（查首个 enabled 配置 → resolveApiKeyByRefOrThrow fail-closed → 搜索 →
@@ -470,6 +512,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.5：注入 MCPToolDiscoveryService——启用 `POST :id/tools/refresh` 端点 + PATCH enabled 0→1 触发刷新。
     if (mcpServerService !== undefined && mcpDiscovery !== undefined) {
       registerMcpServerRoutes(app, { service: mcpServerService, auditRepo, discovery: mcpDiscovery });
+    }
+    // 7.3 External Runtime 配置管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。
+    if (externalRuntimeService !== undefined) {
+      registerExternalRuntimeConfigRoutes(app, { service: externalRuntimeService, auditRepo });
     }
     registerAgentMcpLinkRoutes(app, {
       actorRepo,

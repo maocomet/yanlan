@@ -431,6 +431,8 @@ export const externalRuntimeConfig = pgTable(
     name: text('name').notNull(),
     baseUrl: text('base_url').notNull(),
     authTokenRef: text('auth_token_ref').notNull(),
+    /** 7.3：真实 external auth token 密文（BYTEA，5.7/6.3/6.4 同模式；auth_token_ref 指向本行不可变版本）。 */
+    authTokenCiphertext: bytea('auth_token_ciphertext'),
     capabilities: jsonb('capabilities').notNull().default(sql`'{}'::jsonb`),
     status: text('status').notNull().default('unknown'),
     enabled: integer('enabled').notNull().default(1),

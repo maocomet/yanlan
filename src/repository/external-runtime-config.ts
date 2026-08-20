@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { externalRuntimeConfig } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -13,7 +13,7 @@ function now(): Date {
 
 /**
  * ExternalRuntimeConfigRepository：外部 Runtime 配置（`UNIQUE(name)`）。
- * auth_token_ref 只存 secret_ref。
+ * auth_token_ref 只存 secret_ref；7.3 起 ciphertext（BYTEA）与 ref 一并落库，ref 指向本行不可变版本。
  */
 export class ExternalRuntimeConfigRepository extends BaseRepository {
   async create(input: ExternalRuntimeConfigNew): Promise<ExternalRuntimeConfigRow> {
@@ -25,6 +25,8 @@ export class ExternalRuntimeConfigRepository extends BaseRepository {
         name: input.name,
         baseUrl: input.baseUrl,
         authTokenRef: input.authTokenRef,
+        // 7.3：真实 external auth token 密文（BYTEA；5.7/6.3/6.4 同模式）
+        authTokenCiphertext: input.authTokenCiphertext,
         capabilities: input.capabilities ?? {},
         status: input.status ?? 'unknown',
         enabled: input.enabled ?? 1,
@@ -53,6 +55,11 @@ export class ExternalRuntimeConfigRepository extends BaseRepository {
     return row;
   }
 
+  /** 全部配置（按名称升序；管理 API GET list 用）。 */
+  async listAll(): Promise<ExternalRuntimeConfigRow[]> {
+    return this.db.select().from(externalRuntimeConfig).orderBy(asc(externalRuntimeConfig.name));
+  }
+
   async listEnabled(): Promise<ExternalRuntimeConfigRow[]> {
     return this.db
       .select()
@@ -73,6 +80,15 @@ export class ExternalRuntimeConfigRepository extends BaseRepository {
       .where(eq(externalRuntimeConfig.id, id))
       .returning();
     return row;
+  }
+
+  /** 断言 name 唯一（约束测试辅助；7.3 服务层预检 409）。 */
+  async countByName(name: string): Promise<number> {
+    const rows = await this.db
+      .select({ id: externalRuntimeConfig.id })
+      .from(externalRuntimeConfig)
+      .where(and(eq(externalRuntimeConfig.name, name)));
+    return rows.length;
   }
 
   /** 硬删除（仅测试/运维）。 */
