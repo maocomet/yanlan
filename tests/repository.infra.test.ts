@@ -228,9 +228,13 @@ runIfDb('4.6-B · Infrastructure Repositories（chat_backend_test）', () => {
     it('search_provider_config CRUD', async () => {
       const repo = new SearchProviderConfigRepository(t.db);
       const spc = await repo.create({
-        provider: 'tavily', name: 'Tavily 主', apiKeyRef: 'tavily:key', defaultMaxResults: 5,
+        provider: 'tavily', name: 'Tavily 主', apiKeyRef: 'tavily:key',
+        apiKeyCiphertext: Buffer.from('encrypted-fixture-not-plaintext'), defaultMaxResults: 5,
       });
       expect(spc.apiKeyRef).toBe('tavily:key'); // 只存 ref
+      // api_key_ciphertext BYTEA（Buffer）往返一致（密文不透明文由 Secret adapter 测试断言）
+      expect(spc.apiKeyCiphertext).toBeInstanceOf(Buffer);
+      expect(spc.apiKeyCiphertext!.equals(Buffer.from('encrypted-fixture-not-plaintext'))).toBe(true);
       await expect(repo.listByProvider('tavily')).resolves.toHaveLength(1);
       await expect(repo.update(spc.id, { defaultMaxResults: 10 })).resolves.toMatchObject({ defaultMaxResults: 10 });
       await expect(repo.findById(spc.id)).resolves.toMatchObject({ status: 'untested' });

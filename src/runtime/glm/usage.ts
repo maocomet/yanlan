@@ -42,12 +42,24 @@ export interface GlmChatResponse {
 /**
  * 流式 chunk：choices[].delta 携带增量文本（`content` 可见答复 / `reasoning_content` 推理过程，
  * **推理过程不泄漏给客户端，只消费 `content`**）；usage 在末 chunk（可能 choices 为空数组）。
+ * 6.2 加法：`delta.tool_calls`（OpenAI 兼容，流式工具调用分片）——字段加法不改既有解析。
  */
 export interface GlmChatCompletionChunk {
   id?: string;
   choices?: Array<{
     index?: number;
-    delta?: { role?: string; content?: string | null; reasoning_content?: string | null };
+    delta?: {
+      role?: string;
+      content?: string | null;
+      reasoning_content?: string | null;
+      /** 6.2：流式 tool_calls 分片（按 `index` 累积；`function.arguments` 为 JSON 片段）。 */
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        type?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
     finish_reason?: string | null;
   }>;
   usage?: GlmUsage;

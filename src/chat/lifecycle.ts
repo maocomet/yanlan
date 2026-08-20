@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import type {
   ChatEventPayloadMap,
   ChatEventType,
@@ -8,7 +9,10 @@ import type {
   MessageCompletedPayload,
   MessageStartedPayload,
   TextDeltaPayload,
+  ToolCompletedPayload,
+  ToolStartedPayload,
 } from '../events/types.js';
+import { isPgForeignKeyViolation } from '../db/pg-errors.js';
 import { ACTIVE_GENERATION_STATUSES, type GenerationStatus } from '../repository/generation.js';
 import {
   ConversationRepository,
@@ -17,10 +21,12 @@ import {
   GenerationRepository,
   GenerationUsageRepository,
   MessageRepository,
+  ToolCallRepository,
   type GenerationRow,
   type GenerationUsageNew,
   type MessageRow,
 } from '../repository/index.js';
+import { redactDeep } from '../secret/redact.js';
 import { mapProviderError } from '../runtime/errors.js';
 import type { ChatRuntime } from '../runtime/interface.js';
 import type { RuntimeRegistry } from '../runtime/registry.js';
@@ -28,11 +34,15 @@ import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
   NormalizedInputMessage,
+  NormalizedToolContextMessage,
   NormalizedUsage,
   StreamResult,
+  ToolExecutor,
 } from '../runtime/types.js';
 import { GenerationEventBus } from '../sse/live-bus.js';
 import { DeltaCoalescer } from '../sse/stream-writer.js';
+import { summarizeToolResult } from '../tools/summarize.js';
+import type { ToolKind } from '../tools/types.js';
 import { ulid } from '../types/ulid.js';
 import type { TransactionManager } from '../db/db.js';
 import type { SecretStore } from '../secret/SecretStore.js';
@@ -75,6 +85,19 @@ export interface GenerationLifecycleDeps {
    * abort 经同一实例取消；**必须与 GenerationAbortService 共享同一 registry**。
    */
   runRegistry: GenerationRunRegistry;
+  /**
+   * 6.1 ToolCallRepository（tool_call 行生命周期 / retry 工具结果上下文）。
+   * 缺省未提供 → tool 事件保持 5.x 透传持久化（不写行）、retry child 不带工具上下文
+   * （测试/未装配场景向后兼容）；生产 composition root（app.ts）始终注入。
+   */
+  toolCallRepo?: ToolCallRepository;
+  /**
+   * 6.2 统一 ToolExecutor（6-1 桥）：传入 `runtime.stream` 的 `RuntimeStreamDeps.toolExecutor`，
+   * 使 OpenRouter / GLM / External Runtime 的工具调用经 Backend 统一 Tool Runtime 执行
+   * （tool_call 行生命周期仍归 6.1 sink）。缺省未提供 → runtime 侧按"未装配"处理
+   * （工具执行返回 tool_error，fail-closed；5.x 无工具路径零影响）。
+   */
+  toolExecutor?: ToolExecutor;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -89,12 +112,16 @@ interface SinkDeps {
   bus: GenerationEventBus;
   gen: GenerationRow;
   request: NormalizedGenerateRequest;
+  /** 6.1 tool_call 行生命周期（见 GenerationLifecycleDeps.toolCallRepo）。 */
+  toolCallRepo?: ToolCallRepository;
   log?: Partial<LifecycleLogger>;
 }
 
 /** NormalizedUsage → generation_usage 行（缺值 NULL 不伪造；cost 转文本列）。 */
 function usageToRow(u: NormalizedUsage | undefined, generationId: string): GenerationUsageNew | undefined {
-  if (u === undefined) return undefined;
+  // 防御（6.5 B2 测试暴露的既有潜在 bug）：runtime 可能发 `usage: null`（如 capture/test runtime），
+  // 此时跳过 usage 落库，不 crash Generation（"Generation 不异常终止"）。
+  if (u == null) return undefined;
   const any = u as unknown as Record<string, unknown>;
   const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
   return {
@@ -115,6 +142,18 @@ function usageToRow(u: NormalizedUsage | undefined, generationId: string): Gener
   };
 }
 
+/** 6.1 retry 工具结果上下文：沿 parent 链回溯的最大深度（防深链过多 DB 读取）。 */
+const MAX_TOOL_RETRY_CHAIN = 8;
+
+/** 6.1：从 tool 错误信封（{ code?, message? }）提取稳定错误码（tool_call.error_code 列）。 */
+function extractToolErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return undefined;
+}
+
 /**
  * GenerationLifecycleSink：把 runtime 归一化 9 业务 ChatEvent 转为
  * "持久化（generation_event，先 INSERT 再 emit）+ 业务状态落库 + bus 广播"。
@@ -127,6 +166,11 @@ export class GenerationLifecycleSink {
   private readonly genId: string;
   private readonly deltaCoalescer: DeltaCoalescer;
   private readonly createdMessageIds: string[] = [];
+  /**
+   * 6.1 幂等去重：tool_call_id → 已存在的 completed 行 id（同 idempotency_key 命中时记录；
+   * 对应 tool.completed 到达时 no-op，避免重复终态）。
+   */
+  private readonly replayToolCallIds = new Map<string, string>();
   /** 是否已处理终态（completed / aborted / failed 任一）。 */
   terminalHandled = false;
 
@@ -165,11 +209,10 @@ export class GenerationLifecycleSink {
         await this.completeMessage(payload as MessageCompletedPayload);
         return;
       case 'tool.started':
-        // Tool Runtime 属第六关；事件仍持久化+广播保证 event log 完整（SSE 重放不缺口）。
-        await this.persistAndPublish('tool.started', payload as ChatEventPayloadMap['tool.started']);
+        await this.handleToolStarted(payload as ToolStartedPayload);
         return;
       case 'tool.completed':
-        await this.persistAndPublish('tool.completed', payload as ChatEventPayloadMap['tool.completed']);
+        await this.handleToolCompleted(payload as ToolCompletedPayload);
         return;
       case 'generation.completed':
         await this.deltaCoalescer.flush();
@@ -236,6 +279,128 @@ export class GenerationLifecycleSink {
   private async isGenerationActive(): Promise<boolean> {
     const gen = await this.deps.generationRepo.findById(this.genId);
     return gen !== undefined && ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus);
+  }
+
+  /**
+   * 6.1 tool.started → 建 running 行 + `tool.started` 事件同事务（§13 #7 / D1：sink 管行生命周期）。
+   * - 复用 5.4 原子一致性模式：取 generation 行锁（与 abort 终态事务串行化）复查仍 active →
+   *   insert `tool_call` 行（status='running'、started_at、call_seq）+ append 事件 → commit → publish；
+   * - 幂等去重（D2 应用层 + 行级双保险）：同 generation + 同 idempotency_key 已 completed →
+   *   不重复建行（记录 tool_call_id → 已有行映射，tool.completed 时 no-op）；
+   * - 未装配 toolCallRepo（缺省场景）→ 回退 5.x 透传持久化 + 广播。
+   */
+  private async handleToolStarted(p: ToolStartedPayload): Promise<void> {
+    if (this.deps.toolCallRepo === undefined) {
+      await this.persistAndPublish('tool.started', p);
+      return;
+    }
+    if (!(await this.isGenerationActive())) return;
+    const seq = await this.deps.tx.tx(async (client) => {
+      const genRepo = new GenerationRepository(client);
+      const gen = await genRepo.lockById(this.genId); // 与 abort 终态事务串行化
+      if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return null;
+      const toolRepo = new ToolCallRepository(client);
+      if (p.idempotency_key !== undefined) {
+        const existing = await toolRepo.findCompletedByKey(this.genId, p.idempotency_key);
+        if (existing !== undefined) {
+          this.replayToolCallIds.set(p.tool_call_id, existing.id);
+          return { seq: -1 as const, payload: p }; // 幂等命中：不建行、不发事件
+        }
+      }
+      const callSeq = await toolRepo.nextCallSeq(this.genId);
+      const baseRow = {
+        id: p.tool_call_id,
+        generationId: this.genId,
+        callSeq,
+        toolName: p.tool_name,
+        toolKind: (p.tool_kind ?? 'builtin') as ToolKind,
+        arguments: p.arguments ?? {},
+        status: 'running' as const,
+        idempotencyKey: p.idempotency_key,
+        startedAt: new Date(),
+      };
+      // 6.5 B2 Review 修复：冻结 `snapshot.tools` 引用的 MCP server 可能在 Generation 执行前被
+      // **硬删除** → `tool_call.mcp_server_id` 落行 FK 违反（23503），且 PG 约束违反会 abort 整个
+      // 事务（25P02），同一事务内直接重试会失败。因此对 MCP 工具建 **SAVEPOINT** 尝试带归属落行：
+      // 命中 FK → `ROLLBACK TO SAVEPOINT` → 落 NULL 归属（保留 tool_kind=mcp 的合法失败事实），
+      // 事件 payload 同步剥离 mcp_server_id（与行一致）；工具仍以 mcp_error 终态回灌（6.1/6.2 既有：
+      // handler 已 unregister → executor kind-aware not-found → mcp_error）。Generation 不因 Server
+      // 删除而异常终止。**不修改历史 snapshot**（声明冻结语义不变）。
+      let effectiveMcpServerId = p.mcp_server_id;
+      if (p.mcp_server_id !== undefined) {
+        await client.execute(sql`SAVEPOINT yanlan_tool_start`);
+        try {
+          await toolRepo.create({ ...baseRow, mcpServerId: p.mcp_server_id });
+        } catch (err) {
+          if (!isPgForeignKeyViolation(err)) {
+            await client.execute(sql`RELEASE SAVEPOINT yanlan_tool_start`);
+            throw err;
+          }
+          effectiveMcpServerId = undefined;
+          await client.execute(sql`ROLLBACK TO SAVEPOINT yanlan_tool_start`);
+          await toolRepo.create({ ...baseRow, mcpServerId: null });
+        }
+        await client.execute(sql`RELEASE SAVEPOINT yanlan_tool_start`);
+      } else {
+        await toolRepo.create({ ...baseRow, mcpServerId: undefined });
+      }
+      const evtPayload: ToolStartedPayload =
+        effectiveMcpServerId === p.mcp_server_id ? p : { ...p, mcp_server_id: undefined };
+      const evtRepo = new GenerationEventRepository(client);
+      const row = await evtRepo.appendNext(this.genId, 'tool.started', evtPayload);
+      return { seq: row.seq, payload: evtPayload };
+    });
+    if (seq === null || seq.seq === -1) return;
+    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.started', data: seq.payload });
+  }
+
+  /**
+   * 6.1 tool.completed → 终态行 + `tool.completed` 事件同事务（条件更新，abort 竞态安全）。
+   * - 完整结果先 `redactDeep` 脱敏入 `tool_call.result`（Secret 不入行 / 事件 / SSE / GET）；
+   * - 事件 payload 只带摘要（6-8，`summarizeToolResult`）；完整结果经 GET /tool-calls/:id 取；
+   * - `finalizeIfRunning`（WHERE status='running'）：行已被 abort 标 cancelled → 不覆盖、不落事件；
+   * - 幂等命中（replayToolCallIds 记录）→ no-op（行已 completed，不重复终态）。
+   */
+  private async handleToolCompleted(p: ToolCompletedPayload): Promise<void> {
+    if (this.deps.toolCallRepo === undefined) {
+      await this.persistAndPublish('tool.completed', p);
+      return;
+    }
+    if (this.replayToolCallIds.has(p.tool_call_id)) return; // 幂等命中：复用已有行，不重复终态
+    if (!(await this.isGenerationActive())) return;
+    const seq = await this.deps.tx.tx(async (client) => {
+      const genRepo = new GenerationRepository(client);
+      const gen = await genRepo.lockById(this.genId); // 与 abort / handleToolStarted 共享行锁
+      if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return null;
+      const toolRepo = new ToolCallRepository(client);
+      const isCompleted = p.status === 'completed';
+      const fullResult = isCompleted ? redactDeep(p.result) : undefined;
+      const errorCode = isCompleted ? undefined : extractToolErrorCode(p.error);
+      const errorDetail = isCompleted ? undefined : redactDeep(p.error ?? null);
+      const updated = await toolRepo.finalizeIfRunning(
+        p.tool_call_id,
+        isCompleted ? 'completed' : 'failed',
+        {
+          result: fullResult,
+          errorCode,
+          errorDetail,
+          finishedAt: new Date(),
+        },
+      );
+      if (updated === undefined) return null; // 行不存在 / 非 running（abort 已标 cancelled）→ 不落事件
+      const evtPayload: ToolCompletedPayload = {
+        generation_id: p.generation_id,
+        tool_call_id: p.tool_call_id,
+        tool_name: p.tool_name,
+        status: p.status,
+        ...(isCompleted ? { result: summarizeToolResult(fullResult).value } : { error: errorDetail }),
+      };
+      const evtRepo = new GenerationEventRepository(client);
+      const row = await evtRepo.appendNext(this.genId, 'tool.completed', evtPayload);
+      return { seq: row.seq, payload: evtPayload };
+    });
+    if (seq === null) return;
+    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.completed', data: seq.payload });
   }
 
   /**
@@ -415,6 +580,18 @@ export class GenerationLifecycleService {
       })),
       params: snapshot.params,
     };
+    // 6.2 能力门禁（§13 #8 确认：判定放 lifecycle）：`capabilities.tools === false` → 关闭工具，
+    // 不注入 `request.tools`（runtime 走 5.x 无工具路径，零行为变化）；否则默认注入 `snapshot.tools`
+    // 冻结声明（6.0 创建即固定；只读快照，不读 ToolRegistry / mutable config）。
+    const capabilities = (snapshot.capabilities ?? {}) as Record<string, unknown>;
+    const toolsDisabled = capabilities.tools === false;
+    if (!toolsDisabled && snapshot.tools !== undefined && snapshot.tools.length > 0) {
+      request.tools = snapshot.tools;
+    }
+    // 6.1 retry 工具结果重用（6-6）：子代从父代 completed tool_call 行重建工具结果上下文，
+    // 注入模型请求（D3：request.toolContext 独立字段；D4：不复制到 link / snapshot）。
+    const toolContext = await this.loadToolContext(gen);
+    if (toolContext !== undefined) request.toolContext = toolContext;
 
     const sink = new GenerationLifecycleSink({
       tx: this.deps.tx,
@@ -426,6 +603,7 @@ export class GenerationLifecycleService {
       bus: this.deps.bus,
       gen,
       request,
+      toolCallRepo: this.deps.toolCallRepo,
       log: this.deps.log,
     });
 
@@ -456,7 +634,13 @@ export class GenerationLifecycleService {
 
       let result: StreamResult;
       try {
-        result = await runtime.stream(request, { sink: sink.handle, signal: abortController.signal });
+        // 6.2：装配统一 ToolExecutor（6-1 桥）。RuntimeStreamDeps.toolExecutor 为 5.0 可选参数，
+        // 未装配（缺省）→ runtime 按无工具执行器处理（tool_error fail-closed），5.x 行为不变。
+        result = await runtime.stream(request, {
+          sink: sink.handle,
+          signal: abortController.signal,
+          ...(this.deps.toolExecutor !== undefined ? { toolExecutor: this.deps.toolExecutor } : {}),
+        });
       } catch (err) {
         // stream() 契约不抛业务错误（连接失败归一化 StreamResult）；防御兜底。
         const envelope = mapProviderError(err);
@@ -485,6 +669,42 @@ export class GenerationLifecycleService {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
       this.deps.runRegistry.unregister(generationId);
     }
+  }
+
+  /**
+   * 6.1 retry 工具结果重用（6-6 / D3 / D4）：沿 parent 链收集 completed tool_call 行，
+   * 按"最老祖先 → 最近父代 + 代内 call_seq 升序"展开为 `request.toolContext`。
+   * - **仅 completed** 进入上下文（复用冻结结果，不重放执行）；failed / cancelled 不入
+   *   （6.2 允许重新执行，产生新行）；
+   * - 结果取摘要（6-8）注入模型请求；完整结果仍在父代行，经 GET /tool-calls/:id 取；
+   * - 未装配 toolCallRepo 或非 retry child / 祖先无 completed 工具 → undefined（不注入）。
+   */
+  private async loadToolContext(gen: GenerationRow): Promise<NormalizedToolContextMessage[] | undefined> {
+    if (this.deps.toolCallRepo === undefined || gen.parentGenerationId === undefined || gen.parentGenerationId === null) {
+      return undefined;
+    }
+    const chain: string[] = [];
+    let cur: string | undefined = gen.parentGenerationId;
+    for (let depth = 0; depth < MAX_TOOL_RETRY_CHAIN && cur !== undefined; depth += 1) {
+      chain.push(cur);
+      const ancestor = await this.deps.generationRepo.findById(cur);
+      if (ancestor === undefined || ancestor.parentGenerationId === undefined || ancestor.parentGenerationId === null) break;
+      cur = ancestor.parentGenerationId;
+    }
+    const messages: NormalizedToolContextMessage[] = [];
+    for (const ancestorId of chain.reverse()) {
+      const calls = await this.deps.toolCallRepo.listByGeneration(ancestorId);
+      for (const c of calls) {
+        if (c.status !== 'completed') continue;
+        messages.push({
+          role: 'assistant',
+          toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
+        });
+        const summary = summarizeToolResult(c.result);
+        messages.push({ role: 'tool', toolCallId: c.id, content: JSON.stringify(summary.value) });
+      }
+    }
+    return messages.length > 0 ? messages : undefined;
   }
 
   /**

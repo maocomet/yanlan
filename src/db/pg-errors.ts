@@ -21,3 +21,17 @@ export function isPgUniqueViolation(err: unknown, constraint: string): boolean {
   }
   return false;
 }
+
+/**
+ * 6.5 B2：是否外键约束违反（code=23503）——冻结 `snapshot.tools` 引用的 MCP server 在 Generation
+ * 执行前被硬删除时，`tool_call.mcp_server_id` 落行会 FK 违反。沿 cause 链判定，避免误报为 500。
+ */
+export function isPgForeignKeyViolation(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur !== null && typeof cur === 'object'; depth += 1) {
+    const e = cur as PgErrorLike;
+    if (e.code === '23503') return true;
+    cur = e.cause;
+  }
+  return false;
+}

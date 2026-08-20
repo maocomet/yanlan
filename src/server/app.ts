@@ -15,6 +15,7 @@ import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
 import {
   ActorRepository,
+  AgentMCPLinkRepository,
   AgentProfileRepository,
   AuditLogRepository,
   ConversationRepository,
@@ -24,11 +25,14 @@ import {
   GenerationRepository,
   GenerationUsageRepository,
   IdempotencyRecordRepository,
+  MCPServerRepository,
   MessageRepository,
   MessageRevisionRepository,
   ProviderConnectionRepository,
   RuntimeConfigRepository,
+  SearchProviderConfigRepository,
   SettingsRepository,
+  ToolCallRepository,
 } from '../repository/index.js';
 import {
   ChatRuntimeError,
@@ -38,16 +42,24 @@ import {
   RuntimeRegistry,
   type GlmSnapshotInput,
   type OpenRouterSnapshotInput,
+  type ToolExecutor,
 } from '../runtime/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { ProviderConnectionSecretService } from '../secret/index.js';
+import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
+import { McpClientService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
+import { createWebSearchHandler, resolveAgentTools, ToolRegistry, UnifiedToolExecutor } from '../tools/index.js';
+import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerGenerationRoutes } from '../routes/generation.js';
+import { registerMcpServerRoutes } from '../routes/mcp-server.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
 import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
 import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
+import { registerSearchProviderConfigRoutes } from '../routes/search-provider-config.js';
+import { registerToolCallRoutes } from '../routes/tool-call.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
@@ -62,6 +74,18 @@ export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
 export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>) | undefined {
   return (app as unknown as Record<symbol, unknown>)[APP_RECOVER_ORPHANS] as
     | (() => Promise<number>)
+    | undefined;
+}
+
+/** 6.5 启动 MCP 工具 Registry 水合 handle 的 key（点 8：从 enabled server cached_tools 恢复 handler）。 */
+export const APP_HYDRATE_MCP_TOOLS = Symbol.for('yanlan.app.hydrateMcpTools');
+
+/** 从 FastifyInstance 取 MCP 工具水合 handle（未装配 MCP discovery → undefined）。 */
+export function getHydrateMcpTools(
+  app: FastifyInstance,
+): (() => Promise<{ servers: number; toolsSeen: number }>) | undefined {
+  return (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] as
+    | (() => Promise<{ servers: number; toolsSeen: number }>)
     | undefined;
 }
 
@@ -140,10 +164,27 @@ export interface BuildAppOptions {
   generationExecutor?: (generationId: string) => void | Promise<void>;
   /** 5.7 ProviderConnectionSecretService（优先显式注入；缺省按 secretStore + fetch 构造）。 */
   providerConnectionService?: ProviderConnectionSecretService;
+  /**
+   * 6.2 统一 ToolExecutor（6-1 桥，注入 lifecycle → runtime.stream deps）。
+   * 缺省按 `UnifiedToolExecutor({ registry: new ToolRegistry() })` 构造（空注册表：
+   * 6.2 无真实工具，未注册 → tool_not_found fail-closed）。测试注入注册了 fake handler 的实例。
+   */
+  toolExecutor?: ToolExecutor;
   /** 5.7 连接测试 fetch（测试注入 fake 端点模拟成功/失败；缺省用 global fetch）。 */
   providerConnectionFetch?: typeof fetch;
   /** 5.7 连接测试超时（ms），缺省 10s。 */
   providerConnectionTestTimeoutMs?: number;
+  /**
+   * 6.3 Tavily SearchProvider 的 fetch（测试注入 fake Tavily 端点；缺省用 global fetch）。
+   * 同时用于 web_search 执行与（如未来有）真实搜索；连接测试为方案 A（零网络，不使用）。
+   */
+  searchProviderFetch?: typeof fetch;
+  /** 6.3 web_search 单次搜索超时（ms），缺省 Tavily 默认（30s）。 */
+  webSearchTimeoutMs?: number;
+  /** 6.4 MCP initialize 客户端的 fetch（测试注入 fake MCP 端点；缺省用 global fetch）。 */
+  mcpServerFetch?: typeof fetch;
+  /** 6.4 MCP 连接测试超时（ms），缺省 MCP_INITIALIZE_TIMEOUT_MS（15s）。 */
+  mcpServerTestTimeoutMs?: number;
 }
 
 /**
@@ -192,6 +233,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const linkRepo = new GenerationMessageLinkRepository(opts.db);
     const usageRepo = new GenerationUsageRepository(opts.db);
     const eventRepo = new GenerationEventRepository(opts.db);
+    // 6.1：tool_call 行生命周期（sink 写行）/ retry 工具结果上下文 / GET /tool-calls/:id。
+    const toolCallRepo = new ToolCallRepository(opts.db);
+    // 6.3：SearchProviderConfig（web_search 工具集注入 / Secret persistence / 管理 API）。
+    const searchConfigRepo = new SearchProviderConfigRepository(opts.db);
     // 5.7 / 5.8：ProviderConnection 仓储 + 通用 Secret persistence service（5.8 OpenRouter factory 解析 key_ref 用）。
     const providerConnRepo = new ProviderConnectionRepository(opts.db);
     const providerConnectionService =
@@ -233,6 +278,18 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const runRegistry = new GenerationRunRegistry();
     let lifecycle: GenerationLifecycleService | undefined;
     let registry: RuntimeRegistry | undefined;
+    // 6.3：SearchProviderConfig Secret persistence service（web_search 执行 + 管理 API 共用；需 secretStore）。
+    let searchService: SearchProviderSecretService | undefined;
+    // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
+    // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
+    const mcpLinkRepo = new AgentMCPLinkRepository(opts.db);
+    const mcpServerRepo = new MCPServerRepository(opts.db);
+    // 6.2 ToolRegistry（内存注册表）——web_search（6.3）与 MCP handler（6.5）共享；提升作用域供
+    // UnifiedToolExecutor 与 MCPToolDiscoveryService 共用。
+    let toolRegistry: ToolRegistry | undefined;
+    // 6.4/6.5 MCP Server Secret persistence service + 工具发现服务（6.5 注册 MCP handler + 启动水合）。
+    let mcpServerService: McpServerSecretService | undefined;
+    let mcpDiscovery: MCPToolDiscoveryService | undefined;
     if (opts.secretStore !== undefined) {
       // 5.8：注册 openrouter 工厂；5.9：注册 glm 工厂。均经 ProviderConnectionSecretService.
       // resolveApiKeyByRefOrThrow 解析 snapshot 冻结的 key_ref，fail-closed（非法/已撤销 → provider_unconfigured，
@@ -249,6 +306,49 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           resolveOpenRouterApiKey: resolveKeyByRef,
           resolveGlmApiKey: resolveKeyByRef,
         });
+      // 6.3：web_search 内置工具——SearchProviderSecretService（5.7 模式 Secret persistence）+ Tavily
+      // provider + handler（查首个 enabled 配置 → resolveApiKeyByRefOrThrow fail-closed → 搜索 →
+      // 结构化结果 / search_error 回灌）。声明冻结于 snapshot.tools（6.0/6.3 注入），实现执行时按 name 解析。
+      searchService = new SearchProviderSecretService(searchConfigRepo, opts.secretStore);
+      // 本地 const 收窄：闭包内 TS 不保留 `let` 的 narrowing，用 const 保证非 undefined。
+      const searchSvc = searchService;
+      const tavilyProvider = new TavilySearchProvider({ fetchImpl: opts.searchProviderFetch });
+      const webSearchHandler = createWebSearchHandler({
+        provider: tavilyProvider,
+        resolveApiKey: (ref) => searchSvc.resolveApiKeyByRefOrThrow(ref),
+        findEnabled: async () => {
+          const c = await searchSvc.listEnabledFirst();
+          return c === undefined ? undefined : { apiKeyRef: c.apiKeyRef, defaultMaxResults: c.defaultMaxResults };
+        },
+        timeoutMs: opts.webSearchTimeoutMs,
+      });
+      // 6.2：统一 ToolExecutor（6-1 桥）——ToolRegistry（内存注册表，§13 #2 无新表）+ 纯执行实现，
+      // 注入 lifecycle（runtime.stream deps）。工具声明冻结于 snapshot.tools（6.0 创建即固定），
+      // 执行 handler 按 name 运行时解析；未注册 → tool_not_found（fail-closed）。
+      // 6.3：注册内置 web_search；6.5：MCP handler 经 MCPToolDiscoveryService 动态注册到同一 registry。
+      toolRegistry = new ToolRegistry();
+      toolRegistry.registerBuiltin('web_search', webSearchHandler);
+      const toolExecutor = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
+      // 6.4/6.5：MCP Server Secret persistence service（连接测试 + 工具执行 fail-closed 解析 token）+
+      // McpClientService（tools/list / tools/call + session）+ MCPToolDiscoveryService（发现 / 缓存 /
+      // Registry 映射 / 同名冲突 fail-closed / 启动水合）。
+      mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
+        fetchImpl: opts.mcpServerFetch,
+        timeoutMs: opts.mcpServerTestTimeoutMs,
+      });
+      const mcpClientService = new McpClientService({
+        fetchImpl: opts.mcpServerFetch,
+        timeoutMs: opts.mcpServerTestTimeoutMs,
+      });
+      mcpDiscovery = new MCPToolDiscoveryService({
+        serverRepo: mcpServerRepo,
+        secretService: mcpServerService,
+        registry: toolRegistry,
+        client: mcpClientService,
+        log: app.log,
+      });
+      // 6.5（点 8）：启动水合 handle——从 enabled server cached_tools 恢复 MCP handler（无真实出站）。
+      (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] = () => mcpDiscovery!.hydrateFromCache();
       lifecycle = new GenerationLifecycleService({
         tx,
         generationRepo,
@@ -260,6 +360,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         registry,
         secretStore: opts.secretStore,
         runRegistry,
+        toolCallRepo,
+        toolExecutor,
         log: app.log,
       });
       // 5.4 Review B：启动恢复 handle 挂到 app（startApp / 生产启动在 DB ready 后、接受请求前调用）。
@@ -267,6 +369,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     }
     const executor = opts.generationExecutor ?? lifecycle?.executor;
 
+    // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
+    // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
       tx,
       conversationRepo,
@@ -276,6 +380,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(opts.db),
       messageRepo,
       assembler,
+      // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
+      toolSetResolver: (agentId) => resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo }),
       executor,
       log: app.log,
     });
@@ -287,6 +393,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             generationRepo,
             bus,
             runRegistry,
+            toolCallRepo,
             log: app.log,
           })
         : undefined;
@@ -308,7 +415,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       messageRepo,
       usageRepo,
       abortService,
+      toolCallRepo,
     });
+    // 6.1：GET /api/v1/tool-calls/:id（完整 tool result 读取，Secret 脱敏）。
+    registerToolCallRoutes(app, { toolCallRepo });
 
     // 5.7 配置管理与通用 Secret persistence adapter（Agent / RuntimeConfig / ProviderConnection）。
     // 写操作记 AuditLog；ProviderConnection 需 SecretStore 才能加密落库（未提供则不注册该组路由）。
@@ -335,6 +445,22 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     if (providerConnectionService !== undefined) {
       registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo });
     }
+    // 6.3 SearchProviderConfig 管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。
+    if (searchService !== undefined) {
+      registerSearchProviderConfigRoutes(app, { service: searchService, auditRepo });
+    }
+    // 6.4 MCP Server 管理 API（Secret persistence 需 secretStore；未提供不注册 mcp-server 路由）。
+    // agent_mcp_link 绑定不依赖 Secret（仅存在性校验 + 关系管理），db 存在即注册。
+    // 6.5：注入 MCPToolDiscoveryService——启用 `POST :id/tools/refresh` 端点 + PATCH enabled 0→1 触发刷新。
+    if (mcpServerService !== undefined && mcpDiscovery !== undefined) {
+      registerMcpServerRoutes(app, { service: mcpServerService, auditRepo, discovery: mcpDiscovery });
+    }
+    registerAgentMcpLinkRoutes(app, {
+      actorRepo,
+      mcpServerRepo,
+      linkRepo: mcpLinkRepo,
+      auditRepo,
+    });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

@@ -6,6 +6,7 @@ import {
   GenerationEventRepository,
   GenerationRepository,
   MessageRepository,
+  ToolCallRepository,
   type GenerationStatus,
 } from '../repository/index.js';
 import { GenerationEventBus } from '../sse/live-bus.js';
@@ -37,6 +38,11 @@ export interface GenerationAbortDeps {
    * **必须与 GenerationLifecycleService 共享同一 registry 实例**。
    */
   runRegistry: GenerationRunRegistry;
+  /**
+   * 6.1：abort 事务内把本代 running tool_call 行 → cancelled（与 generation.aborted 同事务）。
+   * 生产 composition root 注入；测试直接构造 abort service 时必须提供。
+   */
+  toolCallRepo: ToolCallRepository;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -90,6 +96,10 @@ export class GenerationAbortService {
       for (const m of streaming) {
         await msgRepo.markStreamingAsError(m.id);
       }
+
+      // 6.1：running tool_call 行 → cancelled（与 generation.aborted 同事务；已 completed 保留）。
+      // abort 后的 in-flight 工具行终态由本事务裁决，不依赖迟到的 tool.completed（已被 active guard 抑制）。
+      await new ToolCallRepository(client).cancelRunningByGeneration(generationId, finishedAt);
 
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(generationId, 'generation.aborted', payload);

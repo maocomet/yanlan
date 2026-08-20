@@ -2,11 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
+  AgentMCPLinkRepository,
   AgentProfileRepository,
   ConversationRepository,
   ExternalRuntimeConfigRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
+  MCPServerRepository,
   MessageRepository,
   ProviderConnectionRepository,
   RuntimeConfigRepository,
@@ -202,6 +204,8 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       base_url: 'http://127.0.0.1:9/mock',
       auth_token_ref: 'mock-ext-token-ref',
       conversation_id: conv.id,
+      // 6.0：Agent 工具集创建时解析并冻结进 snapshot.tools（本例无 MCP link → 空集显式冻结）
+      tools: [],
     });
     expect(gen.system_prompt_snapshot).toBe('你是檐岚');
     expect(gen.context.system_prompt).toBe('你是檐岚');
@@ -264,12 +268,82 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       base_url: 'http://orig:9000/v1',
       auth_token_ref: 'ref-ORIG',
       conversation_id: conv.id, // 5.8 Review D：最小稳定执行字段冻结
+      tools: [], // 6.0：Agent 工具集创建时冻结；修改 mutable 配置（此处无 MCP link）快照不变
     });
     // 执行所需字段全部可由 snapshot + SecretStore(ref) 得到：base_url / auth_token_ref / model / params
     expect(after.base_url).toBe('http://orig:9000/v1');
     expect(after.auth_token_ref).toBe('ref-ORIG');
     expect(after.model).toBe('mock-orig');
     expect(after.params).toEqual({ mock_scenario: 'echo-orig' });
+    await app.close();
+  });
+
+  it('6.0 snapshot.tools 冻结：启用 agent_mcp_link → cached_tools 冻结进快照，配置变化本代不变', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id, '你是檐岚');
+    await seedExternalRuntime(agent.id);
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    // seed 一个带 cached_tools 的 MCP server + 启用 link
+    const mcpServer = await new MCPServerRepository(t.db).create({
+      name: `mcp-${Math.random().toString(36).slice(2)}`,
+      url: 'http://127.0.0.1:9/mcp',
+      transport: 'streamable-http',
+      authType: 'none',
+      cachedTools: [{ name: 'read_memory', description: '读记忆', parameters: { type: 'object' } }],
+      status: 'connected',
+    });
+    await new AgentMCPLinkRepository(t.db).create({
+      agentId: agent.id,
+      mcpServerId: mcpServer.id,
+      enabled: 1,
+    });
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const genId = (res.json() as GenerationCreated).generation.generation_id;
+    const snapshot = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
+    expect(snapshot.tools).toEqual([
+      { name: 'read_memory', description: '读记忆', parameters: { type: 'object' }, tool_kind: 'mcp', mcp_server_id: mcpServer.id },
+    ]);
+
+    // 修改 mutable MCP 配置（cached_tools 变更）→ 快照不变（本代用创建时的声明，下代生效 §12 #6）
+    await new MCPServerRepository(t.db).update(mcpServer.id, {
+      cachedTools: [{ name: 'write_memory' }],
+    });
+    const after = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
+    expect(after.tools).toEqual([
+      { name: 'read_memory', description: '读记忆', parameters: { type: 'object' }, tool_kind: 'mcp', mcp_server_id: mcpServer.id },
+    ]);
+    await app.close();
+  });
+
+  it('6.0 snapshot.tools 权限边界：mcp_server enabled=0 → 工具不进 Agent 工具集', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedExternalRuntime(agent.id);
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const mcpServer = await new MCPServerRepository(t.db).create({
+      name: `mcp-off-${Math.random().toString(36).slice(2)}`,
+      url: 'http://127.0.0.1:9/mcp',
+      transport: 'streamable-http',
+      authType: 'none',
+      cachedTools: [{ name: 'off_tool' }],
+      status: 'connected',
+      enabled: 0,
+    });
+    await new AgentMCPLinkRepository(t.db).create({ agentId: agent.id, mcpServerId: mcpServer.id, enabled: 1 });
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const genId = (res.json() as GenerationCreated).generation.generation_id;
+    const snapshot = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
+    expect(snapshot.tools).toEqual([]); // 服务器级撤销门禁：工具不进工具集
     await app.close();
   });
 

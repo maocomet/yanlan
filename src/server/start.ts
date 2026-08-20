@@ -3,7 +3,7 @@ import pg from 'pg';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { createDb, type Database } from '../db/db.js';
 import { createSecretStore, type SecretStore } from '../secret/index.js';
-import { buildApp, getRecoverOrphans } from './app.js';
+import { buildApp, getHydrateMcpTools, getRecoverOrphans } from './app.js';
 
 export interface StartAppOptions {
   config?: AppConfig;
@@ -65,6 +65,14 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
       const n = await recover(); // 失败 → 抛错 → fail-fast
       app.log.info({ recovered: n }, 'startup orphan generation recovery complete');
     }
+  }
+
+  // 6.5（点 8）：启动 MCP 工具 Registry 水合——从 enabled server cached_tools 恢复 handler（无真实出站）。
+  // 在 DB ready 后、接受请求前执行；失败 → fail-fast（与孤儿恢复一致）。
+  const hydrate = getHydrateMcpTools(app);
+  if (hydrate !== undefined) {
+    const h = await hydrate();
+    app.log.info({ servers: h.servers, toolsSeen: h.toolsSeen }, 'startup MCP tool registry hydration complete');
   }
 
   return app;

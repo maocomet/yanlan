@@ -43,8 +43,24 @@ export interface MockGlmServer {
   stop(): Promise<void>;
 }
 
+/** 6.2 工具循环场景：round1 发流式 tool_calls 分片；round2（及之后）发正常最终文本。 */
+export interface GlmToolCallScenario {
+  /** 工具名（缺省 web_search）。 */
+  toolName?: string;
+  /** `function.arguments` 原文（将被切成两段流式发出，覆盖 JSON 分片累积）；缺省固定。 */
+  arguments?: string;
+  /** 工具轮前/后的可见文本（可空；覆盖纯工具轮）。 */
+  preToolContent?: string;
+  /** 第二轮（及之后）最终文本；缺省 opts.content。 */
+  finalContent?: string;
+  /** 每轮都发 tool_calls（循环上限测试用：模型持续请求工具直至触发上限）。 */
+  everyRound?: boolean;
+}
+
 export interface GlmMockOptions {
   defaultScenario?: GlmMockScenario;
+  /** 6.2 工具循环场景（开启后：首请求发 tool_calls 分片轮，后续请求发正常最终文本轮）。 */
+  toolCallScenario?: GlmToolCallScenario;
   /** 流式增量文本（normal 场景）；缺省固定两段。 */
   content?: string;
   /** 前 N 次请求返回 500（重试测试），之后按 scenario 正常响应。 */
@@ -136,6 +152,45 @@ function sseErrorChunk(id: string, err: GlmMidStreamError): string {
     error,
     choices: [{ index: 0, delta: {}, finish_reason: 'error' }],
   })}\n\n`;
+}
+
+/** 6.2：单个 `delta.tool_calls[i]` 分片帧（OpenAI 兼容；name / arguments 按调用方分片）。 */
+function sseToolCallDeltaChunk(id: string, toolCall: Record<string, unknown>): string {
+  return `data: ${JSON.stringify({
+    id,
+    object: 'chat.completion.chunk',
+    created: 1_700_000_000,
+    model: 'fake-glm-model',
+    choices: [{ index: 0, delta: { tool_calls: [toolCall] }, finish_reason: null }],
+  })}\n\n`;
+}
+
+/** 6.2：构造工具轮 SSE 帧序列（可选前置文本 + name/arguments 分片 + finish_reason='tool_calls' + usage）。 */
+function toolCallRoundFrames(id: string, tc: GlmToolCallScenario): string[] {
+  const toolName = tc.toolName ?? 'web_search';
+  const args = tc.arguments ?? '{"query":"北京今天天气"}';
+  const pre = tc.preToolContent ?? '';
+  const frames: string[] = [];
+  if (pre !== '') frames.push(sseChunk(id, pre));
+  const nameHalf = Math.ceil(toolName.length / 2);
+  const argsHalf = Math.ceil(args.length / 2);
+  frames.push(
+    sseToolCallDeltaChunk(id, {
+      index: 0,
+      id: 'call_6_2_1',
+      type: 'function',
+      function: { name: toolName.slice(0, nameHalf), arguments: '' },
+    }),
+  );
+  frames.push(
+    sseToolCallDeltaChunk(id, {
+      index: 0,
+      function: { name: toolName.slice(nameHalf), arguments: args.slice(0, argsHalf) },
+    }),
+  );
+  frames.push(sseToolCallDeltaChunk(id, { index: 0, function: { arguments: args.slice(argsHalf) } }));
+  frames.push(sseFinishChunk(id, GLM_USAGE, 'tool_calls'));
+  return frames;
 }
 
 export function createMockGlmServer(opts: GlmMockOptions = {}): MockGlmServer {
@@ -255,6 +310,28 @@ export function createMockGlmServer(opts: GlmMockOptions = {}): MockGlmServer {
 
     // 流式
     res.writeHead(200, SSE_HEADERS);
+    // 6.2 工具循环场景：首请求发 tool_calls 分片轮；后续请求发正常最终文本轮（含 usage）。
+    // `everyRound` 时每轮都发 tool_calls（循环上限测试：模型持续请求工具直至触发上限）。
+    if (opts.toolCallScenario !== undefined) {
+      if (requestCount === 1 || opts.toolCallScenario.everyRound === true) {
+        for (const frame of toolCallRoundFrames(completionId, opts.toolCallScenario)) {
+          res.write(frame);
+          await sleep(chunkDelayMs);
+        }
+        res.end(`data: [DONE]\n\n`);
+        return;
+      }
+      const finalContent = opts.toolCallScenario.finalContent ?? content;
+      const halfFinal = Math.ceil(finalContent.length / 2);
+      res.write(sseChunk(completionId, finalContent.slice(0, halfFinal)));
+      await sleep(chunkDelayMs);
+      res.write(sseChunk(completionId, finalContent.slice(halfFinal)));
+      await sleep(chunkDelayMs);
+      res.write(sseFinishChunk(completionId, GLM_USAGE));
+      await sleep(chunkDelayMs);
+      res.end(`data: [DONE]\n\n`);
+      return;
+    }
     const half = Math.ceil(content.length / 2);
     const first = content.slice(0, half);
     const second = content.slice(half);

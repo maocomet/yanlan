@@ -1,0 +1,252 @@
+import type { FastifyInstance } from 'fastify';
+import { AppError } from '../errors/AppError.js';
+import { AuditLogRepository } from '../repository/index.js';
+import { MCP_AUTH_TYPES, MCP_TRANSPORTS, type McpServerSecretService, type MCPToolDiscoveryService } from '../mcp/index.js';
+import { toMcpServerDto } from './dto.js';
+
+export interface McpServerRouteDeps {
+  service: McpServerSecretService;
+  auditRepo: AuditLogRepository;
+  /**
+   * 6.5 工具发现服务（生产由 composition root 注入）：提供 `POST :id/tools/refresh` 端点，
+   * 并让 PATCH enabled 0→1 触发 server 级 discovery/refresh（点 5）、1→0 触发 registry 注销。
+   * 缺省未提供（测试未覆盖 discovery 的场景）→ 不注册 refresh 端点、PATCH 不触发刷新。
+   */
+  discovery?: MCPToolDiscoveryService;
+}
+
+const STATUSES = ['disconnected', 'connected', 'error'] as const;
+
+/**
+ * MCP Server 管理 API（顺序书 6.4 · 管理面；**不含工具发现/执行，属 6.5**）：
+ * - POST /api/v1/mcp-servers：name + url + transport(=streamable-http) + auth_type(none/bearer) +
+ *   auth_token（**仅写不返**，bearer 必填）+ description? + enabled? → 201；token 加密落 BYTEA；
+ * - GET（list / :id）：DTO 不含 auth_token / ciphertext；
+ * - PATCH /:id：`name / description / url / transport / status / enabled`——**不允许 auth_token / auth_type**
+ *   （确认 4：Secret version 不可变，换 token = 新建 server）；正常撤销用 enabled=0；
+ * - DELETE /:id：**明确的配置清理操作**（确认 4：级联清 agent_mcp_link，tool_call.mcp_server_id SET NULL；
+ *   不作为正常 revoke 路径）；
+ * - POST /:id/test：连接测试（MCP initialize 握手，只读无工具成本；enabled=0 fail-closed 不发连接）。
+ * 写操作记 AuditLog（DTO 无 Secret）。
+ */
+export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRouteDeps): void {
+  app.post(
+    '/api/v1/mcp-servers',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['name', 'url'],
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 100 },
+            url: { type: 'string', minLength: 1 },
+            description: { type: 'string' },
+            transport: { type: 'string', enum: [...MCP_TRANSPORTS] },
+            auth_type: { type: 'string', enum: [...MCP_AUTH_TYPES] },
+            auth_token: { type: 'string', minLength: 1 },
+            enabled: { anyOf: [{ type: 'boolean' }, { type: 'integer', minimum: 0, maximum: 1 }] },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = req.body as {
+        name: string;
+        url: string;
+        description?: string;
+        transport?: string;
+        auth_type?: string;
+        auth_token?: string;
+        enabled?: boolean | number;
+      };
+      const row = await deps.service.create({
+        name: body.name,
+        url: body.url,
+        description: body.description,
+        transport: body.transport,
+        authType: body.auth_type as never,
+        authToken: body.auth_token,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1,
+      });
+      await deps.auditRepo.create({
+        actor: 'user',
+        action: 'mcp_server.create',
+        targetType: 'mcp_server',
+        targetId: row.id,
+        after: toMcpServerDto(row),
+        requestId: req.id,
+        ip: req.ip,
+      });
+      reply.code(201);
+      return { mcp_server: toMcpServerDto(row) };
+    },
+  );
+
+  app.get('/api/v1/mcp-servers', async () => {
+    const rows = await deps.service.listAll();
+    return { mcp_servers: rows.map(toMcpServerDto) };
+  });
+
+  app.get('/api/v1/mcp-servers/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const row = await deps.service.findById(id);
+    if (row === undefined) {
+      throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
+    }
+    return { mcp_server: toMcpServerDto(row) };
+  });
+
+  app.patch(
+    '/api/v1/mcp-servers/:id',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          minProperties: 1,
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 100 },
+            description: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            url: { type: 'string', minLength: 1 },
+            transport: { type: 'string', enum: [...MCP_TRANSPORTS] },
+            status: { type: 'string', enum: [...STATUSES] },
+            enabled: { anyOf: [{ type: 'boolean' }, { type: 'integer', minimum: 0, maximum: 1 }] },
+            // Review 修复（2026-08-19）：PATCH **显式拒绝** auth_token / auth_type（确认 4：Secret version
+            // 不可变，换 token=新建 server）。声明进 properties 使 Fastify 全局 `removeAdditional:true`
+            // 不剥离；`not: {}`（永假 schema）使携带任一字段即校验失败 → 400，Secret 保持不变。
+            auth_token: { not: {} },
+            auth_type: { not: {} },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as {
+        name?: string;
+        description?: string | null;
+        url?: string;
+        transport?: string;
+        status?: string;
+        enabled?: boolean | number;
+      };
+      const existing = await deps.service.findById(id);
+      if (existing === undefined) {
+        throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
+      }
+      const enabled =
+        typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1;
+      const row = await deps.service.update(id, {
+        name: body.name,
+        description: body.description,
+        url: body.url,
+        transport: body.transport,
+        status: body.status as never,
+        enabled,
+      });
+      // 6.5（点 5）：enabled 0→1 → server 级 discovery/refresh（失败不影响 PATCH 结果，refresh 字段报告）；
+      // 1→0 → 从 Registry 可调用集合注销该 server 工具（handler 执行期 fail-closed 仍归一化为 mcp_error）。
+      let refresh: { status: string; tool_count: number; detail?: string } | undefined;
+      if (deps.discovery !== undefined && enabled !== undefined) {
+        if (enabled === true && existing.enabled !== 1) {
+          try {
+            const r = await deps.discovery.discoverAndCache(id);
+            refresh = { status: r.status, tool_count: r.toolCount, ...(r.detail !== undefined ? { detail: r.detail } : {}) };
+          } catch (err) {
+            refresh = { status: 'error', tool_count: -1, detail: err instanceof Error ? err.message : 'MCP 工具发现失败' };
+          }
+        } else if (enabled === false && existing.enabled === 1) {
+          deps.discovery.unregisterServer(id);
+        }
+      }
+      await deps.auditRepo.create({
+        actor: 'user',
+        action: 'mcp_server.update',
+        targetType: 'mcp_server',
+        targetId: id,
+        before: toMcpServerDto(existing),
+        after: toMcpServerDto(row!),
+        requestId: req.id,
+        ip: req.ip,
+      });
+      reply.code(200);
+      return { mcp_server: toMcpServerDto(row!), ...(refresh !== undefined ? { refresh } : {}) };
+    },
+  );
+
+  app.delete('/api/v1/mcp-servers/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = await deps.service.findById(id);
+    if (existing === undefined) {
+      throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
+    }
+    await deps.service.delete(id);
+    // 6.5 B2：硬删除后从 Registry 可调用集合移除其 handler / 会话（冻结 snapshot 的执行经 executor
+    // kind-aware not-found + lifecycle FK guard 归一化为 mcp_error，不崩溃）。
+    if (deps.discovery !== undefined) {
+      deps.discovery.unregisterServer(id);
+    }
+    await deps.auditRepo.create({
+      actor: 'user',
+      action: 'mcp_server.delete',
+      targetType: 'mcp_server',
+      targetId: id,
+      before: toMcpServerDto(existing),
+      requestId: req.id,
+      ip: req.ip,
+    });
+    reply.code(204);
+    return reply.send();
+  });
+
+  app.post('/api/v1/mcp-servers/:id/test', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { server, result } = await deps.service.testConnection(id);
+    await deps.auditRepo.create({
+      actor: 'user',
+      action: 'mcp_server.test',
+      targetType: 'mcp_server',
+      targetId: id,
+      after: { status: result.status, detail: result.detail },
+      requestId: req.id,
+      ip: req.ip,
+    });
+    reply.code(200);
+    return {
+      mcp_server: toMcpServerDto(server),
+      test: { status: result.status, detail: result.detail ?? null, tested_at: new Date().toISOString() },
+    };
+  });
+
+  // 6.5（点 6）：手动刷新工具缓存——tools/list 分页 → 归一化 → 原子替换 cached_tools + Registry 映射；
+  // 刷新失败保留上一版缓存并返回 error（不先清缓存）；enabled=0 → fail-closed（invalid_state 抛错不发连接）。
+  app.post('/api/v1/mcp-servers/:id/tools/refresh', async (req, reply) => {
+    if (deps.discovery === undefined) {
+      throw new AppError('provider_unconfigured', { message: 'MCP 工具发现未启用（需配置 SecretStore）' });
+    }
+    const { id } = req.params as { id: string };
+    const result = await deps.discovery.discoverAndCache(id);
+    const server = await deps.service.findById(id);
+    await deps.auditRepo.create({
+      actor: 'user',
+      action: 'mcp_server.tools_refresh',
+      targetType: 'mcp_server',
+      targetId: id,
+      after: { status: result.status, tool_count: result.toolCount, ...(result.detail !== undefined ? { detail: result.detail } : {}) },
+      requestId: req.id,
+      ip: req.ip,
+    });
+    reply.code(200);
+    return {
+      mcp_server: server === undefined ? null : toMcpServerDto(server),
+      refresh: {
+        status: result.status,
+        tool_count: result.toolCount,
+        fetched_at: result.fetchedAt ?? null,
+        version: result.version ?? null,
+        detail: result.detail ?? null,
+      },
+    };
+  });
+}

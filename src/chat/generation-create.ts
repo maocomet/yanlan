@@ -1,6 +1,7 @@
 import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   ConversationRepository,
   ExternalRuntimeConfigRepository,
@@ -63,6 +64,13 @@ export interface GenerationCreateDeps {
   externalRuntimeConfigRepo: Pick<ExternalRuntimeConfigRepository, 'findById'>;
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   assembler: ContextAssembler;
+  /**
+   * 6.0 Agent 工具集解析器（6-2）：返回本 Agent 模型可见的 `RuntimeToolDeclaration[]`，
+   * 创建时解析并冻结进 `runtime_snapshot.tools`（创建即固定，配置变化下代生效）。
+   * 缺省未提供 → 空工具集（5.x 行为不变：snapshot 无 tools 字段）；生产由 composition root
+   * 注入 `resolveAgentTools`（app.ts）。
+   */
+  toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
   /** 5.4 编排入口；本阶段缺省 stub（测试注入 fake 证明"调度被调用"）。 */
   executor?: GenerationExecutor;
   /**
@@ -156,8 +164,16 @@ export class GenerationCreateService {
       });
     }
     const backend = await this.resolveBackend(runtimeConfig);
+    // 6.0：解析 Agent 工具集并冻结进 snapshot.tools（6-2 创建即固定；纯只读，先于事务）。
+    // 未配置 toolSetResolver → 空工具集（5.x 行为不变）。resolver 抛错 → 创建失败（fail-closed，
+    // 不带着不确定的工具集创建 Generation）。
+    const toolDeclarations =
+      this.deps.toolSetResolver === undefined ? [] : await this.deps.toolSetResolver(conv.agentId);
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
-    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, { conversationId: input.conversationId });
+    const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {
+      conversationId: input.conversationId,
+      tools: toolDeclarations,
+    });
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
     const generationId = ulid();

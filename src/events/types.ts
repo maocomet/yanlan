@@ -60,6 +60,12 @@ export interface ToolStartedPayload {
   tool_call_id: string;
   tool_name: string;
   arguments?: unknown;
+  /** 6.1 加法：工具实现类别（builtin/mcp/external；缺省 builtin）——tool_call 行 tool_kind 列。 */
+  tool_kind?: string;
+  /** 6.1 加法：MCP 服务器归属（仅 mcp 工具）——tool_call 行 mcp_server_id 列。 */
+  mcp_server_id?: string;
+  /** 6.1 加法：同代幂等键（同一逻辑调用重复触发 → 不重复建行 / 不重复执行，返回原结果）。 */
+  idempotency_key?: string;
 }
 
 export interface ToolCompletedPayload {

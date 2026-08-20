@@ -28,6 +28,8 @@ export class MCPServerRepository extends BaseRepository {
         transport: input.transport ?? 'streamable-http',
         authType: input.authType ?? 'none',
         authTokenRef: input.authTokenRef,
+        // 6.4：真实 MCP auth token 密文（BYTEA；auth_type=none 时为 null，5.7/6.3 同模式）
+        authTokenCiphertext: input.authTokenCiphertext,
         cachedTools: input.cachedTools,
         status: input.status ?? 'disconnected',
         enabled: input.enabled ?? 1,

@@ -75,6 +75,52 @@ export class ToolCallRepository extends BaseRepository {
     return Number(row?.max ?? 0) + 1;
   }
 
+  /** 6.1 幂等去重查询：同 generation + 同 idempotency_key 的 completed 行（重复触发复用结果）。 */
+  async findCompletedByKey(generationId: string, idempotencyKey: string): Promise<ToolCallRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(toolCall)
+      .where(
+        and(
+          eq(toolCall.generationId, generationId),
+          eq(toolCall.idempotencyKey, idempotencyKey),
+          eq(toolCall.status, 'completed'),
+        ),
+      )
+      .limit(1);
+    return row;
+  }
+
+  /**
+   * 6.1 条件终态：仅 `running` 行可终态（abort 已把行标 `cancelled` → 不覆盖，防竞态）。
+   * 返回 undefined 表示行不存在 / 非 running（已终态或已取消）。
+   */
+  async finalizeIfRunning(
+    id: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    patch: Partial<Pick<ToolCallNew, 'result' | 'errorCode' | 'errorDetail' | 'finishedAt'>> = {},
+  ): Promise<ToolCallRow | undefined> {
+    const [row] = await this.db
+      .update(toolCall)
+      .set({ status, ...patch })
+      .where(and(eq(toolCall.id, id), eq(toolCall.status, 'running')))
+      .returning();
+    return row;
+  }
+
+  /**
+   * 6.1 abort：把本代 `running` 工具行 → `cancelled`（与 `generation.aborted` 同事务）。
+   * 返回受影响行数；已完成（completed/failed）行保留不动。
+   */
+  async cancelRunningByGeneration(generationId: string, finishedAt: Date): Promise<number> {
+    const rows = await this.db
+      .update(toolCall)
+      .set({ status: 'cancelled', finishedAt })
+      .where(and(eq(toolCall.generationId, generationId), eq(toolCall.status, 'running')))
+      .returning({ id: toolCall.id });
+    return rows.length;
+  }
+
   /** 硬删除（仅测试/运维）。 */
   async deleteByGeneration(generationId: string): Promise<number> {
     const rows = await this.db

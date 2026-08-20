@@ -343,6 +343,11 @@ describe('5.0 · Chat Runtime 抽象 + Registry + ExternalRuntimeChatRuntime', (
     // HTTP Response 形态
     expect(mapProviderError({ status: 429, message: 'too many requests' }).code).toBe('rate_limit');
 
+    // 6.0：tool 级稳定码（RUNTIME_STABLE_CODES 加法）→ 对象信封可直接识别（tool_error / mcp_error / search_error）
+    expect(mapProviderError({ code: 'tool_error', message: 'tool failed' }).code).toBe('tool_error');
+    expect(mapProviderError({ code: 'mcp_error', message: 'mcp disconnected' }).code).toBe('mcp_error');
+    expect(mapProviderError({ code: 'search_error', message: 'search failed' }).code).toBe('search_error');
+
     // 兜底
     expect(mapProviderError(new Error('boom')).code).toBe('provider_error');
     expect(mapProviderError('string error').code).toBe('provider_error');
@@ -352,6 +357,9 @@ describe('5.0 · Chat Runtime 抽象 + Registry + ExternalRuntimeChatRuntime', (
     expect(env.message).not.toContain('sk-secret-abcd');
     const env2 = mapProviderError({ kind: 'runtime_error', message: 'auth failed api_key=sk-12345678' });
     expect(env2.message).not.toContain('sk-12345678');
+    // 6.0：tool_error 信封同样脱敏
+    const envTool = mapProviderError({ code: 'tool_error', message: 'auth failed api_key=sk-abcdef123' });
+    expect(envTool.message).not.toContain('sk-abcdef123');
     // 自定义 redact（模拟 SecretStore.redact）
     const env3 = mapProviderError(new Error('token: super-secret-value'), {
       redact: (s) => s.replace(/super-secret-value/g, '[REDACTED]'),

@@ -31,11 +31,46 @@ export interface NormalizedInputMessage {
   isTrigger?: boolean;
 }
 
+/**
+ * retry 工具结果重用上下文（6-6）：由父代 completed `tool_call` 行重建的助手工具上下文，
+ * 注入子代模型请求（D3 确认通道：独立字段，**不扩展** `NormalizedInputMessage.role`）。
+ * 按 call_seq 序展开为 `assistant tool_calls → tool 结果` 对；仅 completed 结果进入
+ * （failed / cancelled 不入上下文，6.2 允许重新执行）。
+ */
+export type NormalizedToolContextMessage =
+  | {
+      role: 'assistant';
+      /** 中间轮 assistant 文本（重建时通常无——中间 assistant tool_calls 消息不落 conversation message，§13 #9）。 */
+      content?: string | null;
+      toolCalls: Array<{
+        /** 本地 canonical tool_call_id（Backend 所有）。 */
+        toolCallId: string;
+        toolName: string;
+        arguments?: unknown;
+      }>;
+    }
+  | {
+      role: 'tool';
+      /** 对应 assistant.toolCalls[i].toolCallId。 */
+      toolCallId: string;
+      /** 结果摘要（≤8KB，6-8）JSON 字符串；完整结果经 GET /tool-calls/:id 取。 */
+      content: string;
+    };
+
 /** Tool 声明（仅声明；执行归 Chat Backend Tool Runtime，第六关）。与 wire ExternalToolDeclaration 同构。 */
 export interface RuntimeToolDeclaration {
   name: string;
   description?: string;
   parameters?: unknown;
+  /**
+   * 6.5 内部元数据（**不进 Provider wire**——buildToolsField 只取 name/description/parameters，
+   * 见 openrouter/glm runtime）：工具实现类别。MCP 工具为 'mcp'；内置（web_search）缺省（sink 按 builtin）。
+   * 由 tool-set 从 `mcp_server.cached_tools` 归一化时附加，冻结进 `runtime_snapshot.tools`；
+   * runToolRound 据此填充 `tool.started` 的 tool_kind / mcp_server_id，并传给 executor 做归属校验。
+   */
+  tool_kind?: 'builtin' | 'mcp';
+  /** 6.5 内部元数据（不进 Provider wire）：MCP server 归属（仅 tool_kind='mcp'）。 */
+  mcp_server_id?: string;
 }
 
 export interface NormalizedGenerateRequest {
@@ -48,6 +83,12 @@ export interface NormalizedGenerateRequest {
   systemPrompt: string;
   messages: NormalizedInputMessage[];
   tools?: RuntimeToolDeclaration[];
+  /**
+   * 6.1：retry 工具结果重用上下文（6-6）——子代 Generation 由父代 completed `tool_call` 行重建，
+   * 沿 parent 链按 call_seq 序展开。仅 retry child 且祖先有 completed 工具时存在。
+   * 与 `tools`（工具**声明**，6.2 从 `snapshot.tools` 组装）不同——本字段是工具**执行结果上下文**（数据）。
+   */
+  toolContext?: NormalizedToolContextMessage[];
   /** runtime 参数（透传至 wire `params`；Mock 可读 mock_scenario / mock_fault，4.9 测试开关）。 */
   params?: Record<string, unknown>;
   stream?: boolean;
@@ -93,6 +134,16 @@ export interface NormalizedToolCall {
   externalToolCallId: string;
   toolName: string;
   arguments?: unknown;
+  /** 6.1：同代幂等键（应用层去重，D2；缺省不去重）。tool-loop 决定是否提供。 */
+  idempotencyKey?: string;
+  /**
+   * 6.5 内部元数据（声明来源，runToolRound 从冻结 `req.tools` 解析后填充；executor 消费做归属校验）：
+   * 工具实现类别。MCP 工具为 'mcp'——用于"声明了但 registry 未注册（server 删除/未水合/冲突）→ mcp_error
+   * 而非 tool_not_found"（6-5 / 确认 7）。
+   */
+  toolKind?: string;
+  /** 6.5 内部元数据：声明冻结的 MCP server 归属（仅 MCP 工具）；executor 校验与 handler 归属一致，不一致 → mcp_error。 */
+  mcpServerId?: string;
 }
 
 export interface NormalizedToolResult {
@@ -101,9 +152,21 @@ export interface NormalizedToolResult {
   error?: { code?: string; message?: string };
 }
 
+/**
+ * Tool 执行上下文（6.0 · §15 施工前确认 ③：`execute` 加法扩展的第二可选参）。
+ * Runtime 传 `deps.signal` 为 `ctx.signal` 实现 abort 贯通（5.5 契约延伸到工具执行）；
+ * 5.0 既有单参调用（如 External adapter 的 tool 闭环）向后兼容，无需改动。
+ */
+export interface ToolExecContext {
+  /** generation-scoped 本地取消信号（已在工具开始前 aborted → executor 不调用 handler）。 */
+  signal?: AbortSignal;
+  /** 执行归属 Agent（Agent 工具集即权限边界 6-2；追溯用）。 */
+  agentId?: string;
+}
+
 /** Tool 执行桥接（§七）：Backend 侧 Tool Runtime / Mock Executor。 */
 export interface ToolExecutor {
-  execute(toolCall: NormalizedToolCall): Promise<NormalizedToolResult> | NormalizedToolResult;
+  execute(toolCall: NormalizedToolCall, ctx?: ToolExecContext): Promise<NormalizedToolResult> | NormalizedToolResult;
 }
 
 /** `stream()` 返回的归一化运行结果。 */

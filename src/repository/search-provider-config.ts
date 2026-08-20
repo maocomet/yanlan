@@ -24,6 +24,8 @@ export class SearchProviderConfigRepository extends BaseRepository {
         provider: input.provider,
         name: input.name,
         apiKeyRef: input.apiKeyRef,
+        // 6.3：真实 Key 密文（BYTEA，5.7 provider_connection 同模式；api_key 仅写不返）
+        apiKeyCiphertext: input.apiKeyCiphertext,
         defaultMaxResults: input.defaultMaxResults ?? 5,
         status: input.status ?? 'untested',
         enabled: input.enabled ?? 1,
@@ -45,6 +47,18 @@ export class SearchProviderConfigRepository extends BaseRepository {
       .select()
       .from(searchProviderConfig)
       .where(eq(searchProviderConfig.provider, provider))
+      .orderBy(asc(searchProviderConfig.name));
+  }
+
+  /**
+   * 6.3：启用中的搜索配置（确定性 name 升序；v0.1 首个生效，§12 #4 默认开确认——存在 enabled 配置即注入 web_search）。
+   * 供 Agent 工具集解析 / web_search 执行时取首个 enabled 配置。
+   */
+  async listEnabled(): Promise<SearchProviderConfigRow[]> {
+    return this.db
+      .select()
+      .from(searchProviderConfig)
+      .where(eq(searchProviderConfig.enabled, 1))
       .orderBy(asc(searchProviderConfig.name));
   }
 

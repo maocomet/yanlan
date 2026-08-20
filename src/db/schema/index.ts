@@ -368,6 +368,8 @@ export const mcpServer = pgTable(
     transport: text('transport').notNull().default('streamable-http'),
     authType: text('auth_type').notNull().default('none'),
     authTokenRef: text('auth_token_ref'),
+    /** 6.4：真实 MCP auth token 密文（BYTEA，5.7/6.3 同模式；auth_type=none 时为 NULL）；key_ref 指向本行不可变版本。 */
+    authTokenCiphertext: bytea('auth_token_ciphertext'),
     cachedTools: jsonb('cached_tools'),
     status: text('status').notNull().default('disconnected'),
     enabled: integer('enabled').notNull().default(1),
@@ -406,6 +408,8 @@ export const searchProviderConfig = pgTable(
     provider: text('provider').notNull(),
     name: text('name').notNull(),
     apiKeyRef: text('api_key_ref').notNull(),
+    /** 6.3：真实 Key 密文（BYTEA，5.7 provider_connection 同模式）；key_ref 指向本行不可变版本。 */
+    apiKeyCiphertext: bytea('api_key_ciphertext').notNull(),
     defaultMaxResults: integer('default_max_results').notNull().default(5),
     status: text('status').notNull().default('untested'),
     enabled: integer('enabled').notNull().default(1),

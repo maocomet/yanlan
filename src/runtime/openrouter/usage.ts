@@ -45,12 +45,23 @@ export interface OpenRouterChatResponse {
 /**
  * 流式 chunk：choices[].delta 携带增量文本；usage-only chunk 的 choices 为空数组；
  * **mid-stream Provider 错误以普通 data: JSON 返回，chunk.error 显式存在**（Review B）。
+ * 6.2 加法：`delta.tool_calls`（OpenAI 兼容，流式工具调用分片）——字段加法不改既有解析。
  */
 export interface OpenRouterChatCompletionChunk {
   id?: string;
   choices?: Array<{
     index?: number;
-    delta?: { role?: string; content?: string | null };
+    delta?: {
+      role?: string;
+      content?: string | null;
+      /** 6.2：流式 tool_calls 分片（按 `index` 累积；`function.arguments` 为 JSON 片段）。 */
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        type?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
     finish_reason?: string | null;
   }>;
   usage?: OpenRouterUsage;

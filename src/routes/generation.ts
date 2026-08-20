@@ -14,7 +14,9 @@ import {
   GenerationUsageRepository,
   type GenerationUsageRow,
   MessageRepository,
+  ToolCallRepository,
 } from '../repository/index.js';
+import { summarizeToolResult } from '../tools/summarize.js';
 
 export interface GenerationRouteDeps {
   createService: GenerationCreateService;
@@ -27,6 +29,8 @@ export interface GenerationRouteDeps {
   usageRepo?: GenerationUsageRepository;
   /** 5.5 abort 服务（生命周期启用时注入；缺省未启用 → abort 404 语义由路由映射 internal_error）。 */
   abortService?: GenerationAbortService;
+  /** 6.1 tool_call 仓储（快照工具摘要；缺省不注入 → 响应无 tool_calls 字段）。 */
+  toolCallRepo?: ToolCallRepository;
 }
 
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
@@ -190,6 +194,22 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
 
     const usage = await deps.usageRepo.getByGeneration(generation_id);
 
+    // 6.1 快照工具信息只带摘要（6-8）：tool_call 行完整结果不进入快照，经 GET /tool-calls/:id 取。
+    const tool_calls =
+      deps.toolCallRepo === undefined
+        ? undefined
+        : (await deps.toolCallRepo.listByGeneration(generation_id)).map((c) => ({
+            tool_call_id: c.id,
+            call_seq: c.callSeq,
+            tool_name: c.toolName,
+            status: c.status,
+            result: c.status === 'completed' ? summarizeToolResult(c.result).value : null,
+            error:
+              c.status === 'failed'
+                ? { code: c.errorCode, message: (c.errorDetail as { message?: unknown } | null)?.message ?? null }
+                : null,
+          }));
+
     return {
       generation: {
         generation_id: gen.id,
@@ -204,6 +224,7 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
         },
         output_messages,
         usage: toUsageDto(usage),
+        tool_calls,
         error: gen.status === 'failed' ? { code: gen.errorCode ?? 'internal_error', message: 'generation failed' } : null,
         started_at: gen.startedAt?.toISOString() ?? null,
         finished_at: gen.finishedAt?.toISOString() ?? null,

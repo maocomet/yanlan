@@ -7,7 +7,8 @@ import { redactSecretText } from '../secret/redact.js';
  * Provider / Runtime 错误统一映射为 `{ code, message }`（稳定 code），统一脱敏（Secret 不进错误体）。
  *
  * 稳定 code（第五关顺序书 §5.0）：provider_error / provider_overloaded / timeout /
- * stream_interrupted / rate_limit / external_runtime_error。
+ * stream_interrupted / rate_limit / external_runtime_error；6.0 加法 tool_error /
+ * mcp_error / search_error（tool 级错误信封，见 src/tools/types.ts TOOL_STABLE_CODES）。
  *
  * 依赖方向：本文件属 Chat Core 层，**不 import External**（外部错误经 duck-type 形态识别，
  * 不反向依赖 src/external）。5.8 / 5.9 的 OpenRouter / GLM Runtime 直接抛 ChatRuntimeError。
@@ -21,6 +22,11 @@ export const RUNTIME_STABLE_CODES = [
   'stream_interrupted',
   'rate_limit',
   'external_runtime_error',
+  // 6.0：tool 级错误码（6-5：工具失败/超时 → tool_error；MCP 断开 → mcp_error；
+  // 搜索失败 → search_error）。使 mapProviderError 能识别携带这些 code 的对象信封。
+  'tool_error',
+  'mcp_error',
+  'search_error',
 ] as const;
 export type RuntimeStableCode = (typeof RUNTIME_STABLE_CODES)[number];
 

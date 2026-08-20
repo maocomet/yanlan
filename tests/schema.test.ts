@@ -61,4 +61,21 @@ describe('4.5 Drizzle schema（第二关 23 张表）', () => {
     expect(ir).toContain('response_snapshot');
     expect(ir).toContain('expires_at');
   });
+
+  it('6.3 search_provider_config 密文列存在（api_key_ciphertext BYTEA，5.7 模式）', () => {
+    const cols = tableColumns('search_provider_config');
+    expect(cols).toContain('api_key_ref');
+    expect(cols).toContain('api_key_ciphertext');
+    expect(cols).toContain('default_max_results');
+    expect(cols).toContain('enabled');
+  });
+
+  it('6.4 mcp_server 密文列存在（auth_token_ciphertext BYTEA nullable，5.7 模式）', () => {
+    const cols = tableColumns('mcp_server');
+    expect(cols).toContain('auth_token_ref');
+    expect(cols).toContain('auth_token_ciphertext');
+    expect(cols).toContain('transport');
+    expect(cols).toContain('auth_type');
+    expect(cols).toContain('enabled');
+  });
 });

@@ -1,12 +1,15 @@
 import { AppError } from '../errors/AppError.js';
 import type {
   ActorRow,
+  AgentMCPLinkRow,
   AgentProfileRow,
   ConversationRow,
+  MCPServerRow,
   MessageRevisionRow,
   MessageRow,
   ProviderConnectionRow,
   RuntimeConfigRow,
+  SearchProviderConfigRow,
 } from '../repository/index.js';
 
 /**
@@ -108,6 +111,52 @@ export function toProviderConnectionDto(row: ProviderConnectionRow) {
     name: row.name,
     base_url: row.baseUrl ?? null,
     key_ref: row.keyRef ?? null,
+    status: row.status,
+    enabled: row.enabled,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * MCPServer DTO（6.4；**永不包含 auth_token / auth_token_ciphertext**，auth_token_ref 仅为脱敏日志用引用）。
+ */
+export function toMcpServerDto(row: MCPServerRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? null,
+    url: row.url,
+    transport: row.transport,
+    auth_type: row.authType,
+    auth_token_ref: row.authTokenRef,
+    status: row.status,
+    enabled: row.enabled,
+    created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/** AgentMCPLink DTO（6.4；无 Secret）。 */
+export function toAgentMcpLinkDto(row: AgentMCPLinkRow) {
+  return {
+    agent_id: row.agentId,
+    mcp_server_id: row.mcpServerId,
+    enabled: row.enabled,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * SearchProviderConfig DTO（6.3；**永不包含 api_key / api_key_ciphertext**，key_ref 仅为脱敏日志用引用）。
+ */
+export function toSearchProviderConfigDto(row: SearchProviderConfigRow) {
+  return {
+    id: row.id,
+    provider: row.provider,
+    name: row.name,
+    key_ref: row.apiKeyRef,
+    default_max_results: row.defaultMaxResults,
     status: row.status,
     enabled: row.enabled,
     created_at: row.createdAt.toISOString(),

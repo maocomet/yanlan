@@ -28,6 +28,13 @@ import {
 } from './retry.js';
 import { OPENROUTER_DONE, OpenRouterSseParser, type OpenRouterSseFrame } from './sse.js';
 import {
+  MAX_TOOL_ROUNDS,
+  ToolCallAccumulator,
+  runToolRound,
+  toolContextToWireMessages,
+  type AccumulatedToolCall,
+} from '../tool-loop.js';
+import {
   normalizeOpenRouterUsage,
   type OpenRouterChatCompletionChunk,
   type OpenRouterChatResponse,
@@ -146,11 +153,17 @@ interface StreamContext {
   mark: (status: RuntimeRunStatus) => void;
 }
 
-/** 流式读取的可变状态（跨帧累积）。cost 在 usage.cost 内（Review A）。 */
+/** 流式读取的可变状态（跨帧、跨轮累积）。cost 在 usage.cost 内（Review A）。 */
 interface StreamState {
   messageId?: string;
   content: string;
   usage?: OpenRouterUsage;
+}
+
+/** 单轮读取结果（6.2）：本轮是否以工具调用结束 + 累积完成的工具调用。 */
+interface OpenRouterRoundResult {
+  shouldCallTools: boolean;
+  toolCalls: AccumulatedToolCall[];
 }
 
 /**
@@ -213,23 +226,57 @@ export class OpenRouterRuntime implements ChatRuntime {
   }
 
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
-  private buildMessages(req: NormalizedGenerateRequest): Array<{ role: string; content: string }> {
-    return [
+  private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
+    const messages: Array<Record<string, unknown>> = [
       { role: 'system', content: req.systemPrompt },
       ...req.messages.map((m) => ({ role: m.role, content: m.content })),
     ];
+    // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
+    // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
+    if (req.toolContext !== undefined && req.toolContext.length > 0) {
+      messages.push(...toolContextToWireMessages(req.toolContext));
+    }
+    return messages;
   }
 
-  private buildBody(req: NormalizedGenerateRequest, stream: boolean): Record<string, unknown> {
+  /**
+   * 6.2：`req.tools`（来自 snapshot.tools 冻结声明）→ OpenAI 兼容 wire `tools[]`。
+   * 空 / undefined → 返回 undefined（buildBody 不注入 tools 字段，wire 与 5.x 完全一致，能力门禁关闭走旧路径）。
+   * description / parameters 缺省不发（最小声明；GLM 对未知/缺省参数校验严格，同构处理）。
+   */
+  private buildToolsField(req: NormalizedGenerateRequest): Array<Record<string, unknown>> | undefined {
+    const tools = req.tools;
+    if (tools === undefined || tools.length === 0) return undefined;
+    // 6.5 B1：Provider wire 不允许两个同名 declaration（tool-set 已按 name 去重；此处双保险）。
+    const seen = new Set<string>();
+    const out: Array<Record<string, unknown>> = [];
+    for (const t of tools) {
+      if (seen.has(t.name)) continue;
+      seen.add(t.name);
+      const fn: Record<string, unknown> = { name: t.name };
+      if (t.description !== undefined) fn.description = t.description;
+      if (t.parameters !== undefined) fn.parameters = t.parameters;
+      out.push({ type: 'function', function: fn });
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  private buildBody(
+    req: NormalizedGenerateRequest,
+    stream: boolean,
+    opts: { messages?: Array<Record<string, unknown>>; tools?: Array<Record<string, unknown>> } = {},
+  ): Record<string, unknown> {
     // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
     const params: Record<string, unknown> = { ...this.params };
     delete params.cache;
     const body: Record<string, unknown> = {
       ...params,
       model: req.model || this.model,
-      messages: this.buildMessages(req),
+      messages: opts.messages ?? this.buildMessages(req),
       stream,
     };
+    // 6.2：工具声明仅显式注入（stream 路径 opts.tools；非流 generate 不注入，保持 5.x 行为）。
+    if (opts.tools !== undefined) body.tools = opts.tools;
     if (stream && this.streamIncludeUsage) {
       body.stream_options = { include_usage: true };
     }
@@ -395,6 +442,14 @@ export class OpenRouterRuntime implements ChatRuntime {
    * 流式生成（主链路）：OpenRouter SSE → 9 业务 ChatEvent（经 sink）。
    * 连接阶段失败（unreachable / timeout / 非 2xx 重试耗尽）→ StreamResult{status:'error'}（不抛，
    * 生命周期补齐 generation.error）；流中失败 / 中止 → 经 sink 产出唯一终态。
+   *
+   * 6.2 工具循环（§6.2）：一次 `stream()` 内可多轮 POST——
+   * - 请求注入 `tools`（来自 `req.tools`，即 snapshot.tools 冻结声明；能力门禁关闭 / 空 → 不注入，走 5.x 路径）；
+   * - 每轮 `readRound` 累积 `delta.tool_calls` 分片；`finish_reason='tool_calls'` → `runToolRound`
+   *   执行工具（`tool.started` → executor → `tool.completed`）→ assistant+tool 消息对追加 → 同代 re-POST；
+   * - 循环上限 `MAX_TOOL_ROUNDS`（人工确认 5）：达上限后停止工具、产出已累积文本并正常 completed（不提示）；
+   * - abort 贯通：工具执行期 signal 取消 → executor 归一化 failed + `tool_error`，本轮后**不 re-POST**，
+   *   产出唯一 `generation.aborted`（6.1 已把 running 行 cancelled 同事务）。
    */
   async stream(req: NormalizedGenerateRequest, deps: RuntimeStreamDeps): Promise<StreamResult> {
     const generationId = req.generationId;
@@ -427,31 +482,68 @@ export class OpenRouterRuntime implements ChatRuntime {
     this.abortController = controller;
     this.activeCtx = ctx;
 
-    const body = this.buildBody(req, true);
-    let res: Response;
-    try {
-      res = await this.postWithRetry(body, controller);
-    } catch (err) {
-      ctx.mark('error');
-      this.clearActive(deps.signal, onSignalAbort);
-      if (ctx.abortRequested) {
-        return { status: 'aborted', messageIds: [], usage: null, error: null };
-      }
-      return { status: 'error', messageIds: [], usage: null, error: this.connectErrorEnvelope(err) };
-    }
+    // 6.2：工具循环状态（跨轮累积）。单 assistant 消息累积（§13 #10）：text.delta 与工具交错
+    // 追加到同一 messageId；中间 tool_calls 消息不进 conversation message（§13 #9）。
+    const state: StreamState = { content: '' };
+    const baseMessages = this.buildMessages(req);
+    const toolsField = this.buildToolsField(req);
+    let messages = baseMessages;
+    let rounds = 0;
 
     try {
-      if (!res.ok) {
-        const apiErr = await this.apiErrorFromResponse(res);
-        // 重试已耗尽仍非 2xx → 连接阶段错误（流未建立，无 sink 事件；生命周期补齐 generation.error）
-        return {
-          status: 'error',
-          messageIds: [],
-          usage: null,
-          error: { code: openRouterStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
-        };
+      for (;;) {
+        const body = this.buildBody(req, true, { messages, tools: toolsField });
+        let res: Response;
+        try {
+          res = await this.postWithRetry(body, controller);
+        } catch (err) {
+          ctx.mark('error');
+          // 连接阶段失败（流未建立 / re-POST 失败）→ 归一化 StreamResult，生命周期补齐 generation.error。
+          if (ctx.abortRequested) {
+            return { status: 'aborted', messageIds: [...ctx.messageIds], usage: ctx.usage, error: null };
+          }
+          return { status: 'error', messageIds: [...ctx.messageIds], usage: ctx.usage, error: this.connectErrorEnvelope(err) };
+        }
+        if (!res.ok) {
+          const apiErr = await this.apiErrorFromResponse(res);
+          if (ctx.abortRequested) {
+            return { status: 'aborted', messageIds: [...ctx.messageIds], usage: ctx.usage, error: null };
+          }
+          return {
+            status: 'error',
+            messageIds: [],
+            usage: null,
+            error: { code: openRouterStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
+          };
+        }
+        const round = await this.readRound(res, ctx, state);
+        if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / 读取中断 → abort/error）
+        rounds += 1;
+        const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
+        if (wantsTools && rounds < MAX_TOOL_ROUNDS && !ctx.abortRequested && deps.signal?.aborted !== true) {
+          // 纯工具轮（无文本）时 generation.started 尚未发射——先补发，保证 generation.started 先于 tool 事件。
+          await this.emitGenerationStarted(ctx);
+          const outcome = await runToolRound(round.toolCalls, {
+            generationId,
+            agentId: req.agentId,
+            sink: ctx.sink,
+            toolExecutor: deps.toolExecutor,
+            signal: deps.signal,
+            // 6.5：冻结声明（snapshot.tools）传入，runToolRound 据此填充 tool_kind / mcp_server_id。
+            tools: req.tools,
+          });
+          // 工具执行期 signal 取消 → 不 re-POST，产出唯一 generation.aborted（6.1 已同事务 cancelled 行）。
+          // 注：await 后信号可能已变为 aborted，TS 对 `deps.signal?.aborted` 已按外层 if 收窄为 false，
+          // 用 `Boolean(...)` 重新求值（运行时求值，非收窄语义）。
+          if (ctx.abortRequested || Boolean(deps.signal?.aborted) || outcome.aborted) {
+            await this.emitAborted(ctx);
+            break;
+          }
+          messages = [...messages, ...outcome.messages];
+          continue;
+        }
+        break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }
-      await this.readSseStream(res, ctx);
     } catch {
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {
@@ -464,13 +556,29 @@ export class OpenRouterRuntime implements ChatRuntime {
       this.clearActive(deps.signal, onSignalAbort);
     }
 
-    // EOF 无终态（正常关闭但缺 terminal 事件）→ 防御性合成
+    // 正常完成（最终轮 / 工具轮后最终轮 / 循环上限触达）：单消息累积 + usage（最后成功轮覆盖，6.2 已知限制）。
     if (ctx.terminal === null) {
-      if (ctx.abortRequested) {
-        await this.emitAborted(ctx);
-      } else {
-        await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流结束但无终态事件'));
+      if (state.messageId === undefined) {
+        state.messageId = await this.emitMessageStart(ctx);
       }
+      const messageId = state.messageId;
+      await ctx.sink('message.completed', {
+        generation_id: ctx.generationId,
+        message_id: messageId,
+        role: 'assistant',
+        content: state.content,
+        seq: 1,
+      });
+      ctx.messageIds.push(messageId);
+      ctx.usage = normalizeOpenRouterUsage(state.usage);
+      await ctx.sink('generation.completed', {
+        generation_id: ctx.generationId,
+        status: 'completed',
+        message_ids: [messageId],
+        usage: ctx.usage,
+        finished_at: new Date().toISOString(),
+      });
+      ctx.terminal = 'completed';
     }
 
     const status: 'completed' | 'aborted' | 'error' = ctx.terminal ?? 'error';
@@ -552,8 +660,8 @@ export class OpenRouterRuntime implements ChatRuntime {
     });
   }
 
-  /** 首个内容增量时发射 generation.started + message.started；返回本地 canonical message_id。 */
-  private async emitMessageStart(ctx: StreamContext): Promise<string> {
+  /** 发射 generation.started（幂等，仅一次；mark running）。工具轮需在 tool 事件前补发。 */
+  private async emitGenerationStarted(ctx: StreamContext): Promise<void> {
     ctx.mark('running');
     if (!ctx.startedEmitted) {
       ctx.startedEmitted = true;
@@ -567,13 +675,28 @@ export class OpenRouterRuntime implements ChatRuntime {
         started_at: new Date().toISOString(),
       });
     }
+  }
+
+  /** 首个内容增量时发射 message.started（前置 generation.started）；返回本地 canonical message_id。 */
+  private async emitMessageStart(ctx: StreamContext): Promise<string> {
+    await this.emitGenerationStarted(ctx);
     const mid = ulid();
     await ctx.sink('message.started', { generation_id: ctx.generationId, message_id: mid, seq_in_generation: 1 });
     return mid;
   }
 
-  /** 处理一帧 SSE；返回 true 表示提前结束（[DONE] / 已终态 / mid-stream error）。 */
-  private async processFrame(frame: OpenRouterSseFrame, ctx: StreamContext, state: StreamState): Promise<boolean> {
+  /**
+   * 处理一帧 SSE（单轮内）；返回 true 表示提前结束（[DONE] / 已终态 / mid-stream error）。
+   * 6.2：累积 `delta.tool_calls` 分片；`finish_reason='tool_calls'` → 标记工具轮（继续读到 [DONE]
+   * 释放连接，不在此终态）。
+   */
+  private async processRoundFrame(
+    frame: OpenRouterSseFrame,
+    ctx: StreamContext,
+    state: StreamState,
+    accumulator: ToolCallAccumulator,
+    markToolRound: () => void,
+  ): Promise<boolean> {
     if (frame.data === OPENROUTER_DONE) return true;
     let chunk: OpenRouterChatCompletionChunk;
     try {
@@ -598,8 +721,27 @@ export class OpenRouterRuntime implements ChatRuntime {
       state.content += deltaContent;
       await ctx.sink('text.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: deltaContent });
     }
+    // 6.2：累积流式 delta.tool_calls 分片（OpenAI 兼容；按 index，工具轮结束后执行）。
+    const toolCallDeltas = choice?.delta?.tool_calls;
+    if (Array.isArray(toolCallDeltas)) {
+      for (const tc of toolCallDeltas) {
+        if (tc !== null && typeof tc === 'object' && typeof tc.index === 'number') {
+          accumulator.push(tc.index, {
+            id: tc.id,
+            type: tc.type,
+            name: tc.function?.name,
+            arguments: tc.function?.arguments,
+          });
+        }
+      }
+    }
     // Review A：cost 位于 usage.cost（非 chunk 顶层）；usage 整块透传供归一化。
     if (chunk.usage !== undefined) state.usage = chunk.usage;
+    // 6.2：finish_reason='tool_calls' → 本轮以工具调用结束（标记；继续读到 [DONE] 释放连接）。
+    if (choice?.finish_reason === 'tool_calls') {
+      markToolRound();
+      return false;
+    }
     // 无 error 对象但 finish_reason='error'（防御）：视为 Provider 流错误。
     if (choice?.finish_reason === 'error' && ctx.terminal === null) {
       await this.emitError(ctx, 'provider_error', this.sanitize('OpenRouter 流以 finish_reason=error 结束'));
@@ -631,8 +773,12 @@ export class OpenRouterRuntime implements ChatRuntime {
     }
   }
 
-  /** 读取 SSE 响应体并产出 9 业务事件（唯一终态 completed）。 */
-  private async readSseStream(res: Response, ctx: StreamContext): Promise<void> {
+  /**
+   * 读取单轮 SSE 响应体至轮界（[DONE] / mid-stream error / 已终态），累积文本（经 sink 发 text.delta）
+   * 与 tool_calls 分片。**不做终态合成**（message.completed / generation.completed 由 stream() 在循环后统一处理，
+   * 以支持跨轮单消息累积）。返回本轮是否以工具调用结束 + 完整工具调用列表。
+   */
+  private async readRound(res: Response, ctx: StreamContext, state: StreamState): Promise<OpenRouterRoundResult> {
     const body = res.body;
     if (body === null) {
       throw new OpenRouterApiError(0, 'OpenRouter 流式响应无 body');
@@ -640,11 +786,14 @@ export class OpenRouterRuntime implements ChatRuntime {
     const reader = body.getReader();
     const decoder = new TextDecoder('utf-8');
     const parser = new OpenRouterSseParser();
-    const state: StreamState = { content: '' };
+    const accumulator = new ToolCallAccumulator();
+    let shouldCallTools = false;
 
     const consume = async (frame: OpenRouterSseFrame): Promise<boolean> => {
       if (ctx.terminal !== null) return true;
-      return this.processFrame(frame, ctx, state);
+      return this.processRoundFrame(frame, ctx, state, accumulator, () => {
+        shouldCallTools = true;
+      });
     };
 
     let done = false;
@@ -664,31 +813,7 @@ export class OpenRouterRuntime implements ChatRuntime {
         if (await consume(frame)) break;
       }
     }
-
-    if (ctx.terminal !== null) return;
-
-    // 无任何输出但流正常结束 → 空消息兜底（仍产出完整事件序列，message.content=''）。
-    if (state.messageId === undefined) {
-      state.messageId = await this.emitMessageStart(ctx);
-    }
-    const messageId = state.messageId;
-    await ctx.sink('message.completed', {
-      generation_id: ctx.generationId,
-      message_id: messageId,
-      role: 'assistant',
-      content: state.content,
-      seq: 1,
-    });
-    ctx.messageIds.push(messageId);
-    ctx.usage = normalizeOpenRouterUsage(state.usage);
-    await ctx.sink('generation.completed', {
-      generation_id: ctx.generationId,
-      status: 'completed',
-      message_ids: [messageId],
-      usage: ctx.usage,
-      finished_at: new Date().toISOString(),
-    });
-    ctx.terminal = 'completed';
+    return { shouldCallTools, toolCalls: accumulator.complete() };
   }
 
   /** 文本脱敏：剥离 API Key 明文 + 常见密钥形态 + stack。 */

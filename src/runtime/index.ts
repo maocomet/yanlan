@@ -19,5 +19,17 @@ export {
   FAKE_EXTERNAL_SERVICE_TOKEN,
 } from './external-adapter-runtime.js';
 export type { ExternalRuntimeChatRuntimeOptions } from './external-adapter-runtime.js';
+export {
+  MAX_TOOL_ROUNDS,
+  ToolCallAccumulator,
+  runToolRound,
+  toolContextToWireMessages,
+} from './tool-loop.js';
+export type {
+  ToolCallDeltaFragment,
+  AccumulatedToolCall,
+  ToolRoundDeps,
+  ToolRoundOutcome,
+} from './tool-loop.js';
 export * from './openrouter/index.js';
 export * from './glm/index.js';

@@ -1,3 +1,4 @@
+import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import type {
   ExternalRuntimeConfigRow,
   ProviderConnectionRow,
@@ -40,6 +41,12 @@ export interface RuntimeSnapshot {
    * conversation_id 为不可变主键（一个 Generation 永远属于同一会话），冻结进快照即 snapshot-only。
    */
   conversation_id?: string | null;
+  /**
+   * 6.0：冻结的本代模型可见工具声明（6-2 创建即固定；jsonb 无需 migration；retry 随快照
+   * structuredClone 自动复制）。`toRuntimeSnapshot` 在创建时经 resolveAgentTools 解析注入。
+   * 声明冻结、实现执行时按 name 解析（ToolRegistry，6.2/6.5 注册）——本代工具配置变化下代生效。
+   */
+  tools?: RuntimeToolDeclaration[];
 }
 
 /** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
@@ -55,7 +62,7 @@ export type RuntimeBackendSnapshot =
 export function toRuntimeSnapshot(
   row: RuntimeConfigRow,
   backend: RuntimeBackendSnapshot,
-  opts: { conversationId?: string | null } = {},
+  opts: { conversationId?: string | null; tools?: RuntimeToolDeclaration[] } = {},
 ): RuntimeSnapshot {
   const base: RuntimeSnapshot = {
     runtime_type: row.runtimeType as RuntimeSnapshot['runtime_type'],
@@ -66,6 +73,8 @@ export function toRuntimeSnapshot(
     external_runtime_config_id: row.externalRuntimeConfigId ?? null,
     conversation_id: opts.conversationId ?? null,
   };
+  // 6.0：tools 为可选加法（创建时已解析则冻结；缺省不写字段，5.x 既有快照形态不变）。
+  if (opts.tools !== undefined) base.tools = opts.tools;
   if (backend.kind === 'provider') {
     return {
       ...base,
