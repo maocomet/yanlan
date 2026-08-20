@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "start": "node dist/server/index.js",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "npm run build:scripts && node dist/scripts/migrate.js"
+    "db:migrate": "npm run build:scripts && node dist/scripts/migrate.js",
+    "verify:migrations": "npm run build:scripts && node dist/scripts/verify-migrations.js"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
