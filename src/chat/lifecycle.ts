@@ -27,6 +27,7 @@ import {
   type MessageRow,
 } from '../repository/index.js';
 import { redactDeep } from '../secret/redact.js';
+import { envelopeDefaultsFor } from '../errors/envelope.js';
 import { mapProviderError } from '../runtime/errors.js';
 import type { ChatRuntime } from '../runtime/interface.js';
 import type { RuntimeRegistry } from '../runtime/registry.js';
@@ -68,6 +69,12 @@ export interface LifecycleLogger {
   info: (msg: string) => void;
   warn: (msg: string) => void;
   error: (msg: string) => void;
+  /**
+   * 8.1（增量⑤）：pino child logger 绑定——`app.log.child({ generation_id, agent_id,
+   * conversation_id })`，使 lifecycle 日志行可按 generation_id 结构化过滤。
+   * 缺省（测试 stub / 无 child 的 logger）→ 原 logger 原样使用（父行保留，格式不破坏）。
+   */
+  child?: (bindings: Record<string, unknown>) => Partial<LifecycleLogger>;
 }
 
 export interface GenerationLifecycleDeps {
@@ -236,12 +243,24 @@ export class GenerationLifecycleSink {
   async handleError(code: string, message: string): Promise<void> {
     if (this.terminalHandled) return;
     const finishedAt = new Date().toISOString();
+    // 8.1（8-4）：generation.error 信封补齐 user_message / technical_details（加法，不改 code/message 语义；
+    // 静态脱敏字段，Secret 零泄漏）。technical_details 经脱敏后再进持久化事件（防御双保险）。
+    const def = envelopeDefaultsFor(code);
+    const errorEnvelope: GenerationErrorPayload['error'] = { code, message };
+    if (def.userMessage !== undefined) errorEnvelope.user_message = def.userMessage;
+    if (def.technicalDetails !== undefined) {
+      errorEnvelope.technical_details = redactDeep(def.technicalDetails);
+    }
     const payload: GenerationErrorPayload = {
       generation_id: this.genId,
       status: 'failed',
-      error: { code, message },
+      error: errorEnvelope,
       finished_at: finishedAt,
     };
+    // 8.1（增量⑤）：结构化日志行按 generation_id 过滤（child logger 已注入 generation_id 字段）。
+    this.deps.log?.warn?.(
+      `[lifecycle] generation ${this.genId} terminal error: ${code} ${message}`,
+    );
     const seq = await this.casTerminalWithEvent('failed', finishedAt, code, 'generation.error', payload, true);
     if (seq === null) {
       this.terminalHandled = true;
@@ -549,18 +568,47 @@ export class GenerationLifecycleService {
     void this.run(generationId);
   };
 
+  /**
+   * 8.1（增量⑤）：绑定 generation-scoped child logger（`app.log.child({ generation_id,
+   * agent_id, conversation_id })`）——lifecycle 日志行可按 generation_id 结构化过滤。
+   * 无 child 能力的 logger（测试 stub）→ 原样返回（父行保留，格式不破坏）。
+   */
+  private bindLog(gen: GenerationRow): Partial<LifecycleLogger> | undefined {
+    const base = this.deps.log;
+    if (base === undefined) return undefined;
+    const child = (base as { child?: (bindings: Record<string, unknown>) => Partial<LifecycleLogger> }).child;
+    if (typeof child !== 'function') return base;
+    return child({
+      generation_id: gen.id,
+      agent_id: gen.agentId ?? undefined,
+      conversation_id: gen.conversationId,
+    });
+  }
+
+  /** run 前先取 generation 行绑定 child logger（catch 行也可按 generation_id 过滤）。 */
+  private async resolveRunLog(generationId: string): Promise<Partial<LifecycleLogger> | undefined> {
+    try {
+      const gen = await this.deps.generationRepo.findById(generationId);
+      if (gen === undefined) return this.deps.log;
+      return this.bindLog(gen);
+    } catch {
+      return this.deps.log;
+    }
+  }
+
   /** 主链路编排（fire-and-forget 内部入口；捕获一切异常并记日志）。 */
   async run(generationId: string): Promise<void> {
+    const log = await this.resolveRunLog(generationId);
     try {
-      await this.execute(generationId);
+      await this.execute(generationId, log);
     } catch (err) {
-      this.deps.log?.error?.(
+      log?.error?.(
         `[lifecycle] generation ${generationId} unexpected error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
 
-  private async execute(generationId: string): Promise<void> {
+  private async execute(generationId: string, runLog?: Partial<LifecycleLogger>): Promise<void> {
     const gen = await this.deps.generationRepo.findById(generationId);
     if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return; // 已终态 / 不存在
 
@@ -593,6 +641,9 @@ export class GenerationLifecycleService {
     const toolContext = await this.loadToolContext(gen);
     if (toolContext !== undefined) request.toolContext = toolContext;
 
+    // 8.1（增量⑤）：sink 注入 generation-scoped child logger（generation_id / agent_id /
+    // conversation_id 结构化字段；父行保留，格式不破坏）。run() 已按 generation_id 绑定 child
+    // logger，这里复用（不重复 child 创建）；直接构造调用（无 runLog）时按 gen 绑定。
     const sink = new GenerationLifecycleSink({
       tx: this.deps.tx,
       generationRepo: this.deps.generationRepo,
@@ -604,7 +655,7 @@ export class GenerationLifecycleService {
       gen,
       request,
       toolCallRepo: this.deps.toolCallRepo,
-      log: this.deps.log,
+      log: runLog ?? this.bindLog(gen),
     });
 
     // 解析 runtime（snapshot 感知；失败 → fail-closed，generation.error，不发出请求）

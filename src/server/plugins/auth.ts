@@ -26,11 +26,14 @@ export function applyAuth(app: FastifyInstance, config: AppConfig): void {
     if (config.authToken === undefined) {
       throw new AppError('authentication_error', {
         message: 'AUTH_TOKEN is not configured',
+        // 8.1（8-4）：信封完整性加法——代表路径自带 user_message（handler 仍兜底补 technical_details）。
+        userMessage: '服务端未配置认证令牌',
       });
     }
     if (!authenticate(req.headers.authorization, { current: config.authToken, previous: config.authTokenPrevious })) {
       throw new AppError('authentication_error', {
         message: 'Invalid or missing bearer token',
+        userMessage: '请先登录后再试',
       });
     }
   });

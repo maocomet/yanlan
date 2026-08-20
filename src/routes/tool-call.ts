@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
+import { envelopeDefaultsFor } from '../errors/envelope.js';
 import { ToolCallRepository, type ToolCallRow } from '../repository/index.js';
 import { redactDeep } from '../secret/redact.js';
 
@@ -16,6 +17,24 @@ export interface ToolCallRouteDeps {
   toolCallRepo: ToolCallRepository;
 }
 
+/**
+ * 8.1（8-4）：tool 级错误信封补齐 user_message（加法，不改 error_code / error_detail 语义）。
+ * error_detail 为已脱敏对象（可能 `{ code, message }`）；按 error_code 补本地化提示。
+ */
+function enrichToolError(errorDetail: unknown, errorCode: string | null): unknown {
+  const redacted = redactDeep(errorDetail);
+  if (typeof redacted !== 'object' || redacted === null || Array.isArray(redacted)) return redacted;
+  const out = { ...(redacted as Record<string, unknown>) };
+  if (errorCode !== null && (out as { user_message?: unknown }).user_message === undefined) {
+    const def = envelopeDefaultsFor(errorCode);
+    if (def.userMessage !== undefined) out.user_message = def.userMessage;
+    if (def.technicalDetails !== undefined && (out as { technical_details?: unknown }).technical_details === undefined) {
+      out.technical_details = redactDeep(def.technicalDetails);
+    }
+  }
+  return out;
+}
+
 /** tool_call 行 → snake_case DTO（Secret 深脱敏）。 */
 function toToolCallDto(row: ToolCallRow) {
   return {
@@ -28,7 +47,7 @@ function toToolCallDto(row: ToolCallRow) {
     arguments: redactDeep(row.arguments),
     result: redactDeep(row.result),
     error_code: row.errorCode ?? null,
-    error_detail: redactDeep(row.errorDetail),
+    error_detail: enrichToolError(row.errorDetail, row.errorCode ?? null),
     status: row.status,
     idempotency_key: row.idempotencyKey ?? null,
     parent_call_id: row.parentCallId ?? null,

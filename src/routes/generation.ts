@@ -8,6 +8,7 @@ import {
 import type { GenerationCreateResult } from '../chat/index.js';
 import { ContextBudgetExceededError } from '../context/index.js';
 import { AppError } from '../errors/AppError.js';
+import { envelopeDefaultsFor } from '../errors/envelope.js';
 import {
   GenerationMessageLinkRepository,
   GenerationRepository,
@@ -225,7 +226,18 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
         output_messages,
         usage: toUsageDto(usage),
         tool_calls,
-        error: gen.status === 'failed' ? { code: gen.errorCode ?? 'internal_error', message: 'generation failed' } : null,
+        // 8.1（8-4）：失败快照错误信封补齐 user_message / technical_details / request_id
+        // （加法，不改 code/message 语义；技术细节为静态脱敏字段，Secret 零泄漏）。
+        error:
+          gen.status === 'failed'
+            ? {
+                code: gen.errorCode ?? 'internal_error',
+                message: 'generation failed',
+                user_message: envelopeDefaultsFor(gen.errorCode ?? 'internal_error').userMessage,
+                technical_details: envelopeDefaultsFor(gen.errorCode ?? 'internal_error').technicalDetails,
+                request_id: req.id,
+              }
+            : null,
         started_at: gen.startedAt?.toISOString() ?? null,
         finished_at: gen.finishedAt?.toISOString() ?? null,
       },

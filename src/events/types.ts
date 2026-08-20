@@ -94,7 +94,14 @@ export interface GenerationAbortedPayload {
 export interface GenerationErrorPayload {
   generation_id: string;
   status: 'failed';
-  error: { code: string; message?: string };
+  error: {
+    code: string;
+    message?: string;
+    /** 8.1（8-4）：信封完整性加法——错误信封带本地化用户提示（缺省补，不改 code/message 语义）。 */
+    user_message?: string;
+    /** 8.1（8-4）：脱敏的调试细节（静态 / 从 pg 错误提取；Secret 零泄漏）。 */
+    technical_details?: unknown;
+  };
   finished_at: string;
 }
 

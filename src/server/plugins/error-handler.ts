@@ -1,10 +1,24 @@
 import type { FastifyError, FastifyInstance } from 'fastify';
+import { findPgError } from '../../db/pg-errors.js';
 import { AppError } from '../../errors/AppError.js';
 import { ERROR_CODES, type ErrorCode } from '../../errors/codes.js';
+import { envelopeDefaultsFor } from '../../errors/envelope.js';
 import { redactSensitive } from '../../log/redact.js';
 
 function isAppError(err: unknown): err is AppError {
   return err instanceof AppError;
+}
+
+/**
+ * 8.1（8-4）：纯 DB 错误兜底 technical_details = 脱敏的 `{ code, constraint? }`（不含口令/连接串）。
+ * 优先沿 cause 链取 pg 错误（drizzle `DrizzleQueryError.cause` 携带 SQLSTATE）；找不到 → 通用占位。
+ */
+function databaseErrorDetails(err: unknown): Record<string, unknown> {
+  const pg = findPgError(err);
+  if (pg === undefined) return { code: 'database_error' };
+  const out: Record<string, unknown> = { code: pg.code };
+  if (typeof pg.constraint === 'string' && pg.constraint !== '') out.constraint = pg.constraint;
+  return out;
 }
 
 /**
@@ -39,6 +53,23 @@ export function applyErrorHandler(app: FastifyInstance): void {
       if (err.retryAfterSeconds !== undefined) errorBody.retry_after_seconds = err.retryAfterSeconds;
     }
 
+    // 8.1（8-4）：11 项错误码信封完整性兜底（加法，不改码语义）——错误自身未携带时才补齐。
+    // database_error 的 technical_details 特殊：从 pg 错误提取 `{ code, constraint? }`（脱敏）。
+    if (errorBody.user_message === undefined) {
+      const def = envelopeDefaultsFor(code);
+      if (def.userMessage !== undefined) errorBody.user_message = def.userMessage;
+    }
+    if (errorBody.technical_details === undefined) {
+      if (code === 'database_error') {
+        errorBody.technical_details = redactSensitive(databaseErrorDetails(err));
+      } else {
+        const def = envelopeDefaultsFor(code);
+        if (def.technicalDetails !== undefined) {
+          errorBody.technical_details = redactSensitive(def.technicalDetails);
+        }
+      }
+    }
+
     req.log.error({ err: { code, message: err.message } }, 'request error');
 
     reply.status(httpStatus).send({ error: errorBody });
@@ -56,6 +87,9 @@ function resolveCode(err: FastifyError): ErrorCode {
     case 'FST_ERR_CTP_BODY_TOO_LARGE':
       return 'payload_too_large';
     default:
+      // 8.1（8-4）：既有业务错误映射（single-active / checksum unique / FK / 业务 409 等）全部在
+      // isAppError 分支已先返回；此处只兜底未捕获的 pg / drizzle 错误 → database_error（HTTP 500）。
+      if (findPgError(err) !== undefined) return 'database_error';
       return 'internal_error';
   }
 }

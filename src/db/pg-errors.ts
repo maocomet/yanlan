@@ -35,3 +35,23 @@ export function isPgForeignKeyViolation(err: unknown): boolean {
   }
   return false;
 }
+
+/** PG SQLSTATE 形态：五位大写字母/数字（含 `XX000` 内部错误）。 */
+const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
+
+/**
+ * 8.1（8-4）：沿 cause 链（≤5 层）查找第一个 PG SQLSTATE 错误（duck-type，不 import pg 类型）。
+ * - drizzle-orm 会把原始 pg 错误包进 `DrizzleQueryError.cause`（code/constraint 在 cause 上），
+ *   因此沿 cause 链查找，避免把 Fastify 错误（code 形如 `FST_ERR_*`）误判为 database_error；
+ * - 返回首个带 PG SQLSTATE code 的错误对象（error-handler 兜底归一化 `database_error` 用，
+ *   technical_details 取 `{ code, constraint? }`）；找不到 → undefined。
+ */
+export function findPgError(err: unknown): PgErrorLike | undefined {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur !== null && typeof cur === 'object'; depth += 1) {
+    const e = cur as PgErrorLike;
+    if (typeof e.code === 'string' && PG_SQLSTATE_RE.test(e.code)) return e;
+    cur = e.cause;
+  }
+  return undefined;
+}

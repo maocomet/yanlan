@@ -159,13 +159,16 @@ function multiBubbleSteps(r: ExternalGenerateRequest): MockStep[] {
 function toolLoopSteps(r: ExternalGenerateRequest): MockStep[] {
   const g = r.generation_id;
   const full = '好的，我来查一下天气。北京今天晴，气温 23°C。';
+  // 8.1（8-7）：`params.mock_tool_name` 可覆盖 tool.call 的工具名（缺省 web_search）——
+  // 供 MCP 失败演练注入 MCP 工具名（t_alpha）走同一 tool-loop 闭环，不新增 Mock 协议。
+  const toolName = (r.params?.['mock_tool_name'] as string | undefined) ?? 'web_search';
   return [
     step(0, (w) => w('started', { generation_id: g, runtime_type: 'external', provider: MOCK_PROVIDER, model: r.model, started_at: new Date().toISOString() })),
     step(5, (w) => w('message.started', { generation_id: g, external_message_id: 'ext_1', seq_in_generation: 1 })),
     step(5, (w) => w('text.delta', { generation_id: g, external_message_id: 'ext_1', delta: '好的，我来查一下天气。' })),
     step(5, (w, _raw, run) => {
       run.externalToolCallIds = ['ext_t1'];
-      w('tool.call', { generation_id: g, external_tool_call_id: 'ext_t1', tool_name: 'web_search', arguments: { query: '北京今天天气' } });
+      w('tool.call', { generation_id: g, external_tool_call_id: 'ext_t1', tool_name: toolName, arguments: { query: '北京今天天气' } });
       return 'pause'; // 等待 POST /v1/tool-results 续链
     }),
     step(5, (w) => w('text.delta', { generation_id: g, external_message_id: 'ext_1', delta: '北京今天晴，' })),

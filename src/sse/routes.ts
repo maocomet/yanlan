@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SseFrame, TerminalEventType } from '../events/types.js';
 import { TERMINAL_EVENT_TYPES } from '../events/types.js';
 import { AppError } from '../errors/AppError.js';
+import { envelopeDefaultsFor } from '../errors/envelope.js';
 import {
   GenerationEventRepository,
   GenerationRepository,
@@ -45,10 +46,16 @@ function synthesizeTerminalPayload(gen: GenerationRow): unknown {
     case 'aborted':
       return { generation_id: gen.id, status: 'aborted', finished_at: finishedAt };
     case 'failed':
+      // 8.1（8-4）：合成终态信封补齐 user_message / technical_details（加法，不改 code/message 语义）。
       return {
         generation_id: gen.id,
         status: 'failed',
-        error: { code: gen.errorCode ?? 'internal_error', message: 'generation failed' },
+        error: {
+          code: gen.errorCode ?? 'internal_error',
+          message: 'generation failed',
+          user_message: envelopeDefaultsFor(gen.errorCode ?? 'internal_error').userMessage,
+          technical_details: envelopeDefaultsFor(gen.errorCode ?? 'internal_error').technicalDetails,
+        },
         finished_at: finishedAt,
       };
     default:
