@@ -106,6 +106,29 @@ ops/restore.sh --drop                 # 验收后删除 chat_backend_restore_tes
 
 **禁止**：`DROP DATABASE chat_backend` / `chat_backend_test`；`pg_restore` 直接进正式/常规测试库；`rm -rf /var/backups/yanlan`；宽泛 wildcard 删除；修改 PostgreSQL 配置；停止 PostgreSQL。
 
+## 磁盘 / DB 大小检查（8.2）
+
+每日 `04:47` 由 `yanlan-diskcheck.timer` 触发 `yanlan-diskcheck.service`，运行 `ops/disk-check.sh`：
+
+- **磁盘**：`df -P` 检查 `AVATAR_DATA_DIR`（缺省 `/opt/yanlan/current/data/avatars`，目录不存在时沿路径向上取最近存在祖先）所在分区可用空间，`< 20%` → warn；
+- **DB 大小**：`runuser -u postgres -- psql -d chat_backend -Atqc "SELECT pg_database_size('chat_backend')"`，`> 1 GiB` → warn；
+- **只读检查**：不清理 / 不扩容 / 不进入 readyz 决策（8-5 / §11）；DB 大小走 postgres peer auth，**不接触任何 DB 口令**；脚本/unit 不含 Secret；
+- **fail-open**：任一检查失败只 warn 不退出非零（只读巡检不触发监控误报）；
+- 输出进 journald（`[diskcheck]` 前缀）：`journalctl -u yanlan-diskcheck.service -n 50`；
+- 手动触发：`systemctl start yanlan-diskcheck.service`；
+- 定时器查看：`systemctl list-timers --all | grep yanlan-diskcheck`。
+
+安装（VPS 写操作，additive / reversible；安装前先告知）：
+```bash
+install -o root -g root -m 0755 ops/disk-check.sh /opt/yanlan/ops/disk-check.sh
+install -o root -g root -m 0644 ops/yanlan-diskcheck.service /etc/systemd/system/yanlan-diskcheck.service
+install -o root -g root -m 0644 ops/yanlan-diskcheck.timer   /etc/systemd/system/yanlan-diskcheck.timer
+systemctl daemon-reload
+systemctl enable --now yanlan-diskcheck.timer
+```
+
+回滚：`systemctl disable --now yanlan-diskcheck.timer` + 删除 `/etc/systemd/system/yanlan-diskcheck.{service,timer}` + `/opt/yanlan/ops/disk-check.sh` + `daemon-reload`（不影响既有服务）。
+
 ## Cloudflare（4.10 已接入，人工面板动作）
 
 主隧道 `cloudflared` 为 token 模式（`/etc/systemd/system/cloudflared.service`，`--token-file /etc/cloudflared/token`），ingress 在 Cloudflare 面板远程管理，本机无 config.yml。`yanlan.maomao.im → http://127.0.0.1:4000` 已作为**新增一条 Public Hostname** 接入既有 token 隧道（人工面板操作，未改其他 hostname / ingress / `/etc/cloudflared`，未 restart cloudflared）。DNS CNAME 由面板自动生成（proxied）。

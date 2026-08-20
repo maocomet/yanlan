@@ -1,0 +1,24 @@
+# /etc/systemd/system/yanlan-diskcheck.timer
+# 檐岚 Yanlan Backend v0.1 —— 8.2 每日磁盘 / DB 大小只读检查定时器
+#
+# 计划：每天 04:47（本地时间）。
+#   - 错峰：backup timer 在 04:37（4.11），本检查错开 10 分钟避免与 pg_dump 争 IO；
+#     VPS 既有定时任务集中在 00:00–00:51（cloudflared-update / dpkg-db-backup /
+#     fstrim / logrotate）与每周 03:10（e2scrub_all）、06:51（man-db）、08:19
+#     （systemd-tmpfiles-clean），04:47 无高负载冲突。
+#   - Persistent=true：错过执行时间（如关机）后在下次启动补跑。
+#
+# 安装见 yanlan-diskcheck.service 头部注释。
+
+[Unit]
+Description=Yanlan daily disk/DB size read-only check timer (04:47)
+Requires=yanlan-diskcheck.service
+After=postgresql.service
+
+[Timer]
+OnCalendar=*-*-* 04:47:00
+Persistent=true
+Unit=yanlan-diskcheck.service
+
+[Install]
+WantedBy=timers.target

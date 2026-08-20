@@ -1,0 +1,41 @@
+# /etc/systemd/system/yanlan-diskcheck.service
+# 檐岚 Yanlan Backend v0.1 —— 8.2 每日磁盘空间 / DB 大小只读检查（oneshot）
+#
+# 设计要点（对齐 4.11 backup.service pattern / 8-5 / §11）：
+#   - Type=oneshot：不长期运行；无 Restart，无 restart loop。
+#   - 以 root 运行：df 检查 + runuser -u postgres（peer auth）执行 pg_database_size 查询。
+#   - 认证走 PostgreSQL local peer auth，unit / 脚本不持有任何 DB 口令（8-5 Secret 边界）。
+#   - hardening 适度：runuser（setuid 特权转换）要求保留 NoNewPrivileges=false /
+#     RestrictSUIDSGID=false / ProtectSystem≠strict / CapabilityBoundingSet 不收敛（同 backup.service，
+#     §11「不要为了 security score 锁死 pg_dump 或 backup root」）。
+#   - 日志走 journald（脚本 stdout/stderr 被 systemd 捕获，tag 前缀 `[diskcheck]`）；
+#     脚本只输出诊断（disk/db size + 阈值 warn），无 Secret。
+#   - 只读检查：不清理 / 不扩容 / 不进入 readyz 决策（8-5）；不依赖 Yanlan 应用停止。
+#   - fail-open：检查失败脚本 warn 后 exit 0（只读巡检不触发监控误报）。
+#
+# 安装：
+#   install -o root -g root -m 0755 ops/disk-check.sh /opt/yanlan/ops/disk-check.sh
+#   install -o root -g root -m 0644 ops/yanlan-diskcheck.service /etc/systemd/system/yanlan-diskcheck.service
+#   install -o root -g root -m 0644 ops/yanlan-diskcheck.timer   /etc/systemd/system/yanlan-diskcheck.timer
+#   systemctl daemon-reload
+#   systemctl enable --now yanlan-diskcheck.timer
+
+[Unit]
+Description=Yanlan Backend disk space & DB size read-only check (journald report)
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/yanlan/ops/disk-check.sh
+PrivateTmp=true
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+LockPersonality=true
+RestrictRealtime=true
+# 注：刻意不设 NoNewPrivileges / RestrictSUIDSGID / ProtectSystem=strict /
+#     CapabilityBoundingSet —— runuser 到 postgres 需保留 setuid 特权转换（同 backup.service）。
