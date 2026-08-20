@@ -2,18 +2,20 @@ import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import type { AgentMCPLinkRepository } from '../repository/agent-mcp-link.js';
 import type { MCPServerRepository } from '../repository/mcp-server.js';
 import type { SearchProviderConfigRepository } from '../repository/search-provider-config.js';
+import { LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION } from './avatar-tools.js';
 import { BUILTIN_RESERVED_TOOL_NAMES, WEB_SEARCH_TOOL_DECLARATION } from './web-search.js';
 
 /**
  * 6.0 Agent Tool 集解析（6-2）：`resolveAgentTools(agentId)` → `RuntimeToolDeclaration[]`。
  *
- * 语义（§0.2 硬约束 6-2 + §12 #4/#6 产品决策）：
- * - **Agent 工具集 = 权限边界**：内置工具（web_search——6.3 默认开，存在 enabled search_provider_config
- *   时对所有 Agent 注入，人工确认）+ 启用的 `agent_mcp_link` → `mcp_server.cached_tools`；
+ * 语义（§0.2 硬约束 6-2 + §12 #4/#5/#6 产品决策）：
+ * - **Agent 工具集 = 权限边界**：内置工具（avatar——7.2 无条件注入，§16 §12 ⑤；
+ *   web_search——6.3 默认开，存在 enabled search_provider_config 时对所有 Agent 注入，人工确认）
+ *   + 启用的 `agent_mcp_link` → `mcp_server.cached_tools`；
  * - **创建即快照**：本函数在 Generation 创建时调用一次，声明冻结进 `runtime_snapshot.tools`，
  *   创建后 MCP cached_tools / 搜索配置变化**下代生效**（本代不变）；
  * - **声明与实现分离**（§13 #1）：这里只产出模型可见的**声明**；执行时的 handler
- *   由 ToolRegistry 按 tool_name **执行时**解析（6.2 / 6.3 注册 web_search，6.5 注册 MCP）。
+ *   由 ToolRegistry 按 tool_name **执行时**解析（6.2 / 6.3 注册 web_search，6.5 注册 MCP，7.2 注册 avatar 工具）。
  */
 
 export interface AgentToolSetResolverDeps {
@@ -105,7 +107,8 @@ export function isReservedBuiltinName(name: string): boolean {
 }
 
 /**
- * 解析 Agent 工具集声明（6-2）。当前内置工具集为空（web_search 默认关，6.3 注册）；
+ * 解析 Agent 工具集声明（6-2）。内置工具：avatar 无条件注入（7.2 §16 §12 ⑤）+ web_search
+ * （6.3 存在 enabled 配置时注入）；
  * MCP 工具来自启用的 `agent_mcp_link` → `mcp_server.cached_tools`，并做三层过滤：
  * - `agent_mcp_link.enabled=1`（Agent 绑定开关）；
  * - `mcp_server.enabled=1`（服务器级撤销门禁，fail-closed 于工具集之外）；
@@ -114,9 +117,11 @@ export function isReservedBuiltinName(name: string): boolean {
  * link 指向已删除 server（理论上 FK cascade 已清 link）→ 防御性跳过。
  */
 export async function resolveAgentTools(agentId: string, deps: AgentToolSetResolverDeps): Promise<RuntimeToolDeclaration[]> {
+  // 7.2（§16 确认 §12 ⑤）：avatar 工具声明**无条件注入**所有 Agent 工具集（v0.1 单用户简化，不引入
+  // per-agent 配置门禁）；声明冻结进 runtime_snapshot.tools（6-2 创建即固定），实现执行时按名解析。
+  const out: RuntimeToolDeclaration[] = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
   // 6.3 内置工具：web_search —— 存在 enabled search_provider_config 时对所有 Agent 注入（§12 #4 默认开，人工确认）。
   // 不引入 per-agent 权限（人工确认 2：当前无 per-agent permission；config.enabled 即全局门禁）。
-  const out: RuntimeToolDeclaration[] = [];
   if (deps.searchConfigRepo !== undefined) {
     const enabled = await deps.searchConfigRepo.listEnabled();
     if (enabled.length > 0) out.push(WEB_SEARCH_TOOL_DECLARATION);

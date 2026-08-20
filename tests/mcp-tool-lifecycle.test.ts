@@ -42,6 +42,10 @@ import type { NormalizedGenerateRequest, RuntimeToolDeclaration } from '../src/r
 import { InMemorySecretStore, ProviderConnectionSecretService } from '../src/secret/index.js';
 import { buildApp, getHydrateMcpTools } from '../src/server/app.js';
 import { GenerationEventBus } from '../src/sse/index.js';
+import {
+  LIST_AVATAR_GALLERY_DECLARATION,
+  SET_MY_AVATAR_DECLARATION,
+} from '../src/tools/index.js';
 import { ulid } from '../src/types/ulid.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 import { createMockMcpServer, type MockMcpServer } from './helpers/mcp-mock.js';
@@ -53,6 +57,9 @@ const runIfDb = url !== undefined ? describe : describe.skip;
 const AUTH = { authorization: 'Bearer test-token' };
 const OPENROUTER_KEY = 'sk-or-fake-key-abcdef123456';
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
+
+/** 7.2 avatar 工具声明（resolveAgentTools 无条件注入；快照断言前缀）。 */
+const AVATAR_DECLS = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
 
 function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -284,6 +291,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
       expect(gen?.status).toBe('completed');
       const snap = gen?.runtimeSnapshot as { tools?: RuntimeToolDeclaration[] };
       expect(snap.tools).toEqual([
+        ...AVATAR_DECLS,
         expect.objectContaining({ name: 'mem_read', tool_kind: 'mcp', mcp_server_id: mcpServerId }),
       ]);
 
@@ -555,7 +563,8 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
     const childId = created.generationId;
     const child = await new GenerationRepository(t.db).findById(childId);
     const childTools = (child!.runtimeSnapshot as { tools?: RuntimeToolDeclaration[] }).tools;
-    // 历史 snapshot 未被修改（保留旧 mcp_server_id——非"改历史 snapshot"方案）
+    // 历史 snapshot 未被修改（保留旧 mcp_server_id——非"改历史 snapshot"方案）；父代 snapshot 为手工构造
+    // （无 avatar 声明），child 原样复制 → 断言不变
     expect(childTools).toEqual([expect.objectContaining({ name: 'mem_read', tool_kind: 'mcp', mcp_server_id: mcpServerId })]);
 
     // 执行 child：runtime 发旧 mcp_server_id 的 tool.started → FK guard → 合法 mcp_error

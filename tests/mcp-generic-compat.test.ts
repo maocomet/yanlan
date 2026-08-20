@@ -42,6 +42,10 @@ import type { RuntimeToolDeclaration } from '../src/runtime/types.js';
 import { InMemorySecretStore, ProviderConnectionSecretService } from '../src/secret/index.js';
 import { buildApp } from '../src/server/app.js';
 import { GenerationEventBus } from '../src/sse/index.js';
+import {
+  LIST_AVATAR_GALLERY_DECLARATION,
+  SET_MY_AVATAR_DECLARATION,
+} from '../src/tools/index.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 import { createMockMcpServer, type MockMcpServer } from './helpers/mcp-mock.js';
 import { createMockOpenRouterServer, type MockOpenRouterServer } from './helpers/openrouter-mock.js';
@@ -51,6 +55,9 @@ const runIfDb = url !== undefined ? describe : describe.skip;
 
 const AUTH = { authorization: 'Bearer test-token' };
 const OPENROUTER_KEY = 'sk-or-fake-key-generic-compat';
+
+/** 7.2 avatar 工具声明（resolveAgentTools 无条件注入；快照断言前缀）。 */
+const AVATAR_DECLS = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
 function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
@@ -253,6 +260,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
       expect(gen?.status).toBe('completed');
       const snap = gen?.runtimeSnapshot as { tools?: RuntimeToolDeclaration[] };
       expect(snap.tools).toEqual([
+        ...AVATAR_DECLS,
         expect.objectContaining({ name: 'generic_query', tool_kind: 'mcp', mcp_server_id: mcpServerId }),
       ]);
 

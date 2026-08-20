@@ -20,3 +20,13 @@ export { IdempotentToolExecutor } from './idempotent-executor.js';
 export type { IdempotentToolExecutorOptions, StoredToolResult } from './idempotent-executor.js';
 export { WEB_SEARCH_TOOL_DECLARATION, BUILTIN_RESERVED_TOOL_NAMES, createWebSearchHandler } from './web-search.js';
 export type { WebSearchConfigHandle, WebSearchToolDeps } from './web-search.js';
+export {
+  LIST_AVATAR_GALLERY_TOOL_NAME,
+  SET_MY_AVATAR_TOOL_NAME,
+  LIST_AVATAR_GALLERY_DECLARATION,
+  SET_MY_AVATAR_DECLARATION,
+  LIST_AVATAR_GALLERY_LIMIT,
+  createListAvatarGalleryHandler,
+  createSetMyAvatarHandler,
+} from './avatar-tools.js';
+export type { ListAvatarGalleryItem, ListAvatarGalleryResult } from './avatar-tools.js';

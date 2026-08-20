@@ -26,6 +26,10 @@ import {
 import { createSecretStore, type SecretStore } from '../src/secret/index.js';
 import { SearchProviderSecretService } from '../src/search/index.js';
 import { buildApp } from '../src/server/app.js';
+import {
+  LIST_AVATAR_GALLERY_DECLARATION,
+  SET_MY_AVATAR_DECLARATION,
+} from '../src/tools/index.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
 const url = resolveTestDatabaseUrl();
@@ -33,6 +37,9 @@ const runIfDb = url !== undefined ? describe : describe.skip;
 
 const AUTH = { authorization: 'Bearer test-token' };
 const TOKEN = 'mock-service-token-63';
+
+/** 7.2 avatar 工具声明（resolveAgentTools 无条件注入；快照 / wire 断言前缀）。 */
+const AVATAR_DECLS = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
 const TOKEN_REF = 'external:sk_mock-token-ref';
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 const FAKE_TVLY_KEY = 'tvly-fake-fullchain-key';
@@ -165,15 +172,21 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     const genId = (res.json() as { generation: { generation_id: string } }).generation.generation_id;
     await waitGenerationTerminal(genId);
 
-    // 快照冻结 web_search 声明（默认开：存在 enabled 配置即注入）
+    // 快照冻结 avatar 声明（7.2 无条件注入）+ web_search 声明（默认开：存在 enabled 配置即注入）
     const gen = await new GenerationRepository(t.db).findById(genId);
     expect(gen?.status).toBe('completed');
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools).toEqual([expect.objectContaining({ name: 'web_search' })]);
+    expect(snap.tools).toEqual([
+      ...AVATAR_DECLS,
+      expect.objectContaining({ name: 'web_search' }),
+    ]);
 
     // request.tools → external wire tools
     const tools = mock.lastGenerateRequest?.tools as Array<{ name: string }> | undefined;
-    expect(tools).toEqual([expect.objectContaining({ name: 'web_search' })]);
+    expect(tools).toEqual([
+      ...AVATAR_DECLS,
+      expect.objectContaining({ name: 'web_search' }),
+    ]);
 
     // 工具执行：统一 ToolExecutor 解析 web_search → 6.3 handler → fake Tavily（Bearer 头不泄漏明文 Key 之外的形态）
     const calls = await new ToolCallRepository(t.db).listByGeneration(genId);
@@ -222,8 +235,9 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
 
     const gen = await new GenerationRepository(t.db).findById(genId);
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools ?? []).toEqual([]); // enabled=0 → 无 web_search 声明
-    expect(mock.lastGenerateRequest?.tools).toBeUndefined();
+    // enabled=0 → 无 web_search 声明；avatar 声明仍无条件注入（7.2 §16 §12 ⑤）
+    expect(snap.tools).toEqual(AVATAR_DECLS);
+    expect(mock.lastGenerateRequest?.tools).toEqual(AVATAR_DECLS);
     expect(searchRequests).toHaveLength(0);
   });
 });

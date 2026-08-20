@@ -125,6 +125,14 @@ export class AvatarService {
   }
 
   /**
+   * 7.2 set_my_avatar 用：按 id 查资源元数据（active 校验由工具 handler 完成；不读磁盘字节）。
+   * 不存在 → undefined（handler 映射 tool_error）。
+   */
+  async findAssetById(id: string): Promise<AvatarAssetRow | undefined> {
+    return this.deps.assetRepo.findById(id);
+  }
+
+  /**
    * 7-5 软删：仅 active 且未被 agent_avatar_state 引用（引用 → in_use → 409 avatar_in_use）。
    * 已 deleted → already_deleted（幂等 204，历史保留）；不存在 → not_found。
    */

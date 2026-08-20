@@ -51,7 +51,16 @@ import type { SecretStore } from '../secret/SecretStore.js';
 import { ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
 import { McpClientService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
-import { createWebSearchHandler, resolveAgentTools, ToolRegistry, UnifiedToolExecutor } from '../tools/index.js';
+import {
+  createListAvatarGalleryHandler,
+  createSetMyAvatarHandler,
+  createWebSearchHandler,
+  LIST_AVATAR_GALLERY_TOOL_NAME,
+  resolveAgentTools,
+  SET_MY_AVATAR_TOOL_NAME,
+  ToolRegistry,
+  UnifiedToolExecutor,
+} from '../tools/index.js';
 import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES } from '../avatar/index.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
@@ -484,6 +493,15 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
     });
     registerAvatarRoutes(app, { service: avatarService, auditRepo });
+
+    // 7.2 Avatar 内部工具接线（7-1）：list_avatar_gallery / set_my_avatar 注册进 ToolRegistry（builtin），
+    // 声明经 resolveAgentTools 无条件注入冻结进 snapshot.tools（§16 §12 ⑤）；set_my_avatar 身份边界（7-2）
+    // 在 handler 内实现（只消费 ctx.agentId，不接收 agent_id 参数）。仅在 Tool Runtime 已装配
+    // （secretStore 提供 → toolRegistry 存在）时注册；未装配则无工具执行通道，无需注册。
+    if (toolRegistry !== undefined) {
+      toolRegistry.registerBuiltin(LIST_AVATAR_GALLERY_TOOL_NAME, createListAvatarGalleryHandler(avatarService));
+      toolRegistry.registerBuiltin(SET_MY_AVATAR_TOOL_NAME, createSetMyAvatarHandler(avatarService));
+    }
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

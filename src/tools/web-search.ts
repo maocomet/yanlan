@@ -1,6 +1,7 @@
 import { redactSecretText } from '../secret/redact.js';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import type { SearchProvider } from '../search/index.js';
+import { LIST_AVATAR_GALLERY_TOOL_NAME, SET_MY_AVATAR_TOOL_NAME } from './avatar-tools.js';
 import type { ToolHandler } from './types.js';
 
 /**
@@ -18,11 +19,16 @@ import type { ToolHandler } from './types.js';
  */
 
 /**
- * 内置保留工具名（6.5 B1 Review 修复）：内置工具（web_search）的名字是**保留名**——
- * MCP server 暴露同名工具时，MCP 声明不进 snapshot.tools、handler 不注册、builtin 保留，
- * 记录内部 warn；Provider wire 不允许出现两个同名 declaration。
+ * 内置保留工具名（6.5 B1 Review 修复 + 7.2 7-8）：内置工具（web_search / list_avatar_gallery /
+ * set_my_avatar）的名字是**保留名**——MCP server 暴露同名工具时，MCP 声明不进 snapshot.tools、
+ * handler 不注册、builtin 保留，记录内部 warn；Provider wire 不允许出现两个同名 declaration。
+ * 7.2（7-8）：avatar 工具名加入保留名，MCP 不得占用。
  */
-export const BUILTIN_RESERVED_TOOL_NAMES: readonly string[] = ['web_search'];
+export const BUILTIN_RESERVED_TOOL_NAMES: readonly string[] = [
+  'web_search',
+  LIST_AVATAR_GALLERY_TOOL_NAME,
+  SET_MY_AVATAR_TOOL_NAME,
+];
 
 /** 内置 web_search 工具声明（OpenAI 兼容 parameters；ToolRegistry 注册同名 handler）。 */
 export const WEB_SEARCH_TOOL_DECLARATION: RuntimeToolDeclaration = {

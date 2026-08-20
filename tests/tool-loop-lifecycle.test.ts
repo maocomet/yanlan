@@ -29,7 +29,12 @@ import {
 } from '../src/repository/index.js';
 import { InMemorySecretStore } from '../src/secret/index.js';
 import { buildApp } from '../src/server/app.js';
-import { ToolRegistry, UnifiedToolExecutor } from '../src/tools/index.js';
+import {
+  LIST_AVATAR_GALLERY_DECLARATION,
+  SET_MY_AVATAR_DECLARATION,
+  ToolRegistry,
+  UnifiedToolExecutor,
+} from '../src/tools/index.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
 const url = resolveTestDatabaseUrl();
@@ -37,6 +42,9 @@ const runIfDb = url !== undefined ? describe : describe.skip;
 
 const AUTH = { authorization: 'Bearer test-token' };
 const TOKEN = 'mock-service-token-6e2';
+
+/** 7.2 avatar 工具声明（resolveAgentTools 无条件注入；快照 / wire 断言前缀）。 */
+const AVATAR_DECLS = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
 const TOKEN_REF = 'external:sk_mock-token-ref';
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
@@ -177,15 +185,16 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     const genId = (res.json() as { generation: { generation_id: string } }).generation.generation_id;
     await waitGenerationTerminal(genId, 10_000);
 
-    // snapshot.tools 冻结（创建即固定，6.0）
+    // snapshot.tools 冻结（创建即固定，6.0；7.2 avatar 声明无条件注入前缀）
     const gen = await new GenerationRepository(t.db).findById(genId);
     expect(gen?.status).toBe('completed');
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools).toEqual([expect.objectContaining({ name: 'mem_read' })]);
+    expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' })]);
 
     // lifecycle 组装 request.tools → external wire tools[]（adapter 透传 RuntimeToolDeclaration，非 OpenAI wire 包装）
     const tools = mock.lastGenerateRequest?.tools as Array<{ name: string; description?: string }> | undefined;
     expect(tools).toEqual([
+      ...AVATAR_DECLS,
       expect.objectContaining({ name: 'mem_read', description: '读记忆' }),
     ]);
 
@@ -219,7 +228,7 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     // 快照仍冻结 tools（声明冻结与能力门禁解耦），但执行时不注入 request.tools
     const gen = await new GenerationRepository(t.db).findById(genId);
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools).toEqual([expect.objectContaining({ name: 'mem_read' })]);
+    expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' })]);
     expect(mock.lastGenerateRequest?.tools).toBeUndefined();
   });
 });
