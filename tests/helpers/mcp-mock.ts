@@ -36,6 +36,20 @@ export interface MockMcpServer {
   stop(): Promise<void>;
 }
 
+/**
+ * 9.0 MCP「写」fake 工具（仅测试桩扩展，零生产代码）：`echo_write`——
+ * 接受任意 JSON（`tools/call` 的 `params.arguments`），回写 tool_call 结果
+ * `{ content:[{ type:'text', text: JSON.stringify({ echoed }) }] }`。
+ * 用于端到端证明「经 MCP 写入允许的数据 → 结果回灌同一 Generation」（增量②）。
+ * 显式注入 `callResult` / `callIsError` / `callFault` 时优先走既有失败注入路径（不 echo）。
+ */
+export const ECHO_WRITE_TOOL_NAME = 'echo_write';
+export const ECHO_WRITE_TOOL: McpMockToolsPage['tools'][number] = {
+  name: ECHO_WRITE_TOOL_NAME,
+  description: '接受任意 JSON 回写 tool_call 结果',
+  inputSchema: { type: 'object' },
+};
+
 export interface McpMockOptions {
   defaultScenario?: McpMockScenario;
   /** 校验 Authorization（如 'Bearer tok-x'）；不匹配 → 401。 */
@@ -196,6 +210,25 @@ export function createMockMcpServer(opts: McpMockOptions = {}): MockMcpServer {
       }
       if (opts.callIsError === true) {
         rpcOk(res, { content: [{ type: 'text', text: 'tool boom' }], isError: true });
+        return;
+      }
+      // 9.0 echo_write（仅测试桩扩展）：接受任意 JSON 回写 tool_call 结果；显式失败注入覆盖时不 echo。
+      const callParams = (body as { params?: { name?: unknown; arguments?: unknown } }).params;
+      if (
+        callParams?.name === ECHO_WRITE_TOOL_NAME &&
+        opts.callResult === undefined &&
+        opts.callIsError !== true &&
+        opts.callFault === undefined
+      ) {
+        let echoed: unknown = callParams?.arguments;
+        if (typeof echoed === 'string') {
+          try {
+            echoed = JSON.parse(echoed);
+          } catch {
+            /* 保留原文（防御） */
+          }
+        }
+        rpcOk(res, { content: [{ type: 'text', text: JSON.stringify({ echoed }) }] });
         return;
       }
       rpcOk(res, opts.callResult ?? { content: [{ type: 'text', text: 'ok' }] });
