@@ -58,6 +58,8 @@ export interface McpMockOptions {
   callIsError?: boolean;
   /** 6.5：tools/call 协议故障（error-rpc / timeout）。 */
   callFault?: 'error-rpc' | 'timeout';
+  /** 6.6：tools/call 一律 404（模拟会话未初始化/永久失效——re-initialize 后仍 404，验证不无限重试）。 */
+  callAlways404?: boolean;
 }
 
 const RESULT_OK = {
@@ -176,6 +178,12 @@ export function createMockMcpServer(opts: McpMockOptions = {}): MockMcpServer {
       return;
     }
     if (method === 'tools/call') {
+      if (opts.callAlways404 === true) {
+        // 6.6：会话未初始化/永久失效——tools/call 一律 404（客户端 re-initialize 重试一次后仍失败 → mcp_error）。
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'session not initialized' }));
+        return;
+      }
       if (opts.requireSession !== undefined && headers['mcp-session-id'] !== opts.requireSession) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'session required' }));
