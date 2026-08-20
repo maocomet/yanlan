@@ -35,12 +35,20 @@ export interface AgentToolSetResolverDeps {
  */
 export function toRuntimeToolDeclaration(raw: unknown): RuntimeToolDeclaration | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const o = raw as { name?: unknown; description?: unknown; parameters?: unknown; inputSchema?: unknown };
+  const o = raw as {
+    name?: unknown;
+    description?: unknown;
+    parameters?: unknown;
+    inputSchema?: unknown;
+    read_only_hint?: unknown;
+  };
   if (typeof o.name !== 'string' || o.name === '') return undefined;
   const decl: RuntimeToolDeclaration = { name: o.name };
   if (typeof o.description === 'string') decl.description = o.description;
   const params = o.parameters ?? o.inputSchema;
   if (params !== undefined) decl.parameters = params;
+  // 8.0（8-3，只标注不门禁）：cached_tools 中保存的 read_only_hint 原样保留。
+  if (typeof o.read_only_hint === 'boolean') decl.read_only_hint = o.read_only_hint;
   return decl;
 }
 

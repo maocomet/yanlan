@@ -71,6 +71,12 @@ export interface RuntimeToolDeclaration {
   tool_kind?: 'builtin' | 'mcp';
   /** 6.5 内部元数据（不进 Provider wire）：MCP server 归属（仅 tool_kind='mcp'）。 */
   mcp_server_id?: string;
+  /**
+   * 8.0（8-3，只标注不门禁）：声明级只读标注——来自 MCP `annotations.readOnlyHint`（tools/list
+   * 原样归一化）。**仅作声明**，执行器不据此门禁（8-3：Agent 工具集即权限边界 + ctx.agentId 贯通，
+   * 不做 per-agent 权限矩阵）；与 tool_kind / mcp_server_id 同为内部元数据，不进 Provider wire。
+   */
+  read_only_hint?: boolean;
 }
 
 export interface NormalizedGenerateRequest {

@@ -5,6 +5,11 @@ export const DEFAULT_PORT = 4000;
 export const DEFAULT_MAX_REQUEST_BODY_BYTES = 1024 * 1024; // 1MB
 /** 7.1：头像本地磁盘存储根目录（§12 ①，相对进程 cwd）。 */
 export const DEFAULT_AVATAR_DATA_DIR = './data/avatars';
+/** 8.0（8-2）rate limit 缺省阈值（§16 确认 §12 ①：全局 300/min、messages 60/min、generations+retry 10/min、上传 10/hour）。 */
+export const DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN = 300;
+export const DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN = 60;
+export const DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN = 10;
+export const DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR = 10;
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -48,6 +53,16 @@ function parseSize(raw: string | undefined): number {
   return n;
 }
 
+/** 非负整数解析（rate limit 阈值；0 表示立即拒绝该桶，测试可注入小阈值）。 */
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new ConfigError(`阈值非法：${raw}`);
+  }
+  return n;
+}
+
 /**
  * 从环境变量加载并校验配置。
  * AUTH_TOKEN / SECRET_MASTER_KEY / DATABASE_URL 缺失时不阻止启动——
@@ -78,5 +93,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl: nonEmpty(env.DATABASE_URL),
     // 7.1：头像本地磁盘存储目录；缺省 `./data/avatars`（§16 确认 §12 ①）。
     avatarDataDir: nonEmpty(env.AVATAR_DATA_DIR) ?? DEFAULT_AVATAR_DATA_DIR,
+    // 8.0（8-2）：rate limit 参数化。**缺省关闭**（不影响既有测试 / 部署探测；生产部署显式开启，
+    // 见报告 §5 说明）。阈值缺省 = §16 确认 §12 ①。
+    rateLimitEnabled: parseBoolean(env.RATE_LIMIT_ENABLED, false),
+    rateLimitGlobalPerMin: parseNonNegativeInt(env.RATE_LIMIT_GLOBAL_PER_MIN, DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN),
+    rateLimitMessagesPerMin: parseNonNegativeInt(
+      env.RATE_LIMIT_MESSAGES_PER_MIN,
+      DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN,
+    ),
+    rateLimitGenerationsPerMin: parseNonNegativeInt(
+      env.RATE_LIMIT_GENERATIONS_PER_MIN,
+      DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
+    ),
+    rateLimitUploadPerHour: parseNonNegativeInt(env.RATE_LIMIT_UPLOAD_PER_HOUR, DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR),
   };
 }

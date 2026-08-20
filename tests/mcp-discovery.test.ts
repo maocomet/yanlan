@@ -146,6 +146,38 @@ describe('6.5 · MCPToolDiscoveryService', () => {
     expect(decls[0]).toMatchObject({ name: 't_alpha', tool_kind: 'mcp', mcp_server_id: 's1' });
   });
 
+  it('8.0（8-3，只标注不门禁）：MCP annotations.readOnlyHint → 声明 read_only_hint 标注持久化 + 归一化保留', async () => {
+    const m = await startMock({
+      toolsPages: [
+        {
+          tools: [
+            { name: 'read_only_tool', description: 'ro', annotations: { readOnlyHint: true } },
+            { name: 'write_tool', annotations: { readOnlyHint: false } },
+            { name: 'no_annotation_tool' },
+          ],
+        },
+      ],
+    });
+    const repo = new FakeServerRepo();
+    repo.seed(makeServer({ id: 's1', name: 's1', url: m.baseUrl, authType: 'none' }));
+    const { discovery } = makeDiscovery(repo, new ToolRegistry());
+    const result = await discovery.discoverAndCache('s1');
+    expect(result).toMatchObject({ status: 'connected', toolCount: 3 });
+
+    // cached_tools（纯声明）携带 read_only_hint（true / false / 无）
+    const updated = await repo.findById('s1');
+    const cache = updated?.cachedTools as { tools: RuntimeToolDeclaration[] };
+    const byName = new Map(cache.tools.map((t) => [t.name, t]));
+    expect(byName.get('read_only_tool')).toMatchObject({ name: 'read_only_tool', read_only_hint: true });
+    expect(byName.get('write_tool')).toMatchObject({ name: 'write_tool', read_only_hint: false });
+    expect(byName.get('no_annotation_tool')).not.toHaveProperty('read_only_hint');
+
+    // 归一化读取（extractCachedTools）保留 read_only_hint（8-3：声明层只读/读写标注可查）
+    const decls = extractCachedTools(updated?.cachedTools, 's1');
+    expect(decls.find((d) => d.name === 'read_only_tool')?.read_only_hint).toBe(true);
+    expect(decls.find((d) => d.name === 'write_tool')?.read_only_hint).toBe(false);
+  });
+
   it('enabled=0 → fail-closed 抛 invalid_state（不发起点发现，出站 0）', async () => {
     const m = await startMock();
     const repo = new FakeServerRepo();

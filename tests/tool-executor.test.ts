@@ -124,6 +124,26 @@ describe('6.0 · UnifiedToolExecutor', () => {
     });
   });
 
+  it('8.0（8-3）：MCP 工具调用 ctx.agentId 贯通——执行归属身份随 executor 注入 handler ctx', async () => {
+    const { registry, executor } = makeExecutor();
+    let seenAgentId: string | undefined;
+    registry.registerMCP('identity_probe', 'server-8', async (_req, ctx) => {
+      seenAgentId = ctx.agentId;
+      // 8-3：Agent 工具集即权限边界——handler 以 ctx.agentId 为准执行（缺失则 fail-closed）。
+      if (ctx.agentId === undefined) {
+        return { status: 'failed', error: { code: 'tool_error', message: '调用者身份缺失' } };
+      }
+      return { status: 'completed', result: { agent_id: ctx.agentId } };
+    });
+
+    const result = await executor.execute(
+      { toolCallId: 'tc_8', externalToolCallId: 'ext_8', toolName: 'identity_probe', arguments: {}, toolKind: 'mcp', mcpServerId: 'server-8' },
+      { agentId: 'agent_8' },
+    );
+    expect(result).toEqual({ status: 'completed', result: { agent_id: 'agent_8' } });
+    expect(seenAgentId).toBe('agent_8');
+  });
+
   it('G. 返回结构兼容 NormalizedToolResult（可直接赋值给 runtime canonical 类型）', async () => {
     const { registry, executor } = makeExecutor();
     registry.registerBuiltin('echo', async () => ({ status: 'completed' as const, result: 1 }));

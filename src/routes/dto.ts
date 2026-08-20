@@ -192,7 +192,7 @@ export function toSearchProviderConfigDto(row: SearchProviderConfigRow) {
 
 /**
  * AvatarAsset DTO（7.1；**不含 storage_key**——磁盘布局细节不暴露给客户端；content 经
- * `GET /avatar-assets/:id/content` 取）。width / height 本关留 null（§16 §13 #5，第八关填）。
+ * `GET /avatar-assets/:id/content` 取）。width / height 由 8.0（8-1）上传校验链解析后填充。
  */
 export function toAvatarAssetDto(row: AvatarAssetRow) {
   return {

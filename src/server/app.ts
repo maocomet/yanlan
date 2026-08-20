@@ -7,7 +7,15 @@ import {
   GenerationRunRegistry,
 } from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
-import { loadConfig, DEFAULT_AVATAR_DATA_DIR, type AppConfig } from '../config/index.js';
+import {
+  loadConfig,
+  DEFAULT_AVATAR_DATA_DIR,
+  DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
+  DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN,
+  DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN,
+  DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR,
+  type AppConfig,
+} from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
 import { registerHealthRoutes } from '../health/routes.js';
@@ -47,6 +55,7 @@ import {
   type OpenRouterSnapshotInput,
   type ToolExecutor,
 } from '../runtime/index.js';
+import { SlidingWindowRateLimiter } from '../rate-limit/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
@@ -80,6 +89,7 @@ import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
+import { applyRateLimit } from './plugins/rate-limit.js';
 import { applyRequestId } from './plugins/request-id.js';
 import { registerTestRoutes } from './__test/routes.js';
 
@@ -212,6 +222,17 @@ export interface BuildAppOptions {
   mcpServerTestTimeoutMs?: number;
   /** 7.1 Avatar 上传解码后字节上限（测试注入小值验证超限拒绝）；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。 */
   avatarMaxUploadBytes?: number;
+  /**
+   * 8.0（8-2）rate limit：测试显式开启 / 覆盖阈值；缺省按 config（缺省关闭）。
+   * 阈值缺省 = §16 确认 §12 ①（全局 300/min、messages 60/min、generations+retry 10/min、上传 10/hour）。
+   */
+  rateLimitEnabled?: boolean;
+  rateLimitGlobalPerMin?: number;
+  rateLimitMessagesPerMin?: number;
+  rateLimitGenerationsPerMin?: number;
+  rateLimitUploadPerHour?: number;
+  /** 8.0 rate limit 共享 limiter（测试注入以跨用例重置状态）。 */
+  rateLimiter?: SlidingWindowRateLimiter;
 }
 
 /**
@@ -237,6 +258,17 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   applyRequestId(app);
   applyErrorHandler(app);
   applyAuth(app, config);
+  // 8.0（8-2）rate limit：根作用域 onRequest hook（镜像 applyAuth 挂载）；缺省关闭。
+  applyRateLimit(app, {
+    enabled: opts.rateLimitEnabled ?? config.rateLimitEnabled ?? false,
+    globalPerMin: opts.rateLimitGlobalPerMin ?? config.rateLimitGlobalPerMin ?? DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN,
+    messagesPerMin:
+      opts.rateLimitMessagesPerMin ?? config.rateLimitMessagesPerMin ?? DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN,
+    generationsPerMin:
+      opts.rateLimitGenerationsPerMin ?? config.rateLimitGenerationsPerMin ?? DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
+    uploadPerHour: opts.rateLimitUploadPerHour ?? config.rateLimitUploadPerHour ?? DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR,
+    limiter: opts.rateLimiter,
+  });
 
   registerHealthRoutes(app, { config, startedAt, checkDb });
 

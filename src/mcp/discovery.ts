@@ -155,7 +155,19 @@ export class MCPToolDiscoveryService {
     const decl: RuntimeToolDeclaration = { name: t.name };
     if (typeof t.description === 'string') decl.description = t.description;
     if (t.inputSchema !== undefined) decl.parameters = t.inputSchema;
+    // 8.0（8-3，只标注不门禁）：MCP annotations.readOnlyHint → 声明级只读标注。
+    const readOnlyHint = this.readOnlyHintOf(t);
+    if (readOnlyHint !== undefined) decl.read_only_hint = readOnlyHint;
     return decl;
+  }
+
+  /** 提取 MCP `annotations.readOnlyHint`（仅接受 boolean；非对象 / 非 boolean → undefined）。 */
+  private readOnlyHintOf(t: McpToolDefinition): boolean | undefined {
+    if (t.annotations === undefined || t.annotations === null || typeof t.annotations !== 'object') {
+      return undefined;
+    }
+    const hint = (t.annotations as { readOnlyHint?: unknown }).readOnlyHint;
+    return typeof hint === 'boolean' ? hint : undefined;
   }
 
   /** 登记某 server 的声明到声称表并重算可调用集（幂等；refresh / 水合共用）。 */

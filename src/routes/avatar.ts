@@ -12,8 +12,8 @@ export interface AvatarRouteDeps {
 /**
  * Avatar 图库 API（顺序书 7.1 · 数据面）：
  * - POST /api/v1/avatar-assets：base64 JSON（§16 §13 ③；受 maxRequestBodyBytes 限制）→ 201；
- *   存储安全最小校验（7-6：非空 / 解码后大小 ≤ 上限 / mime 基本格式）；**checksum 去重** →
- *   同 checksum 已有 active → 200 + 既有 id（不重复写盘）；width / height 留 null（§16 §13 ⑤）；
+ *   8.0（8-1）正式校验：大小上限 413 → 声明白名单 → 魔数与声明一致 → 尺寸解析 → 填充 width/height；
+ *   **checksum 去重** → 同 checksum 已有 active → 200 + 既有 id（不重复写盘）；
  * - GET /api/v1/avatar-assets：active 资源游标分页（元数据，不含文件字节）；
  * - DELETE /api/v1/avatar-assets/:id：软删未使用资源（7-5）——active 且未被 agent_avatar_state
  *   引用（引用 → 409 avatar_in_use）；已 deleted → 幂等 204（历史保留）；不存在 → 404；

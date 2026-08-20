@@ -1,2 +1,12 @@
-export { loadConfig, ConfigError, DEFAULT_HOST, DEFAULT_PORT, DEFAULT_AVATAR_DATA_DIR } from './load.js';
+export {
+  loadConfig,
+  ConfigError,
+  DEFAULT_HOST,
+  DEFAULT_PORT,
+  DEFAULT_AVATAR_DATA_DIR,
+  DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN,
+  DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN,
+  DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
+  DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR,
+} from './load.js';
 export type { AppConfig, NodeEnv } from './types.js';

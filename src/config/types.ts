@@ -25,4 +25,14 @@ export interface AppConfig {
    * 可选字段——`buildApp` 缺省用 `DEFAULT_AVATAR_DATA_DIR`，避免既有测试 testConfig 字面量改动。
    */
   avatarDataDir?: string;
+  /**
+   * 8.0（8-2）rate limit 参数化。**缺省关闭**（`rateLimitEnabled=false` 不影响既有测试）；
+   * 阈值缺省 = §16 确认 §12 ①。可选字段——缺省由 `loadConfig` / `buildApp` 兜底，避免既有
+   * testConfig 字面量改动。
+   */
+  rateLimitEnabled?: boolean;
+  rateLimitGlobalPerMin?: number;
+  rateLimitMessagesPerMin?: number;
+  rateLimitGenerationsPerMin?: number;
+  rateLimitUploadPerHour?: number;
 }

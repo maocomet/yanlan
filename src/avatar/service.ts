@@ -11,14 +11,13 @@ import {
   type PageOptions,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
+import { detectImageType, isAllowedImageType, parseImageDimensions } from './mime.js';
 import { AvatarStorage } from './storage.js';
 import type { CurrentAvatarResult, SoftDeleteResult } from './types.js';
 
-/** 上传大小上限候选 2MB（§12 #2 由父进程复核；正式校验 → 第八关）。 */
+/** 上传大小上限候选 2MB（§12 #2 由父进程复核；8-1 正式校验已落地）。 */
 export const AVATAR_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
-/** mime_type 基本格式（7-6；仅格式，不做白名单/魔数）。 */
-const MIME_BASIC_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 /** base64（标准 alphabet + padding）。 */
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})?$/;
 
@@ -48,8 +47,9 @@ export interface AvatarUploadResult {
 
 /**
  * AvatarService：头像图库数据面（7-6 最小方案；本地磁盘 + DB 元数据）。
- * - 上传：base64 解码 → 存储安全最小校验（非空 / 大小上限 / mime 基本格式）→ checksum 去重 →
- *   先写盘 → 插行 → 失败删文件（§16 §13 ③）；
+ * - 上传（8.0 8-1 加法替换 7.1 最小校验）：base64 解码 → 大小上限（413）→ 声明 mime_type ∈ 白名单 →
+ *   魔数与声明一致 → 尺寸解析成功 → 填充 width/height → checksum 去重 → 先写盘 → 插行 → 失败删文件；
+ *   base64 JSON 上传 / checksum 去重 / 软删未使用 / 内容读取语义全部不变（7.1 已验收不破坏）；
  * - 列表：active 资源游标分页（元数据，不含文件字节）；
  * - 软删：仅 active 且未被 `agent_avatar_state` 引用（7-5；FK restrict 仅挡硬删，引用显式检查）；
  * - 当前头像读取 / 内容读取 / setCurrentAvatar（7.2 用，同事务 state+history）。
@@ -70,18 +70,28 @@ export class AvatarService {
       throw new AppError('validation_error', { message: 'data_base64 不是合法 base64' });
     }
     const mimeType = input.mimeType.trim().toLowerCase();
-    if (!MIME_BASIC_RE.test(mimeType)) {
-      throw new AppError('validation_error', { message: 'mime_type 基本格式非法' });
-    }
     const buffer = Buffer.from(dataBase64, 'base64');
     if (buffer.length === 0) {
       throw new AppError('validation_error', { message: '图片字节不能为空' });
     }
+    // 8.0（8-1）：大小上限不变（413）→ 声明白名单 → 魔数与声明一致 → 尺寸解析成功。
     if (buffer.length > this.maxBytes) {
       throw new AppError('payload_too_large', {
         message: `图片超过大小上限（${this.maxBytes} bytes）`,
       });
     }
+    if (!isAllowedImageType(mimeType)) {
+      throw new AppError('validation_error', {
+        message: 'mime_type 不在允许白名单（image/png | image/jpeg | image/gif | image/webp）',
+      });
+    }
+    const detected = detectImageType(buffer);
+    if (detected === undefined || detected !== mimeType) {
+      throw new AppError('validation_error', {
+        message: '图片魔数与声明的 mime_type 不一致',
+      });
+    }
+    const dimensions = parseImageDimensions(buffer, detected);
     const checksum = AvatarStorage.sha256(buffer);
     // checksum 去重（§16 确认 §12 ④）：同 checksum 已有 active 资源 → 返回既有，不重复写盘。
     const existing = await this.deps.assetRepo.findByChecksumActive(checksum);
@@ -102,6 +112,8 @@ export class AvatarService {
         originalName,
         mimeType,
         sizeBytes: buffer.length,
+        width: dimensions.width,
+        height: dimensions.height,
         checksumSha256: checksum,
         status: 'active',
       });

@@ -23,16 +23,15 @@ import { TransactionManager } from '../src/db/db.js';
 import { buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+import { IMAGE_FIXTURES, MIN_PNG } from './helpers/image-fixtures.js';
 
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
 const AUTH = { authorization: 'Bearer test-token' };
 
-/** 假 PNG 头（任意二进制；不含真实 Secret，Secret 边界）。 */
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-]);
+/** 完整最小合法 PNG（8.0 8-1 正式校验：魔数 + IHDR 含 width/height；不含真实 Secret）。 */
+const PNG_BYTES = MIN_PNG;
 
 function b64(buf: Buffer): string {
   return buf.toString('base64');
@@ -94,7 +93,7 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     });
   }
 
-  it('POST 上传 → 201；磁盘文件存在且字节一致 + 元数据行（checksum / status / width·height null）；storage_key 不外泄', async () => {
+  it('POST 上传 → 201；磁盘文件存在且字节一致 + 元数据行（checksum / status / width·height 由 8.0 填充）；storage_key 不外泄', async () => {
     const app = await makeApp();
     const res = await upload(app);
     expect(res.statusCode).toBe(201);
@@ -103,8 +102,8 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
       original_name: 'a.png',
       mime_type: 'image/png',
       size_bytes: PNG_BYTES.length,
-      width: null,
-      height: null,
+      width: 1,
+      height: 1,
       status: 'active',
     });
     expect(body.avatar_asset.checksum_sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -150,6 +149,83 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
       payload: { data_base64: b64(PNG_BYTES), mime_type: 'image' },
     });
     expect(badMime.statusCode).toBe(400);
+  });
+
+  it('8.0（8-1）：4 格式合法魔数 + 尺寸解析 → 201，width/height 填充正确', async () => {
+    const app = await makeApp();
+    for (const f of IMAGE_FIXTURES) {
+      const res = await app.inject({
+        method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+        payload: { data_base64: b64(f.bytes), original_name: `a.${f.mimeType.split('/')[1]}`, mime_type: f.mimeType },
+      });
+      expect(res.statusCode).toBe(201);
+      expect(res.json().avatar_asset).toMatchObject({
+        mime_type: f.mimeType,
+        width: f.width,
+        height: f.height,
+        status: 'active',
+      });
+    }
+  });
+
+  it('8.0（8-1）：非法魔数（非图片字节声明 image/png）→ 400 validation_error（不写盘不插行）', async () => {
+    const app = await makeApp();
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: b64(Buffer.from('not an image at all')), original_name: 'a.png', mime_type: 'image/png' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+    expect(fs.readdirSync(tempDir)).toHaveLength(0);
+    expect(await countRows(t.pool, 'avatar_asset')).toBe(0);
+  });
+
+  it('8.0（8-1）：魔数与声明不一致（PNG 字节声明 image/jpeg）→ 400 validation_error', async () => {
+    const app = await makeApp();
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: b64(MIN_PNG), original_name: 'a.png', mime_type: 'image/jpeg' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+    expect(fs.readdirSync(tempDir)).toHaveLength(0);
+    expect(await countRows(t.pool, 'avatar_asset')).toBe(0);
+  });
+
+  it('8.0（8-1）：尺寸解析失败（7.1 旧 16 字节假 PNG 头）→ 400 validation_error', async () => {
+    const app = await makeApp();
+    const oldFakeHeader = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: b64(oldFakeHeader), original_name: 'a.png', mime_type: 'image/png' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+  });
+
+  it('8.0（8-1）：SVG（XML 风险）拒绝 → 400 validation_error', async () => {
+    const app = await makeApp();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: b64(svg), original_name: 'a.svg', mime_type: 'image/svg+xml' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+    expect(fs.readdirSync(tempDir)).toHaveLength(0);
+  });
+
+  it('8.0（8-1）：超限 413 优先于白名单（大小上限在魔数/白名单前，7.1 语义不变）', async () => {
+    const app = await makeApp(100);
+    const big = Buffer.alloc(200, 0x89); // 填充非 PNG 字节，但大小检查先触发 → 仍 413
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: big.toString('base64'), original_name: 'big.png', mime_type: 'image/png' },
+    });
+    expect(res.statusCode).toBe(413);
+    expect(res.json().error.code).toBe('payload_too_large');
   });
 
   it('POST checksum 去重 → 200 + 既有 id + deduped；不重复写盘 / 插行', async () => {

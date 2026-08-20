@@ -24,7 +24,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 export type McpMockScenario = 'ok' | 'ok-sse' | 'error-rpc' | 'error-http' | 'timeout';
 
 export interface McpMockToolsPage {
-  tools: Array<{ name: string; description?: string; inputSchema?: unknown }>;
+  tools: Array<{ name: string; description?: string; inputSchema?: unknown; annotations?: unknown }>;
   nextCursor?: string;
 }
 

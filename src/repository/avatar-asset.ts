@@ -54,7 +54,7 @@ export class AvatarAssetRepository extends BaseRepository {
         originalName: input.originalName,
         mimeType: input.mimeType,
         sizeBytes: input.sizeBytes,
-        // 7.1 明确不做像素校验（第八关）：width / height 留 null（§16 确认 §13 #5）。
+        // 8.0（8-1）：width / height 由 upload 校验链解析后填充；未提供 → null（兼容旧调用）。
         width: input.width ?? null,
         height: input.height ?? null,
         checksumSha256: input.checksumSha256,

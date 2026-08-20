@@ -46,11 +46,10 @@ import {
 import type { ToolHandlerContext } from '../src/tools/index.js';
 import { ulid } from '../src/types/ulid.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+import { MIN_PNG } from './helpers/image-fixtures.js';
 
-/** 假 PNG 头（任意二进制；不含真实 Secret，Secret 边界）。 */
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-]);
+/** 完整最小合法 PNG（8.0 8-1 正式校验；不含真实 Secret，Secret 边界）。 */
+const PNG_BYTES = MIN_PNG;
 
 function b64(buf: Buffer): string {
   return buf.toString('base64');

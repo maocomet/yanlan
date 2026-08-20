@@ -5,5 +5,12 @@
  */
 export { AvatarStorage } from './storage.js';
 export { AvatarService, AVATAR_MAX_UPLOAD_BYTES } from './service.js';
+export {
+  detectImageType,
+  isAllowedImageType,
+  parseImageDimensions,
+  ALLOWED_IMAGE_TYPES,
+} from './mime.js';
+export type { AllowedImageType, ImageDimensions } from './mime.js';
 export type { AvatarServiceDeps, AvatarUploadInput, AvatarUploadResult } from './service.js';
 export type { SoftDeleteResult, CurrentAvatarResult } from './types.js';
