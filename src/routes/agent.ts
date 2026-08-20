@@ -137,6 +137,8 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
             tagline: { anyOf: [{ type: 'string', maxLength: 200 }, { type: 'null' }] },
             about: { anyOf: [{ type: 'string', maxLength: 5000 }, { type: 'null' }] },
             avatar_emoji: { anyOf: [{ type: 'string', maxLength: 64 }, { type: 'null' }] },
+            // 7.0：user_managed 预留字段可写（jsonb 部分合并）；不允许 null（列 NOT NULL，见 schema）。
+            user_managed: { type: 'object' },
           },
         },
       },
@@ -148,6 +150,7 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         tagline?: string | null;
         about?: string | null;
         avatar_emoji?: string | null;
+        user_managed?: Record<string, unknown>;
       };
       const actor = await deps.actorRepo.findById(id);
       if (actor === undefined) {
@@ -158,12 +161,16 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       }
       // partial 合并：未提字段保留既有值（upsert 是全行覆盖，先读后并）。
       const existing = await deps.profileRepo.getByAgent(id);
+      // 7.0：user_managed 同语义——只更新传入的顶层键，未提顶层键保留（jsonb 部分合并）。
+      const existingUserManaged = (existing?.userManaged as Record<string, unknown> | undefined) ?? {};
       const merged = {
         agentId: id,
         tagline: body.tagline !== undefined ? body.tagline : (existing?.tagline ?? null),
         about: body.about !== undefined ? body.about : (existing?.about ?? null),
         avatarEmoji: body.avatar_emoji !== undefined ? body.avatar_emoji : (existing?.avatarEmoji ?? null),
         systemPrompt: body.system_prompt !== undefined ? body.system_prompt : (existing?.systemPrompt ?? ''),
+        userManaged:
+          body.user_managed !== undefined ? { ...existingUserManaged, ...body.user_managed } : existingUserManaged,
         lastEditedBy: 'user' as const,
         updatedAt: new Date(),
       };
@@ -173,8 +180,11 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         action: 'agent.profile_update',
         targetType: 'agent_profile',
         targetId: id,
-        before: existing !== undefined ? { system_prompt: existing.systemPrompt } : undefined,
-        after: { system_prompt: row.systemPrompt },
+        before:
+          existing !== undefined
+            ? { system_prompt: existing.systemPrompt, user_managed: existing.userManaged }
+            : undefined,
+        after: { system_prompt: row.systemPrompt, user_managed: row.userManaged },
         requestId: req.id,
         ip: req.ip,
       });

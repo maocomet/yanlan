@@ -72,7 +72,10 @@ export function toAgentDto(row: ActorRow) {
   };
 }
 
-/** AgentProfile DTO（5.7 PATCH /agents/:id/profile 返回）。 */
+/**
+ * AgentProfile DTO（5.7 PATCH /agents/:id/profile 返回）。
+ * 7.0 加法：`ai_managed` / `user_managed`（jsonb 预留字段原样透传，不解释内部结构，§13 #1）。
+ */
 export function toAgentProfileDto(row: AgentProfileRow) {
   return {
     agent_id: row.agentId,
@@ -80,6 +83,8 @@ export function toAgentProfileDto(row: AgentProfileRow) {
     about: row.about,
     avatar_emoji: row.avatarEmoji,
     system_prompt: row.systemPrompt,
+    ai_managed: row.aiManaged,
+    user_managed: row.userManaged,
     last_edited_by: row.lastEditedBy,
     updated_at: row.updatedAt.toISOString(),
   };

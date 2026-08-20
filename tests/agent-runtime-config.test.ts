@@ -37,6 +37,9 @@ interface ProfileLike {
   agent_id: string;
   system_prompt: string;
   last_edited_by: string;
+  ai_managed: unknown;
+  user_managed: unknown;
+  updated_at: string;
 }
 interface RuntimeConfigLike {
   id: string;
@@ -201,6 +204,136 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
         payload: { system_prompt: 'x' },
       });
       expect(nf.statusCode).toBe(404);
+      await app.close();
+    });
+
+    // ── 7.0 AgentProfile 补全：DTO 暴露 ai_managed / user_managed；user_managed 可写（部分合并） ──
+
+    it('7.0 GET /agents/:id profile 含 ai_managed / user_managed 预留字段（jsonb 原样透传）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+
+      // 初始默认：{} / {}（agent_profile 列 NOT NULL DEFAULT '{}'::jsonb）
+      const init = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
+      const initBody = init.json() as { profile: ProfileLike };
+      expect(initBody.profile.ai_managed).toEqual({});
+      expect(initBody.profile.user_managed).toEqual({});
+
+      // ai_managed 经仓储落库（7.0 只预留/暴露，不开放 AI 写通道；验证 DTO 透传不解释内部结构）
+      await new AgentProfileRepository(t.db).upsert({
+        agentId: agent.id,
+        aiManaged: { personality: '冷静', interest: ['代码', '设计'] },
+      });
+      const one = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
+      const body = one.json() as { profile: ProfileLike };
+      expect(body.profile.ai_managed).toEqual({ personality: '冷静', interest: ['代码', '设计'] });
+      await app.close();
+    });
+
+    it('7.0 PATCH profile：更新 user_managed 后读取回显；last_edited_by=user', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+
+      const p1 = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: { user_managed: { nickname: '阿岚', theme: { primary: '#123456' } } },
+      });
+      expect(p1.statusCode).toBe(200);
+      const body1 = p1.json() as { profile: ProfileLike };
+      expect(body1.profile.user_managed).toEqual({ nickname: '阿岚', theme: { primary: '#123456' } });
+      expect(body1.profile.last_edited_by).toBe('user');
+
+      const one = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
+      const body = one.json() as { profile: ProfileLike };
+      expect(body.profile.user_managed).toEqual({ nickname: '阿岚', theme: { primary: '#123456' } });
+      await app.close();
+    });
+
+    it('7.0 PATCH profile：user_managed 部分合并不覆盖未提顶层键（a 保留、b 被覆盖）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+
+      const p1 = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: { user_managed: { a: 1, b: 2 } },
+      });
+      expect(p1.statusCode).toBe(200);
+
+      const p2 = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: { user_managed: { b: 3, c: 4 } },
+      });
+      expect(p2.statusCode).toBe(200);
+      const body = p2.json() as { profile: ProfileLike };
+      expect(body.profile.user_managed).toEqual({ a: 1, b: 3, c: 4 });
+
+      const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
+      expect(stored!.userManaged).toEqual({ a: 1, b: 3, c: 4 });
+      await app.close();
+    });
+
+    it('7.0 PATCH profile：每次更新 updated_at 为 ISO 8601 且前移；last_edited_by=user', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+
+      const first = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: { tagline: 'v1' },
+      });
+      const t1 = (first.json() as { profile: ProfileLike }).profile.updated_at;
+      expect(typeof t1).toBe('string');
+      expect(Number.isNaN(Date.parse(t1 as string))).toBe(false);
+
+      // 间隔 >1ms 保证 TIMESTAMPTZ 微秒级差必 >0（避免同毫秒抖动）
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+      const second = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: { tagline: 'v2' },
+      });
+      const secondBody = second.json() as { profile: ProfileLike };
+      const t2 = secondBody.profile.updated_at;
+      expect(typeof t2).toBe('string');
+      expect(Number.isNaN(Date.parse(t2 as string))).toBe(false);
+      expect(new Date(t2 as string).getTime()).toBeGreaterThan(new Date(t1 as string).getTime());
+      expect(secondBody.profile.last_edited_by).toBe('user');
+      await app.close();
+    });
+
+    it('7.0 AuditLog agent.profile_update before/after 无 Secret（user_managed 敏感键脱敏）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}/profile`,
+        headers: AUTH,
+        payload: {
+          system_prompt: 'sys',
+          user_managed: { nickname: '阿岚', api_key: 'sk-fake-7abc' },
+        },
+      });
+
+      const audit = new AuditLogRepository(t.db);
+      const rows = (await audit.listAll()).filter((r) => r.action === 'agent.profile_update');
+      expect(rows.length).toBeGreaterThan(0);
+      const latest = rows.at(-1)!;
+      const after = latest.after as { system_prompt?: string; user_managed?: Record<string, unknown> };
+      expect(after?.system_prompt).toBe('sys');
+      expect(after?.user_managed?.['api_key']).toBe('***');
+      const joined = JSON.stringify(rows);
+      expect(joined).not.toContain('sk-fake-7abc');
       await app.close();
     });
   });
