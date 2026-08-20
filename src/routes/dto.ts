@@ -1,8 +1,10 @@
 import { AppError } from '../errors/AppError.js';
 import type {
   ActorRow,
+  AgentAvatarStateRow,
   AgentMCPLinkRow,
   AgentProfileRow,
+  AvatarAssetRow,
   ConversationRow,
   MCPServerRow,
   MessageRevisionRow,
@@ -166,6 +168,44 @@ export function toSearchProviderConfigDto(row: SearchProviderConfigRow) {
     enabled: row.enabled,
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * AvatarAsset DTO（7.1；**不含 storage_key**——磁盘布局细节不暴露给客户端；content 经
+ * `GET /avatar-assets/:id/content` 取）。width / height 本关留 null（§16 §13 #5，第八关填）。
+ */
+export function toAvatarAssetDto(row: AvatarAssetRow) {
+  return {
+    id: row.id,
+    original_name: row.originalName,
+    mime_type: row.mimeType,
+    size_bytes: row.sizeBytes,
+    width: row.width,
+    height: row.height,
+    checksum_sha256: row.checksumSha256,
+    status: row.status,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * 当前头像 DTO（7.1 `GET /agents/:id/avatar`）：agent_avatar_state（avatar_asset_id /
+ * changed_by / changed_at）+ 关联资源元数据；asset 可空（state 存在但 avatarAssetId 为 null）。
+ */
+export function toCurrentAvatarDto(state: {
+  agentId: string;
+  avatarAssetId: string | null;
+  changedBy: AgentAvatarStateRow['changedBy'];
+  changedAt: Date;
+  asset?: AvatarAssetRow;
+}) {
+  return {
+    agent_id: state.agentId,
+    avatar_asset_id: state.avatarAssetId,
+    changed_by: state.changedBy,
+    changed_at: state.changedAt.toISOString(),
+    asset: state.asset !== undefined ? toAvatarAssetDto(state.asset) : null,
   };
 }
 

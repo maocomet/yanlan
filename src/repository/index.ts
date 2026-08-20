@@ -7,6 +7,16 @@ export { ActorRepository } from './actor.js';
 export type { ActorRow, ActorNew } from './actor.js';
 export { AgentProfileRepository } from './agent-profile.js';
 export type { AgentProfileRow, AgentProfileNew } from './agent-profile.js';
+export {
+  AvatarAssetRepository,
+  encodeAvatarAssetCursor,
+  decodeAvatarAssetCursor,
+} from './avatar-asset.js';
+export type { AvatarAssetRow, AvatarAssetNew, AvatarAssetCursor } from './avatar-asset.js';
+export { AgentAvatarStateRepository } from './agent-avatar-state.js';
+export type { AgentAvatarStateRow, AgentAvatarStateNew } from './agent-avatar-state.js';
+export { AgentAvatarHistoryRepository } from './agent-avatar-history.js';
+export type { AgentAvatarHistoryRow, AgentAvatarHistoryNew } from './agent-avatar-history.js';
 export { ConversationRepository, decodeConversationCursor, encodeConversationCursor } from './conversation.js';
 export type { ConversationRow, ConversationNew, ConversationCursor } from './conversation.js';
 export { MessageRepository, decodeMessageCursor, encodeMessageCursor } from './message.js';

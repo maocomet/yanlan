@@ -7,7 +7,7 @@ import {
   GenerationRunRegistry,
 } from '../chat/index.js';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
-import { loadConfig, type AppConfig } from '../config/index.js';
+import { loadConfig, DEFAULT_AVATAR_DATA_DIR, type AppConfig } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
 import { registerHealthRoutes } from '../health/routes.js';
@@ -15,9 +15,12 @@ import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
 import {
   ActorRepository,
+  AgentAvatarHistoryRepository,
+  AgentAvatarStateRepository,
   AgentMCPLinkRepository,
   AgentProfileRepository,
   AuditLogRepository,
+  AvatarAssetRepository,
   ConversationRepository,
   ExternalRuntimeConfigRepository,
   GenerationEventRepository,
@@ -49,8 +52,10 @@ import { ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
 import { McpClientService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
 import { createWebSearchHandler, resolveAgentTools, ToolRegistry, UnifiedToolExecutor } from '../tools/index.js';
+import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES } from '../avatar/index.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
+import { registerAvatarRoutes } from '../routes/avatar.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMcpServerRoutes } from '../routes/mcp-server.js';
@@ -185,6 +190,8 @@ export interface BuildAppOptions {
   mcpServerFetch?: typeof fetch;
   /** 6.4 MCP 连接测试超时（ms），缺省 MCP_INITIALIZE_TIMEOUT_MS（15s）。 */
   mcpServerTestTimeoutMs?: number;
+  /** 7.1 Avatar 上传解码后字节上限（测试注入小值验证超限拒绝）；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。 */
+  avatarMaxUploadBytes?: number;
 }
 
 /**
@@ -461,6 +468,22 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       linkRepo: mcpLinkRepo,
       auditRepo,
     });
+
+    // 7.1 Avatar 图库数据面：本地磁盘（AVATAR_DATA_DIR，缺省 ./data/avatars）+ DB 元数据 + 路由。
+    // 构造即建目录（幂等）；上传写盘事务（先写盘 → 插行 → 失败删文件，§16 §13 ③）在 service 内完成。
+    const avatarAssetRepo = new AvatarAssetRepository(opts.db);
+    const avatarStateRepo = new AgentAvatarStateRepository(opts.db);
+    const avatarHistoryRepo = new AgentAvatarHistoryRepository(opts.db);
+    const avatarStorage = new AvatarStorage(config.avatarDataDir ?? DEFAULT_AVATAR_DATA_DIR);
+    const avatarService = new AvatarService({
+      tx,
+      assetRepo: avatarAssetRepo,
+      stateRepo: avatarStateRepo,
+      historyRepo: avatarHistoryRepo,
+      storage: avatarStorage,
+      maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
+    });
+    registerAvatarRoutes(app, { service: avatarService, auditRepo });
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）
     if (config.nodeEnv === 'test') {

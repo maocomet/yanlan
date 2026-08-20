@@ -21,6 +21,8 @@ export const ERROR_CODES = {
   internal_error: { httpStatus: 500 },
   edit_window_expired: { httpStatus: 409 },
   invalid_state: { httpStatus: 409 },
+  /** 7.1：软删被 `agent_avatar_state` 引用的头像资源（7-5，FK restrict；HTTP 409）。 */
+  avatar_in_use: { httpStatus: 409 },
   provider_unconfigured: { httpStatus: 500 },
   payload_too_large: { httpStatus: 413 },
   generation_in_progress: { httpStatus: 409 },

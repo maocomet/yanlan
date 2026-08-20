@@ -3,6 +3,8 @@ import type { AppConfig, NodeEnv } from './types.js';
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 4000;
 export const DEFAULT_MAX_REQUEST_BODY_BYTES = 1024 * 1024; // 1MB
+/** 7.1：头像本地磁盘存储根目录（§12 ①，相对进程 cwd）。 */
+export const DEFAULT_AVATAR_DATA_DIR = './data/avatars';
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -74,5 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authTokenPrevious: nonEmpty(env.AUTH_TOKEN_PREVIOUS),
     secretMasterKey: nonEmpty(env.SECRET_MASTER_KEY),
     databaseUrl: nonEmpty(env.DATABASE_URL),
+    // 7.1：头像本地磁盘存储目录；缺省 `./data/avatars`（§16 确认 §12 ①）。
+    avatarDataDir: nonEmpty(env.AVATAR_DATA_DIR) ?? DEFAULT_AVATAR_DATA_DIR,
   };
 }

@@ -1,0 +1,312 @@
+/**
+ * 7.1 Avatar 资源与状态服务（chat_backend_test）：
+ * POST 上传（base64 → 写盘 + 元数据 + checksum）/ 大小超限拒绝（413）/ 非法输入 400 /
+ * checksum 去重（200 + 既有 id，不重复写盘）/ GET 列表游标分页（active 元数据）/ DELETE 软删
+ * （未使用 204、已使用 409 avatar_in_use、已删幂等 204、不存在 404）/ GET /agents/:id/avatar
+ * （有 → 状态+资源元数据、无 → null）/ GET /avatar-assets/:id/content（mime_type + 字节回显 +
+ * Cache-Control；deleted 可读；文件缺失 404）。
+ * 测试用临时目录（AVATAR_DATA_DIR → os.tmpdir 下），beforeEach 清理。
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AppConfig } from '../src/config/types.js';
+import {
+  ActorRepository,
+  AgentAvatarHistoryRepository,
+  AgentAvatarStateRepository,
+  AvatarAssetRepository,
+} from '../src/repository/index.js';
+import { AvatarService, AvatarStorage } from '../src/avatar/index.js';
+import { TransactionManager } from '../src/db/db.js';
+import { buildApp } from '../src/server/app.js';
+import { ulid } from '../src/types/ulid.js';
+import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+
+const url = resolveTestDatabaseUrl();
+const runIfDb = url !== undefined ? describe : describe.skip;
+
+const AUTH = { authorization: 'Bearer test-token' };
+
+/** 假 PNG 头（任意二进制；不含真实 Secret，Secret 边界）。 */
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+
+function b64(buf: Buffer): string {
+  return buf.toString('base64');
+}
+
+function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
+  return {
+    host: '127.0.0.1',
+    port: 4000,
+    nodeEnv: 'test',
+    logLevel: 'silent',
+    logRedact: true,
+    maxRequestBodyBytes: 1024 * 1024,
+    authToken: 'test-token',
+    ...partial,
+  };
+}
+
+runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
+  let t: TestDb;
+  let tempDir: string;
+
+  beforeAll(async () => {
+    t = await createTestDb(url!);
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yanlan-avatar-'));
+  });
+  beforeEach(async () => {
+    await t.truncateAll();
+    // 清空测试存储目录（保留目录本身）
+    for (const f of fs.readdirSync(tempDir)) {
+      fs.rmSync(path.join(tempDir, f), { force: true });
+    }
+  });
+  afterEach(async () => {
+    for (const f of fs.readdirSync(tempDir)) {
+      fs.rmSync(path.join(tempDir, f), { force: true });
+    }
+  });
+  afterAll(async () => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    await t.pool.end();
+  });
+
+  async function makeApp(maxBytes?: number) {
+    return buildApp({
+      config: testConfig({ avatarDataDir: tempDir }),
+      db: t.db,
+      logger: false,
+      avatarMaxUploadBytes: maxBytes,
+    });
+  }
+
+  async function upload(app: Awaited<ReturnType<typeof makeApp>>, overrides: Record<string, unknown> = {}) {
+    return app.inject({
+      method: 'POST',
+      url: '/api/v1/avatar-assets',
+      headers: AUTH,
+      payload: { data_base64: b64(PNG_BYTES), original_name: 'a.png', mime_type: 'image/png', ...overrides },
+    });
+  }
+
+  it('POST 上传 → 201；磁盘文件存在且字节一致 + 元数据行（checksum / status / width·height null）；storage_key 不外泄', async () => {
+    const app = await makeApp();
+    const res = await upload(app);
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.avatar_asset).toMatchObject({
+      original_name: 'a.png',
+      mime_type: 'image/png',
+      size_bytes: PNG_BYTES.length,
+      width: null,
+      height: null,
+      status: 'active',
+    });
+    expect(body.avatar_asset.checksum_sha256).toMatch(/^[0-9a-f]{64}$/);
+    const row = await new AvatarAssetRepository(t.db).findById(body.avatar_asset.id);
+    expect(row).toBeDefined();
+    expect(row!.storageKey).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}\.png$/);
+    const filePath = path.join(tempDir, row!.storageKey);
+    expect(fs.existsSync(filePath)).toBe(true);
+    expect(fs.readFileSync(filePath)).toEqual(PNG_BYTES);
+    // DB 只存元数据不存字节；storage_key 不暴露给客户端
+    expect(JSON.stringify(body)).not.toContain(row!.storageKey);
+  });
+
+  it('POST 超过大小上限 → 413 payload_too_large（不写盘、不插行）', async () => {
+    const app = await makeApp(100); // 注入小上限（2MB 候选由父进程复核）
+    const big = Buffer.alloc(200, 1);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/avatar-assets',
+      headers: AUTH,
+      payload: { data_base64: big.toString('base64'), original_name: 'big.bin', mime_type: 'application/octet-stream' },
+    });
+    expect(res.statusCode).toBe(413);
+    expect(res.json().error.code).toBe('payload_too_large');
+    expect(fs.readdirSync(tempDir)).toHaveLength(0);
+    expect(await countRows(t.pool, 'avatar_asset')).toBe(0);
+  });
+
+  it('POST 空 data_base64 / 非法 base64 / 非法 mime → 400', async () => {
+    const app = await makeApp();
+    const empty = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: '', mime_type: 'image/png' },
+    });
+    expect(empty.statusCode).toBe(400);
+    const badB64 = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: '!!!not-base64!!!', mime_type: 'image/png' },
+    });
+    expect(badB64.statusCode).toBe(400);
+    const badMime = await app.inject({
+      method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+      payload: { data_base64: b64(PNG_BYTES), mime_type: 'image' },
+    });
+    expect(badMime.statusCode).toBe(400);
+  });
+
+  it('POST checksum 去重 → 200 + 既有 id + deduped；不重复写盘 / 插行', async () => {
+    const app = await makeApp();
+    const first = await upload(app);
+    expect(first.statusCode).toBe(201);
+    const firstId = first.json().avatar_asset.id;
+    const filesAfterFirst = fs.readdirSync(tempDir).length;
+    const second = await upload(app); // 同字节
+    expect(second.statusCode).toBe(200);
+    const body = second.json();
+    expect(body.deduped).toBe(true);
+    expect(body.avatar_asset.id).toBe(firstId);
+    expect(fs.readdirSync(tempDir)).toHaveLength(filesAfterFirst);
+    expect(await countRows(t.pool, 'avatar_asset')).toBe(1);
+  });
+
+  it('GET 列表游标分页：active 元数据（不含文件字节）；next_cursor 翻页无重复', async () => {
+    const app = await makeApp();
+    for (let i = 0; i < 3; i += 1) {
+      const buf = Buffer.concat([PNG_BYTES, Buffer.from([i])]);
+      const res = await app.inject({
+        method: 'POST', url: '/api/v1/avatar-assets', headers: AUTH,
+        payload: { data_base64: b64(buf), original_name: `a${i}.png`, mime_type: 'image/png' },
+      });
+      expect(res.statusCode).toBe(201);
+    }
+    const page1 = await app.inject({ method: 'GET', url: '/api/v1/avatar-assets?limit=2', headers: AUTH });
+    expect(page1.statusCode).toBe(200);
+    const b1 = page1.json();
+    expect(b1.avatar_assets).toHaveLength(2);
+    expect(b1.next_cursor).toBeTruthy();
+    expect(JSON.stringify(b1)).not.toContain('data_base64');
+    const page2 = await app.inject({
+      method: 'GET',
+      url: `/api/v1/avatar-assets?limit=2&cursor=${encodeURIComponent(b1.next_cursor)}`,
+      headers: AUTH,
+    });
+    expect(page2.statusCode).toBe(200);
+    const b2 = page2.json();
+    expect(b2.avatar_assets).toHaveLength(1);
+    expect(b2.next_cursor).toBeNull();
+    const ids = [...b1.avatar_assets.map((a: { id: string }) => a.id), ...b2.avatar_assets.map((a: { id: string }) => a.id)];
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it('DELETE 未使用 → 204（status=deleted、列表不含）；再次删除 → 204 幂等；不存在 → 404', async () => {
+    const app = await makeApp();
+    const up = await upload(app);
+    const id = up.json().avatar_asset.id;
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${id}`, headers: AUTH });
+    expect(del.statusCode).toBe(204);
+    const row = await new AvatarAssetRepository(t.db).findById(id);
+    expect(row!.status).toBe('deleted');
+    const list = await app.inject({ method: 'GET', url: '/api/v1/avatar-assets', headers: AUTH });
+    expect(list.json().avatar_assets).toHaveLength(0);
+    const delAgain = await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${id}`, headers: AUTH });
+    expect(delAgain.statusCode).toBe(204); // 幂等（本关选择，见报告）
+    const nf = await app.inject({ method: 'DELETE', url: '/api/v1/avatar-assets/nope', headers: AUTH });
+    expect(nf.statusCode).toBe(404);
+  });
+
+  it('DELETE 已使用（被 agent_avatar_state 引用）→ 409 avatar_in_use；状态保持 active', async () => {
+    const app = await makeApp();
+    const up = await upload(app);
+    const id = up.json().avatar_asset.id;
+    const actor = await new ActorRepository(t.db).create({ slug: `ag-${ulid().slice(0, 8)}`, name: 'T' });
+    await new AgentAvatarStateRepository(t.db).upsertByAgent({
+      agentId: actor.id,
+      avatarAssetId: id,
+      changedBy: 'system',
+    });
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${id}`, headers: AUTH });
+    expect(del.statusCode).toBe(409);
+    expect(del.json().error.code).toBe('avatar_in_use');
+    const row = await new AvatarAssetRepository(t.db).findById(id);
+    expect(row!.status).toBe('active');
+  });
+
+  it('GET /agents/:id/avatar：无状态 → null；有 → 状态 + 关联资源元数据', async () => {
+    const app = await makeApp();
+    const actor = await new ActorRepository(t.db).create({ slug: `ag-${ulid().slice(0, 8)}`, name: 'T' });
+    const none = await app.inject({ method: 'GET', url: `/api/v1/agents/${actor.id}/avatar`, headers: AUTH });
+    expect(none.statusCode).toBe(200);
+    expect(none.json().avatar).toBeNull();
+    const up = await upload(app);
+    const assetId = up.json().avatar_asset.id;
+    await new AgentAvatarStateRepository(t.db).upsertByAgent({
+      agentId: actor.id,
+      avatarAssetId: assetId,
+      changedBy: 'ai',
+      changedAt: new Date('2026-08-20T00:00:00Z'),
+    });
+    const res = await app.inject({ method: 'GET', url: `/api/v1/agents/${actor.id}/avatar`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    const avatar = res.json().avatar;
+    expect(avatar.agent_id).toBe(actor.id);
+    expect(avatar.avatar_asset_id).toBe(assetId);
+    expect(avatar.changed_by).toBe('ai');
+    expect(avatar.changed_at).toBe('2026-08-20T00:00:00.000Z');
+    expect(avatar.asset).toMatchObject({ id: assetId, mime_type: 'image/png' });
+  });
+
+  it('service.setCurrentAvatar（7.2 用）：按 agent 覆盖 state + 写 history 同事务；再次调用覆盖且 history append', async () => {
+    const app = await makeApp();
+    const up = await upload(app);
+    const assetId = up.json().avatar_asset.id;
+    const actor = await new ActorRepository(t.db).create({ slug: `ag-${ulid().slice(0, 8)}`, name: 'T' });
+    const service = new AvatarService({
+      tx: new TransactionManager(t.db),
+      assetRepo: new AvatarAssetRepository(t.db),
+      stateRepo: new AgentAvatarStateRepository(t.db),
+      historyRepo: new AgentAvatarHistoryRepository(t.db),
+      storage: new AvatarStorage(tempDir),
+    });
+    await service.setCurrentAvatar({
+      agentId: actor.id,
+      avatarAssetId: assetId,
+      changedBy: 'ai',
+      reason: 'set_my_avatar',
+    });
+    const state = await new AgentAvatarStateRepository(t.db).getByAgent(actor.id);
+    expect(state).toMatchObject({ agentId: actor.id, avatarAssetId: assetId, changedBy: 'ai' });
+    let history = await new AgentAvatarHistoryRepository(t.db).listByAgent(actor.id);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ agentId: actor.id, avatarAssetId: assetId, changedBy: 'ai', reason: 'set_my_avatar' });
+    // 再次调用 → state 覆盖 + history 追加（同事务）
+    await service.setCurrentAvatar({ agentId: actor.id, avatarAssetId: assetId, changedBy: 'system', reason: 'manual' });
+    const state2 = await new AgentAvatarStateRepository(t.db).getByAgent(actor.id);
+    expect(state2!.changedBy).toBe('system');
+    history = await new AgentAvatarHistoryRepository(t.db).listByAgent(actor.id);
+    expect(history).toHaveLength(2);
+    const sysRow = history.find((h) => h.changedBy === 'system' && h.reason === 'manual');
+    expect(sysRow).toBeDefined();
+    expect(sysRow).toMatchObject({ agentId: actor.id, avatarAssetId: assetId });
+  });
+
+  it('GET /avatar-assets/:id/content：mime_type + Cache-Control + 字节回显；deleted 仍可读；文件缺失 → 404', async () => {
+    const app = await makeApp();
+    const up = await upload(app);
+    const id = up.json().avatar_asset.id;
+    const res = await app.inject({ method: 'GET', url: `/api/v1/avatar-assets/${id}/content`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('image/png');
+    expect(res.headers['cache-control']).toBe('public, max-age=3600');
+    expect(res.rawPayload).toEqual(PNG_BYTES);
+    // 软删后内容仍可读（历史头像可显示）
+    await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${id}`, headers: AUTH });
+    const deleted = await app.inject({ method: 'GET', url: `/api/v1/avatar-assets/${id}/content`, headers: AUTH });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.rawPayload).toEqual(PNG_BYTES);
+    // 文件缺失 → 404
+    const row = await new AvatarAssetRepository(t.db).findById(id);
+    fs.rmSync(path.join(tempDir, row!.storageKey));
+    const missing = await app.inject({ method: 'GET', url: `/api/v1/avatar-assets/${id}/content`, headers: AUTH });
+    expect(missing.statusCode).toBe(404);
+    const nf = await app.inject({ method: 'GET', url: '/api/v1/avatar-assets/nope/content', headers: AUTH });
+    expect(nf.statusCode).toBe(404);
+  });
+});
