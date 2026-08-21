@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
@@ -119,8 +119,21 @@ export class AttachmentStorage {
     return existsSync(this.resolvePath(storageKey));
   }
 
-  /** content 端点流式返回。 */
-  createReadStream(storageKey: string): Readable {
+  /** 文件大小（Gate 3b Range / Content-Length 用）；文件缺失 → undefined。 */
+  stat(storageKey: string): { size: number } | undefined {
+    try {
+      const st = statSync(this.resolvePath(storageKey));
+      return { size: st.size };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** content 端点流式返回；`range` 提供时仅输出 `[start, end]` 字节（Gate 3b Range 206）。 */
+  createReadStream(storageKey: string, range?: { start: number; end: number }): Readable {
+    if (range !== undefined) {
+      return createReadStream(this.resolvePath(storageKey), { start: range.start, end: range.end });
+    }
     return createReadStream(this.resolvePath(storageKey));
   }
 }

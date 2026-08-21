@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { messageAttachment } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -43,5 +43,15 @@ export class MessageAttachmentRepository extends BaseRepository {
       .from(messageAttachment)
       .where(eq(messageAttachment.attachmentId, attachmentId));
     return rows.length;
+  }
+
+  /** 批量按消息取全部关联（Gate 3b：消息列表 / 会话详情 attachments 一次性装载，避免 N+1）。 */
+  async listByMessages(messageIds: string[]): Promise<MessageAttachmentRow[]> {
+    if (messageIds.length === 0) return [];
+    return this.db
+      .select()
+      .from(messageAttachment)
+      .where(inArray(messageAttachment.messageId, messageIds))
+      .orderBy(asc(messageAttachment.ordinal));
   }
 }

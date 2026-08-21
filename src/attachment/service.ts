@@ -250,6 +250,31 @@ export class AttachmentService {
     return { asset, stream: this.deps.storage.createReadStream(asset.storageKey) };
   }
 
+  /** 内容端点元信息（资源 + 文件总大小；Range 判定 / Content-Length 用）；文件缺失 → 'not_found'。 */
+  async stat(id: string): Promise<{ asset: AttachmentAssetRow; size: number } | 'not_found'> {
+    const asset = await this.deps.assetRepo.findById(id);
+    if (asset === undefined) return 'not_found';
+    const st = this.deps.storage.stat(asset.storageKey);
+    if (st === undefined) return 'not_found';
+    return { asset, size: st.size };
+  }
+
+  /**
+   * Range 感知字节读取（Gate 3b content 端点）：
+   * 返回资源元数据 + 文件总大小 + `[start, end]` 字节读取流（含 deleted 历史可读）；
+   * 资源不存在 / 磁盘文件缺失 → 'not_found'。调用方负责 Range 边界校验（start/end 已落在 size 内）。
+   */
+  async openContent(
+    id: string,
+    range: { start: number; end: number },
+  ): Promise<{ asset: AttachmentAssetRow; size: number; stream: Readable } | 'not_found'> {
+    const asset = await this.deps.assetRepo.findById(id);
+    if (asset === undefined) return 'not_found';
+    const st = this.deps.storage.stat(asset.storageKey);
+    if (st === undefined) return 'not_found';
+    return { asset, size: st.size, stream: this.deps.storage.createReadStream(asset.storageKey, range) };
+  }
+
   /**
    * 删除：被 message_attachment / generation_attachment_link 引用（FK restrict 兜底）→ 只软删
    * （历史保留、文件保留）；未引用 → 物理删除（行 + 文件 best-effort）。删除竞态：并发出现引用

@@ -1,20 +1,30 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { ActorRepository, ConversationRepository, MessageRepository } from '../repository/index.js';
+import {
+  ActorRepository,
+  AttachmentAssetRepository,
+  ConversationRepository,
+  MessageAttachmentRepository,
+  MessageRepository,
+} from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toConversationDto, toMessageDto } from './dto.js';
+import { loadAttachmentsByMessages } from './message.js';
 
 export interface ConversationRouteDeps {
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   actorRepo: ActorRepository;
+  /** v0.2 Gate 3b：会话详情 recent_messages 的 attachments 元数据装载。 */
+  messageAttachmentRepo: MessageAttachmentRepository;
+  assetRepo: AttachmentAssetRepository;
 }
 
 /**
  * 会话 API（第三关 §5.2 / §5.6，顺序书 5.1 · Chat Core 输入侧）：
  * - POST 创建会话（幂等 201；不在空会话随意设置 last_message_at，由首条消息写入时同事务更新）；
  * - GET 游标列表（按 agent_id，newest-first，基于 `(last_message_at, id)`，第三关 §2.4）；
- * - GET :id 含最近 N 条消息（默认 20，上限 100）。
+ * - GET :id 含最近 N 条消息（默认 20，上限 100；每条携带 attachments 元数据数组）。
  */
 export function registerConversationRoutes(app: FastifyInstance, deps: ConversationRouteDeps): void {
   app.post(
@@ -84,10 +94,14 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       limit,
       includeDeleted: true,
     });
+    const attachments = await loadAttachmentsByMessages(deps, recent.items);
     return {
       conversation: toConversationDto(conv),
       // 最近 N 条按 conversation_seq 升序返回（客户端直接渲染），软删消息携带 deleted_at。
-      recent_messages: recent.items.slice().reverse().map(toMessageDto),
+      recent_messages: recent.items
+        .slice()
+        .reverse()
+        .map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
     };
   });
 

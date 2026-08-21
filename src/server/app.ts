@@ -1,3 +1,4 @@
+import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
   GenerationAbortService,
@@ -9,6 +10,13 @@ import {
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../context/index.js';
 import {
   loadConfig,
+  DEFAULT_ATTACHMENT_DIR,
+  DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS,
+  DEFAULT_ATTACHMENT_MAX_FILE_BYTES,
+  DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST,
+  DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS,
+  DEFAULT_ATTACHMENT_MAX_PDF_PAGES,
+  DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES,
   DEFAULT_AVATAR_DATA_DIR,
   DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
   DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN,
@@ -27,16 +35,20 @@ import {
   AgentAvatarStateRepository,
   AgentMCPLinkRepository,
   AgentProfileRepository,
+  AttachmentAssetRepository,
+  AttachmentDerivativeRepository,
   AuditLogRepository,
   AvatarAssetRepository,
   ConversationRepository,
   ExternalRuntimeConfigRepository,
+  GenerationAttachmentLinkRepository,
   GenerationEventRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   GenerationUsageRepository,
   IdempotencyRecordRepository,
   MCPServerRepository,
+  MessageAttachmentRepository,
   MessageRepository,
   MessageRevisionRepository,
   ProviderConnectionRepository,
@@ -76,8 +88,11 @@ import {
   UnifiedToolExecutor,
 } from '../tools/index.js';
 import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES } from '../avatar/index.js';
+import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
+import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
+import { registerAttachmentRoutes } from '../routes/attachment.js';
 import { registerAvatarRoutes } from '../routes/avatar.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerExternalRuntimeConfigRoutes } from '../routes/external-runtime-config.js';
@@ -365,10 +380,72 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       channelIdleMs: opts.sseChannelIdleMs,
     });
 
+    // v0.2 Gate 3b：附件限额（全部配置化；缺省来自 config/load.ts，测试可注入小值）。
+    const attachmentLimits: AttachmentLimits = {
+      maxFileBytes: config.attachmentMaxFileBytes ?? DEFAULT_ATTACHMENT_MAX_FILE_BYTES,
+      maxFilesPerRequest: config.attachmentMaxFilesPerRequest ?? DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST,
+      maxImagePixels: config.attachmentMaxImagePixels ?? DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS,
+      maxPdfPages: config.attachmentMaxPdfPages ?? DEFAULT_ATTACHMENT_MAX_PDF_PAGES,
+      maxAudioSeconds: config.attachmentMaxAudioSeconds ?? DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS,
+      totalStorageBytes: config.attachmentTotalStorageBytes ?? DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES,
+    };
+    // v0.2 Gate 3b：multipart 流式解析（@fastify/multipart，MIT）。
+    // `fileSize = maxFileBytes + 1`：让 AttachmentStorage.writeTempFromStream 的字节计数先抛 413
+    // 并清理临时文件（busboy 不会在刚好 maxFileBytes 处静默截断）；files 上限兜底但单文件 API 在
+    // 路由内自行拒绝第二个文件。
+    app.register(multipart, {
+      throwFileSizeLimit: false,
+      limits: {
+        parts: 1000,
+        files: Math.max(1, attachmentLimits.maxFilesPerRequest),
+        fields: 10,
+        fieldSize: 64 * 1024,
+        fieldNameSize: 100,
+        headerPairs: 2000,
+        fileSize: attachmentLimits.maxFileBytes + 1,
+      },
+    });
+    // v0.2 Gate 3b：附件领域（数据面 Gate 3a）实例化——storage + 服务 + 路由依赖。
+    const attachmentAssetRepo = new AttachmentAssetRepository(opts.db);
+    const attachmentDerivativeRepo = new AttachmentDerivativeRepository(opts.db);
+    const messageAttachmentRepo = new MessageAttachmentRepository(opts.db);
+    const generationAttachmentLinkRepo = new GenerationAttachmentLinkRepository(opts.db);
+    const attachmentStorage = new AttachmentStorage(config.attachmentDir ?? DEFAULT_ATTACHMENT_DIR);
+    const attachmentService = new AttachmentService({
+      tx,
+      assetRepo: attachmentAssetRepo,
+      messageAttachmentRepo,
+      derivativeRepo: attachmentDerivativeRepo,
+      generationAttachmentLinkRepo,
+      storage: attachmentStorage,
+      limits: attachmentLimits,
+    });
+
     // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
-    registerConversationRoutes(app, { conversationRepo, messageRepo, actorRepo });
-    registerMessageRoutes(app, { conversationRepo, messageRepo, revisionRepo, tx });
-    registerMessageEditRoutes(app, { conversationRepo, messageRepo, revisionRepo, settingsRepo, tx });
+    registerConversationRoutes(app, {
+      conversationRepo,
+      messageRepo,
+      actorRepo,
+      messageAttachmentRepo,
+      assetRepo: attachmentAssetRepo,
+    });
+    registerMessageRoutes(app, {
+      conversationRepo,
+      messageRepo,
+      revisionRepo,
+      tx,
+      messageAttachmentRepo,
+      assetRepo: attachmentAssetRepo,
+    });
+    registerMessageEditRoutes(app, {
+      conversationRepo,
+      messageRepo,
+      revisionRepo,
+      settingsRepo,
+      tx,
+      messageAttachmentRepo,
+      assetRepo: attachmentAssetRepo,
+    });
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
@@ -631,6 +708,15 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
     });
     registerAvatarRoutes(app, { service: avatarService, auditRepo });
+
+    // v0.2 Gate 3b：附件 API（上传 / 元数据 / content+Range / thumbnail / delete）。
+    // 上传幂等手工接入 IdempotencyService（multipart 的 req.body 不可哈希，见路由内注释）。
+    registerAttachmentRoutes(app, {
+      service: attachmentService,
+      auditRepo,
+      idempotencyService,
+      limits: attachmentLimits,
+    });
 
     // 7.2 Avatar 内部工具接线（7-1）：list_avatar_gallery / set_my_avatar 注册进 ToolRegistry（builtin），
     // 声明经 resolveAgentTools 无条件注入冻结进 snapshot.tools（§16 §12 ⑤）；set_my_avatar 身份边界（7-2）

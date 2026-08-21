@@ -26,6 +26,12 @@ export const ERROR_CODES = {
   provider_unconfigured: { httpStatus: 500 },
   payload_too_large: { httpStatus: 413 },
   generation_in_progress: { httpStatus: 409 },
+  /** v0.2 Gate 3b：附件资源不存在或不可访问（404，稳定 machine code，Gate 4 §5.4 契约）。 */
+  attachment_not_found: { httpStatus: 404 },
+  /** v0.2 Gate 3b：缩略图尚未生成（404 + 明确状态，区别于资源不存在）。 */
+  thumbnail_not_available: { httpStatus: 404 },
+  /** v0.2 Gate 3b：Range 请求不满足（416；多 Range 明确策略也走此码）。 */
+  range_not_satisfiable: { httpStatus: 416 },
   // 5.3 Review：Context budget 超限（protected context > token budget）——Chat/Context domain error，
   // 独立错误码，不并入 Runtime Provider error 系列。
   context_budget_exceeded: { httpStatus: 422 },

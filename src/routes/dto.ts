@@ -4,6 +4,8 @@ import type {
   AgentAvatarStateRow,
   AgentMCPLinkRow,
   AgentProfileRow,
+  AttachmentAssetRow,
+  AttachmentDerivativeRow,
   AvatarAssetRow,
   ConversationRow,
   ExternalRuntimeConfigRow,
@@ -34,7 +36,7 @@ export function toConversationDto(row: ConversationRow) {
   };
 }
 
-export function toMessageDto(row: MessageRow) {
+export function toMessageDto(row: MessageRow, attachments: AttachmentAssetRow[] = []) {
   return {
     id: row.id,
     conversation_id: row.conversationId,
@@ -45,9 +47,71 @@ export function toMessageDto(row: MessageRow) {
     content_type: row.contentType,
     content: row.content,
     status: row.status,
+    // v0.2 Gate 3b：消息附件元数据数组（不含字节；无附件 → []）。旧字段全部保留（向后兼容加法）。
+    attachments: attachments.map(toAttachmentSummaryDto),
     edited_at: row.editedAt?.toISOString() ?? null,
     created_at: row.createdAt.toISOString(),
     deleted_at: row.deletedAt?.toISOString() ?? null,
+  };
+}
+
+/**
+ * 附件 DTO（v0.2 Gate 3b §4.3）：
+ * **永不返回 storage_key / 磁盘绝对路径**；content_url 是受控 API 相对端点（非静态 URL）。
+ * `toAttachmentSummaryDto` 用于消息 DTO attachments（轻量：不含派生明细）；
+ * `toAttachmentDto` 用于 GET /attachments/:id 与上传响应（元数据 + 处理状态 + 可用派生物）。
+ */
+export function toAttachmentSummaryDto(row: AttachmentAssetRow) {
+  return {
+    id: row.id,
+    original_name: row.originalName,
+    mime_type: row.mimeType,
+    size_bytes: row.sizeBytes,
+    kind: row.kind,
+    status: row.status,
+    content_url: `/api/v1/attachments/${row.id}/content`,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+export function toDerivativeDto(row: AttachmentDerivativeRow) {
+  return {
+    kind: row.kind,
+    status: row.status,
+    error_code: row.errorCode ?? null,
+    metadata: row.metadata,
+  };
+}
+
+/** 派生状态 → 附件「处理状态」聚合（pending < processing < failed < ready 的加权）。 */
+export function computeAttachmentProcessingStatus(
+  derivatives: AttachmentDerivativeRow[],
+  assetStatus: AttachmentAssetRow['status'],
+): string {
+  if (assetStatus === 'deleted') return 'deleted';
+  if (assetStatus === 'failed') return 'failed';
+  if (derivatives.length === 0) return 'ready';
+  if (derivatives.some((d) => d.status === 'processing')) return 'processing';
+  if (derivatives.some((d) => d.status === 'pending')) return 'pending';
+  if (derivatives.some((d) => d.status === 'failed')) return 'failed';
+  return 'ready';
+}
+
+export function toAttachmentDto(row: AttachmentAssetRow, derivatives: AttachmentDerivativeRow[] = []) {
+  const thumbnail = derivatives.find((d) => d.kind === 'thumbnail' && d.status === 'ready' && d.storageKey !== null);
+  return {
+    id: row.id,
+    original_name: row.originalName,
+    mime_type: row.mimeType,
+    size_bytes: row.sizeBytes,
+    kind: row.kind,
+    status: row.status,
+    metadata: row.metadata,
+    processing_status: computeAttachmentProcessingStatus(derivatives, row.status),
+    derivatives: derivatives.map(toDerivativeDto),
+    content_url: `/api/v1/attachments/${row.id}/content`,
+    thumbnail_url: thumbnail !== undefined ? `/api/v1/attachments/${row.id}/thumbnail` : null,
+    created_at: row.createdAt.toISOString(),
   };
 }
 

@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { attachmentAsset } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -54,6 +54,12 @@ export class AttachmentAssetRepository extends BaseRepository {
       .where(eq(attachmentAsset.storageKey, storageKey))
       .limit(1);
     return row;
+  }
+
+  /** 按 id 批量取（Gate 3b：消息 DTO attachments / 事务内 attachment_ids 校验用）。 */
+  async listByIds(ids: string[]): Promise<AttachmentAssetRow[]> {
+    if (ids.length === 0) return [];
+    return this.db.select().from(attachmentAsset).where(inArray(attachmentAsset.id, ids));
   }
 
   /** 软删：`status='active'→'deleted'`（历史保留，文件保留）。并发已删 → undefined。 */
