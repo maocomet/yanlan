@@ -48,10 +48,12 @@ import {
 } from '../repository/index.js';
 import {
   ChatRuntimeError,
+  createDeepSeekRuntimeFromSnapshot,
   createExternalRuntimeChatRuntimeFromConfig,
   createGlmRuntimeFromSnapshot,
   createOpenRouterRuntimeFromSnapshot,
   RuntimeRegistry,
+  type DeepSeekSnapshotInput,
   type GlmSnapshotInput,
   type OpenRouterSnapshotInput,
   type ToolExecutor,
@@ -131,6 +133,11 @@ export function createSnapshotRuntimeRegistry(
     resolveOpenRouterApiKey?: (ref: string) => Promise<string>;
     resolveGlmApiKey?: (ref: string) => Promise<string>;
     /**
+     * Gate 2b：deepseek key 解析回调（同 openrouter/glm，经 ProviderConnectionSecretService
+     * resolveApiKeyByRefOrThrow fail-closed）。提供时注册 deepseek 工厂；否则未注册 fail-closed。
+     */
+    resolveDeepSeekApiKey?: (ref: string) => Promise<string>;
+    /**
      * 7.3（§16 §13 ④）：external token 解析回调（经 ExternalRuntimeSecretService
      * resolveAuthTokenByRefOrThrow，enabled=0 / 非法 ref fail-closed）。提供时 external factory
      * 用它替换 `secretStore.get` 路径；不提供则保持既有路径（fake/test 显式注入兼容）。
@@ -172,6 +179,17 @@ export function createSnapshotRuntimeRegistry(
       // 5.7 Final Review fail-closed 同 openrouter：resolveApiKeyByRefOrThrow 对非法/已撤销 ref
       // 抛 provider_unconfigured，factory 包装为 ChatRuntimeError('runtime_unavailable')，零 outbound。
       return createGlmRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveGlmApiKey! });
+    });
+  }
+  if (opts.resolveDeepSeekApiKey !== undefined) {
+    registry.register('deepseek', (config) => {
+      const snapshot = config as DeepSeekSnapshotInput | undefined;
+      if (snapshot === undefined) {
+        throw new ChatRuntimeError('runtime_unavailable', 'deepseek runtime requires generation runtime_snapshot');
+      }
+      // Gate 2b fail-closed 同 openrouter/glm：resolveApiKeyByRefOrThrow 对非法/已撤销 ref
+      // 抛 provider_unconfigured，factory 包装为 ChatRuntimeError('runtime_unavailable')，零 outbound。
+      return createDeepSeekRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveDeepSeekApiKey! });
     });
   }
   return registry;
@@ -423,6 +441,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         createSnapshotRuntimeRegistry(opts.secretStore, {
           resolveOpenRouterApiKey: resolveKeyByRef,
           resolveGlmApiKey: resolveKeyByRef,
+          // Gate 2b：deepseek 走同一 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow fail-closed。
+          resolveDeepSeekApiKey: resolveKeyByRef,
           resolveExternalTokenByRef,
         });
       // 6.3：web_search 内置工具——SearchProviderSecretService（5.7 模式 Secret persistence）+ Tavily

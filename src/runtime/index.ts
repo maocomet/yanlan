@@ -33,3 +33,4 @@ export type {
 } from './tool-loop.js';
 export * from './openrouter/index.js';
 export * from './glm/index.js';
+export * from './deepseek/index.js';

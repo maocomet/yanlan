@@ -1,3 +1,4 @@
+import { DeepSeekRuntime, type DeepSeekRuntimeOptions } from './deepseek/runtime.js';
 import { ChatRuntimeError } from './errors.js';
 import {
   ExternalRuntimeChatRuntime,
@@ -7,7 +8,8 @@ import type { ChatRuntime } from './interface.js';
 
 /**
  * 5.0 RuntimeRegistry：按 runtime_type 解析 ChatRuntime 工厂。
- * runtime_type ∈ ('openrouter','glm','external','deepseek')；5.8 / 5.9 注册后可用，本阶段仅 external 已注册。
+ * runtime_type ∈ ('openrouter','glm','external','deepseek')；5.8 / 5.9 注册 openrouter/glm，
+ * Gate 2b 注册 deepseek（生产路径经 app.ts createSnapshotRuntimeRegistry 按快照工厂注册）。
  * 支持测试注入 fake runtime。
  */
 
@@ -53,9 +55,20 @@ export class RuntimeRegistry {
   }
 }
 
-/** 默认 Registry：预注册 external（ExternalRuntimeChatRuntime）。openrouter / glm 留待 5.8 / 5.9 注册。 */
-export function createDefaultRuntimeRegistry(externalOptions: ExternalRuntimeChatRuntimeOptions): RuntimeRegistry {
+/**
+ * 默认 Registry：预注册 external（ExternalRuntimeChatRuntime）。
+ * openrouter / glm 经 app.ts createSnapshotRuntimeRegistry（生产快照路径）注册；
+ * **Gate 2b**：可选提供 `deepseekOptions` 时同时注册 deepseek（直接配置注入；生产快照路径在 app.ts，
+ * 经 createDeepSeekRuntimeFromSnapshot）。不提供 deepseekOptions → 未注册 fail-closed。
+ */
+export function createDefaultRuntimeRegistry(
+  externalOptions: ExternalRuntimeChatRuntimeOptions,
+  deepseekOptions?: DeepSeekRuntimeOptions,
+): RuntimeRegistry {
   const registry = new RuntimeRegistry();
   registry.register('external', () => new ExternalRuntimeChatRuntime(externalOptions));
+  if (deepseekOptions !== undefined) {
+    registry.register('deepseek', () => new DeepSeekRuntime(deepseekOptions));
+  }
   return registry;
 }
