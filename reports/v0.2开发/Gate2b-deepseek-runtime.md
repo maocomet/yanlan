@@ -155,7 +155,7 @@ DeepSeek 官方支持 OpenAI 兼容 function calling → 完整接入项目 tool
 
 ## 5. 提交
 
-- **Git commit**：`<填于提交后>`，message `feat(gate2): deepseek runtime 流式实现/测试（DeepSeekRuntime + mock + 集成）`。
+- **Git commit**：`2a31468`，message `feat(gate2): deepseek runtime 流式实现/测试（DeepSeekRuntime + mock + 集成）`。
 - **只 git add 本 Gate 文件**（未触碰用户未提交文件）：
   - `src/runtime/deepseek/`（新：errors.ts / usage.ts / runtime.ts / index.ts）
   - `src/runtime/index.ts`、`src/runtime/registry.ts`
