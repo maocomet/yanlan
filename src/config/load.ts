@@ -12,6 +12,14 @@ export const DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN = 10;
 export const DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR = 10;
 /** Gate 0 D5 / 任务书 §2.1：模型列表缓存 TTL 缺省 6 小时（21600s），配置化不写死。 */
 export const DEFAULT_MODEL_DISCOVERY_TTL_SECONDS = 21600;
+/** Gate 0 D6 / 任务书 §4.2：附件目录与限额缺省值（配置化不写死）。 */
+export const DEFAULT_ATTACHMENT_DIR = './data/attachments';
+export const DEFAULT_ATTACHMENT_MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST = 5;
+export const DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS = 40 * 1000 * 1000; // 40 MP
+export const DEFAULT_ATTACHMENT_MAX_PDF_PAGES = 200;
+export const DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS = 600; // 10 分钟
+export const DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -115,5 +123,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     // Gate 1 §2.2：管理员显式使用未知自定义模型开关（缺省关——保存 runtime_config 时校验模型存在且可用）。
     allowCustomModels: parseBoolean(env.ALLOW_CUSTOM_MODELS, false),
+    // Gate 0 D6 / 任务书 §4.2：附件目录与限额（全部配置化；超限 → 413）。
+    attachmentDir: nonEmpty(env.YANLAN_ATTACHMENT_DIR) ?? DEFAULT_ATTACHMENT_DIR,
+    attachmentMaxFileBytes: parseNonNegativeInt(env.ATTACHMENT_MAX_FILE_BYTES, DEFAULT_ATTACHMENT_MAX_FILE_BYTES),
+    attachmentMaxFilesPerRequest: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_FILES_PER_REQUEST,
+      DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST,
+    ),
+    attachmentMaxImagePixels: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_IMAGE_PIXELS,
+      DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS,
+    ),
+    attachmentMaxPdfPages: parseNonNegativeInt(env.ATTACHMENT_MAX_PDF_PAGES, DEFAULT_ATTACHMENT_MAX_PDF_PAGES),
+    attachmentMaxAudioSeconds: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_AUDIO_SECONDS,
+      DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS,
+    ),
+    attachmentTotalStorageBytes: parseNonNegativeInt(
+      env.ATTACHMENT_TOTAL_STORAGE_BYTES,
+      DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES,
+    ),
   };
 }

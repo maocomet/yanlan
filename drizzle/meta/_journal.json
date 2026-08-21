@@ -43,6 +43,13 @@
       "when": 1787333643827,
       "tag": "0005_sharp_terrax",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1787338593290,
+      "tag": "0006_tough_chamber",
+      "breakpoints": true
     }
   ]
 }

@@ -46,4 +46,20 @@ export interface AppConfig {
    * 打开后跳过该校验（自定义 base_url / 手工模型名场景）。**仅管理员显式开启**，缺省关闭。
    */
   allowCustomModels?: boolean;
+  /**
+   * YANLAN_ATTACHMENT_DIR（v0.2 Gate 3 §4.2）：附件磁盘存储根目录。
+   * 开发缺省 `./data/attachments`；部署建议 `/var/lib/yanlan/attachments`（禁止写入
+   * release/current 或静态站点目录）。可选字段——`buildApp` 缺省用 DEFAULT_ATTACHMENT_DIR。
+   */
+  attachmentDir?: string;
+  /**
+   * v0.2 Gate 3 §4.2 附件限额（Gate 0 D6，全部配置化）。缺省见 config/load.ts；
+   * 超限 → 413 payload_too_large / attachment_too_large。
+   */
+  attachmentMaxFileBytes?: number;
+  attachmentMaxFilesPerRequest?: number;
+  attachmentMaxImagePixels?: number;
+  attachmentMaxPdfPages?: number;
+  attachmentMaxAudioSeconds?: number;
+  attachmentTotalStorageBytes?: number;
 }

@@ -533,3 +533,107 @@ export const idempotencyRecord = pgTable(
     index('idempotency_record_expires_at_idx').on(t.expiresAt),
   ],
 );
+
+// ── 24. attachment_asset（v0.2 Gate 3）──────────────────────────
+// 可复用、可鉴权的二进制资源。storage_key 服务端随机不可预测；original_name 仅展示；
+// sha256 非唯一（不同用户/权限域不得因去重泄漏「文件已存在」，Gate 0 D3）。
+export const attachmentAsset = pgTable(
+  'attachment_asset',
+  {
+    id: text('id').primaryKey(),
+    storageKey: text('storage_key').notNull(),
+    originalName: text('original_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('uploaded'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('attachment_asset_storage_key_uq').on(t.storageKey),
+    index('attachment_asset_status_idx').on(t.status),
+    index('attachment_asset_sha256_idx').on(t.sha256),
+    check('attachment_asset_size_bytes_check', sql`${t.sizeBytes} > 0`),
+    check(
+      'attachment_asset_kind_check',
+      sql`${t.kind} in ('image','audio','pdf','document','other')`,
+    ),
+    check(
+      'attachment_asset_status_check',
+      sql`${t.status} in ('uploaded','processing','ready','failed','deleted')`,
+    ),
+  ],
+);
+
+// ── 25. message_attachment（v0.2 Gate 3）────────────────────────
+// 消息与附件多对多/顺序。删消息 → CASCADE；被消息引用的附件 → RESTRICT（只能软删）。
+export const messageAttachment = pgTable(
+  'message_attachment',
+  {
+    id: text('id').primaryKey(),
+    messageId: text('message_id').notNull().references(() => message.id, { onDelete: 'cascade' }),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'restrict' }),
+    ordinal: integer('ordinal').notNull(),
+    role: text('role').notNull().default('user'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('message_attachment_message_attachment_uq').on(t.messageId, t.attachmentId),
+    uniqueIndex('message_attachment_message_ordinal_uq').on(t.messageId, t.ordinal),
+    index('message_attachment_attachment_id_idx').on(t.attachmentId),
+    check('message_attachment_role_check', sql`${t.role} in ('user','assistant')`),
+  ],
+);
+
+// ── 26. attachment_derivative（v0.2 Gate 3）─────────────────────
+// PDF 提取文本 / 缩略图 / 音频转写等派生物；每种派生每附件至多一条（uq）。
+// 解析失败不影响原文件可下载：status='failed' + error_code。
+export const attachmentDerivative = pgTable(
+  'attachment_derivative',
+  {
+    id: text('id').primaryKey(),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('pending'),
+    textContent: text('text_content'),
+    storageKey: text('storage_key'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    errorCode: text('error_code'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('attachment_derivative_uq').on(t.attachmentId, t.kind),
+    index('attachment_derivative_status_idx').on(t.status),
+    check(
+      'attachment_derivative_kind_check',
+      sql`${t.kind} in ('pdf_text','thumbnail','audio_transcript','audio_meta','image_meta')`,
+    ),
+    check(
+      'attachment_derivative_status_check',
+      sql`${t.status} in ('pending','processing','ready','failed')`,
+    ),
+  ],
+);
+
+// ── 27. generation_attachment_link（v0.2 Gate 3）────────────────
+// 冻结本代实际使用的附件与校验和（同级快照，与 generation_message_link 语义对齐）。
+// 被 Generation 引用（FK restrict）→ 附件不可物理删除，只可软删（历史可审计）。
+export const generationAttachmentLink = pgTable(
+  'generation_attachment_link',
+  {
+    id: text('id').primaryKey(),
+    generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'restrict' }),
+    direction: text('direction').notNull(),
+    snapshot: jsonb('snapshot').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('generation_attachment_link_uq').on(t.generationId, t.attachmentId, t.direction),
+    index('generation_attachment_link_attachment_id_idx').on(t.attachmentId),
+    check('generation_attachment_link_direction_check', sql`${t.direction} in ('input','output')`),
+  ],
+);

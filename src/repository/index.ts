@@ -59,3 +59,21 @@ export { AuditLogRepository } from './audit-log.js';
 export type { AuditLogRow, AuditLogCreateInput } from './audit-log.js';
 export { IdempotencyRecordRepository } from './idempotency-record.js';
 export type { IdempotencyRecordRow, IdempotencyRecordCreateInput } from './idempotency-record.js';
+
+// 4.6-C v0.2 Gate 3 附件
+export { AttachmentAssetRepository } from './attachment-asset.js';
+export type { AttachmentAssetRow, AttachmentAssetNew, AttachmentAssetCreate } from './attachment-asset.js';
+export { MessageAttachmentRepository } from './message-attachment.js';
+export type { MessageAttachmentRow, MessageAttachmentNew } from './message-attachment.js';
+export { AttachmentDerivativeRepository } from './attachment-derivative.js';
+export type {
+  AttachmentDerivativeRow,
+  AttachmentDerivativeNew,
+  AttachmentDerivativeCreate,
+} from './attachment-derivative.js';
+export { GenerationAttachmentLinkRepository } from './generation-attachment-link.js';
+export type {
+  GenerationAttachmentLinkRow,
+  GenerationAttachmentLinkNew,
+  AttachmentLinkDirection,
+} from './generation-attachment-link.js';

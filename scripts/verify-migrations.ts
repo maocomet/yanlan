@@ -24,14 +24,16 @@ import { runMigrations } from './migrate.js';
  * 用法：`npm run verify:migrations`（编译后 `node dist/scripts/verify-migrations.js`，需 DATABASE_URL）
  */
 
-// ── 断言基准（与 tests/schema.test.ts 的 23 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 23;
+// ── 断言基准（与 tests/schema.test.ts 的 27 表清单一致；索引 / CHECK 为关键抽查） ──────────
+const TABLE_COUNT = 27;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
   'generation_usage', 'provider_connection', 'provider_model', 'runtime_config', 'tool_call',
   'mcp_server', 'agent_mcp_link', 'search_provider_config', 'external_runtime_config',
   'audit_log', 'settings', 'generation_event', 'idempotency_record',
+  // Gate 3：附件四表
+  'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
 ];
 const KEY_INDEXES = [
   'ai_actor_slug_uq',
@@ -45,6 +47,12 @@ const KEY_INDEXES = [
   'provider_model_connection_available_idx', // Gate 1：按连接列出可用模型（provider_connection_id, available）
   'runtime_config_agent_id_uq',
   'tool_call_generation_seq_uq',
+  // Gate 3：附件索引抽查
+  'attachment_asset_storage_key_uq',
+  'message_attachment_message_attachment_uq',
+  'message_attachment_message_ordinal_uq',
+  'attachment_derivative_uq',
+  'generation_attachment_link_uq',
 ];
 const KEY_CHECKS = [
   'ai_actor.ai_actor_kind_check',
@@ -62,6 +70,12 @@ const KEY_CHECKS = [
   'runtime_config.runtime_config_runtime_type_check',
   'search_provider_config.search_provider_config_provider_check',
   'tool_call.tool_call_tool_kind_check',
+  // Gate 3：附件 CHECK 抽查
+  'attachment_asset.attachment_asset_kind_check',
+  'attachment_asset.attachment_asset_status_check',
+  'attachment_derivative.attachment_derivative_status_check',
+  'message_attachment.message_attachment_role_check',
+  'generation_attachment_link.generation_attachment_link_direction_check',
 ];
 
 const DRIZZLE_DIR = 'drizzle';

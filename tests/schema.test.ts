@@ -1,13 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import * as schema from '../src/db/schema/index.js';
 
-const TABLE_COUNT = 23;
+const TABLE_COUNT = 27;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
   'generation_usage', 'provider_connection', 'provider_model', 'runtime_config', 'tool_call',
   'mcp_server', 'agent_mcp_link', 'search_provider_config', 'external_runtime_config',
   'audit_log', 'settings', 'generation_event', 'idempotency_record',
+  // Gate 3：附件四表
+  'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
 ];
 
 const DRIZZLE_NAME = Symbol.for('drizzle:Name');
@@ -95,5 +97,37 @@ describe('4.5 Drizzle schema（第二关 23 张表）', () => {
     expect(cols).toContain('transport');
     expect(cols).toContain('auth_type');
     expect(cols).toContain('enabled');
+  });
+
+  it('Gate 3 · 附件四表存在且关键列齐备（attachment_asset/message_attachment/attachment_derivative/generation_attachment_link）', () => {
+    const asset = tableColumns('attachment_asset');
+    expect(asset).toContain('storage_key');
+    expect(asset).toContain('original_name');
+    expect(asset).toContain('mime_type');
+    expect(asset).toContain('size_bytes');
+    expect(asset).toContain('sha256');
+    expect(asset).toContain('kind');
+    expect(asset).toContain('status');
+    expect(asset).toContain('metadata');
+
+    const ma = tableColumns('message_attachment');
+    expect(ma).toContain('message_id');
+    expect(ma).toContain('attachment_id');
+    expect(ma).toContain('ordinal');
+    expect(ma).toContain('role');
+
+    const ad = tableColumns('attachment_derivative');
+    expect(ad).toContain('attachment_id');
+    expect(ad).toContain('kind');
+    expect(ad).toContain('status');
+    expect(ad).toContain('text_content');
+    expect(ad).toContain('storage_key');
+    expect(ad).toContain('error_code');
+
+    const gal = tableColumns('generation_attachment_link');
+    expect(gal).toContain('generation_id');
+    expect(gal).toContain('attachment_id');
+    expect(gal).toContain('direction');
+    expect(gal).toContain('snapshot');
   });
 });
