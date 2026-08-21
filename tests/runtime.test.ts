@@ -263,8 +263,8 @@ describe('5.0 · Chat Runtime 抽象 + Registry + ExternalRuntimeChatRuntime', (
     expect(await registry.get('fake')).toBe(fake);
     expect(registry.registered()).toEqual(['fake']);
 
-    // 未注册（openrouter / glm 占位）→ 明确错误：provider_unconfigured 信封 + 未注册说明
-    for (const t of ['openrouter', 'glm']) {
+    // 未注册（openrouter / glm / deepseek 占位）→ 明确错误：provider_unconfigured 信封 + 未注册说明
+    for (const t of ['openrouter', 'glm', 'deepseek']) {
       await expect(registry.get(t)).rejects.toBeInstanceOf(ChatRuntimeError);
       try {
         await registry.get(t);

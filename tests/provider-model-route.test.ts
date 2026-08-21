@@ -141,7 +141,7 @@ runIfDb('Gate 1b · Provider 模型发现 API（chat_backend_test）', () => {
   });
 
   /** 创建 connection（经 Secret 服务加密落库），返回 id。 */
-  async function seedConnection(provider: 'openrouter' | 'glm' = 'openrouter', enabled = true): Promise<{ id: string }> {
+  async function seedConnection(provider: 'openrouter' | 'glm' | 'deepseek' = 'openrouter', enabled = true): Promise<{ id: string }> {
     const row = await new ProviderConnectionSecretService(
       new ProviderConnectionRepository(t.db),
       secretStore,

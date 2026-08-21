@@ -85,7 +85,7 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
    * 预置 `openai/gpt-4o-mini` 与 `m` 两个可用模型（既有用例模型名），保持原契约通过。
    */
   async function seedProviderConnection(
-    provider: 'openrouter' | 'glm',
+    provider: 'openrouter' | 'glm' | 'deepseek',
     models: string[] = ['openai/gpt-4o-mini', 'm'],
   ): Promise<string> {
     const repo = new ProviderConnectionRepository(t.db);

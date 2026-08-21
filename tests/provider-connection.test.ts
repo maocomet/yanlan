@@ -3,12 +3,14 @@ import type { AppConfig } from '../src/config/types.js';
 import { AuditLogRepository, ProviderConnectionRepository } from '../src/repository/index.js';
 import {
   createSecretStore,
+  PROVIDER_CONNECTION_PROVIDERS,
   ProviderConnectionSecretService,
   SECRET_VERSION_PREFIX,
   testProviderConnection,
   type SecretStore,
 } from '../src/secret/index.js';
-import { toRuntimeSnapshot } from '../src/chat/types.js';
+import { toRuntimeSnapshot, type RuntimeSnapshot } from '../src/chat/types.js';
+import { RUNTIME_TYPES } from '../src/runtime/registry.js';
 import { buildApp } from '../src/server/app.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -42,6 +44,40 @@ function fakeFetch(statusOrThrow: number | (() => never)): typeof fetch {
       ok: statusOrThrow >= 200 && statusOrThrow < 300,
       status: statusOrThrow,
     } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
+/** 返回真实 Response（带 JSON body）——DeepSeek `/models` 真实结构 mock，作 Gate 2b Discovery 解析参考。 */
+function jsonFetch(status: number, body: unknown): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+}
+
+/** DeepSeek 官方 `GET /models` 响应结构（api-docs.deepseek.com/api/list-models）：`data[]` 仅 id/object/owned_by。 */
+function deepSeekModelsPayload(): unknown {
+  return {
+    object: 'list',
+    data: [
+      { id: 'deepseek-chat', object: 'model', owned_by: 'deepseek' },
+      { id: 'deepseek-reasoner', object: 'model', owned_by: 'deepseek' },
+    ],
+  };
+}
+
+/** 尊重 AbortSignal：abort 前永不 resolve（连接测试超时场景）。 */
+function hangingFetch(): typeof fetch {
+  return (async (_input, init) => {
+    const signal = init?.signal as AbortSignal | undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        const e = new Error('The operation was aborted') as Error & { name: string };
+        e.name = 'AbortError';
+        reject(e);
+      });
+    });
   }) as unknown as typeof fetch;
 }
 
@@ -462,6 +498,105 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       const svc = makeService();
       expect(await svc.resolveApiKeyByRef('bad-ref')).toBeUndefined();
       expect(await svc.resolveApiKeyByRef('openrouter:sk_no-such-connection')).toBeUndefined();
+    });
+  });
+
+  describe('Gate 2a · provider=deepseek 连接创建 / 校验 / 连接测试 / 枚举同步', () => {
+    /** 测试用假 DeepSeek Key（占位明文，断言只验证"不透出"）。 */
+    const DS_KEY = 'sk-deepseek-test-1234567890abcdef';
+
+    it('create deepseek → encrypt→decrypt 往返；key_ref = deepseek:sk_<id>；密文不透明文', async () => {
+      const svc = makeService();
+      const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+      expect(await svc.getDecryptedApiKey(row)).toBe(DS_KEY);
+      expect(row.keyRef).toMatch(new RegExp(`^deepseek:${SECRET_VERSION_PREFIX}${row.id}$`));
+      expect(row.apiKeyCiphertext.toString('utf8')).not.toContain(DS_KEY);
+    });
+
+    it('create deepseek 校验：空 api_key / 非法 base_url → validation_error', async () => {
+      const svc = makeService();
+      await expect(svc.create({ provider: 'deepseek', name: 'x', apiKey: '  ' })).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(
+        svc.create({ provider: 'deepseek', name: 'x', apiKey: 'k', baseUrl: 'ftp://bad' }),
+      ).rejects.toMatchObject({ code: 'validation_error' });
+    });
+
+    it('HTTP POST /provider-connections provider=deepseek → 201；DTO 无 Key；key_ref 前缀 deepseek', async () => {
+      const app = await makeApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'deepseek', name: 'DS 主连接', api_key: DS_KEY },
+      });
+      expect(res.statusCode).toBe(201);
+      const pc = (res.json() as { provider_connection: Record<string, unknown> }).provider_connection;
+      expect(pc.provider).toBe('deepseek');
+      expect(pc.key_ref).toMatch(new RegExp(`^deepseek:${SECRET_VERSION_PREFIX}`));
+      expect(JSON.stringify(res.json())).not.toContain(DS_KEY);
+      expect(JSON.stringify(res.json())).not.toContain('api_key_ciphertext');
+      await app.close();
+    });
+
+    it('连接测试 fake 200（DeepSeek /models 真实结构 mock）→ ok；DB status=ok', async () => {
+      const svc = makeService(jsonFetch(200, deepSeekModelsPayload()));
+      const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.status).toBe('ok');
+      expect((await svc.findById(row.id))!.status).toBe('ok');
+    });
+
+    it('连接测试 401/403 → 明确凭据错误；429/5xx → error 可稍后重试；不泄漏 Key', async () => {
+      for (const [fetchImpl, expectDetail] of [
+        [fakeFetch(401), '认证失败'],
+        [fakeFetch(403), '无权限'],
+        [fakeFetch(429), '限流'],
+        [fakeFetch(500), '服务错误'],
+        [fakeFetch(503), '服务错误'],
+      ] as const) {
+        const svc = makeService(fetchImpl);
+        const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+        const { result } = await svc.testConnection(row.id);
+        expect(result.status).toBe('error');
+        expect(result.detail).toContain(expectDetail);
+        expect(result.detail).not.toContain(DS_KEY);
+        expect(JSON.stringify(result)).not.toContain(DS_KEY);
+        // 429/5xx 保留可重试语义（detail 提示"可稍后重试"，不误判为凭据失效）
+        if (expectDetail === '限流' || expectDetail === '服务错误') {
+          expect(result.detail).toContain('可稍后重试');
+        }
+      }
+    });
+
+    it('testProviderConnection 独立：deepseek 超时 → 连接超时可稍后重试；网络 → 连接失败可稍后重试', async () => {
+      const timeout = await testProviderConnection({ provider: 'deepseek', baseUrl: null }, 'k', {
+        fetchImpl: hangingFetch(),
+        timeoutMs: 50,
+      });
+      expect(timeout.status).toBe('error');
+      expect(timeout.detail).toContain('连接超时');
+      expect(timeout.detail).toContain('可稍后重试');
+      expect(timeout.detail).not.toContain('k');
+
+      const network = await testProviderConnection({ provider: 'deepseek', baseUrl: null }, 'k', {
+        fetchImpl: fakeFetch(() => {
+          throw new Error('network down');
+        }),
+      });
+      expect(network.status).toBe('error');
+      expect(network.detail).toContain('连接失败');
+      expect(network.detail).toContain('可稍后重试');
+      expect(network.detail).not.toContain('k');
+    });
+
+    it('枚举同步：PROVIDER_CONNECTION_PROVIDERS / RUNTIME_TYPES 含 deepseek；RuntimeSnapshot 接受 deepseek', () => {
+      expect(PROVIDER_CONNECTION_PROVIDERS).toContain('deepseek');
+      expect(RUNTIME_TYPES).toContain('deepseek');
+      // 类型级校验（编译期）：runtime_type union 接受 deepseek（构造合法快照）
+      const snap: RuntimeSnapshot = { runtime_type: 'deepseek', model: 'deepseek-chat', params: {}, capabilities: {} };
+      expect(snap.runtime_type).toBe('deepseek');
     });
   });
 });

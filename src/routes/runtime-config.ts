@@ -27,13 +27,13 @@ export interface RuntimeConfigRouteDeps {
   allowCustomModels: boolean;
 }
 
-const RUNTIME_TYPES = ['openrouter', 'glm', 'external'] as const;
+const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek'] as const;
 type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**
  * RuntimeConfig API（顺序书 5.7 · 配置管理）：
  * `PUT /api/v1/agents/:id/runtime`（upsert，`runtime_config_agent_id_uq` 每 Agent 至多一条）——
- * `runtime_type` / `provider_connection_id`（openrouter/glm）或 `external_runtime_config_id`（external）/
+ * `runtime_type` / `provider_connection_id`（openrouter/glm/deepseek）或 `external_runtime_config_id`（external）/
  * `model` / `params` / `capabilities`。
  *
  * 语义（顺序书 5.7）：**更换 Runtime 不影响 AI 身份 / 聊天记录 / Profile / System Prompt**——
@@ -91,7 +91,7 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         throw new AppError('validation_error', { message: 'capabilities 必须是对象' });
       }
 
-      // 绑定校验：provider-based（openrouter/glm）↔ external 互斥。
+      // 绑定校验：provider-based（openrouter/glm/deepseek）↔ external 互斥。
       let providerConnectionId: string | null = null;
       let externalRuntimeConfigId: string | null = null;
       if (runtimeType === 'external') {

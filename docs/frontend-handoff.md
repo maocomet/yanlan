@@ -196,8 +196,8 @@ Generation 的 `usage` 缺失字段会是 `null`。前端不得自行估算或�
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| PUT | `/api/v1/agents/:id/runtime` | 绑定/更新 Agent Runtime；类型为 `openrouter`、`glm` 或 `external` |
-| POST | `/api/v1/provider-connections` | 创建 OpenRouter/GLM 连接；API Key 仅写不返 |
+| PUT | `/api/v1/agents/:id/runtime` | 绑定/更新 Agent Runtime；类型为 `openrouter`、`glm`、`deepseek` 或 `external` |
+| POST | `/api/v1/provider-connections` | 创建 OpenRouter/GLM/DeepSeek 连接；API Key 仅写不返 |
 | GET | `/api/v1/provider-connections` | Provider 连接列表 |
 | GET | `/api/v1/provider-connections/:id` | 连接详情 |
 | PATCH | `/api/v1/provider-connections/:id` | 更新名称、状态、启用状态 |

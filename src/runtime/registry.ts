@@ -7,11 +7,11 @@ import type { ChatRuntime } from './interface.js';
 
 /**
  * 5.0 RuntimeRegistry：按 runtime_type 解析 ChatRuntime 工厂。
- * runtime_type ∈ ('openrouter','glm','external')；5.8 / 5.9 注册后可用，本阶段仅 external 已注册。
+ * runtime_type ∈ ('openrouter','glm','external','deepseek')；5.8 / 5.9 注册后可用，本阶段仅 external 已注册。
  * 支持测试注入 fake runtime。
  */
 
-export const RUNTIME_TYPES = ['openrouter', 'glm', 'external'] as const;
+export const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek'] as const;
 export type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**

@@ -22,5 +22,6 @@ export {
   CONNECTION_TEST_TIMEOUT_MS,
   OPENROUTER_DEFAULT_BASE_URL,
   GLM_DEFAULT_BASE_URL,
+  DEEPSEEK_DEFAULT_BASE_URL,
 } from './connection-tester.js';
 export type { ConnectionTestResult, ConnectionTestStatus, ConnectionTesterDeps } from './connection-tester.js';

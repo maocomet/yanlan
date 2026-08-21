@@ -11,8 +11,8 @@ import {
   type ConnectionTesterDeps,
 } from './connection-tester.js';
 
-/** provider_connection 支持的真实 Provider（schema CHECK：openrouter / glm）。 */
-export const PROVIDER_CONNECTION_PROVIDERS = ['openrouter', 'glm'] as const;
+/** provider_connection 支持的真实 Provider（schema CHECK：openrouter / glm / deepseek）。 */
+export const PROVIDER_CONNECTION_PROVIDERS = ['openrouter', 'glm', 'deepseek'] as const;
 export type ProviderConnectionProvider = (typeof PROVIDER_CONNECTION_PROVIDERS)[number];
 
 const PROVIDER_CONNECTION_STATUSES = ['untested', 'ok', 'error'] as const;

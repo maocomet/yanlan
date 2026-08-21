@@ -42,7 +42,7 @@ curl http://127.0.0.1:4000/readyz    # -> 200 { status:"ok", checks:{config,db} 
 
 清单包含：`HOST` / `PORT` / `NODE_ENV` / `LOG_LEVEL` / `LOG_REDACT` / `MAX_REQUEST_BODY_BYTES` / `AUTH_TOKEN` / `AUTH_TOKEN_PREVIOUS` / `SECRET_MASTER_KEY` / `DATABASE_URL` / `AVATAR_DATA_DIR` / `RATE_LIMIT_ENABLED` / `RATE_LIMIT_GLOBAL_PER_MIN` / `RATE_LIMIT_MESSAGES_PER_MIN` / `RATE_LIMIT_GENERATIONS_PER_MIN` / `RATE_LIMIT_UPLOAD_PER_HOUR`。
 
-真实 Provider 凭证经 **SecretStore persistence adapter**（`provider_connection` 表 `api_key_ciphertext` BYTEA 加密落库）管理：`POST /api/v1/provider-connections`（`api_key` 仅写不返）→ 绑定 `PUT /api/v1/agents/:id/runtime`（`runtime_type` ∈ `openrouter` / `glm` / `external` + `provider_connection_id` / `external_runtime_config_id`）。MCP / Search / External 的 token 同样加密落库（`auth_token_ciphertext` / `api_key_ciphertext`），DTO / 日志 / 事件只含 `*_ref`。
+真实 Provider 凭证经 **SecretStore persistence adapter**（`provider_connection` 表 `api_key_ciphertext` BYTEA 加密落库）管理：`POST /api/v1/provider-connections`（`api_key` 仅写不返）→ 绑定 `PUT /api/v1/agents/:id/runtime`（`runtime_type` ∈ `openrouter` / `glm` / `deepseek` / `external` + `provider_connection_id` / `external_runtime_config_id`）。MCP / Search / External 的 token 同样加密落库（`auth_token_ciphertext` / `api_key_ciphertext`），DTO / 日志 / 事件只含 `*_ref`。
 
 ## 目录结构
 
@@ -88,7 +88,7 @@ reports/       各阶段完成报告
 用户连续发消息 → POST /conversations/:id/messages（可限时编辑 + revision）
   → POST /conversations/:id/generations（自动/显式 Trigger，创建即快照，single-active，Idempotency 重放先于并发）
   → ContextAssembler 组装因果正确 Model Context（System Prompt + 历史 + Trigger，确定性截断）
-  → RuntimeRegistry 解析 runtime_type（openrouter / glm / external）→ 真实 Provider 流式生成
+  → RuntimeRegistry 解析 runtime_type（openrouter / glm / deepseek / external）→ 真实 Provider 流式生成
   → SSE 实时输出（generation.started → message.started → text.delta* → message.completed → generation.completed）
   → assistant 消息 + output link + usage 落库（同一 DB 事务）
   → abort（DB terminal CAS 裁决，幂等） / retry（复用原快照，不重读新 Context）

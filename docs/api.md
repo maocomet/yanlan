@@ -343,8 +343,8 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 
 ### `PUT /api/v1/agents/:id/runtime`
 绑定 / 更新 Agent 的 Runtime（upsert，每 Agent 至多一条）。**不影响 AI 身份 / 聊天记录 / Profile / System Prompt**。绑定的 provider_connection 必须存在且 `provider === runtime_type`（错配 → 409）。
-- Body：`{ "runtime_type":"openrouter|glm|external",
-  "provider_connection_id"?: "（openrouter/glm 必填）", "external_runtime_config_id"?: "（external 必填）",
+- Body：`{ "runtime_type":"openrouter|glm|deepseek|external",
+  "provider_connection_id"?: "（openrouter/glm/deepseek 必填）", "external_runtime_config_id"?: "（external 必填）",
   "model":"string", "params"?: object, "capabilities"?: object }`
 - 200：`{ "runtime_config": { "id","agent_id","runtime_type","provider_connection_id","external_runtime_config_id","model","params","capabilities","created_at","updated_at" } }`
 - 400（缺绑定 / runtime_type 非法 / model 空）；404（agent / connection / external 不存在）；409 `conflict`（provider 不匹配）
@@ -354,8 +354,8 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 ## Provider Connection
 
 ### `POST /api/v1/provider-connections`
-创建 Provider 连接（OpenRouter / GLM；`api_key` **仅写不返**，加密落 `api_key_ciphertext` BYTEA）。
-- Body：`{ "provider":"openrouter|glm", "name", "base_url"?:, "api_key" }`
+创建 Provider 连接（OpenRouter / GLM / DeepSeek；`api_key` **仅写不返**，加密落 `api_key_ciphertext` BYTEA）。
+- Body：`{ "provider":"openrouter|glm|deepseek", "name", "base_url"?:, "api_key" }`
 - 201：`{ "provider_connection": { "id","provider","name","base_url","key_ref","status","enabled","created_at","updated_at" } }`
 
 ### `GET /api/v1/provider-connections`

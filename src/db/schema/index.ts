@@ -283,7 +283,7 @@ export const providerConnection = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
   (t) => [
-    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm')`),
+    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek')`),
     check('provider_connection_status_check', sql`${t.status} in ('untested','ok','error')`),
     check('provider_connection_enabled_check', sql`${t.enabled} in (0,1)`),
   ],
@@ -342,7 +342,7 @@ export const runtimeConfig = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
-    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external')`),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek')`),
   ],
 );
 
