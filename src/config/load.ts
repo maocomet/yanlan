@@ -113,5 +113,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.MODEL_DISCOVERY_TTL_SECONDS,
       DEFAULT_MODEL_DISCOVERY_TTL_SECONDS,
     ),
+    // Gate 1 §2.2：管理员显式使用未知自定义模型开关（缺省关——保存 runtime_config 时校验模型存在且可用）。
+    allowCustomModels: parseBoolean(env.ALLOW_CUSTOM_MODELS, false),
   };
 }

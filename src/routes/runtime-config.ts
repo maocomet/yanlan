@@ -5,6 +5,7 @@ import {
   AuditLogRepository,
   ExternalRuntimeConfigRepository,
   ProviderConnectionRepository,
+  ProviderModelRepository,
   RuntimeConfigRepository,
   type RuntimeConfigRow,
 } from '../repository/index.js';
@@ -17,6 +18,13 @@ export interface RuntimeConfigRouteDeps {
   providerConnectionRepo: ProviderConnectionRepository;
   externalRuntimeConfigRepo: ExternalRuntimeConfigRepository;
   auditRepo: AuditLogRepository;
+  /** 校验 model 在 provider_connection 下存在且 available（任务书 §2.2）。 */
+  providerModelRepo: ProviderModelRepository;
+  /**
+   * 管理员显式使用未知自定义模型（ALLOW_CUSTOM_MODELS）——跳过存在/可用校验。
+   * 缺省 false（严格校验）；仅管理员显式开启。
+   */
+  allowCustomModels: boolean;
 }
 
 const RUNTIME_TYPES = ['openrouter', 'glm', 'external'] as const;
@@ -114,6 +122,18 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
             message: `provider_connection.provider (${conn.provider}) 与 runtime_type (${runtimeType}) 不匹配`,
             userMessage: 'Provider 连接与 Runtime 类型不匹配，请检查配置',
           });
+        }
+        // 任务书 §2.2：保存 runtime_config 时校验 model_id 在该 connection 下存在且 available。
+        // 管理员显式使用未知自定义模型需打开 ALLOW_CUSTOM_MODELS（单独开关，缺省关）；开关关闭时
+        // 未知 / 已不可用模型 → 400 validation_error（fail-closed，防止前端用显示名或停用模型）。
+        if (!deps.allowCustomModels) {
+          const pm = await deps.providerModelRepo.findByConnectionAndModel(conn.id, model);
+          if (pm === undefined || pm.available === 0) {
+            throw new AppError('validation_error', {
+              message: `model "${model}" 在 connection ${conn.id} 下不存在或不可用`,
+              userMessage: '所选模型在该 Provider 连接下不可用，请先刷新模型列表',
+            });
+          }
         }
         providerConnectionId = body.provider_connection_id;
       }

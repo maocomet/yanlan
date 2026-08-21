@@ -40,6 +40,7 @@ import {
   MessageRepository,
   MessageRevisionRepository,
   ProviderConnectionRepository,
+  ProviderModelRepository,
   RuntimeConfigRepository,
   SearchProviderConfigRepository,
   SettingsRepository,
@@ -55,6 +56,7 @@ import {
   type OpenRouterSnapshotInput,
   type ToolExecutor,
 } from '../runtime/index.js';
+import { ProviderModelDiscoveryService } from '../provider-model/index.js';
 import { SlidingWindowRateLimiter } from '../rate-limit/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
@@ -82,6 +84,7 @@ import { registerMcpServerRoutes } from '../routes/mcp-server.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
 import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
+import { registerProviderModelRoutes } from '../routes/provider-model.js';
 import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
 import { registerSearchProviderConfigRoutes } from '../routes/search-provider-config.js';
 import { registerToolCallRoutes } from '../routes/tool-call.js';
@@ -210,6 +213,17 @@ export interface BuildAppOptions {
   /** 5.7 连接测试超时（ms），缺省 10s。 */
   providerConnectionTestTimeoutMs?: number;
   /**
+   * Gate 1b：模型发现服务（测试注入带 spy logger / fake fetch 的实例；缺省按
+   * `modelDiscoveryFetch` / `modelDiscoveryTimeoutMs` / `modelDiscoveryMaxResponseBytes` 构造）。
+   */
+  modelDiscoveryService?: ProviderModelDiscoveryService;
+  /** Gate 1b：模型发现出站 fetch（缺省 global fetch）。 */
+  modelDiscoveryFetch?: typeof fetch;
+  /** Gate 1b：模型发现出站超时（ms），缺省 DEFAULT_DISCOVERY_TIMEOUT_MS（15s）。 */
+  modelDiscoveryTimeoutMs?: number;
+  /** Gate 1b：模型发现最大响应体（bytes），缺省 DEFAULT_DISCOVERY_MAX_RESPONSE_BYTES（5MB）。 */
+  modelDiscoveryMaxResponseBytes?: number;
+  /**
    * 6.3 Tavily SearchProvider 的 fetch（测试注入 fake Tavily 端点；缺省用 global fetch）。
    * 同时用于 web_search 执行与（如未来有）真实搜索；连接测试为方案 A（零网络，不使用）。
    */
@@ -304,6 +318,21 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         ? new ProviderConnectionSecretService(providerConnRepo, opts.secretStore, {
             fetchImpl: opts.providerConnectionFetch,
             timeoutMs: opts.providerConnectionTestTimeoutMs,
+          })
+        : undefined);
+    // Gate 1b：Provider 模型发现（Repository + DiscoveryService + 路由）。明文 Key 仅服务内
+    // decrypt → 出站瞬间内存存在；日志只记 connection_id / provider / HTTP 状态 / 耗时。
+    const providerModelRepo = new ProviderModelRepository(opts.db);
+    const modelDiscovery =
+      opts.modelDiscoveryService ??
+      (providerConnectionService !== undefined
+        ? new ProviderModelDiscoveryService({
+            repo: providerModelRepo,
+            providerConnectionService,
+            fetchImpl: opts.modelDiscoveryFetch,
+            timeoutMs: opts.modelDiscoveryTimeoutMs,
+            maxResponseBytes: opts.modelDiscoveryMaxResponseBytes,
+            log: app.log,
           })
         : undefined);
 
@@ -531,9 +560,20 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       providerConnectionRepo: providerConnRepo,
       externalRuntimeConfigRepo,
       auditRepo,
+      // Gate 1 §2.2：保存 runtime_config 时校验 model 存在且 available（ALLOW_CUSTOM_MODELS 可跳过）。
+      providerModelRepo,
+      allowCustomModels: config.allowCustomModels ?? false,
     });
     if (providerConnectionService !== undefined) {
       registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo });
+    }
+    // Gate 1b：模型列表读取 / 显式刷新（需 Secret 能力才能访问上游；未装配不注册）。
+    if (providerConnectionService !== undefined && modelDiscovery !== undefined) {
+      registerProviderModelRoutes(app, {
+        service: modelDiscovery,
+        providerConnectionService,
+        auditRepo,
+      });
     }
     // 6.3 SearchProviderConfig 管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。
     if (searchService !== undefined) {

@@ -6,6 +6,7 @@ import {
   AuditLogRepository,
   ExternalRuntimeConfigRepository,
   ProviderConnectionRepository,
+  ProviderModelRepository,
 } from '../src/repository/index.js';
 import { buildApp } from '../src/server/app.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
@@ -63,8 +64,8 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
     await t.pool.end();
   });
 
-  async function makeApp() {
-    return buildApp({ config: testConfig(), db: t.db, logger: false });
+  async function makeApp(partial: Partial<AppConfig> = {}) {
+    return buildApp({ config: testConfig(partial), db: t.db, logger: false });
   }
 
   async function createAgent(app: Awaited<ReturnType<typeof makeApp>>, slug = 'test-agent', name = '测试 Agent') {
@@ -78,8 +79,15 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
     return res.json().agent as AgentLike;
   }
 
-  /** 直接落库一个 provider 连接（密文为占位 Buffer；RuntimeConfig 绑定只需存在 + provider 匹配）。 */
-  async function seedProviderConnection(provider: 'openrouter' | 'glm'): Promise<string> {
+  /**
+   * 直接落库一个 provider 连接（密文为占位 Buffer；RuntimeConfig 绑定只需存在 + provider 匹配）。
+   * Gate 1 §2.2 起 PUT runtime 校验 model 在该 connection 下存在且 available——缺省给该连接
+   * 预置 `openai/gpt-4o-mini` 与 `m` 两个可用模型（既有用例模型名），保持原契约通过。
+   */
+  async function seedProviderConnection(
+    provider: 'openrouter' | 'glm',
+    models: string[] = ['openai/gpt-4o-mini', 'm'],
+  ): Promise<string> {
     const repo = new ProviderConnectionRepository(t.db);
     const row = await repo.create({
       provider,
@@ -89,6 +97,13 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       status: 'ok',
       enabled: 1,
     });
+    if (models.length > 0) {
+      await new ProviderModelRepository(t.db).upsertMany(
+        row.id,
+        models.map((modelId) => ({ modelId })),
+        new Date(),
+      );
+    }
     return row.id;
   }
 
@@ -470,6 +485,94 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       // AuditLog 脱敏：before/after 不出现敏感键值明文
       const joined = JSON.stringify(rows);
       expect(joined).not.toContain('ciphertext');
+      await app.close();
+    });
+
+    // ── Gate 1 §2.2：保存 runtime_config 时校验 model 在该 connection 下存在且 available ──
+
+    it('Gate1 PUT runtime：model 在该 connection 下不存在 → 400 validation_error（不落库）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const connId = await seedProviderConnection('openrouter', ['known-model']);
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/agents/${agent.id}/runtime`,
+        headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'not-in-list' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect((res.json() as { error: { code: string } }).error.code).toBe('validation_error');
+      // 未落库：runtime_config 仍为空
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH })).json()
+          .runtime_config,
+      ).toBeNull();
+      await app.close();
+    });
+
+    it('Gate1 PUT runtime：model 存在但 available=0（已停用）→ 400 validation_error', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const connId = await seedProviderConnection('openrouter', ['deprecated-model']);
+      // 模拟上游不再返回该模型：软标记不可用（available=0，不硬删行）
+      await new ProviderModelRepository(t.db).markMissingUnavailable(connId, [], new Date());
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/agents/${agent.id}/runtime`,
+        headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'deprecated-model' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect((res.json() as { error: { code: string } }).error.code).toBe('validation_error');
+      await app.close();
+    });
+
+    it('Gate1 PUT runtime：model 存在且 available → 200（正常绑定）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const connId = await seedProviderConnection('openrouter', ['openai/gpt-4o']);
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/agents/${agent.id}/runtime`,
+        headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'openai/gpt-4o' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect((res.json() as { runtime_config: RuntimeConfigLike }).runtime_config.model).toBe('openai/gpt-4o');
+      await app.close();
+    });
+
+    it('Gate1 PUT runtime：ALLOW_CUSTOM_MODELS=true → 未知自定义模型放行 200（管理员兼容开关）', async () => {
+      const app = await makeApp({ allowCustomModels: true });
+      const agent = await createAgent(app);
+      const connId = await seedProviderConnection('openrouter', []); // 无任何发现模型
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/agents/${agent.id}/runtime`,
+        headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'custom/vendor-model' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect((res.json() as { runtime_config: RuntimeConfigLike }).runtime_config.model).toBe('custom/vendor-model');
+      await app.close();
+    });
+
+    it('Gate1 PUT runtime：external 不受模型校验影响（无 provider_connection）', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const extId = await seedExternalRuntimeConfig();
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/agents/${agent.id}/runtime`,
+        headers: AUTH,
+        payload: { runtime_type: 'external', external_runtime_config_id: extId, model: 'any-custom' },
+      });
+      expect(res.statusCode).toBe(200);
       await app.close();
     });
   });

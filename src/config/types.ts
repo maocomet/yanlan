@@ -40,4 +40,10 @@ export interface AppConfig {
    * 模型列表默认读缓存；仅显式刷新或 `fetched_at + TTL < now` 时访问上游（任务书 §2.1 / Gate 0 D5）。
    */
   modelDiscoveryTtlSeconds?: number;
+  /**
+   * ALLOW_CUSTOM_MODELS（v0.2 Gate 1 §2.2）：管理员显式使用未知自定义模型的兼容开关。
+   * 缺省 `false`——`PUT /agents/:id/runtime` 校验所选 model 在该 provider_connection 下存在且 available；
+   * 打开后跳过该校验（自定义 base_url / 手工模型名场景）。**仅管理员显式开启**，缺省关闭。
+   */
+  allowCustomModels?: boolean;
 }
