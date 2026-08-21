@@ -216,7 +216,7 @@ Test Files  42 passed | 38 skipped (80)
     `src/repository/attachment-derivative.ts`
   - **未 add**：`ops/*`、`src/server/app.ts`、`src/server/plugins/auth.ts`、`src/server/ui.ts`、
     `tests/ui-route.test.ts`、`ui/`（用户未提交文件，遵守硬约束 8）。
-- commit hash：`2cf0862`（`feat(gate4): 附件进上下文 content parts 与能力校验（Gate 4a）`，17 files，+1847/-42）。
+- commit hash：`bf60bb3`（`feat(gate4): 附件进上下文 content parts 与能力校验（Gate 4a）`，17 files，+1847/-42）。
 
 ---
 
