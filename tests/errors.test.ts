@@ -34,6 +34,9 @@ function appWithThrowRoute() {
     }
     throw new AppError(code ?? 'internal_error', { message: `boom:${code}` });
   });
+  app.get('/__test/throw-raw-secret', async () => {
+    throw new Error('failed postgres://user:SUPERSECRET@db/chat?api_key=sk-live-demo');
+  });
   app.post('/__test/validation', {
     schema: { body: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } },
     handler: async () => ({ ok: true }),
@@ -112,6 +115,22 @@ describe('4.1 统一错误框架', () => {
     expect(body.error.technical_details.api_key).toBe('***');
     const raw = JSON.stringify(body);
     expect(raw).not.toContain('sk-live-abc123');
+    await app.close();
+  });
+
+  it('未捕获异常的自由文本不把连接串密码 / API Key 返回客户端', async () => {
+    const app = appWithThrowRoute();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/__test/throw-raw-secret',
+      headers: { authorization: 'Bearer test-token' },
+    });
+    expect(res.statusCode).toBe(500);
+    const body = res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('internal_error');
+    expect(body.error.message).toBe('Internal Server Error');
+    expect(res.body).not.toContain('SUPERSECRET');
+    expect(res.body).not.toContain('sk-live-demo');
     await app.close();
   });
 

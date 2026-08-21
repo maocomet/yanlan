@@ -72,7 +72,7 @@ export function isAllowedImageType(type: string): boolean {
  * - PNG：IHDR（signature 8 + length 4 + 'IHDR' 4 + width offset 16 / height offset 20，BE uint32）；
  * - GIF：头 offset 6 / 8（LE uint16）；
  * - JPEG：SOF0/SOF2 marker scan（`FF C0-CF`，排除 C4 / C8 / CC；height 在 precision 后 2 字节 BE，width 再 2 字节）；
- * - WebP：VP8X canvas（24-bit LE，canvas = 存储值 + 1）。
+ * - WebP：VP8X canvas、VP8 lossy frame header、VP8L lossless header。
  */
 export function parseImageDimensions(buffer: Buffer, type: AllowedImageType): ImageDimensions {
   switch (type) {
@@ -150,12 +150,40 @@ function parseJpegDimensions(buffer: Buffer): ImageDimensions {
 }
 
 function parseWebpDimensions(buffer: Buffer): ImageDimensions {
-  // RIFF 头(12) + 'VP8X'(4) + chunk size(4) + flags(1) + reserved(3) +
-  // canvas width 24-bit LE(offset 24) + canvas height 24-bit LE(offset 27)。
-  if (buffer.length < 30) return fail('WebP 文件过短，无法解析尺寸');
-  if (buffer.toString('latin1', 12, 16) !== 'VP8X') return fail('WebP 非 VP8X 容器，无法解析尺寸');
-  const width = buffer.readUIntLE(24, 3) + 1;
-  const height = buffer.readUIntLE(27, 3) + 1;
+  if (buffer.length < 20) return fail('WebP 文件过短，无法解析尺寸');
+  if (buffer.toString('latin1', 0, 4) !== 'RIFF' || buffer.toString('latin1', 8, 12) !== 'WEBP') {
+    return fail('WebP RIFF 头非法');
+  }
+
+  const fourcc = buffer.toString('latin1', 12, 16);
+  let width: number;
+  let height: number;
+  if (fourcc === 'VP8X') {
+    // flags(1) + reserved(3) + canvas width/height 24-bit LE（存储值 + 1）。
+    if (buffer.length < 30) return fail('WebP VP8X 文件过短，无法解析尺寸');
+    width = buffer.readUIntLE(24, 3) + 1;
+    height = buffer.readUIntLE(27, 3) + 1;
+  } else if (fourcc === 'VP8L') {
+    // lossless bitstream：signature 0x2f + 14-bit width-1 + 14-bit height-1。
+    if (buffer.length < 25 || buffer[20] !== 0x2f) return fail('WebP VP8L 头非法');
+    const bits = buffer.readUInt32LE(21);
+    width = (bits & 0x3fff) + 1;
+    height = ((bits >>> 14) & 0x3fff) + 1;
+  } else if (fourcc === 'VP8 ') {
+    // lossy key frame：3-byte frame tag + start code 9d 01 2a + 14-bit width/height。
+    if (
+      buffer.length < 30 ||
+      buffer[23] !== 0x9d ||
+      buffer[24] !== 0x01 ||
+      buffer[25] !== 0x2a
+    ) {
+      return fail('WebP VP8 帧头非法');
+    }
+    width = buffer.readUInt16LE(26) & 0x3fff;
+    height = buffer.readUInt16LE(28) & 0x3fff;
+  } else {
+    return fail(`WebP 不支持的容器类型（${fourcc || 'empty'}）`);
+  }
   if (width === 0 || height === 0) return fail('WebP 尺寸非法');
   return { width, height };
 }

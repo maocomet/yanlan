@@ -12,7 +12,15 @@ import {
   parseImageDimensions,
   ALLOWED_IMAGE_TYPES,
 } from '../src/avatar/mime.js';
-import { IMAGE_FIXTURES, MIN_GIF, MIN_JPEG, MIN_PNG, MIN_WEBP } from './helpers/image-fixtures.js';
+import {
+  IMAGE_FIXTURES,
+  MIN_GIF,
+  MIN_JPEG,
+  MIN_PNG,
+  MIN_WEBP,
+  MIN_WEBP_VP8,
+  MIN_WEBP_VP8L,
+} from './helpers/image-fixtures.js';
 
 describe('8.0 · MIME 魔数嗅探（detectImageType）', () => {
   it('4 格式合法魔数全部识别', () => {
@@ -20,6 +28,8 @@ describe('8.0 · MIME 魔数嗅探（detectImageType）', () => {
     expect(detectImageType(MIN_JPEG)).toBe('image/jpeg');
     expect(detectImageType(MIN_GIF)).toBe('image/gif');
     expect(detectImageType(MIN_WEBP)).toBe('image/webp');
+    expect(detectImageType(MIN_WEBP_VP8)).toBe('image/webp');
+    expect(detectImageType(MIN_WEBP_VP8L)).toBe('image/webp');
   });
 
   it('非法 / 空 / 截断 → undefined（不抛错）', () => {
@@ -59,6 +69,12 @@ describe('8.0 · width/height 像素解析（parseImageDimensions）', () => {
     for (const f of IMAGE_FIXTURES) {
       expect(parseImageDimensions(f.bytes, f.mimeType)).toEqual({ width: f.width, height: f.height });
     }
+  });
+
+  it('WebP 的 VP8X / VP8 / VP8L 三种标准容器都可解析', () => {
+    expect(parseImageDimensions(MIN_WEBP, 'image/webp')).toEqual({ width: 2, height: 1 });
+    expect(parseImageDimensions(MIN_WEBP_VP8, 'image/webp')).toEqual({ width: 3, height: 2 });
+    expect(parseImageDimensions(MIN_WEBP_VP8L, 'image/webp')).toEqual({ width: 4, height: 3 });
   });
 
   it('解析失败 → AppError validation_error（400 语义；8-1 严格拒绝）', () => {

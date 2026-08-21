@@ -7,19 +7,18 @@ import * as schema from '../../src/db/schema/index.js';
 /**
  * 4.6～4.8 DB integration test 连接辅助（运行时动态注入，凭据不落盘）：
  *
- * - 通过受控 `ssh fuxia-vps` 从 `/etc/yanlan.env` 读取 `DATABASE_URL`，
+ * - 可通过显式 `TEST_DB_SSH_HOST=<host>` 从远端 `/etc/yanlan.env` 读取 `DATABASE_URL`，
  *   仅在当前测试进程内存中改写为 `chat_backend_test` + 本地 SSH 隧道地址
  *   （127.0.0.1:5433，对应 VPS 本机 127.0.0.1:5432）。
  * - 不写入 `.env` / `.env.test` / fixture / report / log 等任何工作树文件；
  *   不打印完整 DATABASE_URL 或口令。
- * - 用 `TEST_DATABASE_URL` 或已指向 `chat_backend_test` 的 `DATABASE_URL` 可显式覆盖，
- *   跳过 ssh。
+ * - 用 `TEST_DATABASE_URL` 或已指向 `chat_backend_test` 的 `DATABASE_URL` 可显式覆盖；
+ * - 缺少测试库时默认抛错（防止集成测试“假绿”）；仅 `SKIP_DB_TESTS=1` 显式允许跳过。
  *
  * 安全边界：`createTestDb` 连接后强制校验 `current_database() = 'chat_backend_test'`，
  * 否则抛错拒绝执行（防止误把正式 `chat_backend` 当测试目标）。
  */
 
-const SSH_HOST = 'fuxia-vps';
 const SSH_ENV_PATH = '/etc/yanlan.env';
 /** 本地 SSH 隧道端口 → VPS 本机 5432。 */
 const TUNNEL_PORT = 5433;
@@ -50,6 +49,11 @@ export function resolveTestDatabaseUrl(): string | undefined {
     return existing;
   }
 
+  if (process.env.SKIP_DB_TESTS === '1') {
+    warnSkip('SKIP_DB_TESTS=1（调用方显式允许）');
+    return undefined;
+  }
+
   // 宿主机直跑模式：若本地存在 /etc/yanlan.env（即测试直接跑在数据库宿主机/VPS 上），
   // 直接读取，改写 database 为 chat_backend_test（host/port 不变，无需隧道）。
   if (existsSync(SSH_ENV_PATH)) {
@@ -66,12 +70,20 @@ export function resolveTestDatabaseUrl(): string | undefined {
     }
   }
 
-  // 受控 ssh 读取 VPS 上的正式连接串（仅本进程内存）。
-  // 网络抖动时新 SSH 连接可能间歇失败，重试 3 次（间隔 1.5s）骑过瞬时故障。
-  const line = fetchViaSsh();
+  // SSH 只能显式开启，避免把开发机 / CI 绑定到某个私人 host alias，也避免每个测试文件
+  // 在无配置时各自阻塞重试。缺失数据库默认失败，不能把 release gate 悄悄变成 skipped。
+  const sshHost = process.env.TEST_DB_SSH_HOST?.trim();
+  if (sshHost === undefined || sshHost === '') {
+    throw new Error(
+      'DB integration tests 需要 TEST_DATABASE_URL（目标库 chat_backend_test）或 TEST_DB_SSH_HOST；' +
+        '若本次明确只跑非 DB 验证，请显式设置 SKIP_DB_TESTS=1',
+    );
+  }
+
+  // 受控 ssh 读取测试环境连接串（仅本进程内存）。网络抖动时重试 3 次。
+  const line = fetchViaSsh(sshHost);
   if (line === undefined) {
-    warnSkip('ssh 读取 /etc/yanlan.env 失败（VPS 不可达？重试 3 次仍失败）');
-    return undefined;
+    throw new Error(`ssh ${sshHost} 读取 ${SSH_ENV_PATH} 失败（重试 3 次仍失败）`);
   }
   const eq = line.indexOf('=');
   if (eq <= 0) {
@@ -110,11 +122,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** 经 ssh 抓取 VPS 上的 DATABASE_URL 行；重试 3 次（间隔用 Atomics.wait 同步延时）。返回行内容或 undefined。 */
-function fetchViaSsh(): string | undefined {
+function fetchViaSsh(host: string): string | undefined {
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
-      const line = execFileSync('ssh', [SSH_HOST, `grep '^DATABASE_URL=' ${SSH_ENV_PATH}`], {
+      const line = execFileSync('ssh', [host, `grep '^DATABASE_URL=' ${SSH_ENV_PATH}`], {
         encoding: 'utf8',
         timeout: 12000,
       }).trim();

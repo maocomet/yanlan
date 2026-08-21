@@ -40,3 +40,29 @@ export function redactSensitive(value: unknown, key = ''): unknown {
   }
   return value;
 }
+
+/**
+ * 对自由文本中的常见凭证形态脱敏。
+ *
+ * `redactSensitive` 适合结构化对象，但异常 message 是不可信自由文本，可能直接包含
+ * `postgres://user:password@host/db`、Bearer token 或 `api_key=...`。错误响应和日志边界
+ * 必须在输出前调用本函数，不能只依赖键名脱敏。
+ */
+export function redactSensitiveText(text: string): string {
+  return text
+    // URL userinfo：保留 scheme / username / host，隐藏 password。
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, '$1[REDACTED]@')
+    // Authorization 头（含可选 Bearer scheme）与独立 Bearer 文本。
+    .replace(/\b(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+/gi, '$1[REDACTED]')
+    .replace(/\b(bearer\s+)[^\s,;]+/gi, '$1[REDACTED]')
+    // URL query 参数中的凭证。
+    .replace(
+      /([?&](?:api[_-]?key|auth[_-]?token|access[_-]?token|token|secret|password|credential)=)[^&#\s]+/gi,
+      '$1[REDACTED]',
+    )
+    // 普通 key=value / key: value 文本。
+    .replace(
+      /\b((?:api[_-]?key|auth[_-]?token|access[_-]?token|token|secret|password|credential)\s*[:=]\s*)[^\s,;&]+/gi,
+      '$1[REDACTED]',
+    );
+}

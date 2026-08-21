@@ -22,7 +22,8 @@ const scenario = (process.env.MOCK_SCENARIO ?? 'normal') as MockScenario;
 const mock = createMockExternalRuntime({ host, port, serviceToken, defaultScenario: scenario });
 
 await mock.start();
-console.log(`[mock-external-runtime] listening ${mock.baseUrl} (scenario=${scenario}, token=${serviceToken})`);
+// MOCK_SERVICE_TOKEN 也可能由操作者注入真实服务间凭证；日志只报告是否配置，绝不打印值。
+console.log(`[mock-external-runtime] listening ${mock.baseUrl} (scenario=${scenario}, auth=configured)`);
 console.log(`[mock-external-runtime] GET  ${mock.baseUrl}/status`);
 console.log(`[mock-external-runtime] GET  ${mock.baseUrl}/usage`);
 console.log(`[mock-external-runtime] GET  ${mock.baseUrl}/quota`);

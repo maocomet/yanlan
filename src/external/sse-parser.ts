@@ -11,7 +11,9 @@ export interface ParsedSseFrame {
 }
 
 function parseBlock(block: string): ParsedSseFrame | undefined {
-  const lines = block.split('\n');
+  // SSE 允许 CRLF / LF / CR 三种行尾。先在块内归一化，避免把 `event` 解析成
+  // `done\r`，也避免多条 `data:` 因残留 CR 被拼成非法 JSON。
+  const lines = block.replace(/\r\n?/g, '\n').split('\n');
   let event = '';
   const dataLines: string[] = [];
   let id: number | undefined;
@@ -45,10 +47,13 @@ export class SseStreamParser {
   push(chunk: string): ParsedSseFrame[] {
     this.buffer += chunk;
     const out: ParsedSseFrame[] = [];
-    let idx: number;
-    while ((idx = this.buffer.indexOf('\n\n')) !== -1) {
+    let boundary: RegExpMatchArray | null;
+    // 不在单个 chunk 上预先替换 CRLF：`\r` / `\n` 可能恰好被拆到两个网络 chunk，
+    // 原样缓冲后识别三种空行分隔符才能保证跨 chunk 正确。
+    while ((boundary = this.buffer.match(/\r\n\r\n|\n\n|\r\r/)) !== null) {
+      const idx = boundary.index!;
       const block = this.buffer.slice(0, idx);
-      this.buffer = this.buffer.slice(idx + 2);
+      this.buffer = this.buffer.slice(idx + boundary[0].length);
       const parsed = parseBlock(block);
       if (parsed !== undefined) out.push(parsed);
     }

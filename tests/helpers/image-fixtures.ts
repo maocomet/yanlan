@@ -65,9 +65,39 @@ export const MIN_WEBP: Buffer = (() => {
   return b;
 })();
 
+/** 最小 WebP lossy（VP8 key-frame header）；3×2。 */
+export const MIN_WEBP_VP8: Buffer = (() => {
+  const b = Buffer.alloc(30);
+  b.write('RIFF', 0, 'latin1');
+  b.writeUInt32LE(22, 4);
+  b.write('WEBP', 8, 'latin1');
+  b.write('VP8 ', 12, 'latin1');
+  b.writeUInt32LE(10, 16);
+  // frame tag(3) 默认为 0；随后是 key-frame start code。
+  b.set([0x9d, 0x01, 0x2a], 23);
+  b.writeUInt16LE(3, 26);
+  b.writeUInt16LE(2, 28);
+  return b;
+})();
+
+/** 最小 WebP lossless（VP8L dimension header）；4×3。 */
+export const MIN_WEBP_VP8L: Buffer = (() => {
+  const b = Buffer.alloc(26);
+  b.write('RIFF', 0, 'latin1');
+  b.writeUInt32LE(18, 4);
+  b.write('WEBP', 8, 'latin1');
+  b.write('VP8L', 12, 'latin1');
+  b.writeUInt32LE(5, 16);
+  b[20] = 0x2f;
+  b.writeUInt32LE((4 - 1) | ((3 - 1) << 14), 21);
+  return b;
+})();
+
 export const IMAGE_FIXTURES: ImageFixture[] = [
   { bytes: MIN_PNG, width: 1, height: 1, mimeType: 'image/png' },
   { bytes: MIN_JPEG, width: 1, height: 1, mimeType: 'image/jpeg' },
   { bytes: MIN_GIF, width: 1, height: 1, mimeType: 'image/gif' },
   { bytes: MIN_WEBP, width: 2, height: 1, mimeType: 'image/webp' },
+  { bytes: MIN_WEBP_VP8, width: 3, height: 2, mimeType: 'image/webp' },
+  { bytes: MIN_WEBP_VP8L, width: 4, height: 3, mimeType: 'image/webp' },
 ];

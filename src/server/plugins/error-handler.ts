@@ -3,7 +3,7 @@ import { findPgError } from '../../db/pg-errors.js';
 import { AppError } from '../../errors/AppError.js';
 import { ERROR_CODES, type ErrorCode } from '../../errors/codes.js';
 import { envelopeDefaultsFor } from '../../errors/envelope.js';
-import { redactSensitive } from '../../log/redact.js';
+import { redactSensitive, redactSensitiveText } from '../../log/redact.js';
 
 function isAppError(err: unknown): err is AppError {
   return err instanceof AppError;
@@ -38,10 +38,16 @@ export function applyErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler(async (err: FastifyError, req, reply) => {
     const code = resolveCode(err);
     const httpStatus = ERROR_CODES[code].httpStatus;
+    // 未捕获的内部 / 数据库异常属于不可信边界，message 可能含连接串、SQL 值或凭证。
+    // 对外只给稳定通用文案；受控 AppError / schema 错误仍保留经自由文本脱敏后的说明。
+    const publicMessage =
+      !isAppError(err) && (code === 'internal_error' || code === 'database_error')
+        ? 'Internal Server Error'
+        : redactSensitiveText(err.message);
 
     const errorBody: Record<string, unknown> = {
       code,
-      message: err.message,
+      message: publicMessage,
       request_id: req.id,
     };
     if (isAppError(err)) {
@@ -70,7 +76,8 @@ export function applyErrorHandler(app: FastifyInstance): void {
       }
     }
 
-    req.log.error({ err: { code, message: err.message } }, 'request error');
+    // 日志同样不得记录原始异常 message；内部异常记录通用文案并用 request_id 关联排查。
+    req.log.error({ err: { code, message: publicMessage } }, 'request error');
 
     reply.status(httpStatus).send({ error: errorBody });
   });

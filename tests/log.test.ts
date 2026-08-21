@@ -3,7 +3,7 @@ import { pino } from 'pino';
 import { Writable } from 'node:stream';
 import type { AppConfig } from '../src/config/types.js';
 import { loggerOptions, createLogger, REDACT_PATHS } from '../src/log/logger.js';
-import { redactSensitive } from '../src/log/redact.js';
+import { redactSensitive, redactSensitiveText } from '../src/log/redact.js';
 
 const cfg: AppConfig = {
   host: '127.0.0.1',
@@ -64,6 +64,18 @@ describe('4.1 结构化日志与脱敏', () => {
       api_key: '***',
       nested: { password: '***', note: 'keep' },
     });
+  });
+
+  it('redactSensitiveText 脱敏连接串、Bearer 与 query token', () => {
+    const input =
+      'db=postgres://user:db-pass@host/chat authorization: Bearer auth-secret ' +
+      'url=https://example.test/run?api_key=sk-live-demo&x=1';
+    const out = redactSensitiveText(input);
+    expect(out).not.toContain('db-pass');
+    expect(out).not.toContain('auth-secret');
+    expect(out).not.toContain('sk-live-demo');
+    expect(out).toContain('[REDACTED]');
+    expect(out).toContain('&x=1');
   });
 
   it('5.1 Review 回归：author_* 不误伤；Authorization/authToken/api_key/password/secret 仍脱敏', () => {

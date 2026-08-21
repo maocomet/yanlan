@@ -12,6 +12,11 @@ npm run test
 npm run start        # 启动于 http://127.0.0.1:4000
 ```
 
+`npm test` 包含 PostgreSQL 集成测试，默认要求 `TEST_DATABASE_URL` 指向
+`chat_backend_test`；也可显式设置 `TEST_DB_SSH_HOST=<ssh-host-alias>` 使用远端测试库。
+缺少测试库会直接失败，避免把集成测试跳过后误报“全绿”。若本次明确只验证非数据库单元测试，
+可显式设置 `SKIP_DB_TESTS=1`，测试输出会标出 skipped，不能作为发布验收结果。
+
 **启动前数据库前置（首次 / 升级后）**：
 
 ```bash
