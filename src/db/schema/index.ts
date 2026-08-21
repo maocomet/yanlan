@@ -296,14 +296,32 @@ export const providerModel = pgTable(
     id: text('id').primaryKey(),
     providerConnectionId: text('provider_connection_id').notNull().references(() => providerConnection.id, { onDelete: 'cascade' }),
     modelId: text('model_id').notNull(),
+    /**
+     * Gate 1（v0.2）：模型发现兼容字段。字段可空 / 空数组 = "未声明" → 按不支持处理；
+     * **不猜测**——Provider 未提供的能力字段一律 NULL / []，不得伪造（任务书 §2.1 / Gate 0 D1）。
+     * model_id 必须原样保存，display_name 仅用于展示（不得用显示名代替上游 ID）。
+     */
+    displayName: text('display_name'),
+    contextLength: integer('context_length'),
+    inputModalities: jsonb('input_modalities').notNull().default(sql`'[]'::jsonb`),
+    outputModalities: jsonb('output_modalities').notNull().default(sql`'[]'::jsonb`),
+    supportedParameters: jsonb('supported_parameters').notNull().default(sql`'[]'::jsonb`),
+    pricing: jsonb('pricing'),
+    rawMetadata: jsonb('raw_metadata'),
+    /** 可用性（软标记，不硬删）：上游某次刷新不再返回 → available=0；被 runtime_config 引用的 model_id 也不得 DELETE。 */
+    available: integer('available').notNull().default(1),
+    /** 上次在成功刷新中观测到该模型的时间（Gate 0 D1：空库/旧库升级回填 = fetched_at）。 */
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     supportsStreaming: integer('supports_streaming').notNull().default(1),
     supportsTools: integer('supports_tools').notNull().default(0),
     fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull(),
   },
   (t) => [
     uniqueIndex('provider_model_uq').on(t.providerConnectionId, t.modelId),
+    index('provider_model_connection_available_idx').on(t.providerConnectionId, t.available),
     check('provider_model_supports_streaming_check', sql`${t.supportsStreaming} in (0,1)`),
     check('provider_model_supports_tools_check', sql`${t.supportsTools} in (0,1)`),
+    check('provider_model_available_check', sql`${t.available} in (0,1)`),
   ],
 );
 

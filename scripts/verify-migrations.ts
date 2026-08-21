@@ -42,6 +42,7 @@ const KEY_INDEXES = [
   'generation_single_active_idx', // 单会话单 active（partial unique）
   'idempotency_record_scope_key_uq',
   'message_conversation_seq_uq',
+  'provider_model_connection_available_idx', // Gate 1：按连接列出可用模型（provider_connection_id, available）
   'runtime_config_agent_id_uq',
   'tool_call_generation_seq_uq',
 ];
@@ -57,6 +58,7 @@ const KEY_CHECKS = [
   'message.message_author_kind_check',
   'message_revision.message_revision_edited_by_check',
   'provider_connection.provider_connection_provider_check',
+  'provider_model.provider_model_available_check', // Gate 1：available in (0,1)
   'runtime_config.runtime_config_runtime_type_check',
   'search_provider_config.search_provider_config_provider_check',
   'tool_call.tool_call_tool_kind_check',
@@ -238,7 +240,7 @@ async function verifyLegacyUpgrade(databaseUrl: string, legacyDb: string): Promi
 
     // 4. 应用 0003（全量迁移目录；0000~0002 同内容 hash 已应用 → 幂等跳过，只跑 0003）
     await runMigrations(url, DRIZZLE_DIR);
-    console.log('[legacy] 0003 应用完成（旧库升级成功）');
+    console.log('[legacy] 0003~0004 应用完成（旧库升级成功）');
 
     // 5. 断言 0003 列存在
     const colsAfter = await query(
@@ -298,7 +300,7 @@ async function main(): Promise<void> {
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
-    console.log('[verify] 空库全量 migrate（0000~0003）完成');
+    console.log('[verify] 空库全量 migrate（0000~0004）完成');
     await assertFullSchema(verifyUrl, 'verify');
 
     // 幂等重跑：再次执行不得报重复对象错误
@@ -312,7 +314,7 @@ async function main(): Promise<void> {
     legacyCreated = true;
     await verifyLegacyUpgrade(databaseUrl, legacyDb);
 
-    console.log('\n[verify-migrations] 全部通过：空库全量执行（23 表 + 索引 + CHECK + 幂等）+ 旧库升级（0000~0002→0003，数据保留）');
+    console.log('\n[verify-migrations] 全部通过：空库全量执行（23 表 + 索引 + CHECK + 幂等）+ 旧库升级（0000~0002→0004，数据保留）');
   } finally {
     if (verifyCreated) {
       console.log(`[verify] 清理临时库 ${verifyDb}`);

@@ -62,6 +62,24 @@ describe('4.5 Drizzle schema（第二关 23 张表）', () => {
     expect(ir).toContain('expires_at');
   });
 
+  it('Gate 1 · provider_model 模型发现兼容列存在（display_name/context_length/modalities/parameters/pricing/raw/available/last_seen_at）', () => {
+    const cols = tableColumns('provider_model');
+    expect(cols).toContain('display_name');
+    expect(cols).toContain('context_length');
+    expect(cols).toContain('input_modalities');
+    expect(cols).toContain('output_modalities');
+    expect(cols).toContain('supported_parameters');
+    expect(cols).toContain('pricing');
+    expect(cols).toContain('raw_metadata');
+    expect(cols).toContain('available');
+    expect(cols).toContain('last_seen_at');
+    // 既有列保持（兼容 v0.1）
+    expect(cols).toContain('model_id');
+    expect(cols).toContain('supports_streaming');
+    expect(cols).toContain('supports_tools');
+    expect(cols).toContain('fetched_at');
+  });
+
   it('6.3 search_provider_config 密文列存在（api_key_ciphertext BYTEA，5.7 模式）', () => {
     const cols = tableColumns('search_provider_config');
     expect(cols).toContain('api_key_ref');

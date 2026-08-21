@@ -10,6 +10,8 @@ export const DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN = 300;
 export const DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN = 60;
 export const DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN = 10;
 export const DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR = 10;
+/** Gate 0 D5 / 任务书 §2.1：模型列表缓存 TTL 缺省 6 小时（21600s），配置化不写死。 */
+export const DEFAULT_MODEL_DISCOVERY_TTL_SECONDS = 21600;
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -106,5 +108,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
     ),
     rateLimitUploadPerHour: parseNonNegativeInt(env.RATE_LIMIT_UPLOAD_PER_HOUR, DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR),
+    // Gate 0 D5 / 任务书 §2.1：模型列表缓存 TTL（秒），缺省 6h。
+    modelDiscoveryTtlSeconds: parseNonNegativeInt(
+      env.MODEL_DISCOVERY_TTL_SECONDS,
+      DEFAULT_MODEL_DISCOVERY_TTL_SECONDS,
+    ),
   };
 }

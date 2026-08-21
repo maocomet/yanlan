@@ -8,5 +8,6 @@ export {
   DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN,
   DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
   DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR,
+  DEFAULT_MODEL_DISCOVERY_TTL_SECONDS,
 } from './load.js';
 export type { AppConfig, NodeEnv } from './types.js';

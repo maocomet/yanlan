@@ -35,4 +35,9 @@ export interface AppConfig {
   rateLimitMessagesPerMin?: number;
   rateLimitGenerationsPerMin?: number;
   rateLimitUploadPerHour?: number;
+  /**
+   * MODEL_DISCOVERY_TTL_SECONDS（v0.2 Gate 1 §2.1）：模型列表缓存 TTL（秒），缺省 21600（6 小时）。
+   * 模型列表默认读缓存；仅显式刷新或 `fetched_at + TTL < now` 时访问上游（任务书 §2.1 / Gate 0 D5）。
+   */
+  modelDiscoveryTtlSeconds?: number;
 }

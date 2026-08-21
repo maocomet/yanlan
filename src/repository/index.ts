@@ -37,6 +37,12 @@ export { ToolCallRepository } from './tool-call.js';
 export type { ToolCallRow, ToolCallNew, ToolCallStatus } from './tool-call.js';
 export { ProviderConnectionRepository } from './provider-connection.js';
 export type { ProviderConnectionRow, ProviderConnectionNew } from './provider-connection.js';
+export { ProviderModelRepository } from './provider-model.js';
+export type {
+  ProviderModelRow,
+  ProviderModelNew,
+  ProviderModelUpsertInput,
+} from './provider-model.js';
 export { RuntimeConfigRepository } from './runtime-config.js';
 export type { RuntimeConfigRow, RuntimeConfigNew } from './runtime-config.js';
 export { MCPServerRepository } from './mcp-server.js';
