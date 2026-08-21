@@ -175,7 +175,7 @@ $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/provider-connection.test.ts --
 ## 5. 环境步骤与 Git
 
 - **测试库 schema 升级（环境步骤，不入 commit）**：`chat_backend_test` 由 schema 快照方式维护（无 `__drizzle_migrations`），手工逐条执行 `0004_fat_harry_osborn.sql` 的 DDL（含回填 UPDATE）后，Repository/Service DB 测试通过。
-- **Git commit**：`ed4fe6e`，message `feat(gate1): provider model discovery data+service layer`（含测试结果摘要）。
+- **Git commit**：`03898e9`，message `feat(gate1): provider model discovery data+service layer`（含测试结果摘要）。
 - 只 add 本 Gate 新增/修改文件（见下），未触碰用户未提交文件（`ops/*`、`src/server/app.ts`、`src/server/plugins/auth.ts`、`src/server/ui.ts`、`tests/ui-route.test.ts`、`ui/` 等）。
 
 新增/修改文件清单：
