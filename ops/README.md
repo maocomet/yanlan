@@ -129,6 +129,35 @@ systemctl enable --now yanlan-diskcheck.timer
 
 回滚：`systemctl disable --now yanlan-diskcheck.timer` + 删除 `/etc/systemd/system/yanlan-diskcheck.{service,timer}` + `/opt/yanlan/ops/disk-check.sh` + `daemon-reload`（不影响既有服务）。
 
+## HTTP 健康巡检（cron）
+
+`ops/yanlan-healthcheck.sh` 每次检查生产域名的 `/healthz` 与 `/readyz`：两者都必须返回 2xx 且
+`status=ok`，`/readyz` 还必须满足 `checks.db=ok`。异常和恢复写入 syslog；异常时向 ntfy
+专属主题推送，持续异常每次巡检都会再次提醒。
+
+- cron：`ops/yanlan-healthcheck.cron`，每 6 小时执行一次；
+- 配置：`/etc/yanlan-healthcheck.conf`，必须为 `root:root 0600`，包含 `NTFY_TOPIC`；
+- 脚本：`/usr/local/sbin/yanlan-healthcheck`，`root:root 0755`；
+- 状态：`/var/lib/yanlan-healthcheck/state`；
+- 日志：`journalctl -t yanlan-healthcheck`；
+- 手动验证：`sudo /usr/local/sbin/yanlan-healthcheck`。
+
+配置示例（真实随机 topic 不进 Git）：
+
+```sh
+BASE_URL='https://yanlan.maomao.im'
+NTFY_SERVER='https://ntfy.sh'
+NTFY_TOPIC='replace-with-a-long-random-topic'
+```
+
+安装：
+
+```bash
+install -o root -g root -m 0755 ops/yanlan-healthcheck.sh /usr/local/sbin/yanlan-healthcheck
+install -o root -g root -m 0644 ops/yanlan-healthcheck.cron /etc/cron.d/yanlan-healthcheck
+install -o root -g root -m 0600 <prepared-config> /etc/yanlan-healthcheck.conf
+```
+
 ## Cloudflare（4.10 已接入，人工面板动作）
 
 主隧道 `cloudflared` 为 token 模式（`/etc/systemd/system/cloudflared.service`，`--token-file /etc/cloudflared/token`），ingress 在 Cloudflare 面板远程管理，本机无 config.yml。`yanlan.maomao.im → http://127.0.0.1:4000` 已作为**新增一条 Public Hostname** 接入既有 token 隧道（人工面板操作，未改其他 hostname / ingress / `/etc/cloudflared`，未 restart cloudflared）。DNS CNAME 由面板自动生成（proxied）。
