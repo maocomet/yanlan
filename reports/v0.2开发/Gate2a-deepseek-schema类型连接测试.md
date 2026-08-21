@@ -155,7 +155,7 @@ DB 集成（chat_backend_test，经隧道）：**28/28 通过**，其中 deepsee
 
 ## 7. 提交
 
-- **Git commit**：`<填于提交后>`，message `feat(gate2): deepseek schema/类型/连接测试（migration 0005）`（含测试结果摘要）。
+- **Git commit**：`d4d62d3`，message `feat(gate2): deepseek schema/类型/连接测试（migration 0005）`（含测试结果摘要）。
 - 只 `git add` 本 Gate 新增/修改文件（见下），**未触碰用户未提交文件**（`ops/*`、`src/server/app.ts`、`src/server/plugins/auth.ts`、`src/server/ui.ts`、`tests/ui-route.test.ts`、`ui/`、`.codex-docx-review/`、`reports/檐岚-*.docx*` 等）。
 - 本 Gate 新增/修改文件：
   - migration：`drizzle/0005_sharp_terrax.sql`、`drizzle/meta/_journal.json`、`drizzle/meta/0005_snapshot.json`
