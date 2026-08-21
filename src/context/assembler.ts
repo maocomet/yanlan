@@ -1,5 +1,11 @@
 import type { AgentProfileRepository } from '../repository/index.js';
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
+import {
+  buildTriggerPartsByMessage,
+  loadTriggerAttachments,
+  validatePartsAgainstCapabilities,
+  type AttachmentPartsDeps,
+} from './attachment-parts.js';
 import { HistoryBuilder } from './history.js';
 import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext } from './truncation.js';
 import { TriggerSelector } from './trigger-selector.js';
@@ -30,6 +36,11 @@ export interface ContextAssemblerDeps {
   agentProfile: Pick<AgentProfileRepository, 'getByAgent'>;
   triggerSelector: TriggerSelector;
   historyBuilder: HistoryBuilder;
+  /**
+   * Gate 4a：附件装载（Trigger 消息的 `message_attachment` → content parts）。
+   * 缺省未提供 → Trigger 无附件 parts（纯文本行为，与 v0.1 一致）。
+   */
+  attachmentParts?: AttachmentPartsDeps;
 }
 
 export class ContextAssembler {
@@ -38,13 +49,30 @@ export class ContextAssembler {
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {
     const profile = await this.deps.agentProfile.getByAgent(input.agentId);
     const systemPrompt = profile?.systemPrompt ?? '';
+    // 保守缺省：未知能力一律按不支持（附件本地快速失败，不向上游发请求，D4）。
+    const caps = input.attachmentCapabilities ?? { image: false, file: false, audio: false };
+    const model = input.model ?? 'unknown';
 
     const triggers = await this.deps.triggerSelector.select(input.conversationId, input.triggerMessageIds);
     const triggerIds = new Set(triggers.map((t) => t.id));
 
+    // Gate 4a：Trigger 消息的附件（当前 `message_attachment` 状态 + 资源 + 派生）→ 有序 content parts。
+    // 缺省未注入 attachmentParts → 无附件（纯文本向后兼容）。buildPartForAttachment 内部已按资源
+    // 状态/模型能力抛 attachment_processing / attachment_invalid / attachment_too_large / unsupported_attachment。
+    let triggerPartsByMessage: Map<string, NormalizedContentPart[]> | undefined;
+    if (this.deps.attachmentParts !== undefined) {
+      const data = await loadTriggerAttachments(
+        this.deps.attachmentParts,
+        triggers.map((t) => t.id),
+      );
+      triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model);
+    }
+
     const rounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId);
 
     // 历史重建：按轮次因果序 + 排除本轮 Trigger + 按 message_id 去重（取因果最早）。
+    // Gate 4a：历史消息附件 parts 从 `generation_attachment_link.snapshot.content_part` 冻结重建
+    // （HistoryBuilder 已按 ordinal 归位），不被当前消息编辑 / 附件软删悄悄改写。
     const seen = new Set<string>();
     const historyRounds: NormalizedInputMessage[][] = [];
     for (const round of rounds) {
@@ -53,17 +81,27 @@ export class ContextAssembler {
         if (triggerIds.has(h.messageId)) continue;
         if (seen.has(h.messageId)) continue;
         seen.add(h.messageId);
-        msgs.push({ messageId: h.messageId, role: h.role, content: h.content, isTrigger: false });
+        msgs.push({
+          messageId: h.messageId,
+          role: h.role,
+          content: h.content,
+          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: h.parts } : {}),
+          isTrigger: false,
+        });
       }
       if (msgs.length > 0) historyRounds.push(msgs);
     }
 
-    const triggerMessages: NormalizedInputMessage[] = triggers.map((t) => ({
-      messageId: t.id,
-      role: 'user',
-      content: t.content,
-      isTrigger: true,
-    }));
+    const triggerMessages: NormalizedInputMessage[] = triggers.map((t) => {
+      const parts = triggerPartsByMessage?.get(t.id);
+      return {
+        messageId: t.id,
+        role: 'user',
+        content: t.content,
+        ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+        isTrigger: true,
+      };
+    });
 
     const budget = input.tokenBudget ?? DEFAULT_CONTEXT_TOKEN_BUDGET;
     const { messages, droppedHistoryCount } = truncateContext({
@@ -72,6 +110,15 @@ export class ContextAssembler {
       triggers: triggerMessages,
       tokenBudget: budget,
     });
+
+    // 发送前能力校验（§5.2）：最终 Model Context 全部 messages 的附件 parts 必须被模型接受。
+    // 历史消息的图片/文件/音频（冻结快照）在模型不支持时同样快速失败——绝不静默丢弃。
+    // 截断丢弃的历史不在上下文中，不参与校验（不会因丢弃项失败）。
+    for (const m of messages) {
+      if (m.parts !== undefined && m.parts.length > 0) {
+        validatePartsAgainstCapabilities(m.parts, caps, model);
+      }
+    }
 
     return {
       systemPrompt,

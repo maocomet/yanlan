@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { attachmentDerivative } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -50,6 +50,16 @@ export class AttachmentDerivativeRepository extends BaseRepository {
       .from(attachmentDerivative)
       .where(eq(attachmentDerivative.attachmentId, attachmentId))
       .orderBy(attachmentDerivative.kind);
+  }
+
+  /** 批量按附件列出全部派生（Gate 4a：ContextAssembler 一次装载多个附件派生，避免 N+1）。 */
+  async listByAttachments(attachmentIds: string[]): Promise<AttachmentDerivativeRow[]> {
+    if (attachmentIds.length === 0) return [];
+    return this.db
+      .select()
+      .from(attachmentDerivative)
+      .where(inArray(attachmentDerivative.attachmentId, attachmentIds))
+      .orderBy(attachmentDerivative.attachmentId, attachmentDerivative.kind);
   }
 
   /** 更新派生状态（Gate 4 文本提取 / 转写推进用）。 */

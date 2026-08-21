@@ -58,6 +58,27 @@ export const ERROR_ENVELOPE_DEFAULTS: Partial<
     userMessage: '外部运行时暂时不可用',
     technicalDetails: { reason: 'external_runtime_error' },
   },
+  // v0.2 Gate 4 §5.4：附件能力/边界错误信封兜底（8.1 缺省映射；AppError 自带 user_message 时优先保留）。
+  unsupported_attachment: {
+    userMessage: '当前模型不支持此附件类型，请更换模型或移除附件',
+    technicalDetails: { reason: 'model_does_not_support_attachment' },
+  },
+  attachment_processing: {
+    userMessage: '附件仍在处理中，请稍后重试',
+    technicalDetails: { reason: 'attachment_processing_in_progress' },
+  },
+  attachment_invalid: {
+    userMessage: '附件文件损坏、格式不符或受密码保护',
+    technicalDetails: { reason: 'attachment_invalid' },
+  },
+  attachment_too_large: {
+    userMessage: '附件或解析结果超过大小限制',
+    technicalDetails: { reason: 'attachment_too_large' },
+  },
+  attachment_integrity_error: {
+    userMessage: '附件内容与历史记录不一致，无法继续生成',
+    technicalDetails: { reason: 'attachment_integrity_mismatch' },
+  },
 };
 
 /** 取错误码的缺省信封字段（未登记的码 → 空对象，不加字段）。 */

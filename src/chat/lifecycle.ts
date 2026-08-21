@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { buildPartsFromFrozenLinks } from '../context/index.js';
 import type {
   ChatEventPayloadMap,
   ChatEventType,
@@ -22,6 +23,8 @@ import {
   GenerationUsageRepository,
   MessageRepository,
   ToolCallRepository,
+  type AttachmentAssetRepository,
+  type GenerationAttachmentLinkRepository,
   type GenerationRow,
   type GenerationUsageNew,
   type MessageRow,
@@ -33,6 +36,7 @@ import type { ChatRuntime } from '../runtime/interface.js';
 import type { RuntimeRegistry } from '../runtime/registry.js';
 import type {
   AdapterEventSink,
+  NormalizedContentPart,
   NormalizedGenerateRequest,
   NormalizedInputMessage,
   NormalizedToolContextMessage,
@@ -105,6 +109,18 @@ export interface GenerationLifecycleDeps {
    * （工具执行返回 tool_error，fail-closed；5.x 无工具路径零影响）。
    */
   toolExecutor?: ToolExecutor;
+  /**
+   * Gate 4a：`generation_attachment_link`（每 Generation 附件快照）。提供时按冻结
+   * `snapshot.content_part` 重建消息附件 parts（历史快照不被当前附件状态/软删悄悄改写，
+   * retry 复用同一快照）；未提供 → 纯文本请求（5.x 行为不变）。
+   */
+  attachmentLinkRepo?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
+  /**
+   * Gate 4a：附件资源存在性校验（历史快照与磁盘一致）。提供时执行期校验冻结 parts 引用的
+   * attachment_asset 仍存在；资源已物理缺失 → `attachment_integrity_error`（不向上游发请求）。
+   * 未提供 → 跳过校验（防御性；FK restrict 下正常路径不会物理缺失）。
+   */
+  assetRepo?: Pick<AttachmentAssetRepository, 'listByIds'>;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -614,18 +630,29 @@ export class GenerationLifecycleService {
 
     const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;
     const links = await this.deps.linkRepo.listInputsByGeneration(generationId);
+
+    // Gate 4a：冻结附件快照（`generation_attachment_link.snapshot.content_part`，创建/retry 同源）
+    // → 按 message_id 归位 parts。完整性校验失败（附件资源已物理缺失）→ sink terminal
+    // `attachment_integrity_error`，不向上游发请求。
+    const partsByMessage = await this.loadFrozenParts(gen, snapshot, runLog ?? this.bindLog(gen));
+    if (partsByMessage === null) return;
+
     const request: NormalizedGenerateRequest = {
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
       systemPrompt: gen.systemPromptSnapshot,
-      messages: links.map((l) => ({
-        messageId: l.messageId,
-        role: l.roleSnapshot as NormalizedInputMessage['role'],
-        content: l.contentSnapshot,
-        isTrigger: l.isTrigger,
-      })),
+      messages: links.map((l) => {
+        const parts = partsByMessage.get(l.messageId);
+        return {
+          messageId: l.messageId,
+          role: l.roleSnapshot as NormalizedInputMessage['role'],
+          content: l.contentSnapshot,
+          ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+          isTrigger: l.isTrigger,
+        };
+      }),
       params: snapshot.params,
     };
     // 6.2 能力门禁（§13 #8 确认：判定放 lifecycle）：`capabilities.tools === false` → 关闭工具，
@@ -720,6 +747,73 @@ export class GenerationLifecycleService {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
       this.deps.runRegistry.unregister(generationId);
     }
+  }
+
+  /**
+   * Gate 4a：装载冻结附件快照 → `Map<message_id, parts[]>`（ordinal 升序），并做完整性校验。
+   * - `generation_attachment_link` 未装配 → 返回空 Map（纯文本请求，5.x 行为不变）；
+   * - 冻结 parts 引用的 attachment_asset 已物理缺失（assetRepo 装配时）→ 构造 sink terminal
+   *   `attachment_integrity_error`，返回 null（调用方中止，不向上游发请求）。
+   * 只读冻结快照，不重读当前 message_attachment / 最新派生结果（retry 复用同一快照）。
+   */
+  private async loadFrozenParts(
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): Promise<Map<string, NormalizedContentPart[]> | null> {
+    if (this.deps.attachmentLinkRepo === undefined) return new Map();
+    const links = await this.deps.attachmentLinkRepo.listByGeneration(gen.id);
+    const partsByMessage = buildPartsFromFrozenLinks(links);
+    if (this.deps.assetRepo === undefined) return partsByMessage;
+
+    const ids = new Set<string>();
+    for (const parts of partsByMessage.values()) {
+      for (const p of parts) {
+        if (p.type !== 'text' && typeof p.attachmentId === 'string') ids.add(p.attachmentId);
+      }
+    }
+    if (ids.size === 0) return partsByMessage;
+    const assets = await this.deps.assetRepo.listByIds([...ids]);
+    const existing = new Set(assets.map((a) => a.id));
+    for (const id of ids) {
+      if (existing.has(id)) continue;
+      const sink = this.buildSink(gen, snapshot, log);
+      await sink.handleError(
+        'attachment_integrity_error',
+        `attachment ${id} referenced by generation snapshot is missing`,
+      );
+      return null;
+    }
+    return partsByMessage;
+  }
+
+  /** 构造 lifecycle sink（Gate 4a 完整性校验失败报告用；sink 不消费 request，传占位即可）。 */
+  private buildSink(
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): GenerationLifecycleSink {
+    const placeholderRequest: NormalizedGenerateRequest = {
+      generationId: gen.id,
+      conversationId: gen.conversationId,
+      agentId: gen.agentId ?? '',
+      model: snapshot.model,
+      systemPrompt: gen.systemPromptSnapshot,
+      messages: [],
+    };
+    return new GenerationLifecycleSink({
+      tx: this.deps.tx,
+      generationRepo: this.deps.generationRepo,
+      linkRepo: this.deps.linkRepo,
+      messageRepo: this.deps.messageRepo,
+      usageRepo: this.deps.usageRepo,
+      eventRepo: this.deps.eventRepo,
+      bus: this.deps.bus,
+      gen,
+      request: placeholderRequest,
+      toolCallRepo: this.deps.toolCallRepo,
+      log,
+    });
   }
 
   /**

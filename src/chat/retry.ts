@@ -3,6 +3,7 @@ import { AppError } from '../errors/AppError.js';
 import {
   ACTIVE_GENERATION_STATUSES,
   ConversationRepository,
+  GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
@@ -53,6 +54,11 @@ export interface GenerationRetryDeps {
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   /** 父 input links 读取（快照复制源；用事务外实例读即可）。 */
   linkRepo: Pick<GenerationMessageLinkRepository, 'listInputsByGeneration'>;
+  /**
+   * Gate 4a：父 `generation_attachment_link` 读取（附件快照复制源）。
+   * 缺省未提供 → retry 不复制附件快照（纯文本快照向后兼容；生产注入）。
+   */
+  attachmentLinkRepo?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
   /** 5.4 编排入口；缺省 stub（同创建，commit 后调度）。 */
   executor?: GenerationExecutor;
   /**
@@ -60,6 +66,10 @@ export interface GenerationRetryDeps {
    * 必须用事务 client 构造仓储，保证子 Generation + links 原子回滚。
    */
   linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
+  /**
+   * Gate 4a：事务内 `generation_attachment_link` 仓储构造（同 linkRepoFactory；缺省按 tx client 构造）。
+   */
+  attachmentLinkRepoFactory?: (client: DbClient) => Pick<GenerationAttachmentLinkRepository, 'create'>;
   log?: GenerationCreateLogger;
 }
 
@@ -120,10 +130,20 @@ export class GenerationRetryService {
       });
     }
 
-    // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links。
+    // Gate 4a：父附件快照（`generation_attachment_link.snapshot.content_part` 原样复制；
+    // 缺失字节的完整性校验归生命周期执行期——`attachment_integrity_error`）。
+    const parentAttachmentLinks =
+      this.deps.attachmentLinkRepo === undefined
+        ? []
+        : await this.deps.attachmentLinkRepo.listByGeneration(parent.id);
+
+    // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links +
+    // Gate 4a 原样复制附件快照（同 `generation_message_link` 同级快照语义）。
     const childId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
+    const attachmentLinkRepoFactory =
+      this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
     try {
       await this.deps.tx.tx(async (client) => {
         const genRepo = new GenerationRepository(client);
@@ -150,6 +170,18 @@ export class GenerationRetryService {
             isTrigger: l.isTrigger,
             roleSnapshot: l.roleSnapshot,
             contentSnapshot: l.contentSnapshot,
+          });
+        }
+
+        const attachmentLinkRepo = attachmentLinkRepoFactory(client);
+        for (const al of parentAttachmentLinks) {
+          await attachmentLinkRepo.create({
+            id: ulid(),
+            generationId: childId,
+            attachmentId: al.attachmentId,
+            direction: al.direction,
+            snapshot: structuredClone(al.snapshot),
+            createdAt: now,
           });
         }
       });

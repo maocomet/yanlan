@@ -1,18 +1,21 @@
 import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
-import type { RuntimeToolDeclaration } from '../runtime/types.js';
+import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   ConversationRepository,
   ExternalRuntimeConfigRepository,
+  GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
   ProviderConnectionRepository,
+  ProviderModelRepository,
   RuntimeConfigRepository,
   type RuntimeConfigRow,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
+import { resolveAttachmentCapabilities } from './capabilities.js';
 import type {
   GenerationCreateInput,
   GenerationCreateResult,
@@ -65,6 +68,11 @@ export interface GenerationCreateDeps {
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   assembler: ContextAssembler;
   /**
+   * Gate 4a：`provider_model` 查询（capability 首选来源 `input_modalities`）。
+   * 缺省未提供 → 附件能力只按 runtime_config.capabilities + provider 保守覆盖解析（无模型级 input_modalities）。
+   */
+  providerModelRepo?: Pick<ProviderModelRepository, 'findByConnectionAndModel'>;
+  /**
    * 6.0 Agent 工具集解析器（6-2）：返回本 Agent 模型可见的 `RuntimeToolDeclaration[]`，
    * 创建时解析并冻结进 `runtime_snapshot.tools`（创建即固定，配置变化下代生效）。
    * 缺省未提供 → 空工具集（5.x 行为不变：snapshot 无 tools 字段）；生产由 composition root
@@ -78,6 +86,11 @@ export interface GenerationCreateDeps {
    * 必须用事务 client 构造仓储，保证 generation + link 原子回滚。
    */
   linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
+  /**
+   * Gate 4a：事务内 `generation_attachment_link` 仓储构造（测试注入失败工厂验证事务回滚；
+   * 生产缺省按 tx client 构造）。必须用事务 client，保证 attachment 快照与 generation 原子回滚。
+   */
+  attachmentLinkRepoFactory?: (client: DbClient) => Pick<GenerationAttachmentLinkRepository, 'create'>;
   log?: GenerationCreateLogger;
 }
 
@@ -138,12 +151,27 @@ export class GenerationCreateService {
       });
     }
 
+    // 5(前置). 解析 Runtime backend（Gate 4a capabilities 解析需要 provider + model）。
+    const runtimeConfig = await this.deps.runtimeConfigRepo.findByAgent(conv.agentId);
+    if (runtimeConfig === undefined) {
+      throw new AppError('provider_unconfigured', {
+        message: `agent ${conv.agentId} has no runtime_config`,
+        userMessage: '该 Agent 尚未配置运行环境，无法创建生成',
+      });
+    }
+    const backend = await this.resolveBackend(runtimeConfig);
+
     // 4. 组装 Model Context（只读）：Trigger 选择（自动 / 显式）+ 因果历史 + 确定性截断。
-    //    ContextBudgetExceededError 为 Chat/Context domain error，由 API 层映射 422。
+    //    Gate 4a：附件能力校验（§5.2）在 assemble 内完成——所选模型不支持 image/file/audio → 本地
+    //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
+    //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
+    const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
     const assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
+      attachmentCapabilities,
+      model: runtimeConfig.model,
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
@@ -155,15 +183,6 @@ export class GenerationCreateService {
       });
     }
 
-    // 5. 解析 Runtime backend 并冻结快照（5.3 Review：创建即固定，Secret 只存 ref）。
-    const runtimeConfig = await this.deps.runtimeConfigRepo.findByAgent(conv.agentId);
-    if (runtimeConfig === undefined) {
-      throw new AppError('provider_unconfigured', {
-        message: `agent ${conv.agentId} has no runtime_config`,
-        userMessage: '该 Agent 尚未配置运行环境，无法创建生成',
-      });
-    }
-    const backend = await this.resolveBackend(runtimeConfig);
     // 6.0：解析 Agent 工具集并冻结进 snapshot.tools（6-2 创建即固定；纯只读，先于事务）。
     // 未配置 toolSetResolver → 空工具集（5.x 行为不变）。resolver 抛错 → 创建失败（fail-closed，
     // 不带着不确定的工具集创建 Generation）。
@@ -175,10 +194,13 @@ export class GenerationCreateService {
       tools: toolDeclarations,
     });
 
-    // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）。
+    // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
+    //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
     const generationId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
+    const attachmentLinkRepoFactory =
+      this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
     try {
       await this.deps.tx.tx(async (client) => {
         const genRepo = new GenerationRepository(client);
@@ -207,6 +229,26 @@ export class GenerationCreateService {
             roleSnapshot: m.role,
             contentSnapshot: m.content,
           });
+        }
+
+        // Gate 4a：冻结本代实际使用的附件——`snapshot.content_part` 原样冻结（含 sha256 / mime /
+        // ordinal / 派生文本版本 derivativeId），retry 据此复用同一快照，不重读当前附件状态或最新派生。
+        const attachmentLinkRepo = attachmentLinkRepoFactory(client);
+        for (const m of assembled.messages) {
+          if (m.parts === undefined || m.parts.length === 0) continue;
+          for (let ordinal = 0; ordinal < m.parts.length; ordinal += 1) {
+            const part = m.parts[ordinal]!;
+            // parts 只含非 text 附件 part（text 仍在 m.content）；防御：跳过 text part。
+            if (!isAttachmentContentPart(part)) continue;
+            await attachmentLinkRepo.create({
+              id: ulid(),
+              generationId,
+              attachmentId: part.attachmentId,
+              direction: 'input',
+              snapshot: { message_id: m.messageId, ordinal, content_part: part },
+              createdAt: now,
+            });
+          }
         }
       });
     } catch (err) {
@@ -247,6 +289,30 @@ export class GenerationCreateService {
         assembledBy: 'ContextAssembler',
       },
     };
+  }
+
+  /**
+   * Gate 4a §5.2：解析所选模型的附件输入能力。
+   * 首选 `provider_model.input_modalities`（Gate 1 动态发现）；`runtime_config.capabilities`
+   * （前端保存快照）为补充；Provider adapter 保守覆盖（只缩不扩，如 deepseek 恒 text-only）；
+   * 未知 / 未声明一律按不支持（本地快速失败，不向上游发请求）。
+   */
+  private async resolveAttachmentCapabilities(
+    runtimeConfig: RuntimeConfigRow,
+    backend: RuntimeBackendSnapshot,
+  ): Promise<AttachmentCapabilities> {
+    const provider = backend.kind === 'provider' ? backend.connection.provider : null;
+    let inputModalities: unknown[] | null = null;
+    if (backend.kind === 'provider' && this.deps.providerModelRepo !== undefined) {
+      const pm = await this.deps.providerModelRepo.findByConnectionAndModel(backend.connection.id, runtimeConfig.model);
+      // provider_model.input_modalities 为 jsonb（drizzle 类型 unknown）；非数组（未声明）→ null（按不支持）。
+      inputModalities = Array.isArray(pm?.inputModalities) ? (pm?.inputModalities as unknown[]) : null;
+    }
+    return resolveAttachmentCapabilities({
+      provider,
+      inputModalities,
+      capabilities: (runtimeConfig.capabilities ?? {}) as Record<string, unknown> | null,
+    });
   }
 
   /** 解析 Runtime backend（provider_connection 或 external_runtime_config）；缺失 → fail-closed。 */

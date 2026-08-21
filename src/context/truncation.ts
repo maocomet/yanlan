@@ -1,4 +1,4 @@
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 import { ContextBudgetExceededError } from './errors.js';
 
 /**
@@ -29,6 +29,25 @@ export function estimateTokens(text: string): number {
   return Math.ceil(cjk + other / 4);
 }
 
+/**
+ * Gate 4a：content part 的确定性 token 估算。derived_text 的提取文本计入预算
+ * （PDF 提取文本进入现有裁剪策略，**不绕过 ContextAssembler 窗口限制**，任务书 §5.3）；
+ * 原生附件（image/file/audio）在 heuristic 中记 0（真正的视觉/音频 token 由 Provider usage 计，
+ * 不在本地预算启发式内）。
+ */
+export function estimateContentPartTokens(part: NormalizedContentPart): number {
+  return part.type === 'derived_text' ? estimateTokens(part.text) : 0;
+}
+
+/** 消息级 token 估算：文字 content + 各 part 派生文本。 */
+export function estimateMessageTokens(m: NormalizedInputMessage): number {
+  let total = estimateTokens(m.content);
+  if (m.parts !== undefined) {
+    for (const p of m.parts) total += estimateContentPartTokens(p);
+  }
+  return total;
+}
+
 export interface TruncateInput {
   /** System Prompt（必保留，不计入 history 截断预算）。 */
   systemPrompt: string;
@@ -51,7 +70,7 @@ function countAll(rounds: NormalizedInputMessage[][]): number {
 }
 
 function roundCost(round: NormalizedInputMessage[]): number {
-  return round.reduce((s, m) => s + estimateTokens(m.content), 0);
+  return round.reduce((s, m) => s + estimateMessageTokens(m), 0);
 }
 
 /**
@@ -65,7 +84,7 @@ function roundCost(round: NormalizedInputMessage[]): number {
  */
 export function truncateContext(input: TruncateInput): TruncateOutput {
   const spCost = estimateTokens(input.systemPrompt);
-  const triggerCost = input.triggers.reduce((s, m) => s + estimateTokens(m.content), 0);
+  const triggerCost = input.triggers.reduce((s, m) => s + estimateMessageTokens(m), 0);
   const totalHistory = countAll(input.historyRounds);
 
   // 5.2 Review：protected context 超预算 → fail-closed（不截断必保留项、不返回部分 Context）。
@@ -101,7 +120,7 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
       const suffix: NormalizedInputMessage[] = [];
       let s = 0;
       for (let j = round.length - 1; j >= 0; j -= 1) {
-        const c = estimateTokens(round[j]!.content);
+        const c = estimateMessageTokens(round[j]!);
         if (s + c <= budget) {
           suffix.unshift(round[j]!);
           s += c;

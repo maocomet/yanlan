@@ -1,4 +1,4 @@
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 
 /**
  * ContextAssembler 共享类型（第三关 §6.8 / 顺序书 5.2）。
@@ -28,6 +28,16 @@ export interface ContextAssembleInput {
   generationId?: string;
   /** Context token 预算（覆盖默认候选值；缺省用 DEFAULT_CONTEXT_TOKEN_BUDGET）。 */
   tokenBudget?: number;
+  /**
+   * Gate 4a：所选模型的附件输入能力（首选 provider_model.input_modalities，adapter 保守覆盖）。
+   * 缺省 = 全不支持（保守：附件一律本地 422 unsupported_attachment，不向上游发请求）。
+   */
+  attachmentCapabilities?: AttachmentCapabilities;
+  /**
+   * Gate 4a：模型标识（unsupported_attachment 等错误 technical_details 与 user_message 用）。
+   * 缺省 'unknown'（纯单元测试 / 未接模型场景）。
+   */
+  model?: string;
 }
 
 /** ContextAssembler 输出（= NormalizedInputMessage[]，可直接喂 runtime）。 */
@@ -48,6 +58,11 @@ export interface HistoryMessage {
   role: 'user' | 'assistant';
   /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */
   content: string;
+  /**
+   * Gate 4a：该消息的附件 content parts（从 `generation_attachment_link.snapshot.content_part` 冻结重建，
+   * 按 ordinal 序；纯文本历史缺省）。历史快照不被当前消息编辑/附件软删悄悄改写。
+   */
+  parts?: NormalizedContentPart[];
   isTrigger: boolean;
   /** 轮内提交顺序。 */
   seqInGeneration: number;

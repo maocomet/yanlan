@@ -35,6 +35,19 @@ export const ERROR_CODES = {
   // 5.3 Review：Context budget 超限（protected context > token budget）——Chat/Context domain error，
   // 独立错误码，不并入 Runtime Provider error 系列。
   context_budget_exceeded: { httpStatus: 422 },
+  /**
+   * v0.2 Gate 4 §5.4：附件进入上下文能力/边界错误码。
+   * - `unsupported_attachment` 422：当前模型不接受该附件类型（发送前本地快速失败，不向上游发请求）；
+   * - `attachment_processing` 409：附件仍在处理（派生文本未就绪），请稍后重试；
+   * - `attachment_invalid` 422：文件损坏、格式不符、加密 PDF、无文本扫描 PDF（任务书 400/422，统一 422）；
+   * - `attachment_too_large` 413：文件或解析结果超过限制（提取失败 too_large 路径）；
+   * - `attachment_integrity_error` 500：历史快照与磁盘内容不一致 / 附件资源已物理缺失。
+   */
+  unsupported_attachment: { httpStatus: 422 },
+  attachment_processing: { httpStatus: 409 },
+  attachment_invalid: { httpStatus: 422 },
+  attachment_too_large: { httpStatus: 413 },
+  attachment_integrity_error: { httpStatus: 500 },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

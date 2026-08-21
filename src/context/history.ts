@@ -1,5 +1,14 @@
-import type { GenerationMessageLinkRepository, GenerationRepository } from '../repository/index.js';
+import type {
+  GenerationAttachmentLinkRepository,
+  GenerationMessageLinkRepository,
+  GenerationRepository,
+} from '../repository/index.js';
+import type { NormalizedContentPart } from '../runtime/types.js';
+import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
+
+/** generation_attachment_link.snapshot 冻结结构（`content_part` 原样冻结；见 attachment-parts.ts）。 */
+export type { FrozenAttachmentSnapshot } from './attachment-parts.js';
 
 /**
  * HistoryBuilder：按 completed Generation **轮次**恢复 Historical Context 因果顺序
@@ -19,6 +28,11 @@ import type { HistoryRound } from './types.js';
 export interface HistoryBuilderDeps {
   generations: Pick<GenerationRepository, 'listCompletedByConversation'>;
   links: Pick<GenerationMessageLinkRepository, 'listContextLinksByGeneration'>;
+  /**
+   * Gate 4a：`generation_attachment_link`（每 Generation 的附件快照）。提供时按冻结
+   * `snapshot.content_part` 重建消息附件 parts（历史不被当前附件状态悄悄改写）；未提供 → 纯文本历史。
+   */
+  attachmentLinks?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
 }
 
 export class HistoryBuilder {
@@ -34,17 +48,30 @@ export class HistoryBuilder {
     for (const g of gens) {
       if (excludeGenerationId !== undefined && g.id === excludeGenerationId) continue;
       const links = await this.deps.links.listContextLinksByGeneration(g.id);
+      // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
+      const partsByMessage = await this.loadPartsByMessage(g.id);
       const messages = links
         .filter((l) => l.messageDeletedAt === null)
-        .map((l) => ({
-          messageId: l.messageId,
-          role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
-          content: l.contentSnapshot,
-          isTrigger: l.isTrigger,
-          seqInGeneration: l.seqInGeneration,
-        }));
+        .map((l) => {
+          const parts = partsByMessage.get(l.messageId);
+          return {
+            messageId: l.messageId,
+            role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
+            content: l.contentSnapshot,
+            ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+            isTrigger: l.isTrigger,
+            seqInGeneration: l.seqInGeneration,
+          };
+        });
       rounds.push({ generationId: g.id, messages });
     }
     return rounds;
+  }
+
+  /** 读取该 Generation 的附件快照 → `Map<message_id, parts[]>`（共享 helper，按 snapshot.ordinal 升序）。 */
+  private async loadPartsByMessage(generationId: string): Promise<Map<string, NormalizedContentPart[]>> {
+    if (this.deps.attachmentLinks === undefined) return new Map();
+    const links = await this.deps.attachmentLinks.listByGeneration(generationId);
+    return buildPartsFromFrozenLinks(links);
   }
 }
