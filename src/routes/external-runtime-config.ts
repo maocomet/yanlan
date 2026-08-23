@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { ExternalRuntimeAdapter } from '../external/index.js';
 import type { ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import { toExternalRuntimeConfigDto } from './dto.js';
@@ -10,6 +11,8 @@ export interface ExternalRuntimeConfigRouteDeps {
   auditRepo: AuditLogRepository;
   /** status / quota 只读端点对外的超时（ms），缺省 10000（镜像 adapter 默认）。 */
   statusTimeoutMs?: number;
+  /** v0.2 Gate 6 §8.4 P1-3：External Runtime 配置变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 const STATUSES = ['unknown', 'ok', 'error'] as const;
@@ -73,6 +76,7 @@ export function registerExternalRuntimeConfigRoutes(
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { external_runtime: toExternalRuntimeConfigDto(row) };
     },
@@ -146,6 +150,7 @@ export function registerExternalRuntimeConfigRoutes(
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { external_runtime: toExternalRuntimeConfigDto(row!) };
     },

@@ -85,6 +85,11 @@ function buildSessionRow(userId: string, meta: SessionMeta, ttlMs: number): { to
 export class AuthService {
   constructor(private readonly deps: AuthServiceDeps) {}
 
+  /** 是否已初始化账号（setup 路由「初始化后统一 409」前置判断）。 */
+  async hasAccount(): Promise<boolean> {
+    return (await this.deps.accountRepo.count()) > 0;
+  }
+
   /** 首次初始化账号；DB singleton 冲突 → 409 account_already_exists。返回恢复码（仅此一次）。 */
   async setupAccount(username: string, password: string): Promise<SetupResult> {
     const passwordHash = await hashPassword(password);
@@ -150,9 +155,10 @@ export class AuthService {
     return this.deps.tx.tx(async (client) => {
       const acctRepo = this.deps.recoverRepoFactory?.account?.(client) ?? new UserAccountRepository(client);
       const sessRepo = this.deps.recoverRepoFactory?.session?.(client) ?? new DeviceSessionRepository(client);
-      const consumed = await acctRepo.consumeRecoveryCode(account.id);
+      // 原子条件消费：expected = 本次验证的 submittedHash。若验证后被轮换，0 行 → 拒绝（旧码不能消费新码）。
+      const consumed = await acctRepo.consumeRecoveryCode(account.id, submittedHash);
       if (!consumed) {
-        throw new AppError('recovery_code_invalid', { message: 'recovery code already used', userMessage: '恢复码已使用' });
+        throw new AppError('recovery_code_invalid', { message: 'recovery code already used or rotated', userMessage: '恢复码已使用' });
       }
       await acctRepo.updatePassword(account.id, passwordHash);
       const revoked = await sessRepo.revokeAllForUser(account.id);

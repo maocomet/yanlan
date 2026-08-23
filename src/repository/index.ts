@@ -85,3 +85,5 @@ export { DeviceSessionRepository } from './device-session.js';
 export type { DeviceSessionRow, DeviceSessionNew } from './device-session.js';
 export { UserPreferencesRepository } from './user-preferences.js';
 export type { UserPreferencesRow, UserPreferencesNew } from './user-preferences.js';
+export { SyncTombstoneRepository } from './sync-tombstone.js';
+export type { SyncTombstoneRow, SyncTombstoneNew } from './sync-tombstone.js';

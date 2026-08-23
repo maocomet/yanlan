@@ -59,6 +59,7 @@ import {
   RuntimeConfigRepository,
   SearchProviderConfigRepository,
   SettingsRepository,
+  SyncTombstoneRepository,
   ToolCallRepository,
   UserAccountRepository,
   UserPreferencesRepository,
@@ -648,8 +649,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         attachmentLinkRepo: generationAttachmentLinkRepo,
         assetRepo: attachmentAssetRepo,
         loadAttachmentDataUrl: createLoadAttachmentDataUrl(attachmentAssetRepo, attachmentStorage),
-        // Gate 6 §8.4：assistant 消息落库推进会话 watermark + 广播 sync.updated（所有写路径通知）。
-        conversationRepo,
+        // Gate 6 §8.4：assistant 消息落库后广播 sync.updated（会话 watermark 由 lifecycle 在
+        // 事务内用 tx client 推进，见 completeMessage）。
         syncNotifier,
         log: app.log,
       });
@@ -762,17 +763,25 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // agent_mcp_link 绑定不依赖 Secret（仅存在性校验 + 关系管理），db 存在即注册。
     // 6.5：注入 MCPToolDiscoveryService——启用 `POST :id/tools/refresh` 端点 + PATCH enabled 0→1 触发刷新。
     if (mcpServerService !== undefined && mcpDiscovery !== undefined) {
-      registerMcpServerRoutes(app, { service: mcpServerService, auditRepo, discovery: mcpDiscovery, syncNotifier });
+      registerMcpServerRoutes(app, {
+        service: mcpServerService,
+        auditRepo,
+        discovery: mcpDiscovery,
+        syncNotifier,
+        // P1-2：硬删除 tombstone（增量同步删除收敛）。
+        tombstoneRepo: new SyncTombstoneRepository(opts.db),
+      });
     }
     // 7.3 External Runtime 配置管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。
     if (externalRuntimeService !== undefined) {
-      registerExternalRuntimeConfigRoutes(app, { service: externalRuntimeService, auditRepo });
+      registerExternalRuntimeConfigRoutes(app, { service: externalRuntimeService, auditRepo, syncNotifier });
     }
     registerAgentMcpLinkRoutes(app, {
       actorRepo,
       mcpServerRepo,
       linkRepo: mcpLinkRepo,
       auditRepo,
+      syncNotifier,
     });
 
     // 7.1 Avatar 图库数据面：本地磁盘（AVATAR_DATA_DIR，缺省 ./data/avatars）+ DB 元数据 + 路由。

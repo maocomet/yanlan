@@ -7,6 +7,7 @@ import {
   mcpServer,
   message,
   providerConnection,
+  syncTombstone,
   userPreferences,
 } from '../db/schema/index.js';
 import type { DbClient } from '../db/db.js';
@@ -97,6 +98,11 @@ export interface SyncSnapshot {
   devices: SyncDeviceDto[];
 }
 
+export interface SyncDeletedDto {
+  entity_type: string;
+  entity_id: string;
+}
+
 export interface SyncChanges {
   reset: boolean;
   wall: string;
@@ -106,6 +112,8 @@ export interface SyncChanges {
   preferences: SyncPreferencesDto | null;
   providers: SyncProviderDto[];
   mcps: SyncMcpDto[];
+  /** 硬删除实体的 tombstone（P1-2）：客户端据此从本地状态删除对应 ID，replace-by-id + deletion 正确收敛。 */
+  deleted: SyncDeletedDto[];
 }
 
 export interface SyncServiceDeps {
@@ -140,7 +148,8 @@ export class SyncService {
         coalesce((SELECT max(updated_at) FROM conversation), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM provider_connection), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM mcp_server), 'epoch'::timestamptz),
-        coalesce((SELECT max(updated_at) FROM user_preferences), 'epoch'::timestamptz)
+        coalesce((SELECT max(updated_at) FROM user_preferences), 'epoch'::timestamptz),
+        coalesce((SELECT max(deleted_at) FROM sync_tombstone), 'epoch'::timestamptz)
       ) AS wall
     `);
     const raw = (result.rows[0] as { wall?: Date } | undefined)?.wall;
@@ -292,6 +301,8 @@ export class SyncService {
         preferences: snapshot.preferences,
         providers: snapshot.providers,
         mcps: snapshot.mcps,
+        // reset 后客户端全量重拉，无本地删除需收敛。
+        deleted: [],
       };
     }
 
@@ -308,12 +319,15 @@ export class SyncService {
     ]);
     const prefsRow = await this.db.select().from(userPreferences).limit(1).then((r) => r[0]);
     const prefsChanged = prefsRow !== undefined && prefsRow.updatedAt > after;
+    // 硬删除 tombstone（P1-2）：`deleted_at > since` 的记录 → deleted IDs。
+    const tombstones = await this.db.select().from(syncTombstone).where(sql`${syncTombstone.deletedAt} > ${after}`);
     const changedWalls = [wall];
     if (agents.length > 0) changedWalls.push(new Date(agents.map((a) => a.updated_at).sort().at(-1)!));
     if (conversations.length > 0) changedWalls.push(new Date(conversations.map((c) => c.updated_at).sort().at(-1)!));
     if (providers.length > 0) changedWalls.push(new Date(providers.map((p) => p.updated_at).sort().at(-1)!));
     if (mcps.length > 0) changedWalls.push(new Date(mcps.map((m) => m.updated_at).sort().at(-1)!));
     if (prefsChanged) changedWalls.push(new Date(prefsRow!.updatedAt));
+    if (tombstones.length > 0) changedWalls.push(new Date(tombstones.map((tb) => tb.deletedAt).sort().at(-1)!));
     const nextSince = new Date(Math.max(...changedWalls.map((d) => d.getTime())));
 
     return {
@@ -325,6 +339,7 @@ export class SyncService {
       preferences: prefsChanged ? preferencesDto(prefsRow) : null,
       providers,
       mcps,
+      deleted: tombstones.map((tb) => ({ entity_type: tb.entityType, entity_id: tb.entityId })),
     };
   }
 }

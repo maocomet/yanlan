@@ -37,9 +37,21 @@ export class UserPreferencesRepository extends BaseRepository {
     return row;
   }
 
-  /** 首次创建（无既有行时）；version=1。 */
-  async createFirst(userId: string, data: Record<string, unknown>, now: Date = new Date()): Promise<UserPreferencesRow> {
-    const [row] = await this.db.insert(userPreferences).values({ userId, data, version: 1, updatedAt: now }).returning();
-    return row!;
+  /**
+   * 首次创建（无既有行时）；version=1。
+   * Codex 复审 P2：并发两个「无既有行」请求可能同时 INSERT → 用 `ON CONFLICT DO NOTHING` 原子化——
+   * 一个成功，另一个 0 行 → 返回 'conflict'（调用方映射 409 version_conflict + 当前版本）。
+   */
+  async createFirst(
+    userId: string,
+    data: Record<string, unknown>,
+    now: Date = new Date(),
+  ): Promise<UserPreferencesRow | 'conflict'> {
+    const [row] = await this.db
+      .insert(userPreferences)
+      .values({ userId, data, version: 1, updatedAt: now })
+      .onConflictDoNothing()
+      .returning();
+    return row ?? 'conflict';
   }
 }

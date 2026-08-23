@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { AuthService } from '../auth/auth-service.js';
+import { constantTimeEqual, extractBearerToken } from '../auth/authenticator.js';
 import { DeviceSessionService } from '../auth/device-session.js';
 import { APP_SESSION_COOKIE, cookieValue, sessionCookieValue } from '../auth/session-cookie.js';
 import type { AppConfig } from '../config/types.js';
@@ -97,8 +98,21 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
       },
     },
     async (req, reply) => {
+      // ① 初始化后统一 409（不泄漏凭证校验结果，Codex 复审 P0-1）。
+      if (await deps.authService.hasAccount()) {
+        throw new AppError('account_already_exists', { message: 'account already exists', userMessage: '账号已存在，请直接登录' });
+      }
       if (!rate.check(req.ip, 'setup')) {
         throw new AppError('rate_limit', { message: 'setup 尝试过频', userMessage: '操作过于频繁，请稍后再试', retryAfterSeconds: 60 });
+      }
+      // ② 首次初始化必须携带 bootstrap 凭证（复用 AUTH_TOKEN 或独立 BOOTSTRAP_SECRET），
+      //    防止浏览器普通匿名请求抢先 setup（DB singleton 仅作并发第二道防线）。
+      const bearer = extractBearerToken(req.headers.authorization);
+      const bootstrapOk =
+        (config.authToken !== undefined && bearer !== undefined && constantTimeEqual(bearer, config.authToken)) ||
+        (config.bootstrapSecret !== undefined && bearer !== undefined && constantTimeEqual(bearer, config.bootstrapSecret));
+      if (!bootstrapOk) {
+        throw new AppError('forbidden', { message: 'setup requires bootstrap credential', userMessage: '首次初始化需要管理员凭证' });
       }
       const { username, password } = req.body as { username: string; password: string };
       const result = await deps.authService.setupAccount(username, password);

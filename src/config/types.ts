@@ -82,4 +82,10 @@ export interface AppConfig {
    * 与全局 RATE_LIMIT_* 独立——认证失败不限流就会成为暴力破解通道。
    */
   authRateLimitPerMinute?: number;
+  /**
+   * v0.2 Gate 6 §8.3（Codex 复审 P0-1）：首次初始化（`POST /auth/setup`）的独立高熵一次性
+   * bootstrap 凭证。**浏览器普通匿名请求不能抢先 setup**。优先复用 `AUTH_TOKEN`，也可单独配置
+   * `BOOTSTRAP_SECRET`（高熵随机值）；两者任一匹配即放行。缺省 undefined（仅 AUTH_TOKEN 可 bootstrap）。
+   */
+  bootstrapSecret?: string;
 }

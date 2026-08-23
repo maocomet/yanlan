@@ -155,5 +155,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cookieSecure: parseBoolean(env.COOKIE_SECURE, nodeEnv === 'production'),
     syncRetentionSeconds: parseNonNegativeInt(env.SYNC_RETENTION_SECONDS, DEFAULT_SYNC_RETENTION_SECONDS),
     authRateLimitPerMinute: parseNonNegativeInt(env.AUTH_RATE_LIMIT_PER_MINUTE, DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE),
+    // Gate 6 §8.3 P0-1：首次 setup 的独立 bootstrap 凭证（缺省 undefined → 仅 AUTH_TOKEN 可 bootstrap）。
+    bootstrapSecret: nonEmpty(env.BOOTSTRAP_SECRET),
   };
 }

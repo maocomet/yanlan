@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository } from '../repository/index.js';
+import { AuditLogRepository, type SyncTombstoneRepository } from '../repository/index.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
 import { MCP_AUTH_TYPES, MCP_TRANSPORTS, type McpServerSecretService, type MCPToolDiscoveryService } from '../mcp/index.js';
 import { toMcpServerDto } from './dto.js';
@@ -16,6 +16,8 @@ export interface McpServerRouteDeps {
   discovery?: MCPToolDiscoveryService;
   /** v0.2 Gate 6 §8.4：MCP Server 变更/测试 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
+  /** v0.2 Gate 6 §8.4 P1-2：硬删除 tombstone（增量同步让另一设备收敛本地删除）。 */
+  tombstoneRepo?: Pick<SyncTombstoneRepository, 'record'>;
 }
 
 const STATUSES = ['disconnected', 'connected', 'error'] as const;
@@ -201,6 +203,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    // P1-2：硬删除后写 tombstone，增量同步 `deleted` 返回该 ID（另一设备收敛本地删除）。
+    await deps.tombstoneRepo?.record('mcp_server', id);
     deps.syncNotifier?.bump();
     reply.code(204);
     return reply.send();

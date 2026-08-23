@@ -25,7 +25,7 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（与 tests/schema.test.ts 的 27 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 30;
+const TABLE_COUNT = 31;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -34,8 +34,8 @@ const KEY_TABLES = [
   'audit_log', 'settings', 'generation_event', 'idempotency_record',
   // Gate 3：附件四表
   'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
-  // Gate 6：单用户账号 + 设备会话 + 共享偏好
-  'user_account', 'device_session', 'user_preferences',
+  // Gate 6：单用户账号 + 设备会话 + 共享偏好 + 增量删除 tombstone
+  'user_account', 'device_session', 'user_preferences', 'sync_tombstone',
 ];
 const KEY_INDEXES = [
   'ai_actor_slug_uq',
@@ -60,6 +60,7 @@ const KEY_INDEXES = [
   'user_account_singleton_idx', // DB 级单用户 singleton（partial unique on (true)）
   'device_session_token_hash_uq',
   'device_session_user_id_idx',
+  'sync_tombstone_deleted_at_idx',
 ];
 const KEY_CHECKS = [
   'ai_actor.ai_actor_kind_check',

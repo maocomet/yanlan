@@ -705,3 +705,23 @@ export const userPreferences = pgTable(
     check('user_preferences_version_check', sql`${t.version} > 0`),
   ],
 );
+
+// ── 31. sync_tombstone（v0.2 Gate 6 §8.4 增量删除 tombstone）─────
+// 硬删除的同步实体（MCP / Provider / External Runtime / Search 等）行已消失，sync/changes
+// 无法再查询到 → 删除时写一行 tombstone，增量协议返回 deleted IDs，另一设备据此收敛本地删除。
+// Codex 复审 P1-2：replace-by-id + deletion 必须正确收敛。
+export const syncTombstone = pgTable(
+  'sync_tombstone',
+  {
+    id: text('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('sync_tombstone_deleted_at_idx').on(t.deletedAt),
+    index('sync_tombstone_entity_idx').on(t.entityType, t.entityId),
+    // 幂等 record（ON CONFLICT target）：同实体重复删除记录更新 deleted_at，不重复。
+    uniqueIndex('sync_tombstone_entity_uq').on(t.entityType, t.entityId),
+  ],
+);

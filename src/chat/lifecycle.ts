@@ -129,11 +129,6 @@ export interface GenerationLifecycleDeps {
    * 未提供 → image/file/audio part 保持 attachmentId-only（runtime 对无 wire 内容快速失败——不伪造）。
    */
   loadAttachmentDataUrl?: (attachmentId: string) => Promise<string>;
-  /**
-   * v0.2 Gate 6 §8.4：assistant 消息落库后推进会话 `updated_at`（同步 watermark），
-   * 使另一设备 sync/changes 感知到新助手消息；未注入 → 跳过（5.x 行为不变）。
-   */
-  conversationRepo?: Pick<ConversationRepository, 'touch'>;
   /** v0.2 Gate 6 §8.4：Generation 产出消息 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: { bump(wall?: string): void };
   log?: Partial<LifecycleLogger>;
@@ -152,8 +147,6 @@ interface SinkDeps {
   request: NormalizedGenerateRequest;
   /** 6.1 tool_call 行生命周期（见 GenerationLifecycleDeps.toolCallRepo）。 */
   toolCallRepo?: ToolCallRepository;
-  /** v0.2 Gate 6 §8.4：assistant 消息落库推进会话 updated_at（完整同步游标）。 */
-  conversationRepo?: Pick<ConversationRepository, 'touch'>;
   /** v0.2 Gate 6 §8.4：Generation 产出消息 → sync.updated SSE 失效通知。 */
   syncNotifier?: { bump(wall?: string): void };
   log?: Partial<LifecycleLogger>;
@@ -597,11 +590,11 @@ export class GenerationLifecycleSink {
       });
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(this.genId, 'message.completed', payload);
-      // v0.2 Gate 6 §8.4：assistant 消息与 message.completed 同事务内推进会话 updated_at
-      // （另一设备 sync/changes 依赖 conversation.updated_at 感知新助手消息）。
-      if (this.deps.conversationRepo !== undefined) {
-        await this.deps.conversationRepo.touch(this.deps.gen.conversationId);
-      }
+      // v0.2 Gate 6 §8.4：assistant 消息与 message.completed **同一 client（事务）**内推进会话
+      // updated_at（另一设备 sync/changes 依赖 conversation.updated_at 感知新助手消息）。
+      // Codex 复审 P0-2：必须用 tx client 构造 repository——若用外层连接更新当前事务已锁定的
+      // conversation 行会等待本事务提交 → 自锁/死锁（实测 generation-lifecycle 4/16 失败）。
+      await new ConversationRepository(client).touch(this.deps.gen.conversationId);
       return row.seq;
     });
     if (seq === null) return;
@@ -783,7 +776,6 @@ export class GenerationLifecycleService {
       gen,
       request,
       toolCallRepo: this.deps.toolCallRepo,
-      conversationRepo: this.deps.conversationRepo,
       syncNotifier: this.deps.syncNotifier,
       log: runLog ?? this.bindLog(gen),
     });
@@ -958,7 +950,6 @@ export class GenerationLifecycleService {
       gen,
       request: placeholderRequest,
       toolCallRepo: this.deps.toolCallRepo,
-      conversationRepo: this.deps.conversationRepo,
       syncNotifier: this.deps.syncNotifier,
       log,
     });

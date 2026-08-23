@@ -90,12 +90,16 @@ export class UserAccountRepository extends BaseRepository {
       .where(eq(userAccount.id, id));
   }
 
-  /** 恢复码已使用 → 清空哈希（一次性），并返回是否确有哈希被消费。 */
-  async consumeRecoveryCode(id: string): Promise<boolean> {
+  /**
+   * 原子条件消费恢复码（一次性）：`WHERE id = ? AND recovery_code_hash = expectedHash`。
+   * Codex 复审 P1-1：必须在**事务内**比较本次提交并验证的 hash——否则验证与消费之间被轮换
+   * 的恢复码会被旧码误消费（旧码消费新码并重置密码）。expectedHash 不匹配 → 0 行 → false。
+   */
+  async consumeRecoveryCode(id: string, expectedHash: string): Promise<boolean> {
     const [row] = await this.db
       .update(userAccount)
       .set({ recoveryCodeHash: null, recoveryCreatedAt: null, updatedAt: new Date() })
-      .where(and(eq(userAccount.id, id), sql`${userAccount.recoveryCodeHash} is not null`))
+      .where(and(eq(userAccount.id, id), eq(userAccount.recoveryCodeHash, expectedHash)))
       .returning({ id: userAccount.id });
     return row !== undefined;
   }

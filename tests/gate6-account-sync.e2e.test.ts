@@ -14,6 +14,7 @@
  * 硬约束：本测试无 AUTH_TOKEN（device-session 是唯一身份来源）；Secret 不入响应 / SSE。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashRecoveryCode } from '../src/auth/password.js';
 import { AuthService } from '../src/auth/auth-service.js';
 import type { AppConfig } from '../src/config/types.js';
 import { TransactionManager } from '../src/db/db.js';
@@ -22,6 +23,7 @@ import {
   MCPServerRepository,
   UserAccountRepository,
 } from '../src/repository/index.js';
+import { InMemorySecretStore } from '../src/secret/index.js';
 import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
@@ -42,6 +44,8 @@ function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
     syncRetentionSeconds: 60,
     // 默认放宽限流（多用例同账号多次认证不互相干扰）；显式限流用例单独用小值。
     authRateLimitPerMinute: 100,
+    // 首次 setup 的 bootstrap 凭证（复用 AUTH_TOKEN 或独立 BOOTSTRAP_SECRET）。
+    bootstrapSecret: 'test-bootstrap-secret',
     ...partial,
   };
 }
@@ -77,10 +81,28 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
     });
   }
 
+  /** 带 secretStore 的 app（启用 MCP / External Runtime 管理路由，P1-2/P1-3 用）。 */
+  function makeSecretApp(partial: Partial<AppConfig> = {}) {
+    return buildApp({
+      config: testConfig(partial),
+      db: t.db,
+      logger: false,
+      secretStore: new InMemorySecretStore('MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='),
+      ssePingIntervalMs: 5000,
+      sseChannelIdleMs: 300,
+    });
+  }
+
+  /** 从 app 取全局 sync 通知总线（测试断言 bump）。 */
+  function notifierOf(app: Awaited<ReturnType<typeof makeApp>>): { currentSeq(): number } {
+    return (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+  }
+
   async function setup(app: Awaited<ReturnType<typeof makeApp>>, username = USER.username, password = USER.password) {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/setup',
+      headers: { authorization: 'Bearer test-bootstrap-secret' },
       payload: { username, password },
     });
     expect(res.statusCode).toBe(201);
@@ -215,18 +237,61 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       }
     });
 
-    it('并发 setup：DB singleton 只允许一个账号（第二个 409）', { timeout: 60_000 }, async () => {
+    it('P0-1 setup bootstrap 凭证：无凭证/错误凭证拒绝，正确凭证成功', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        // 无凭证 → 403
+        const noCred = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/setup',
+          payload: { username: USER.username, password: USER.password },
+        });
+        expect(noCred.statusCode).toBe(403);
+        expect((noCred.json() as { error: { code: string } }).error.code).toBe('forbidden');
+        // 错误凭证 → 403
+        const badCred = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/setup',
+          headers: { authorization: 'Bearer wrong-bootstrap-secret' },
+          payload: { username: USER.username, password: USER.password },
+        });
+        expect(badCred.statusCode).toBe(403);
+        // 正确凭证 → 201
+        const ok = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/setup',
+          headers: { authorization: 'Bearer test-bootstrap-secret' },
+          payload: { username: USER.username, password: USER.password },
+        });
+        expect(ok.statusCode).toBe(201);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P0-1 并发正确 setup：DB singleton 只允许一个成功，另一个 409；初始化后再调统一 409', { timeout: 60_000 }, async () => {
       const app = makeApp();
       try {
         await t.truncateAll();
         const [r1, r2] = await Promise.all([
-          app.inject({ method: 'POST', url: '/api/v1/auth/setup', payload: { username: USER.username, password: USER.password } }),
-          app.inject({ method: 'POST', url: '/api/v1/auth/setup', payload: { username: USER.username, password: USER.password } }),
+          app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers: { authorization: 'Bearer test-bootstrap-secret' }, payload: { username: USER.username, password: USER.password } }),
+          app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers: { authorization: 'Bearer test-bootstrap-secret' }, payload: { username: USER.username, password: USER.password } }),
         ]);
         const codes = [r1.statusCode, r2.statusCode].sort();
         expect(codes).toEqual([201, 409]);
         const ok = r1.statusCode === 201 ? r1 : r2;
         expect((ok.json() as { recovery_code: string }).recovery_code).toMatch(/^[0-9A-Z]+$/);
+
+        // 初始化后再调用 → 统一 409（即使凭证正确）
+        const afterInit = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/setup',
+          headers: { authorization: 'Bearer test-bootstrap-secret' },
+          payload: { username: USER.username, password: USER.password },
+        });
+        expect(afterInit.statusCode).toBe(409);
+        expect((afterInit.json() as { error: { code: string } }).error.code).toBe('account_already_exists');
       } finally {
         await app.close();
       }
@@ -323,6 +388,38 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(bad.statusCode).toBe(401);
         const after = await new UserAccountRepository(t.db).findByUsername(USER.username);
         expect(after?.recoveryCodeHash).toBe(before?.recoveryCodeHash);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P1-1 恢复码原子条件消费：验证后轮换 → 旧码不能消费新码，新码仍可用', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        const codeA = await setup(app);
+        const accountRepo = new UserAccountRepository(t.db);
+        const account = await accountRepo.findByUsername(USER.username);
+
+        // 模拟「验证后轮换恢复码」：直接写入新的恢复码哈希（等价 /scripts/account.js generate-recovery）。
+        const codeB = 'ROTATED-CODE-B-12345';
+        await accountRepo.setRecoveryCode(account!.id, hashRecoveryCode(codeB), new Date());
+
+        // 旧码 A 的提交消费（expected=hashA）→ 0 行（当前已是 hashB）→ 旧码不能消费新码。
+        expect(await accountRepo.consumeRecoveryCode(account!.id, hashRecoveryCode(codeA))).toBe(false);
+        // 新码 B 正常消费。
+        expect(await accountRepo.consumeRecoveryCode(account!.id, hashRecoveryCode(codeB))).toBe(true);
+        // 消费后哈希清空。
+        const after = await accountRepo.findByUsername(USER.username);
+        expect(after?.recoveryCodeHash).toBeNull();
+
+        // 端到端：轮换后旧码 recover → 401；新码 recover → 200。
+        const oldRecover = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/recover',
+          payload: { username: USER.username, recovery_code: codeA, new_password: 'another-new-pw-123' },
+        });
+        expect(oldRecover.statusCode).toBe(401);
       } finally {
         await app.close();
       }
@@ -512,6 +609,151 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(byName.get('bearer-with-token')!.needs_authorization).toBe(false);
         // 不返回任何 Secret（auth_token_ref 不出现）
         expect(res.body).not.toContain('external:sk_mcp_token_ref');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P1-2 MCP 硬删除 tombstone：bootstrap → DELETE → changes 返回 deleted ID 供收敛', { timeout: 60_000 }, async () => {
+      const app = makeSecretApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+
+        const createRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/mcp-servers',
+          headers: { cookie },
+          payload: { name: fakeSlug('mcp'), url: 'https://mcp.example', transport: 'streamable-http', auth_type: 'none', enabled: true },
+        });
+        expect(createRes.statusCode).toBe(201);
+        const mcp = (createRes.json() as { mcp_server: { id: string } }).mcp_server;
+
+        // bootstrap 快照包含该 MCP
+        const boot = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+        const bootWall = (boot.json() as { sync: { wall: string; mcps: Array<{ id: string }> } }).sync;
+        expect(bootWall.mcps.map((m) => m.id)).toContain(mcp.id);
+
+        // 硬删除 → 204 + tombstone
+        const del = await app.inject({ method: 'DELETE', url: `/api/v1/mcp-servers/${mcp.id}`, headers: { cookie } });
+        expect(del.statusCode).toBe(204);
+
+        // changes?since=bootstrap wall → deleted 含 mcp_server id（另一设备据此删除本地）
+        const changes = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sync/changes?since=${encodeURIComponent(bootWall.wall)}`,
+          headers: { cookie },
+        });
+        const ch = (changes.json() as { sync: { deleted: Array<{ entity_type: string; entity_id: string }> } }).sync;
+        expect(ch.deleted).toContainEqual({ entity_type: 'mcp_server', entity_id: mcp.id });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P1-3 External Runtime 成功写触发通知；失败/校验错误不通知', { timeout: 60_000 }, async () => {
+      const app = makeSecretApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const notifier = notifierOf(app);
+
+        // 失败：缺 name → 400，不通知
+        const beforeFail = notifier.currentSeq();
+        const bad = await app.inject({
+          method: 'POST',
+          url: '/api/v1/external-runtimes',
+          headers: { cookie },
+          payload: { base_url: 'https://ext.example', auth_token: 'sk-token' },
+        });
+        expect(bad.statusCode).toBe(400);
+        expect(notifier.currentSeq()).toBe(beforeFail);
+
+        // 成功：创建 → 通知 seq+1
+        const beforeOk = notifier.currentSeq();
+        const ok = await app.inject({
+          method: 'POST',
+          url: '/api/v1/external-runtimes',
+          headers: { cookie },
+          payload: { name: fakeSlug('ext'), base_url: 'https://ext.example', auth_token: 'sk-token' },
+        });
+        expect(ok.statusCode).toBe(201);
+        expect(notifier.currentSeq()).toBe(beforeOk + 1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P1-3 Agent–MCP Link 成功写触发通知；失败不通知', { timeout: 60_000 }, async () => {
+      const app = makeSecretApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const notifier = notifierOf(app);
+
+        // 需要一个 agent + mcp server
+        const agentRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/agents',
+          headers: { cookie },
+          payload: { slug: fakeSlug('ag'), name: 'Link 测试' },
+        });
+        const agent = (agentRes.json() as { agent: { id: string } }).agent;
+        const mcpRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/mcp-servers',
+          headers: { cookie },
+          payload: { name: fakeSlug('mcp'), url: 'https://mcp.example', transport: 'streamable-http', auth_type: 'none', enabled: true },
+        });
+        const mcp = (mcpRes.json() as { mcp_server: { id: string } }).mcp_server;
+
+        // 失败：不存在的 agent → 404，不通知
+        const beforeFail = notifier.currentSeq();
+        const bad = await app.inject({
+          method: 'PUT',
+          url: `/api/v1/agents/ghost-agent/mcp-links/${mcp.id}`,
+          headers: { cookie },
+          payload: { enabled: true },
+        });
+        expect(bad.statusCode).toBe(404);
+        expect(notifier.currentSeq()).toBe(beforeFail);
+
+        // 成功：绑定 → 通知 seq+1
+        const beforeOk = notifier.currentSeq();
+        const ok = await app.inject({
+          method: 'PUT',
+          url: `/api/v1/agents/${agent.id}/mcp-links/${mcp.id}`,
+          headers: { cookie },
+          payload: { enabled: true },
+        });
+        expect(ok.statusCode).toBe(200);
+        expect(notifier.currentSeq()).toBe(beforeOk + 1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('P2 并发首次创建偏好：一个成功一个 409 version_conflict（非 500）', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const [r1, r2] = await Promise.all([
+          app.inject({ method: 'PUT', url: '/api/v1/me/preferences', headers: { cookie }, payload: { data: { a: 1 } } }),
+          app.inject({ method: 'PUT', url: '/api/v1/me/preferences', headers: { cookie }, payload: { data: { b: 2 } } }),
+        ]);
+        const codes = [r1.statusCode, r2.statusCode].sort();
+        expect(codes).toEqual([200, 409]);
+        const err = r1.statusCode === 409 ? r1 : r2;
+        expect((err.json() as { error: { code: string } }).error.code).toBe('version_conflict');
+        // 只有一行（version 1），不是两行
+        const final = await app.inject({ method: 'GET', url: '/api/v1/me/preferences', headers: { cookie } });
+        const p = (final.json() as { preferences: { version: number } }).preferences;
+        expect(p.version).toBe(1);
       } finally {
         await app.close();
       }

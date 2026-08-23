@@ -66,6 +66,15 @@ export function registerPreferencesRoutes(app: FastifyInstance, deps: Preference
       // 首次写入：无既有行 → 直接创建 v1（无需版本；合并无从谈起）。
       if (existing === undefined) {
         const created = await deps.prefsRepo.createFirst(userId, body.data);
+        if (created === 'conflict') {
+          // 并发首次创建：另一请求已建行 → 409 version_conflict + 当前版本（Codex 复审 P2）。
+          const fresh = await deps.prefsRepo.getByUser(userId);
+          if (fresh !== undefined) reply.header('ETag', `v${fresh.version}`);
+          throw new AppError('version_conflict', {
+            message: 'preferences already initialized by concurrent request',
+            userMessage: '设置已初始化，请刷新后再改',
+          });
+        }
         const etag = `v${created.version}`;
         reply.header('ETag', etag);
         deps.syncNotifier?.bump();
