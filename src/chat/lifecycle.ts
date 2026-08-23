@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { buildPartsFromFrozenLinks } from '../context/index.js';
 import type {
+  AttachmentMetadataDto,
   ChatEventPayloadMap,
   ChatEventType,
   GenerationAbortedPayload,
@@ -121,6 +122,13 @@ export interface GenerationLifecycleDeps {
    * 未提供 → 跳过校验（防御性；FK restrict 下正常路径不会物理缺失）。
    */
   assetRepo?: Pick<AttachmentAssetRepository, 'listByIds'>;
+  /**
+   * Gate 4b：附件字节 → data URL 解析回调（image/file/audio 出站 wire 映射需要真实字节）。
+   * 提供时：执行期把冻结 parts 引用的附件字节临时编码为 data URL，瞬态挂到 part.dataUrl
+   * （仅内存请求体，**不落库 / 日志 / SSE**）；字节缺失（磁盘文件丢失）→ `attachment_integrity_error`。
+   * 未提供 → image/file/audio part 保持 attachmentId-only（runtime 对无 wire 内容快速失败——不伪造）。
+   */
+  loadAttachmentDataUrl?: (attachmentId: string) => Promise<string>;
   log?: Partial<LifecycleLogger>;
 }
 
@@ -177,6 +185,16 @@ function extractToolErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** Gate 4b：content part → 附件资源类别（SSE 附件元数据 `kind` 用；derived_text 按 source）。 */
+function partKind(p: NormalizedContentPart): string {
+  if (p.type === 'derived_text') return p.source === 'audio' ? 'audio' : 'pdf';
+  const mime = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : '';
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime === 'application/pdf') return 'pdf';
+  return 'file';
+}
+
 /**
  * GenerationLifecycleSink：把 runtime 归一化 9 业务 ChatEvent 转为
  * "持久化（generation_event，先 INSERT 再 emit）+ 业务状态落库 + bus 广播"。
@@ -210,11 +228,16 @@ export class GenerationLifecycleSink {
   /** runtime AdapterEventSink 实现。 */
   readonly handle: AdapterEventSink = async <T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<void> => {
     switch (type) {
-      case 'generation.started':
-        await this.persistAndPublish('generation.started', payload as GenerationStartedPayload);
+      case 'generation.started': {
+        // Gate 4b §5.4：只发附件元数据（含 content_url），**不发 base64/字节**；additive 字段，
+        // 旧前端忽略，不改坏 event id / replay。纯文本 Generation → payload 原样透传。
+        const started = payload as GenerationStartedPayload;
+        const enriched = this.enrichInputAttachments(started);
+        await this.persistAndPublish('generation.started', enriched);
         // 5.5 竞态防护：abort 已赢得 CAS 时不得把 terminal 回退成 running。
         await this.deps.generationRepo.updateStatusIfActive(this.genId, 'running', { startedAt: new Date() });
         return;
+      }
       case 'message.started': {
         const started = payload as MessageStartedPayload;
         const row = await this.ensureMessageRow(started);
@@ -254,6 +277,58 @@ export class GenerationLifecycleSink {
         return;
     }
   };
+
+  /**
+   * Gate 4b §5.4：`generation.started` 载荷补充 `input_attachments`（additive；纯文本 → 原样）。
+   * 附件元数据从 `deps.request.messages` 的冻结 parts 构建——只含 attachment_id / filename /
+   * mime_type / kind / processing_mode / content_url / size_bytes / sha256，**不含 base64/字节**
+   * （字节永远经受鉴权 content 端点读取）。
+   */
+  private enrichInputAttachments(payload: GenerationStartedPayload): GenerationStartedPayload {
+    const attachments = this.inputAttachmentMetadata();
+    if (attachments.length === 0) return payload;
+    return { ...payload, input_attachments: attachments };
+  }
+
+  /** 本代输入全部附件元数据（按消息序 + part 序；按 message_id:attachment_id 去重）。 */
+  private inputAttachmentMetadata(): AttachmentMetadataDto[] {
+    const out: AttachmentMetadataDto[] = [];
+    const seen = new Set<string>();
+    for (const m of this.deps.request.messages) {
+      if (m.parts === undefined) continue;
+      for (const p of m.parts) {
+        if (p.type === 'text') continue;
+        const key = `${m.messageId}:${p.attachmentId}:${p.type}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(this.partToMetadata(p));
+      }
+    }
+    return out;
+  }
+
+  /** 单 content part → SSE 附件元数据（不含字节；content_url 为受鉴权相对端点）。 */
+  private partToMetadata(p: NormalizedContentPart): AttachmentMetadataDto {
+    if (p.type === 'text') {
+      // 防御：text part 不进 parts（见 NormalizedInputMessage 注释），此处兜底不产出附件元数据。
+      return { attachment_id: '', filename: '', mime_type: 'text/plain', kind: 'file', processing_mode: 'native', content_url: '' };
+    }
+    const mimeType = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : '';
+    const filename = 'filename' in p && typeof p.filename === 'string' ? p.filename : p.attachmentId;
+    const sizeBytes = 'sizeBytes' in p && typeof p.sizeBytes === 'number' ? p.sizeBytes : undefined;
+    const sha256 = 'sha256' in p && typeof p.sha256 === 'string' ? p.sha256 : undefined;
+    const meta: AttachmentMetadataDto = {
+      attachment_id: p.attachmentId,
+      filename,
+      mime_type: mimeType,
+      kind: partKind(p),
+      processing_mode: p.type === 'derived_text' ? 'derived_text' : 'native',
+      content_url: `/api/v1/attachments/${p.attachmentId}/content`,
+    };
+    if (sizeBytes !== undefined) meta.size_bytes = sizeBytes;
+    if (sha256 !== undefined) meta.sha256 = sha256;
+    return meta;
+  }
 
   /** 连接阶段失败 / 终态兜底入口（外部调用：resolveRuntime 失败、stream 异常、EOF 无终态）。 */
   async handleError(code: string, message: string): Promise<void> {
@@ -655,6 +730,15 @@ export class GenerationLifecycleService {
       }),
       params: snapshot.params,
     };
+
+    // Gate 4b：附件 wire 内容（dataUrl）瞬态解析——image/file/audio 出站 wire 映射需要真实字节。
+    // 字节缺失（磁盘文件丢失）→ `attachment_integrity_error`（同 Gate 4a 完整性语义，不向上游发请求）。
+    // dataUrl 仅内存请求体瞬态，**不落库 / 日志 / SSE**（§5.3 base64 边界）。
+    if (this.deps.loadAttachmentDataUrl !== undefined) {
+      const wireOk = await this.attachWireDataUrls(request, gen, snapshot, runLog ?? this.bindLog(gen));
+      if (!wireOk) return;
+    }
+
     // 6.2 能力门禁（§13 #8 确认：判定放 lifecycle）：`capabilities.tools === false` → 关闭工具，
     // 不注入 `request.tools`（runtime 走 5.x 无工具路径，零行为变化）；否则默认注入 `snapshot.tools`
     // 冻结声明（6.0 创建即固定；只读快照，不读 ToolRegistry / mutable config）。
@@ -785,6 +869,49 @@ export class GenerationLifecycleService {
       return null;
     }
     return partsByMessage;
+  }
+
+  /**
+   * Gate 4b：把冻结 parts 中 image/file/audio 的 wire 内容（dataUrl）瞬态填充到请求消息。
+   * - 只处理原生附件 part（image/file/audio）；derived_text / text 无需字节；
+   * - `loadAttachmentDataUrl` 缺失 / 附件未读 → 构造 sink terminal `attachment_integrity_error`，
+   *   返回 false（调用方中止，不向上游发请求）；
+   * - 新 part 对象为 `{ ...p, dataUrl }` 副本（不修改冻结快照对象）；dataUrl 仅内存瞬态。
+   */
+  private async attachWireDataUrls(
+    request: NormalizedGenerateRequest,
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): Promise<boolean> {
+    const messages: NormalizedInputMessage[] = [];
+    for (const m of request.messages) {
+      if (m.parts === undefined || m.parts.length === 0) {
+        messages.push(m);
+        continue;
+      }
+      const parts: NormalizedContentPart[] = [];
+      for (const p of m.parts) {
+        if (p.type !== 'image' && p.type !== 'file' && p.type !== 'audio') {
+          parts.push(p);
+          continue;
+        }
+        try {
+          const dataUrl = await this.deps.loadAttachmentDataUrl!(p.attachmentId);
+          parts.push({ ...p, dataUrl });
+        } catch {
+          const sink = this.buildSink(gen, snapshot, log);
+          await sink.handleError(
+            'attachment_integrity_error',
+            `cannot load bytes for attachment ${p.attachmentId} referenced by generation snapshot`,
+          );
+          return false;
+        }
+      }
+      messages.push({ ...m, parts });
+    }
+    request.messages = messages;
+    return true;
   }
 
   /** 构造 lifecycle sink（Gate 4a 完整性校验失败报告用；sink 不消费 request，传占位即可）。 */

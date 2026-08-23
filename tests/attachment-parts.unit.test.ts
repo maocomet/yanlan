@@ -66,7 +66,7 @@ function expectAppError(fn: () => unknown, code: string): AppError {
 }
 
 describe('buildPartForAttachment · 图片', () => {
-  it('支持模型 → image part（attachmentId/mime/filename/sha256/metadata）', () => {
+  it('支持模型 → image part（attachmentId/mime/filename/sha256/sizeBytes/metadata）', () => {
     const part = buildPartForAttachment(asset(), [], ALL_CAPS, 'vision-model');
     expect(part).toEqual({
       type: 'image',
@@ -74,6 +74,7 @@ describe('buildPartForAttachment · 图片', () => {
       mimeType: 'image/png',
       filename: 'photo.png',
       sha256: 'a'.repeat(64),
+      sizeBytes: 100,
       metadata: { width: 10, height: 10 },
     });
   });
@@ -102,6 +103,8 @@ describe('buildPartForAttachment · PDF', () => {
       attachmentId: 'att_pdf',
       source: 'pdf',
       text: 'PDF 文本内容',
+      filename: 'doc.pdf',
+      sizeBytes: 100,
       sha256: pdf.sha256,
       derivativeId: 'der_pdf',
       processing_mode: 'derived_text',

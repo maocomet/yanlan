@@ -5,13 +5,16 @@ import type { RuntimeStreamDeps } from '../interface.js';
 import { buildCacheControl, deriveSessionId, parseCacheConfig, shouldSendSessionId } from './cache.js';
 import type {
   AdapterEventSink,
+  NormalizedContentPart,
   NormalizedGenerateRequest,
   NormalizedGenerateResult,
+  NormalizedInputMessage,
   NormalizedUsage,
   RuntimeHealthStatus,
   RuntimeRunStatus,
   StreamResult,
 } from '../types.js';
+import { audioWireFormat, dataUrlToBase64 } from '../wire.js';
 import {
   OpenRouterApiError,
   openRouterStatusToEnvelopeCode,
@@ -227,16 +230,68 @@ export class OpenRouterRuntime implements ChatRuntime {
 
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
   private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
-    const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: req.systemPrompt },
-      ...req.messages.map((m) => ({ role: m.role, content: m.content })),
-    ];
+    const messages: Array<Record<string, unknown>> = [{ role: 'system', content: req.systemPrompt }];
+    for (const m of req.messages) messages.push(this.buildWireMessage(m));
     // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
     // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
     if (req.toolContext !== undefined && req.toolContext.length > 0) {
       messages.push(...toolContextToWireMessages(req.toolContext));
     }
     return messages;
+  }
+
+  /**
+   * 单条消息 → OpenRouter wire message（Gate 4b §5.3 官方多模态 content parts 映射）。
+   * 纯文本（parts 缺省/空）→ `{ role, content: string }`（完全向后兼容）；
+   * 附件消息 → `{ role, content: Array<content part> }`：
+   * - text → `{ type:'text', text }`；derived_text → `{ type:'text', text }`（派生文本降级，显式标记见 SSE）；
+   * - image → `{ type:'image_url', image_url:{ url: <dataUrl> } }`；
+   * - file（PDF/文档）→ `{ type:'file', file:{ filename, file_data: <dataUrl> } }`；
+   * - audio → `{ type:'input_audio', input_audio:{ data: <base64>, format } }`（官方格式映射）。
+   * image/file/audio 缺 dataUrl（wire 内容未解析）→ 快速失败（**不伪造 wire、不静默丢弃**）。
+   */
+  private buildWireMessage(m: NormalizedInputMessage): Record<string, unknown> {
+    if (m.parts === undefined || m.parts.length === 0) {
+      return { role: m.role, content: m.content };
+    }
+    const content: Array<Record<string, unknown>> = [];
+    if (m.content !== '') content.push({ type: 'text', text: m.content });
+    for (const p of m.parts) content.push(this.buildWirePart(p));
+    return { role: m.role, content };
+  }
+
+  /** 单 content part → OpenRouter wire part（缺 dataUrl → ChatRuntimeError，快速失败）。 */
+  private buildWirePart(p: NormalizedContentPart): Record<string, unknown> {
+    switch (p.type) {
+      case 'derived_text':
+        // 派生文本降级（PDF 提取 / 音频转写）：作为普通 text part 进上下文。
+        return { type: 'text', text: p.text };
+      case 'image': {
+        if (p.dataUrl === undefined) throw this.missingWireContent(p, 'image_url');
+        return { type: 'image_url', image_url: { url: p.dataUrl } };
+      }
+      case 'file': {
+        if (p.dataUrl === undefined) throw this.missingWireContent(p, 'file');
+        return { type: 'file', file: { filename: p.filename, file_data: p.dataUrl } };
+      }
+      case 'audio': {
+        if (p.dataUrl === undefined) throw this.missingWireContent(p, 'input_audio');
+        const format = audioWireFormat(p.mimeType);
+        if (format === undefined) throw this.missingWireContent(p, 'input_audio');
+        return { type: 'input_audio', input_audio: { data: dataUrlToBase64(p.dataUrl), format } };
+      }
+      default:
+        // text part 不进 parts（见 NormalizedInputMessage 注释）；防御性直通。
+        return { type: 'text', text: (p as { text?: string }).text ?? '' };
+    }
+  }
+
+  /** 附件 part 缺 wire 内容（dataUrl 未由生命周期解析）→ 清楚错误（不伪造、不静默丢弃）。 */
+  private missingWireContent(p: NormalizedContentPart, wireKind: string): ChatRuntimeError {
+    return new ChatRuntimeError(
+      'provider_error',
+      `attachment ${p.type} part (${wireKind}) has no wire content (dataUrl missing): attachment ${'attachmentId' in p ? p.attachmentId : '?'}`,
+    );
   }
 
   /**

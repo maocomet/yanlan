@@ -20,8 +20,10 @@ import {
 } from '../tool-loop.js';
 import type {
   AdapterEventSink,
+  NormalizedContentPart,
   NormalizedGenerateRequest,
   NormalizedGenerateResult,
+  NormalizedInputMessage,
   NormalizedUsage,
   RuntimeHealthStatus,
   RuntimeRunStatus,
@@ -227,16 +229,59 @@ export class GlmRuntime implements ChatRuntime {
 
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
   private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
-    const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: req.systemPrompt },
-      ...req.messages.map((m) => ({ role: m.role, content: m.content })),
-    ];
+    const messages: Array<Record<string, unknown>> = [{ role: 'system', content: req.systemPrompt }];
+    for (const m of req.messages) messages.push(this.buildWireMessage(m));
     // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
     // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
     if (req.toolContext !== undefined && req.toolContext.length > 0) {
       messages.push(...toolContextToWireMessages(req.toolContext));
     }
     return messages;
+  }
+
+  /**
+   * 单条消息 → GLM wire message（§5.9/§5.3：以可验证官方契约为准，OpenAI 兼容）。
+   * 纯文本（parts 缺省/空）→ `{ role, content: string }`（完全向后兼容）；
+   * 附件消息 → `{ role, content: Array<content part> }`：
+   * - text / derived_text → `{ type:'text', text }`（派生文本降级）；
+   * - image → `{ type:'image_url', image_url:{ url: <dataUrl> } }`（GLM vision 系可验证官方契约）；
+   * - file / audio → **快速失败**（官方多模态契约不确定，不发送可能无效的多模态请求，§5.3；
+   *   能力校验层已本地 422，此处防御性兜底）。
+   */
+  private buildWireMessage(m: NormalizedInputMessage): Record<string, unknown> {
+    if (m.parts === undefined || m.parts.length === 0) {
+      return { role: m.role, content: m.content };
+    }
+    const content: Array<Record<string, unknown>> = [];
+    if (m.content !== '') content.push({ type: 'text', text: m.content });
+    for (const p of m.parts) content.push(this.buildWirePart(p));
+    return { role: m.role, content };
+  }
+
+  /** 单 content part → GLM wire part。 */
+  private buildWirePart(p: NormalizedContentPart): Record<string, unknown> {
+    switch (p.type) {
+      case 'derived_text':
+        return { type: 'text', text: p.text };
+      case 'image': {
+        if (p.dataUrl === undefined) {
+          throw new ChatRuntimeError(
+            'provider_error',
+            `attachment image part has no wire content (dataUrl missing): attachment ${p.attachmentId}`,
+          );
+        }
+        return { type: 'image_url', image_url: { url: p.dataUrl } };
+      }
+      case 'file':
+      case 'audio':
+        throw new ChatRuntimeError(
+          'provider_error',
+          `GLM does not accept ${p.type} content part (attachment ${p.attachmentId}); use derived text or a multimodal provider`,
+        );
+      default:
+        // text part 不进 parts（见 NormalizedInputMessage 注释）；防御性直通。
+        return { type: 'text', text: (p as { text?: string }).text ?? '' };
+    }
   }
 
   /**

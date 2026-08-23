@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -135,5 +135,18 @@ export class AttachmentStorage {
       return createReadStream(this.resolvePath(storageKey), { start: range.start, end: range.end });
     }
     return createReadStream(this.resolvePath(storageKey));
+  }
+
+  /**
+   * 读取整文件字节（Gate 4b 出站 wire 编码用：image/file/audio → base64 data URL）。
+   * 文件缺失 → undefined（调用方映射 `attachment_integrity_error`）。仅服务器内存瞬态，
+   * **不落库 / 日志 / SSE**（§5.3 base64 边界）。
+   */
+  async readBytes(storageKey: string): Promise<Buffer | undefined> {
+    try {
+      return await readFile(this.resolvePath(storageKey));
+    } catch {
+      return undefined;
+    }
   }
 }

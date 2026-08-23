@@ -102,23 +102,23 @@ export function buildPartForAttachment(
   switch (asset.kind) {
     case 'image': {
       if (!caps.image) throw unsupportedAttachment(asset, model);
-      return { type: 'image', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, metadata: toPartMetadata(asset.metadata) };
+      return { type: 'image', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, sizeBytes: asset.sizeBytes, metadata: toPartMetadata(asset.metadata) };
     }
     case 'pdf': {
       // 原生 file 优先（OpenRouter 等支持文件输入）；否则走派生文本降级。
       if (caps.file) {
-        return { type: 'file', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, metadata: toPartMetadata(asset.metadata) };
+        return { type: 'file', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, sizeBytes: asset.sizeBytes, metadata: toPartMetadata(asset.metadata) };
       }
       return derivedTextPart(asset, derivatives.find((d) => d.kind === 'pdf_text'), 'pdf', model);
     }
     case 'audio': {
       if (caps.audio) {
-        return { type: 'audio', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, metadata: toPartMetadata(asset.metadata) };
+        return { type: 'audio', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, sizeBytes: asset.sizeBytes, metadata: toPartMetadata(asset.metadata) };
       }
       // 无原生音频 → 仅当转写就绪才降级；否则明确能力标记（不静默、不冒充原生音频能力）。
       const transcript = derivatives.find((d) => d.kind === 'audio_transcript');
       if (transcript !== undefined && transcript.status === 'ready' && (transcript.textContent ?? '') !== '') {
-        return { type: 'derived_text', attachmentId: asset.id, source: 'audio', text: transcript.textContent!, sha256: asset.sha256, derivativeId: transcript.id, processing_mode: 'derived_text', metadata: toPartMetadata(asset.metadata) };
+        return { type: 'derived_text', attachmentId: asset.id, source: 'audio', text: transcript.textContent!, filename: asset.originalName, sizeBytes: asset.sizeBytes, sha256: asset.sha256, derivativeId: transcript.id, processing_mode: 'derived_text', metadata: toPartMetadata(asset.metadata) };
       }
       throw new AppError('unsupported_attachment', {
         message: `model ${model} does not support audio attachment "${asset.originalName}" and no audio transcript available`,
@@ -135,7 +135,7 @@ export function buildPartForAttachment(
     default: {
       // document / other：可作为通用文件送支持 file 的模型；否则快速失败。
       if (caps.file) {
-        return { type: 'file', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, metadata: toPartMetadata(asset.metadata) };
+        return { type: 'file', attachmentId: asset.id, mimeType: asset.mimeType, filename: asset.originalName, sha256: asset.sha256, sizeBytes: asset.sizeBytes, metadata: toPartMetadata(asset.metadata) };
       }
       throw unsupportedAttachment(asset, model);
     }
@@ -178,6 +178,8 @@ function derivedTextPart(
       attachmentId: asset.id,
       source,
       text,
+      filename: asset.originalName,
+      sizeBytes: asset.sizeBytes,
       sha256: asset.sha256,
       derivativeId: derivative.id,
       processing_mode: 'derived_text',

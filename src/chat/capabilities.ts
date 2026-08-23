@@ -8,7 +8,9 @@
  * - `inputModalities`：`provider_model.input_modalities`（Gate 1；空数组/NULL = 未声明 → 不支持）；
  * - `capabilities`：`runtime_config.capabilities` / `external_runtime_config.capabilities`
  *   （前端保存的模型能力快照；`input_modalities` 数组或 `image/file/audio` 布尔均接受）；
- * - `provider`：保守覆盖键（当前仅 `deepseek` 官方文本-only 恒缩）。
+ * - `provider`：保守覆盖键（只缩不扩）——`deepseek` 官方文本-only 恒缩；
+ *   `glm` 仅保留可验证的 `image`（GLM-4V 系 OpenAI 兼容 image_url），`file`/`audio` 官方契约
+ *   不确定 → 恒缩（§5.3 模型级能力不确定时不发送可能无效的多模态请求）。
  */
 
 import type { AttachmentCapabilities } from '../runtime/types.js';
@@ -52,9 +54,16 @@ export function resolveAttachmentCapabilities(input: CapabilitySourceInput): Att
     audio: modalities.has('audio'),
   };
 
-  // Provider adapter 保守覆盖（只缩不扩）。DeepSeek 官方当前只接受字符串文本。
+  // Provider adapter 保守覆盖（只缩不扩）。
+  // DeepSeek 官方当前只接受字符串文本（§5.3：图片/PDF/音频必须快速失败或明确走 derived_text）。
   if (input.provider === 'deepseek') {
     out.image = false;
+    out.file = false;
+    out.audio = false;
+  }
+  // GLM 以可验证官方契约为准：vision 系（glm-4v 等）OpenAI 兼容 image_url 可验证；
+  // file / audio 官方多模态契约不确定 → 恒缩（不发送可能无效的多模态请求，§5.3）。
+  if (input.provider === 'glm') {
     out.file = false;
     out.audio = false;
   }

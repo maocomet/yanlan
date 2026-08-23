@@ -136,6 +136,25 @@ export function getHydrateMcpTools(
 }
 
 /**
+ * Gate 4b §5.3：附件字节 → data URL 出站 wire 编码回调（composition root 注入 lifecycle）。
+ * - image/file/audio 出站映射需要真实字节：base64 **仅在上游协议确实要求时于出站请求临时编码**；
+ * - data URL 只存服务器内存请求体瞬态，**不落库 / 日志 / SSE**（数据库、日志、SSE 只存元数据）；
+ * - 附件行缺失 / 磁盘文件缺失 → 抛错 → lifecycle 映射 `attachment_integrity_error`（不向上游发请求）。
+ */
+function createLoadAttachmentDataUrl(
+  assetRepo: AttachmentAssetRepository,
+  storage: AttachmentStorage,
+): (attachmentId: string) => Promise<string> {
+  return async (attachmentId: string): Promise<string> => {
+    const asset = await assetRepo.findById(attachmentId);
+    if (asset === undefined) throw new Error(`attachment not found: ${attachmentId}`);
+    const bytes = await storage.readBytes(asset.storageKey);
+    if (bytes === undefined) throw new Error(`attachment file missing on disk: ${attachmentId}`);
+    return `data:${asset.mimeType};base64,${bytes.toString('base64')}`;
+  };
+}
+
+/**
  * 5.4 snapshot 感知 RuntimeRegistry：external 工厂按 Generation `runtime_snapshot` 冻结值
  * （base_url / auth_token_ref）+ SecretStore(ref) 构造 runtime，**不重读 mutable config**。
  * 5.8：注册 `openrouter` 工厂（需 `resolveOpenRouterApiKey` 回调，见 buildApp）；
@@ -454,6 +473,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
       historyBuilder,
+      // Gate 4a/4b：production 装配附件装载（Trigger 消息 message_attachment → 有序 content parts；
+      // 未装配 → 纯文本向后兼容。bytes 永远经受鉴权 content 端点读取，不走 Chat Core）。
+      attachmentParts: {
+        messageAttachments: messageAttachmentRepo,
+        assets: attachmentAssetRepo,
+        derivatives: attachmentDerivativeRepo,
+      },
     });
 
     // 5.4 生命周期编排：提供 secretStore 时启用（external runtime 经 snapshot + SecretStore(ref) 解析）。
@@ -578,6 +604,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         runRegistry,
         toolCallRepo,
         toolExecutor,
+        // Gate 4a/4b：附件快照重建（generation_attachment_link）+ 完整性校验（asset 存在）+
+        // 出站 wire 内容（image/file/audio → base64 data URL，仅内存瞬态）。
+        attachmentLinkRepo: generationAttachmentLinkRepo,
+        assetRepo: attachmentAssetRepo,
+        loadAttachmentDataUrl: createLoadAttachmentDataUrl(attachmentAssetRepo, attachmentStorage),
         log: app.log,
       });
       // 5.4 Review B：启动恢复 handle 挂到 app（startApp / 生产启动在 DB ready 后、接受请求前调用）。
@@ -596,6 +627,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(opts.db),
       messageRepo,
       assembler,
+      // Gate 4a：provider_model.input_modalities 为附件能力首选来源（capability 发送前快速失败）。
+      providerModelRepo,
+      // Gate 4a：事务内 generation_attachment_link 冻结工厂（附件快照与 generation 原子落库/回滚）。
+      attachmentLinkRepoFactory: (client) => new GenerationAttachmentLinkRepository(client),
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
       toolSetResolver: (agentId) => resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo }),
       executor,
@@ -620,6 +655,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       conversationRepo,
       messageRepo,
       linkRepo,
+      // Gate 4a/4b：retry 复用父代 generation_attachment_link 附件快照（不重读当前附件状态）。
+      attachmentLinkRepo: generationAttachmentLinkRepo,
+      attachmentLinkRepoFactory: (client) => new GenerationAttachmentLinkRepository(client),
       executor,
       log: app.log,
     });

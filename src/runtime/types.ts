@@ -52,6 +52,17 @@ export type NormalizedContentPart =
       /** 完整性校验和（快照冻结用；Gate 4b 执行期校验「历史快照与磁盘一致」）。 */
       sha256?: string;
       metadata?: Record<string, unknown>;
+      /**
+       * Gate 4b：附件字节数（`attachment_asset.size_bytes`）。SSE 附件元数据
+       * `size_bytes` 用（`generation.started.input_attachments`）；冻结进快照（加法字段）。
+       */
+      sizeBytes?: number;
+      /**
+       * Gate 4b：出站 wire 内容（data URL，如 `data:image/png;base64,...`）。
+       * **仅生命周期执行期瞬态填充**（image/file/audio 需要真实字节时从附件存储临时编码）；
+       * 绝不落库 / 日志 / SSE——`generation_attachment_link.snapshot.content_part` 冻结时缺省。
+       */
+      dataUrl?: string;
     }
   | {
       type: 'file';
@@ -60,6 +71,8 @@ export type NormalizedContentPart =
       filename: string;
       sha256?: string;
       metadata?: Record<string, unknown>;
+      sizeBytes?: number;
+      dataUrl?: string;
     }
   | {
       type: 'audio';
@@ -68,6 +81,8 @@ export type NormalizedContentPart =
       filename?: string;
       sha256?: string;
       metadata?: Record<string, unknown>;
+      sizeBytes?: number;
+      dataUrl?: string;
     }
   | {
       type: 'derived_text';
@@ -75,6 +90,10 @@ export type NormalizedContentPart =
       source: 'pdf' | 'audio';
       text: string;
       sha256?: string;
+      /** 展示名（original_name，已清洗；SSE 附件元数据用）。 */
+      filename?: string;
+      /** 附件字节数（`attachment_asset.size_bytes`；SSE 附件元数据用）。 */
+      sizeBytes?: number;
       /** 所用派生文本版本（快照冻结：`attachment_derivative.id`；retry 不重读最新派生结果）。 */
       derivativeId?: string;
       /**

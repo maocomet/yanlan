@@ -19,6 +19,7 @@ import type {
   ExternalUsage,
 } from './protocol.js';
 import { SseStreamParser, type ParsedSseFrame } from './sse-parser.js';
+import { messageTextContent } from './types.js';
 import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
@@ -127,7 +128,9 @@ function normalizeRunStatus(s: string): RuntimeRunStatus {
 function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): ExternalGenerateRequest {
   const messages: ExternalInputMessage[] = req.messages.map((m) => ({
     role: m.role,
-    content: m.content,
+    // Gate 4b 防御：External 协议无多模态 content parts——附件消息经文本化兜底（derived_text 进
+    // 文本；image/file/audio → 稳定占位标记），**不静默丢弃附件**（能力校验层已按外部声明门禁）。
+    content: messageTextContent(m),
     message_id: m.messageId,
     is_trigger: m.isTrigger,
   }));
