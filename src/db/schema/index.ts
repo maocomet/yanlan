@@ -637,3 +637,68 @@ export const generationAttachmentLink = pgTable(
     check('generation_attachment_link_direction_check', sql`${t.direction} in ('input','output')`),
   ],
 );
+
+// ── 28. user_account（v0.2 Gate 6 §8.3 单用户账号）──────────────
+// 单用户系统：只保留一个云端账号，不开放注册/邀请/团队。密码经抗暴力哈希
+// （Node crypto.scrypt，带随机 salt）；恢复码只保存哈希（一次性）。新设备登录无需重设密码。
+export const userAccount = pgTable(
+  'user_account',
+  {
+    id: text('id').primaryKey(),
+    username: text('username').notNull(),
+    /** 密码哈希（scrypt 派生；格式 `scrypt$N$r$p$salthex$hashhex`，见 src/auth/password.ts）。 */
+    passwordHash: text('password_hash').notNull(),
+    /** scrypt 派生参数（算法版本控制；未来升级算法用）。 */
+    passwordAlgorithm: text('password_algorithm').notNull().default('scrypt'),
+    /** 一次性恢复码哈希（SHA-256）；使用后清空 → 不可复用。 */
+    recoveryCodeHash: text('recovery_code_hash'),
+    recoveryCreatedAt: timestamp('recovery_created_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('user_account_username_uq').on(t.username),
+  ],
+);
+
+// ── 29. device_session（v0.2 Gate 6 §8.3 长期设备会话）────────────
+// 登录签发随机 token（仅下发一次），服务端只保存 SHA-256 哈希。HttpOnly cookie 持有 token，
+// 不进入 localStorage。撤销 = 软删（revoked_at tombstone），使已撤销设备下一次 API/refresh 立即 401。
+export const deviceSession = pgTable(
+  'device_session',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => userAccount.id, { onDelete: 'cascade' }),
+    /** SHA-256(token)（hex）。token 本身只出现在下发时的 Set-Cookie，不落库/日志/SSE。 */
+    tokenHash: text('token_hash').notNull(),
+    label: text('label').notNull().default(''),
+    userAgent: text('user_agent'),
+    ipAddress: text('ip_address'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** 撤销时间（tombstone）。NULL = 未撤销。 */
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('device_session_token_hash_uq').on(t.tokenHash),
+    index('device_session_user_id_idx').on(t.userId),
+    index('device_session_expires_idx').on(t.expiresAt),
+  ],
+);
+
+// ── 30. user_preferences（v0.2 Gate 6 §8.4 共享偏好）──────────────
+// 跨设备同步的主题/背景/字体/可见模型/Spark 开关等。version 单调递增 + ETag
+// 防覆盖（If-Match 冲突 → 409 version_conflict）。后端 DB 为唯一真相源。
+export const userPreferences = pgTable(
+  'user_preferences',
+  {
+    userId: text('user_id').primaryKey().references(() => userAccount.id, { onDelete: 'cascade' }),
+    data: jsonb('data').notNull().default(sql`'{}'::jsonb`),
+    version: integer('version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('user_preferences_version_check', sql`${t.version} > 0`),
+  ],
+);

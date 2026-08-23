@@ -8,6 +8,10 @@ import { SERVICE_NAME, SERVICE_VERSION } from '../types/build.js';
  */
 export const REDACT_PATHS = [
   'req.headers.authorization',
+  // v0.2 Gate 6 §8.3：会话 cookie 是敏感凭证，日志不得出现明文（HttpOnly 只挡浏览器 JS，不挡日志）。
+  'req.headers.cookie',
+  'set-cookie',
+  '*.set-cookie',
   'res.headers',
   'secret',
   '*.secret',

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   AttachmentAssetRepository,
   ConversationRepository,
@@ -22,6 +23,8 @@ export interface MessageRouteDeps {
   messageAttachmentRepo: MessageAttachmentRepository;
   /** v0.2 Gate 3b：attachment_ids 存在性/状态校验 + 消息列表附件元数据。 */
   assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：消息变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /** 消息写入入参：content 与 attachment_ids 至少其一（Gate 3b §4.3）。 */
@@ -185,6 +188,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }]);
       const attachments = await loadAttachmentsByMessages(deps, [message!]);
       req.idemResourceId = message!.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { message: toMessageDto(message!, attachments.get(message!.id) ?? []) };
     },
@@ -233,6 +237,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       );
       const attachments = await loadAttachmentsByMessages(deps, created);
       req.idemResourceId = created[0]!.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
       return {
         messages: created.map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
@@ -281,6 +286,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     }
     const deleted = await deps.messageRepo.softDelete(mid);
     const attachments = await loadAttachmentsByMessages(deps, [deleted!]);
+    deps.syncNotifier?.bump();
     return { message: toMessageDto(deleted!, attachments.get(mid) ?? []) };
   });
 

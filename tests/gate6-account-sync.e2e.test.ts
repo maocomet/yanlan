@@ -1,0 +1,414 @@
+/**
+ * v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好 E2E（chat_backend_test，真实 DB）。
+ *
+ * 覆盖任务书 §8.3 / §8.4 / §8.5：
+ * - setup → login（签发 device session，HttpOnly cookie）→ 设备列表 → 撤销 → 已撤销设备 401；
+ * - 登录失败统一 invalid_credentials（不枚举账号）；登录限流 429；refresh 滚动续期；
+ * - recover 一次性恢复码：重置密码 + 吊销全部设备 + 恢复码一次性；
+ * - me/preferences：version + ETag + If-Match 防覆盖（409 version_conflict）+ merge 深合并；
+ * - sync/bootstrap 快照（Agent / 会话+消息数 / 偏好 / Provider·MCP 脱敏 / 设备）；
+ * - sync/changes 增量（watermark 游标）、幂等重放、since 过期 → reset=true；
+ * - sync.updated SSE 失效通知（经 APP_SYNC_NOTIFIER 总线验证）；
+ * - PWA Cache-Control：所有 /api/ 响应 no-store。
+ *
+ * 硬约束：本测试无 AUTH_TOKEN（device-session 是唯一身份来源）；Secret 不入响应 / SSE。
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AppConfig } from '../src/config/types.js';
+import {
+  ActorRepository,
+  AgentProfileRepository,
+  ConversationRepository,
+  MessageRepository,
+} from '../src/repository/index.js';
+import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
+import { ulid } from '../src/types/ulid.js';
+import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+
+const url = resolveTestDatabaseUrl();
+const runIfDb = url !== undefined ? describe : describe.skip;
+
+function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
+  return {
+    host: '127.0.0.1',
+    port: 4000,
+    nodeEnv: 'test',
+    logLevel: 'silent',
+    logRedact: true,
+    maxRequestBodyBytes: 1024 * 1024,
+    // 无 authToken：Gate 6 设备会话是唯一身份来源（证明 cookie-only 认证链路）。
+    sessionTtlSeconds: 3600,
+    syncRetentionSeconds: 60,
+    authRateLimitPerMinute: 5,
+    ...partial,
+  };
+}
+
+/** 从 inject 响应提取 `yanlan_session=<token>` 完整 Cookie 头。 */
+function cookieFrom(res: { headers: Record<string, string | string[] | undefined> }): string {
+  const sc = res.headers['set-cookie'];
+  const raw = Array.isArray(sc) ? sc[0] : sc;
+  if (raw === undefined) throw new Error('no set-cookie in response');
+  return raw.split(';')[0]!;
+}
+
+runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_test）', () => {
+  let t: TestDb;
+
+  beforeAll(async () => {
+    t = await createTestDb(url!);
+  });
+  afterAll(async () => {
+    await t.pool.end();
+  });
+
+  const fakeSlug = (p: string): string => `${p}-${ulid().toLowerCase()}`;
+  const USER = { username: 'owner', password: 'correct-horse-battery-9' };
+
+  function makeApp(partial: Partial<AppConfig> = {}) {
+    return buildApp({
+      config: testConfig(partial),
+      db: t.db,
+      logger: false,
+      ssePingIntervalMs: 5000,
+      sseChannelIdleMs: 300,
+    });
+  }
+
+  async function setup(app: Awaited<ReturnType<typeof makeApp>>, username = USER.username, password = USER.password) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/setup',
+      payload: { username, password },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json() as { recovery_code: string };
+    return body.recovery_code;
+  }
+
+  async function login(app: Awaited<ReturnType<typeof makeApp>>, username = USER.username, password = USER.password) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username, password },
+    });
+    return res;
+  }
+
+  describe('§8.3 账号与设备会话', () => {
+    it('setup → login → devices → 撤销 → 已撤销设备立即 401', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const loginRes = await login(app);
+        expect(loginRes.statusCode).toBe(200);
+        const cookie = cookieFrom(loginRes);
+
+        const sessionRes = await app.inject({ method: 'GET', url: '/api/v1/auth/session', headers: { cookie } });
+        expect(sessionRes.statusCode).toBe(200);
+        expect((sessionRes.json() as { authenticated: boolean }).authenticated).toBe(true);
+
+        const devicesRes = await app.inject({ method: 'GET', url: '/api/v1/auth/devices', headers: { cookie } });
+        expect(devicesRes.statusCode).toBe(200);
+        const devices = (devicesRes.json() as { devices: Array<{ id: string; is_current: boolean }> }).devices;
+        expect(devices).toHaveLength(1);
+        expect(devices[0]!.is_current).toBe(true);
+
+        // 撤销当前设备 → 同一 cookie 下一次 API 立即 401
+        const revokeRes = await app.inject({ method: 'DELETE', url: `/api/v1/auth/devices/${devices[0]!.id}`, headers: { cookie } });
+        expect(revokeRes.statusCode).toBe(200);
+        const afterRevoke = await app.inject({ method: 'GET', url: '/api/v1/auth/session', headers: { cookie } });
+        expect(afterRevoke.statusCode).toBe(401);
+        expect((afterRevoke.json() as { error: { code: string } }).error.code).toBe('session_invalid');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('登录失败统一 invalid_credentials（不枚举账号）；未知账号同码', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const wrongPw = await login(app, USER.username, 'wrong-password');
+        expect(wrongPw.statusCode).toBe(401);
+        expect((wrongPw.json() as { error: { code: string } }).error.code).toBe('invalid_credentials');
+        const unknown = await login(app, 'ghost-user', USER.password);
+        expect(unknown.statusCode).toBe(401);
+        expect((unknown.json() as { error: { code: string } }).error.code).toBe('invalid_credentials');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('登录限流 429（AUTH_RATE_LIMIT_PER_MINUTE）', { timeout: 60_000 }, async () => {
+      const app = makeApp({ authRateLimitPerMinute: 3 });
+      try {
+        await t.truncateAll();
+        await setup(app);
+        for (let i = 0; i < 3; i += 1) {
+          await login(app, USER.username, 'wrong-password');
+        }
+        const blocked = await login(app, USER.username, 'wrong-password');
+        expect(blocked.statusCode).toBe(429);
+        expect((blocked.json() as { error: { code: string } }).error.code).toBe('rate_limit');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('refresh 滚动续期', { timeout: 60_000 }, async () => {
+      const app = makeApp({ sessionTtlSeconds: 3600 });
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const loginRes = await login(app);
+        const cookie = cookieFrom(loginRes);
+        const refreshRes = await app.inject({ method: 'POST', url: '/api/v1/auth/refresh', headers: { cookie } });
+        expect(refreshRes.statusCode).toBe(200);
+        const expires = (refreshRes.json() as { expires_at: string }).expires_at;
+        expect(Date.parse(expires)).toBeGreaterThan(Date.now());
+        // refresh 后 cookie 仍有效
+        const sessionRes = await app.inject({ method: 'GET', url: '/api/v1/auth/session', headers: { cookie } });
+        expect(sessionRes.statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('recover：一次性恢复码 → 重置密码 + 吊销全部设备；恢复码不可复用', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        const code = await setup(app);
+        const loginRes = await login(app);
+        const cookie = cookieFrom(loginRes);
+
+        const newPassword = 'new-secure-password-123';
+        const recoverRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/recover',
+          payload: { username: USER.username, recovery_code: code, new_password: newPassword },
+        });
+        expect(recoverRes.statusCode).toBe(200);
+        const revoked = (recoverRes.json() as { revoked_sessions: number }).revoked_sessions;
+        expect(revoked).toBeGreaterThanOrEqual(1);
+
+        // 旧密码失效；旧设备已吊销；新密码可登录
+        expect((await login(app, USER.username, USER.password)).statusCode).toBe(401);
+        expect((await app.inject({ method: 'GET', url: '/api/v1/auth/session', headers: { cookie } })).statusCode).toBe(401);
+        expect((await login(app, USER.username, newPassword)).statusCode).toBe(200);
+
+        // 恢复码一次性：第二次使用 → 401
+        const again = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/recover',
+          payload: { username: USER.username, recovery_code: code, new_password: 'another-new-pw-123' },
+        });
+        expect(again.statusCode).toBe(401);
+        expect((again.json() as { error: { code: string } }).error.code).toBe('recovery_code_invalid');
+      } finally {
+        await app.close();
+      }
+    });
+  });
+
+  describe('§8.4 偏好 / 同步', () => {
+    async function seedContent(app: Awaited<ReturnType<typeof makeApp>>, cookie: string) {
+      const agentRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/agents',
+        headers: { cookie },
+        payload: { slug: fakeSlug('ag'), name: '同步测试 Agent' },
+      });
+      expect(agentRes.statusCode).toBe(201);
+      const agent = (agentRes.json() as { agent: { id: string } }).agent;
+      const convRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/conversations',
+        headers: { cookie },
+        payload: { agent_id: agent.id, title: '会话A' },
+      });
+      const conv = (convRes.json() as { conversation: { id: string } }).conversation;
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/messages`,
+        headers: { cookie },
+        payload: { content: '第一条消息' },
+      });
+      return { agentId: agent.id, conversationId: conv.id };
+    }
+
+    it('preferences：GET null → PUT + If-Match → 409 version_conflict → merge', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+
+        const empty = await app.inject({ method: 'GET', url: '/api/v1/me/preferences', headers: { cookie } });
+        expect(empty.statusCode).toBe(200);
+        expect((empty.json() as { preferences: unknown }).preferences).toBeNull();
+
+        const put1 = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie },
+          payload: { data: { theme: 'dark', font: 'lxd' } },
+        });
+        expect(put1.statusCode).toBe(200);
+        const prefs1 = (put1.json() as { preferences: { version: number; etag: string; data: Record<string, unknown> } }).preferences;
+        expect(prefs1.version).toBe(1);
+        expect(prefs1.etag).toBe('v1');
+        expect(prefs1.data).toEqual({ theme: 'dark', font: 'lxd' });
+
+        // merge=true：保留既有字段（font）+ 覆盖/新增字段
+        const merged = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie },
+          payload: { data: { theme: 'light', extra: true }, merge: true },
+        });
+        expect(merged.statusCode).toBe(200);
+        const mergedPrefs = (merged.json() as { preferences: { data: Record<string, unknown>; version: number } }).preferences;
+        expect(mergedPrefs.data).toEqual({ theme: 'light', font: 'lxd', extra: true });
+        expect(mergedPrefs.version).toBe(2);
+
+        // If-Match 冲突（另一设备已改到 v2，携带 v1 修改 → 409 version_conflict）
+        const stale = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie, 'if-match': '"v1"' },
+          payload: { data: { theme: 'solarized' } },
+        });
+        expect(stale.statusCode).toBe(409);
+        expect((stale.json() as { error: { code: string } }).error.code).toBe('version_conflict');
+
+        // 正确版本（v2）正常保存
+        const ok = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie, 'if-match': '"v2"' },
+          payload: { data: { theme: 'solarized' } },
+        });
+        expect(ok.statusCode).toBe(200);
+
+        // ETag 响应头（当前版本 v3）
+        const etagHeader = (await app.inject({ method: 'GET', url: '/api/v1/me/preferences', headers: { cookie } }))
+          .headers['etag'] as string;
+        expect(etagHeader).toBe('v3');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('sync/bootstrap 快照：Agent / 会话+消息数 / Provider·MCP 脱敏 / 设备', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const { agentId, conversationId } = await seedContent(app, cookie);
+
+        const res = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+        expect(res.statusCode).toBe(200);
+        const sync = (res.json() as { sync: { wall: string; agents: unknown[]; conversations: unknown[]; preferences: unknown; providers: unknown[]; mcps: unknown[]; devices: unknown[] } }).sync;
+        expect(typeof sync.wall).toBe('string');
+        expect(sync.agents.map((a) => (a as { id: string }).id)).toContain(agentId);
+        const conv = sync.conversations.find((c) => (c as { id: string }).id === conversationId) as {
+          message_count: number;
+        };
+        expect(conv.message_count).toBe(1);
+        expect(Array.isArray(sync.providers)).toBe(true);
+        expect(Array.isArray(sync.mcps)).toBe(true);
+        expect(sync.devices).toHaveLength(1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('sync/changes：增量 → 幂等重放 → since 过期 reset', { timeout: 60_000 }, async () => {
+      const app = makeApp({ syncRetentionSeconds: 30 });
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+
+        // 首次（无 since）→ 全量（reset=true 语义用于首次/过期）
+        const first = await app.inject({ method: 'GET', url: '/api/v1/sync/changes', headers: { cookie } });
+        const firstSync = (first.json() as { sync: { reset: boolean; next_since: string; conversations: unknown[] } }).sync;
+        expect(firstSync.reset).toBe(true);
+        const since = firstSync.next_since;
+
+        // 创建内容 → 增量应返回新会话
+        const { conversationId } = await seedContent(app, cookie);
+        const delta = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sync/changes?since=${encodeURIComponent(since)}`,
+          headers: { cookie },
+        });
+        const deltaSync = (delta.json() as { sync: { reset: boolean; conversations: Array<{ id: string }>; next_since: string } }).sync;
+        expect(deltaSync.reset).toBe(false);
+        expect(deltaSync.conversations.map((c) => c.id)).toContain(conversationId);
+
+        // 幂等重放：同一 since 再次请求 → 相同结果（replace-by-id）
+        const replay = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sync/changes?since=${encodeURIComponent(since)}`,
+          headers: { cookie },
+        });
+        const replaySync = (replay.json() as { sync: { conversations: Array<{ id: string }> } }).sync;
+        expect(replaySync.conversations.map((c) => c.id)).toContain(conversationId);
+
+        // since 远旧于保留窗口 → reset=true
+        const stale = await app.inject({
+          method: 'GET',
+          url: `/api/v1/sync/changes?since=${encodeURIComponent(new Date(Date.now() - 3600_000).toISOString())}`,
+          headers: { cookie },
+        });
+        expect((stale.json() as { sync: { reset: boolean } }).sync.reset).toBe(true);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('消息写入触发 sync.updated 失效通知（经全局总线）', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as {
+          subscribe(): { next(): Promise<{ event: string; data: unknown } | null>; close(): void };
+        };
+        const channel = notifier.subscribe();
+
+        await seedContent(app, cookie);
+        const frame = await channel.next();
+        expect(frame).not.toBeNull();
+        expect(frame!.event).toBe('sync.updated');
+        expect(frame!.data).toMatchObject({ wall: expect.any(String) });
+        channel.close();
+      } finally {
+        await app.close();
+      }
+    });
+  });
+
+  describe('§8.5 PWA Cache-Control', () => {
+    it('所有 /api/ 响应 Cache-Control: no-store', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const res = await app.inject({ method: 'GET', url: '/api/v1/auth/session', headers: { cookie } });
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+      } finally {
+        await app.close();
+      }
+    });
+  });
+});

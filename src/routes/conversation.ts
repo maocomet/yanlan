@@ -7,6 +7,7 @@ import {
   MessageAttachmentRepository,
   MessageRepository,
 } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toConversationDto, toMessageDto } from './dto.js';
 import { loadAttachmentsByMessages } from './message.js';
@@ -18,6 +19,8 @@ export interface ConversationRouteDeps {
   /** v0.2 Gate 3b：会话详情 recent_messages 的 attachments 元数据装载。 */
   messageAttachmentRepo: MessageAttachmentRepository;
   assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：会话变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -59,6 +62,7 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
         updatedAt: now,
       });
       req.idemResourceId = row.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { conversation: toConversationDto(row) };
     },
@@ -122,6 +126,7 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       return { conversation: toConversationDto(conv) }; // 幂等软删：已删返回当前状态
     }
     const deleted = await deps.conversationRepo.softDelete(id);
+    deps.syncNotifier?.bump();
     return { conversation: toConversationDto(deleted!) };
   });
 }

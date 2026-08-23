@@ -48,6 +48,25 @@ export const ERROR_CODES = {
   attachment_invalid: { httpStatus: 422 },
   attachment_too_large: { httpStatus: 413 },
   attachment_integrity_error: { httpStatus: 500 },
+  /**
+   * v0.2 Gate 6 §8.3：账号 / 设备会话 / 同步 / 偏好错误码。
+   * - `invalid_credentials` 401：登录失败（用户名或密码错误——不枚举账号，统一此码）；
+   * - `account_setup_required` 403：尚未初始化账号（需先 /auth/setup 或管理员 CLI）；
+   * - `account_already_exists` 409：账号已存在，拒绝重复 setup；
+   * - `session_invalid` 401：会话 cookie 缺失 / 无效 / 已过期；
+   * - `session_revoked` 401：设备会话已被撤销（撤销后下一次 API/refresh 立即 401）；
+   * - `device_not_found` 404：要撤销的设备不存在或不属于当前账号；
+   * - `recovery_code_invalid` 401：恢复码错误或已使用（一次性）；
+   * - `version_conflict` 409：偏好 If-Match 版本不匹配（另一设备已更新，需重拉再改）。
+   */
+  invalid_credentials: { httpStatus: 401 },
+  account_setup_required: { httpStatus: 403 },
+  account_already_exists: { httpStatus: 409 },
+  session_invalid: { httpStatus: 401 },
+  session_revoked: { httpStatus: 401 },
+  device_not_found: { httpStatus: 404 },
+  recovery_code_invalid: { httpStatus: 401 },
+  version_conflict: { httpStatus: 409 },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

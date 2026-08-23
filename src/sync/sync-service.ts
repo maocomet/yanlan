@@ -1,0 +1,322 @@
+import { and, inArray, isNull, sql } from 'drizzle-orm';
+import {
+  aiActor,
+  agentProfile,
+  conversation,
+  deviceSession,
+  mcpServer,
+  message,
+  providerConnection,
+  userPreferences,
+} from '../db/schema/index.js';
+import type { DbClient } from '../db/db.js';
+import type { UserPreferencesRow } from '../repository/index.js';
+
+/**
+ * v0.2 Gate 6 §8.4：同步服务——bootstrap 快照 + changes 增量（watermark 游标）。
+ *
+ * 协议（任务书 §8.4）：
+ * - `bootstrap()`：完整快照（Agent 摘要 / 会话列表 + 消息数 / 共享偏好 / Provider·MCP 脱敏状态 / 设备列表），
+ *   返回 `wall`（当前服务器最大 watermark）。
+ * - `changes(since)`：只返回 `updated_at > since` 的实体（replace-by-id 幂等重放）；
+ *   `since` 早于保留窗口（`SYNC_RETENTION_SECONDS`）或非法 → `reset=true`（客户端全量重拉 bootstrap）；
+ *   返回 `next_since`（本次看到的 max watermark，客户端下次 `since` 用它）。
+ * - 冲突策略（§8.4）：消息只追加（conversation_seq 单调）；偏好按 version + ETag；
+ *   删除使用 tombstone（conversation.deleted_at / message.deleted_at / device_session.revoked_at）。
+ * - **不返回任何 Secret**：Provider / MCP 只返回 `configured / needs_authorization`（见 dto）。
+ */
+
+export interface SyncAgentDto {
+  id: string;
+  name: string;
+  slug: string;
+  kind: string;
+  status: string;
+  updated_at: string;
+  system_prompt: string;
+}
+
+export interface SyncConversationDto {
+  id: string;
+  agent_id: string;
+  title: string | null;
+  status: string;
+  pinned: boolean;
+  last_message_at: string | null;
+  deleted_at: string | null;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface SyncProviderDto {
+  id: string;
+  provider: string;
+  name: string;
+  status: string;
+  configured: boolean;
+  needs_authorization: boolean;
+  updated_at: string;
+}
+
+export interface SyncMcpDto {
+  id: string;
+  name: string;
+  description: string | null;
+  status: string;
+  configured: boolean;
+  needs_authorization: boolean;
+  updated_at: string;
+}
+
+export interface SyncDeviceDto {
+  id: string;
+  label: string;
+  user_agent: string | null;
+  ip_address: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  is_current: boolean;
+}
+
+export interface SyncPreferencesDto {
+  version: number;
+  etag: string;
+  data: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface SyncSnapshot {
+  wall: string;
+  agents: SyncAgentDto[];
+  conversations: SyncConversationDto[];
+  preferences: SyncPreferencesDto | null;
+  providers: SyncProviderDto[];
+  mcps: SyncMcpDto[];
+  devices: SyncDeviceDto[];
+}
+
+export interface SyncChanges {
+  reset: boolean;
+  wall: string;
+  next_since: string;
+  agents: SyncAgentDto[];
+  conversations: SyncConversationDto[];
+  preferences: SyncPreferencesDto | null;
+  providers: SyncProviderDto[];
+  mcps: SyncMcpDto[];
+}
+
+export interface SyncServiceDeps {
+  db: DbClient;
+  /** 保留窗口（秒）；`since` 早于 wall - 窗口 → reset。 */
+  retentionSeconds: number;
+}
+
+export function preferencesDto(row: UserPreferencesRow | undefined): SyncPreferencesDto | null {
+  if (row === undefined) return null;
+  return {
+    version: row.version,
+    etag: `v${row.version}`,
+    data: row.data as Record<string, unknown>,
+    updated_at: row.updatedAt.toISOString(),
+  };
+}
+
+export class SyncService {
+  constructor(private readonly deps: SyncServiceDeps) {}
+
+  private get db(): DbClient {
+    return this.deps.db;
+  }
+
+  /** 当前服务器最大 watermark（`max(updated_at)` 跨关键实体；无数据 → now()）。 */
+  private async wall(): Promise<Date> {
+    const result = await this.db.execute(sql`
+      SELECT greatest(
+        coalesce((SELECT max(updated_at) FROM ai_actor), 'epoch'::timestamptz),
+        coalesce((SELECT max(updated_at) FROM conversation), 'epoch'::timestamptz),
+        coalesce((SELECT max(updated_at) FROM provider_connection), 'epoch'::timestamptz),
+        coalesce((SELECT max(updated_at) FROM mcp_server), 'epoch'::timestamptz)
+      ) AS wall
+    `);
+    const raw = (result.rows[0] as { wall?: Date } | undefined)?.wall;
+    const wall = raw instanceof Date ? raw : new Date();
+    return wall.getTime() === 0 || Number.isNaN(wall.getTime()) ? new Date() : wall;
+  }
+
+  /** 会话列表 + 每会话未删消息数（单用户数据量小，全量可接受）。 */
+  private async conversations(where?: ReturnType<typeof sql>): Promise<SyncConversationDto[]> {
+    const convRows = await this.db.select().from(conversation).where(where);
+    const ids = convRows.map((c) => c.id);
+    const counts = new Map<string, number>();
+    if (ids.length > 0) {
+      const rows = await this.db
+        .select({ conversationId: message.conversationId, n: sql<number>`count(*)::int` })
+        .from(message)
+        .where(and(inArray(message.conversationId, ids), isNull(message.deletedAt)))
+        .groupBy(message.conversationId);
+      for (const r of rows) counts.set(r.conversationId, r.n);
+    }
+    return convRows.map((c) => ({
+      id: c.id,
+      agent_id: c.agentId,
+      title: c.title,
+      status: c.status,
+      pinned: c.pinned === 1,
+      last_message_at: c.lastMessageAt?.toISOString() ?? null,
+      deleted_at: c.deletedAt?.toISOString() ?? null,
+      updated_at: c.updatedAt.toISOString(),
+      message_count: counts.get(c.id) ?? 0,
+    }));
+  }
+
+  /** Agent 摘要（name + system_prompt；ai_actor.updated_at 为同步 watermark）。 */
+  private async agents(where?: ReturnType<typeof sql>): Promise<SyncAgentDto[]> {
+    const actors = await this.db.select().from(aiActor).where(where);
+    const profileRows = actors.length > 0
+      ? await this.db
+          .select()
+          .from(agentProfile)
+          .where(inArray(agentProfile.agentId, actors.map((a) => a.id)))
+      : [];
+    const profiles = new Map(profileRows.map((p) => [p.agentId, p]));
+    return actors.map((a) => {
+      const p = profiles.get(a.id);
+      return {
+        id: a.id,
+        name: a.name,
+        slug: a.slug,
+        kind: a.kind,
+        status: a.status,
+        updated_at: a.updatedAt.toISOString(),
+        system_prompt: p?.systemPrompt ?? '',
+      };
+    });
+  }
+
+  private async providers(where?: ReturnType<typeof sql>): Promise<SyncProviderDto[]> {
+    const rows = await this.db.select().from(providerConnection).where(where);
+    return rows.map((p) => ({
+      id: p.id,
+      provider: p.provider,
+      name: p.name,
+      status: p.status,
+      configured: p.enabled === 1,
+      needs_authorization: p.status !== 'ok',
+      updated_at: p.updatedAt.toISOString(),
+    }));
+  }
+
+  private async mcps(where?: ReturnType<typeof sql>): Promise<SyncMcpDto[]> {
+    const rows = await this.db.select().from(mcpServer).where(where);
+    return rows.map((m) => ({
+      id: m.id,
+      name: m.name,
+      description: m.description,
+      status: m.status,
+      configured: m.enabled === 1,
+      needs_authorization: m.authType !== 'none',
+      updated_at: m.updatedAt.toISOString(),
+    }));
+  }
+
+  /** 设备列表（metadata only；token_hash 绝不外泄）。 */
+  async devices(currentSessionId: string | undefined): Promise<SyncDeviceDto[]> {
+    const rows = await this.db.select().from(deviceSession).orderBy(sql`${deviceSession.createdAt} desc`);
+    return rows.map((d) => ({
+      id: d.id,
+      label: d.label,
+      user_agent: d.userAgent,
+      ip_address: d.ipAddress,
+      created_at: d.createdAt.toISOString(),
+      last_seen_at: d.lastSeenAt.toISOString(),
+      expires_at: d.expiresAt.toISOString(),
+      revoked_at: d.revokedAt?.toISOString() ?? null,
+      is_current: d.id === currentSessionId,
+    }));
+  }
+
+  /** 完整快照（`GET /sync/bootstrap`）。 */
+  async bootstrap(currentSessionId: string | undefined): Promise<SyncSnapshot> {
+    const [wall, agents, conversations, prefsRow, providers, mcps, devices] = await Promise.all([
+      this.wall(),
+      this.agents(),
+      this.conversations(),
+      this.db.select().from(userPreferences).limit(1).then((r) => r[0]),
+      this.providers(),
+      this.mcps(),
+      this.devices(currentSessionId),
+    ]);
+    return {
+      wall: wall.toISOString(),
+      agents,
+      conversations,
+      preferences: preferencesDto(prefsRow),
+      providers,
+      mcps,
+      devices,
+    };
+  }
+
+  /**
+   * 增量变更（`GET /sync/changes?since=<ISO>`）。
+   * - `since` 非法 / 早于保留窗口 → `reset=true`（客户端应重拉 bootstrap）；
+   * - 幂等重放：同一 `since` 返回相同实体集（replace-by-id）。
+   */
+  async changes(sinceRaw: string | undefined): Promise<SyncChanges> {
+    const wall = await this.wall();
+    let since: Date;
+    if (sinceRaw === undefined || sinceRaw === '') {
+      since = new Date(0); // 首次 → 全量
+    } else {
+      const parsed = new Date(sinceRaw);
+      since = Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
+    }
+    const retentionMs = Math.max(1, this.deps.retentionSeconds) * 1000;
+    const reset = wall.getTime() - since.getTime() > retentionMs || since.getTime() > wall.getTime() + 60_000;
+
+    if (reset) {
+      const snapshot = await this.bootstrap(undefined);
+      return {
+        reset: true,
+        wall: snapshot.wall,
+        next_since: snapshot.wall,
+        agents: snapshot.agents,
+        conversations: snapshot.conversations,
+        preferences: snapshot.preferences,
+        providers: snapshot.providers,
+        mcps: snapshot.mcps,
+      };
+    }
+
+    const after = since;
+    const [agents, conversations, providers, mcps] = await Promise.all([
+      this.agents(sql`${aiActor.updatedAt} > ${after}`),
+      this.conversations(sql`${conversation.updatedAt} > ${after}`),
+      this.providers(sql`${providerConnection.updatedAt} > ${after}`),
+      this.mcps(sql`${mcpServer.updatedAt} > ${after}`),
+    ]);
+    const prefsRow = await this.db.select().from(userPreferences).limit(1).then((r) => r[0]);
+    const prefsChanged = prefsRow !== undefined && prefsRow.updatedAt > after;
+    const changedWalls = [wall];
+    if (agents.length > 0) changedWalls.push(new Date(agents.map((a) => a.updated_at).sort().at(-1)!));
+    if (conversations.length > 0) changedWalls.push(new Date(conversations.map((c) => c.updated_at).sort().at(-1)!));
+    if (providers.length > 0) changedWalls.push(new Date(providers.map((p) => p.updated_at).sort().at(-1)!));
+    if (mcps.length > 0) changedWalls.push(new Date(mcps.map((m) => m.updated_at).sort().at(-1)!));
+    if (prefsChanged) changedWalls.push(new Date(prefsRow!.updatedAt));
+    const nextSince = new Date(Math.max(...changedWalls.map((d) => d.getTime())));
+
+    return {
+      reset: false,
+      wall: wall.toISOString(),
+      next_since: nextSince.toISOString(),
+      agents,
+      conversations,
+      preferences: prefsChanged ? preferencesDto(prefsRow) : null,
+      providers,
+      mcps,
+    };
+  }
+}

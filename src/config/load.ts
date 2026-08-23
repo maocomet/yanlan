@@ -20,6 +20,12 @@ export const DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS = 40 * 1000 * 1000; // 40 MP
 export const DEFAULT_ATTACHMENT_MAX_PDF_PAGES = 200;
 export const DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS = 600; // 10 分钟
 export const DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+/** Gate 6 §8.3：设备会话 TTL 缺省 30 天；refresh 滚动续期。 */
+export const DEFAULT_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** Gate 6 §8.4：sync/changes 游标保留窗口缺省 7 天；早于窗口 → reset=true 全量重拉。 */
+export const DEFAULT_SYNC_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+/** Gate 6 §8.3：登录/配对限流缺省每分钟 10 次（每来源 IP + 账号桶）。 */
+export const DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE = 10;
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -143,5 +149,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.ATTACHMENT_TOTAL_STORAGE_BYTES,
       DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES,
     ),
+    // Gate 6 §8.3/§8.4：设备会话 TTL / cookie Secure / sync 游标保留 / 登录限流。
+    sessionTtlSeconds: parseNonNegativeInt(env.SESSION_TTL_SECONDS, DEFAULT_SESSION_TTL_SECONDS),
+    // production 默认 Secure=true；显式 COOKIE_SECURE 覆盖（本地 http 调试设 false）。
+    cookieSecure: parseBoolean(env.COOKIE_SECURE, nodeEnv === 'production'),
+    syncRetentionSeconds: parseNonNegativeInt(env.SYNC_RETENTION_SECONDS, DEFAULT_SYNC_RETENTION_SECONDS),
+    authRateLimitPerMinute: parseNonNegativeInt(env.AUTH_RATE_LIMIT_PER_MINUTE, DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE),
   };
 }

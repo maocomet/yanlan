@@ -1,5 +1,6 @@
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { DeviceSessionService } from '../auth/device-session.js';
 import {
   GenerationAbortService,
   GenerationCreateService,
@@ -40,6 +41,7 @@ import {
   AuditLogRepository,
   AvatarAssetRepository,
   ConversationRepository,
+  DeviceSessionRepository,
   ExternalRuntimeConfigRepository,
   GenerationAttachmentLinkRepository,
   GenerationEventRepository,
@@ -57,6 +59,8 @@ import {
   SearchProviderConfigRepository,
   SettingsRepository,
   ToolCallRepository,
+  UserAccountRepository,
+  UserPreferencesRepository,
 } from '../repository/index.js';
 import {
   ChatRuntimeError,
@@ -93,6 +97,7 @@ import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes } from '../routes/agent.js';
 import { registerAttachmentRoutes } from '../routes/attachment.js';
+import { registerAuthRoutes } from '../routes/auth.js';
 import { registerAvatarRoutes } from '../routes/avatar.js';
 import { registerConversationRoutes } from '../routes/conversation.js';
 import { registerExternalRuntimeConfigRoutes } from '../routes/external-runtime-config.js';
@@ -100,14 +105,19 @@ import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMcpServerRoutes } from '../routes/mcp-server.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
 import { registerMessageRoutes } from '../routes/message.js';
+import { registerPreferencesRoutes } from '../routes/preferences.js';
 import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
 import { registerProviderModelRoutes } from '../routes/provider-model.js';
 import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
 import { registerSearchProviderConfigRoutes } from '../routes/search-provider-config.js';
+import { registerSyncRoutes } from '../routes/sync.js';
 import { registerToolCallRoutes } from '../routes/tool-call.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
+import { GlobalEventBus } from '../sse/global-bus.js';
+import { SyncService } from '../sync/sync-service.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
+import { applyCacheControl } from './plugins/cache-control.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
 import { applyRateLimit } from './plugins/rate-limit.js';
 import { applyRequestId } from './plugins/request-id.js';
@@ -115,6 +125,9 @@ import { registerTestRoutes } from './__test/routes.js';
 
 /** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
+
+/** v0.2 Gate 6 §8.4：`sync.updated` 全局通知总线挂在 app 上的 key（测试 / 扩展取用）。 */
+export const APP_SYNC_NOTIFIER = Symbol.for('yanlan.app.syncNotifier');
 
 /** 从 FastifyInstance 取启动恢复 handle（未启用生命周期 → undefined）。 */
 export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>) | undefined {
@@ -323,7 +336,19 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
   applyRequestId(app);
   applyErrorHandler(app);
-  applyAuth(app, config);
+  // v0.2 Gate 6 §8.5：所有 /api/ 响应统一 no-store（Service Worker / 公共缓存不缓存私密数据）。
+  applyCacheControl(app);
+
+  // v0.2 Gate 6 §8.3：单用户账号 + 设备会话服务（token 哈希校验；仅 db 可用时启用）。
+  // applyAuth 同时放行 Bearer AUTH_TOKEN（旧版）与设备会话 cookie（Gate 6 登录签发）。
+  const accountRepo = opts.db !== undefined ? new UserAccountRepository(opts.db) : undefined;
+  const deviceSessionRepo = opts.db !== undefined ? new DeviceSessionRepository(opts.db) : undefined;
+  const sessionService =
+    deviceSessionRepo !== undefined
+      ? new DeviceSessionService(deviceSessionRepo, { ttlMs: (config.sessionTtlSeconds ?? 30 * 24 * 60 * 60) * 1000 })
+      : undefined;
+  const prefsRepo = opts.db !== undefined ? new UserPreferencesRepository(opts.db) : undefined;
+  applyAuth(app, config, { sessionService });
   // 8.0（8-2）rate limit：根作用域 onRequest hook（镜像 applyAuth 挂载）；缺省关闭。
   applyRateLimit(app, {
     enabled: opts.rateLimitEnabled ?? config.rateLimitEnabled ?? false,
@@ -345,6 +370,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       opts.idempotencyRetentionHours ?? 24,
     );
     applyIdempotency(app, { service: idempotencyService });
+
+    // v0.2 Gate 6 §8.4：跨设备同步（watermark 游标 + `sync.updated` SSE 失效通知）。
+    const syncNotifier = new GlobalEventBus();
+    const syncService = new SyncService({
+      db: opts.db,
+      retentionSeconds: config.syncRetentionSeconds ?? 7 * 24 * 60 * 60,
+    });
 
     // 5.4 in-process per-generation 实时总线（SSE live 订阅 + 编排发布共用）
     const bus = opts.bus ?? new GenerationEventBus();
@@ -447,6 +479,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       actorRepo,
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
+      syncNotifier,
     });
     registerMessageRoutes(app, {
       conversationRepo,
@@ -455,6 +488,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tx,
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
+      syncNotifier,
     });
     registerMessageEditRoutes(app, {
       conversationRepo,
@@ -464,6 +498,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tx,
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
+      syncNotifier,
     });
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
@@ -688,6 +723,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       runtimeConfigRepo,
       providerConnectionRepo: providerConnRepo,
       externalRuntimeConfigRepo,
+      syncNotifier,
     });
     registerRuntimeConfigRoutes(app, {
       actorRepo,
@@ -755,6 +791,16 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       idempotencyService,
       limits: attachmentLimits,
     });
+
+    // v0.2 Gate 6：单用户账号 / 设备会话 / 同步 / 偏好（db 可用即注册；sessionService / accountRepo /
+    // prefsRepo 在 buildApp 顶部按 opts.db 构造）。
+    if (sessionService !== undefined && accountRepo !== undefined) {
+      registerAuthRoutes(app, { accountRepo, sessionService, auditRepo, config });
+      registerPreferencesRoutes(app, { prefsRepo: prefsRepo!, syncNotifier });
+    }
+    registerSyncRoutes(app, { sync: syncService, notifier: syncNotifier });
+    // 暴露全局通知总线（测试 / 运维扩展用）。
+    (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] = syncNotifier;
 
     // 7.2 Avatar 内部工具接线（7-1）：list_avatar_gallery / set_my_avatar 注册进 ToolRegistry（builtin），
     // 声明经 resolveAgentTools 无条件注入冻结进 snapshot.tools（§16 §12 ⑤）；set_my_avatar 身份边界（7-2）

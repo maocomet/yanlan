@@ -50,6 +50,13 @@
       "when": 1787338593290,
       "tag": "0006_tough_chamber",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1787463592787,
+      "tag": "0007_ancient_luckman",
+      "breakpoints": true
     }
   ]
 }

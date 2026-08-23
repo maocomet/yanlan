@@ -23,6 +23,9 @@ export type TerminalEventType = (typeof TERMINAL_EVENT_TYPES)[number];
 
 export const PING_EVENT = 'ping' as const;
 
+/** v0.2 Gate 6 §8.4：全局 `sync.updated` 失效通知（非 generation-scoped，不入 CHAT_EVENT_TYPES）。 */
+export const SYNC_UPDATED_EVENT = 'sync.updated' as const;
+
 // ── 各业务事件 payload（字段与第三关 §6.2 事件表一致） ──────────────
 
 /**
@@ -151,6 +154,6 @@ export interface ChatEventPayloadMap {
 /** 统一 SSE 帧：业务事件带 `id`（seq）；ping 无 id（不推进客户端 Last-Event-ID）。 */
 export interface SseFrame {
   id?: number;
-  event: ChatEventType | typeof PING_EVENT;
+  event: ChatEventType | typeof PING_EVENT | typeof SYNC_UPDATED_EVENT;
   data: unknown;
 }

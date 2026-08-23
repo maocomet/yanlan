@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   ActorRepository,
   AgentProfileRepository,
@@ -21,6 +22,8 @@ export interface AgentRouteDeps {
   runtimeConfigRepo: RuntimeConfigRepository;
   providerConnectionRepo: ProviderConnectionRepository;
   externalRuntimeConfigRepo: ExternalRuntimeConfigRepository;
+  /** v0.2 Gate 6 §8.4：Agent 摘要变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /** `ai_actor.slug` 唯一约束名（4.5 schema）。 */
@@ -97,6 +100,7 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { agent: toAgentDto(actor!) };
     },
@@ -188,6 +192,7 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { profile: toAgentProfileDto(row) };
     },

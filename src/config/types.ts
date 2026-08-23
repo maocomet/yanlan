@@ -62,4 +62,24 @@ export interface AppConfig {
   attachmentMaxPdfPages?: number;
   attachmentMaxAudioSeconds?: number;
   attachmentTotalStorageBytes?: number;
+  /**
+   * v0.2 Gate 6 §8.3：设备会话 TTL（秒），缺省 30 天。refresh 滚动续期。
+   */
+  sessionTtlSeconds?: number;
+  /**
+   * v0.2 Gate 6 §8.3：会话 cookie 是否带 Secure 标志。
+   * 缺省 production=true（HTTPS 部署），development/test 默认 false（本地 http 可调试）；
+   * 可显式 `COOKIE_SECURE` 覆盖。
+   */
+  cookieSecure?: boolean;
+  /**
+   * v0.2 Gate 6 §8.4：sync/changes 游标保留窗口（秒）。`since` 早于该窗口 → reset=true 全量重拉。
+   * 缺省 7 天。
+   */
+  syncRetentionSeconds?: number;
+  /**
+   * v0.2 Gate 6 §8.3：登录 / 配对限流（每分钟每来源 IP + 账号桶）。缺省 10。
+   * 与全局 RATE_LIMIT_* 独立——认证失败不限流就会成为暴力破解通道。
+   */
+  authRateLimitPerMinute?: number;
 }

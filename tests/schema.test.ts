@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as schema from '../src/db/schema/index.js';
 
-const TABLE_COUNT = 27;
+const TABLE_COUNT = 30;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -10,6 +10,8 @@ const KEY_TABLES = [
   'audit_log', 'settings', 'generation_event', 'idempotency_record',
   // Gate 3：附件四表
   'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
+  // Gate 6：单用户账号 + 设备会话 + 共享偏好
+  'user_account', 'device_session', 'user_preferences',
 ];
 
 const DRIZZLE_NAME = Symbol.for('drizzle:Name');

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   AttachmentAssetRepository,
   ConversationRepository,
@@ -23,6 +24,8 @@ export interface MessageEditRouteDeps {
   /** v0.2 Gate 3b：编辑响应携带消息附件元数据。 */
   messageAttachmentRepo: MessageAttachmentRepository;
   assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：消息编辑 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -117,6 +120,7 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
       });
 
       const attachments = await loadAttachmentsByMessages(deps, [updated!]);
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { message: toMessageDto(updated!, attachments.get(mid) ?? []) };
     },

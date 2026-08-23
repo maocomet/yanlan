@@ -25,7 +25,7 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（与 tests/schema.test.ts 的 27 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 27;
+const TABLE_COUNT = 30;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -34,6 +34,8 @@ const KEY_TABLES = [
   'audit_log', 'settings', 'generation_event', 'idempotency_record',
   // Gate 3：附件四表
   'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
+  // Gate 6：单用户账号 + 设备会话 + 共享偏好
+  'user_account', 'device_session', 'user_preferences',
 ];
 const KEY_INDEXES = [
   'ai_actor_slug_uq',
@@ -53,6 +55,10 @@ const KEY_INDEXES = [
   'message_attachment_message_ordinal_uq',
   'attachment_derivative_uq',
   'generation_attachment_link_uq',
+  // Gate 6：账号 / 设备会话索引抽查
+  'user_account_username_uq',
+  'device_session_token_hash_uq',
+  'device_session_user_id_idx',
 ];
 const KEY_CHECKS = [
   'ai_actor.ai_actor_kind_check',
@@ -76,6 +82,8 @@ const KEY_CHECKS = [
   'attachment_derivative.attachment_derivative_status_check',
   'message_attachment.message_attachment_role_check',
   'generation_attachment_link.generation_attachment_link_direction_check',
+  // Gate 6：偏好版本 CHECK
+  'user_preferences.user_preferences_version_check',
 ];
 
 const DRIZZLE_DIR = 'drizzle';

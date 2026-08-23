@@ -77,3 +77,11 @@ export type {
   GenerationAttachmentLinkNew,
   AttachmentLinkDirection,
 } from './generation-attachment-link.js';
+
+// 4.6-D v0.2 Gate 6 账号 / 设备会话 / 共享偏好
+export { UserAccountRepository } from './user-account.js';
+export type { UserAccountRow, UserAccountNew } from './user-account.js';
+export { DeviceSessionRepository } from './device-session.js';
+export type { DeviceSessionRow, DeviceSessionNew } from './device-session.js';
+export { UserPreferencesRepository } from './user-preferences.js';
+export type { UserPreferencesRow, UserPreferencesNew } from './user-preferences.js';
