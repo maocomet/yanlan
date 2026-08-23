@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   PROVIDER_CONNECTION_PROVIDERS,
   type ProviderConnectionSecretService,
@@ -10,6 +11,8 @@ import { toProviderConnectionDto } from './dto.js';
 export interface ProviderConnectionRouteDeps {
   service: ProviderConnectionSecretService;
   auditRepo: AuditLogRepository;
+  /** v0.2 Gate 6 §8.4：Provider 连接变更/测试 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 const STATUSES = ['untested', 'ok', 'error'] as const;
@@ -58,6 +61,7 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { provider_connection: toProviderConnectionDto(row) };
     },
@@ -114,6 +118,7 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { provider_connection: toProviderConnectionDto(row!) };
     },
@@ -131,6 +136,7 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       provider_connection: toProviderConnectionDto(connection),

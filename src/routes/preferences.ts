@@ -63,24 +63,35 @@ export function registerPreferencesRoutes(app: FastifyInstance, deps: Preference
       const expectedVersion = parseIfMatch(req.headers['if-match'] as string | undefined) ?? body.version;
 
       const existing = await deps.prefsRepo.getByUser(userId);
-      if (existing !== undefined && expectedVersion !== undefined && existing.version !== expectedVersion) {
+      // 首次写入：无既有行 → 直接创建 v1（无需版本；合并无从谈起）。
+      if (existing === undefined) {
+        const created = await deps.prefsRepo.createFirst(userId, body.data);
+        const etag = `v${created.version}`;
+        reply.header('ETag', etag);
+        deps.syncNotifier?.bump();
+        return { preferences: { version: created.version, etag, data: created.data, updated_at: created.updatedAt.toISOString() } };
+      }
+
+      // 强制版本：既有行更新必须携带 If-Match / version（防覆盖）。
+      if (expectedVersion === undefined) {
         reply.header('ETag', `v${existing.version}`);
         throw new AppError('version_conflict', {
-          message: `preferences version mismatch: expected ${expectedVersion}, current ${existing.version}`,
-          userMessage: '设置已在另一设备更新，请刷新后再改',
+          message: `preferences update requires If-Match/version; current version ${existing.version}`,
+          userMessage: '请携带当前版本号再修改设置',
         });
       }
 
+      // merge 基准 = 当前读取的服务端数据（若并发写入版本已推进，下方原子 CAS 会失败 → 409，客户端重拉）。
       let data = body.data;
-      if (body.merge === true && existing !== undefined) {
+      if (body.merge === true) {
         data = deepMerge(existing.data as Record<string, unknown>, body.data);
       }
-      const saved = await deps.prefsRepo.put(userId, data, { expectedVersion });
-      if (saved === null) {
+      const saved = await deps.prefsRepo.putAtomic(userId, data, expectedVersion);
+      if (saved === undefined) {
         const fresh = await deps.prefsRepo.getByUser(userId);
         if (fresh !== undefined) reply.header('ETag', `v${fresh.version}`);
         throw new AppError('version_conflict', {
-          message: 'preferences version mismatch',
+          message: `preferences version mismatch: expected ${expectedVersion}, current ${fresh?.version ?? 'none'}`,
           userMessage: '设置已在另一设备更新，请刷新后再改',
         });
       }

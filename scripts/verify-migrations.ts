@@ -57,6 +57,7 @@ const KEY_INDEXES = [
   'generation_attachment_link_uq',
   // Gate 6：账号 / 设备会话索引抽查
   'user_account_username_uq',
+  'user_account_singleton_idx', // DB 级单用户 singleton（partial unique on (true)）
   'device_session_token_hash_uq',
   'device_session_user_id_idx',
 ];

@@ -136,9 +136,11 @@ export class SyncService {
     const result = await this.db.execute(sql`
       SELECT greatest(
         coalesce((SELECT max(updated_at) FROM ai_actor), 'epoch'::timestamptz),
+        coalesce((SELECT max(updated_at) FROM agent_profile), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM conversation), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM provider_connection), 'epoch'::timestamptz),
-        coalesce((SELECT max(updated_at) FROM mcp_server), 'epoch'::timestamptz)
+        coalesce((SELECT max(updated_at) FROM mcp_server), 'epoch'::timestamptz),
+        coalesce((SELECT max(updated_at) FROM user_preferences), 'epoch'::timestamptz)
       ) AS wall
     `);
     const raw = (result.rows[0] as { wall?: Date } | undefined)?.wall;
@@ -217,7 +219,9 @@ export class SyncService {
       description: m.description,
       status: m.status,
       configured: m.enabled === 1,
-      needs_authorization: m.authType !== 'none',
+      // needs_authorization = 需认证（auth_type != none）且**尚未配置凭证**（auth_token_ref 为空）。
+      // 已配置 token 的 server 视为「已配置」，不重复要求授权（Codex 审查：语义修正）。
+      needs_authorization: m.authType !== 'none' && m.authTokenRef === null,
       updated_at: m.updatedAt.toISOString(),
     }));
   }
@@ -292,8 +296,12 @@ export class SyncService {
     }
 
     const after = since;
+    // Agent delta：ai_actor 或 agent_profile 任一 updated_at 推进即视为变更（完整同步游标）。
+    const agentDeltaWhere = sql`(${aiActor.updatedAt} > ${after} OR exists (
+      select 1 from agent_profile ap where ap.agent_id = ${aiActor.id} and ap.updated_at > ${after}
+    ))`;
     const [agents, conversations, providers, mcps] = await Promise.all([
-      this.agents(sql`${aiActor.updatedAt} > ${after}`),
+      this.agents(agentDeltaWhere),
       this.conversations(sql`${conversation.updatedAt} > ${after}`),
       this.providers(sql`${providerConnection.updatedAt} > ${after}`),
       this.mcps(sql`${mcpServer.updatedAt} > ${after}`),

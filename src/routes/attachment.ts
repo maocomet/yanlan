@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { hashRequestBody, type IdempotencyService } from '../idempotency/index.js';
 import { AuditLogRepository } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import type { AttachmentService } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { toAttachmentDto } from './dto.js';
@@ -12,6 +13,8 @@ export interface AttachmentRouteDeps {
   /** Gate 3b：上传幂等（multipart 的 req.body 不可哈希，路由手工接入 IdempotencyService）。 */
   idempotencyService?: IdempotencyService;
   limits: AttachmentLimits;
+  /** v0.2 Gate 6 §8.4：附件上传/删除 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -99,6 +102,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
           snapshot: body,
         });
       }
+      deps.syncNotifier?.bump();
       reply.code(201);
       return body;
     } catch (err) {
@@ -211,6 +215,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
           requestId: req.id,
           ip: req.ip,
         });
+        deps.syncNotifier?.bump();
         reply.code(204);
         return reply.send();
       }
@@ -226,6 +231,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
           requestId: req.id,
           ip: req.ip,
         });
+        deps.syncNotifier?.bump();
         reply.code(200);
         return { attachment: toAttachmentDto(result.asset, derivatives) };
       }

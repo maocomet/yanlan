@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { MCP_AUTH_TYPES, MCP_TRANSPORTS, type McpServerSecretService, type MCPToolDiscoveryService } from '../mcp/index.js';
 import { toMcpServerDto } from './dto.js';
 
@@ -13,6 +14,8 @@ export interface McpServerRouteDeps {
    * 缺省未提供（测试未覆盖 discovery 的场景）→ 不注册 refresh 端点、PATCH 不触发刷新。
    */
   discovery?: MCPToolDiscoveryService;
+  /** v0.2 Gate 6 §8.4：MCP Server 变更/测试 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 const STATUSES = ['disconnected', 'connected', 'error'] as const;
@@ -78,6 +81,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { mcp_server: toMcpServerDto(row) };
     },
@@ -170,6 +174,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { mcp_server: toMcpServerDto(row!), ...(refresh !== undefined ? { refresh } : {}) };
     },
@@ -196,6 +201,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(204);
     return reply.send();
   });
@@ -212,6 +218,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       mcp_server: toMcpServerDto(server),
@@ -237,6 +244,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       mcp_server: server === undefined ? null : toMcpServerDto(server),

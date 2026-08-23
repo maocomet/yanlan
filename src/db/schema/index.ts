@@ -658,6 +658,9 @@ export const userAccount = pgTable(
   },
   (t) => [
     uniqueIndex('user_account_username_uq').on(t.username),
+    // 单用户 DB 级 singleton：常量表达式 partial unique index → 最多一行（防公开 setup 并发抢占；
+    // 第二行 INSERT 触发 23505，路由映射 409 account_already_exists）。
+    uniqueIndex('user_account_singleton_idx').on(sql`(true)`),
   ],
 );
 

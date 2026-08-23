@@ -16,6 +16,24 @@
 
 ---
 
+## 0.5 Codex 审查修复（本报告修正与补充，独立 commit `feat(gate6)` 修复版）
+
+按 Codex 审查逐条修复（新 migration 0008；不改 0007 / 旧 migration）：
+
+| 审查点 | 修复 |
+|---|---|
+| 公开 setup 抢占 / DB singleton | `user_account` 加 **partial unique index `(true)`**（migration 0008）；并发第二个 setup → 23505 → 409 `account_already_exists`（`AuthService.setupAccount`） |
+| 恢复流程事务化 | recover 委托 `AuthService.recoverAccount`：**消费恢复码 + 重置密码 + 吊销设备 + 签发会话同一事务**，任一步失败整体回滚（恢复码不被消耗）；注入 `recoverRepoFactory` 供失败注入测试 |
+| 偏好原子 CAS + 强制版本 | `UserPreferencesRepository.putAtomic`：`UPDATE ... WHERE version = expected SET version = version + 1 RETURNING`（原子 CAS）；既有行更新**强制 If-Match/version**（缺省 → 409）；首次写入才免版本 |
+| Cookie 写请求 Origin/CSRF | 新增 `applyOriginCheck`：非 GET `/api/` 校验 `Origin` 与 `Host` 同源 + `Sec-Fetch-Site != cross-site`；不匹配 403 `forbidden`（与 SameSite=Strict 纵深） |
+| 防枚举 dummy scrypt / 独立 IP·账号限流 | 登录/恢复账号不存在时对 `DUMMY_PASSWORD_HASH` 跑 `verifyPassword`（恒定时间防枚举）；限流拆**独立 IP 桶 + 独立账号桶**（轮换账号打 IP 或被多 IP 打同账号都会被拦） |
+| 完整同步游标 / 所有写路径通知 | `wall()`/`changes()` 纳入 `agent_profile` + `user_preferences`；Agent delta 检查 profile `updated_at`；消息编辑/删除、assistant 消息落库**推进 conversation.updated_at**（`ConversationRepository.touch`）；syncNotifier 注入全部写路径（会话/消息/编辑/Agent/偏好/附件/Provider/MCP/runtime-config/Generation lifecycle） |
+| MCP needs_authorization 语义 | 改为「需认证（auth_type != none）**且未配置 token**（auth_token_ref 为空）」；已配置 token 视为已配置 |
+
+**新增并发与失败注入测试**（`tests/gate6-account-sync.e2e.test.ts`）：并发 setup（一个 201 一个 409）、并发 preferences CAS（同版本一个 200 一个 409）、Origin/CSRF 403、recover 事务回滚失败注入、无效恢复码不消耗。见 §5。
+
+---
+
 ## 1. 完成清单（对照任务书 §8.3 / §8.4 / §8.5）
 
 ### §8.3 单用户账号与长期设备会话
@@ -25,20 +43,20 @@
 - ☑ 登录签发随机长期 device session（30 天，`SESSION_TTL_SECONDS` 配置，refresh 滚动续期）；服务端只存 token 的 SHA-256 哈希（`device_session.token_hash`）。
 - ☑ 浏览器 `HttpOnly + Secure + SameSite=Strict` cookie（`yanlan_session`；Secure 在 production 默认开启，`COOKIE_SECURE` 可覆盖）；长期 token 不进 localStorage（cookie 由服务端 Set-Cookie 下发，API 只返回设备元数据）。
 - ☑ `POST /auth/login`、`POST /auth/refresh`、`POST /auth/logout`、`GET /auth/devices`、`DELETE /auth/devices/:id`、`GET /auth/session`。
-- ☑ 登录/恢复限流（`AUTH_RATE_LIMIT_PER_MINUTE`，按「来源 IP + 账号」独立滑动窗口）；恒定时间比较；统一 `invalid_credentials`（**不枚举账号**——无账号也走 verify 返回 false）；审计 login/refresh/logout/device_revoke/setup/recover 全量落 `audit_log`。
-- ☑ Origin/CSRF 纵深：SameSite=Strict cookie（跨站请求不携带）+ 无跨域 CORS + 服务端不信任任意 Origin。
-- ☑ 一次性恢复码（26 字符 Crockford Base32，仅存 SHA-256 哈希，消费后清空）+ 管理员 CLI 恢复（`scripts/account.ts`：create-account / reset-password / generate-recovery / revoke-sessions / list-sessions，离线直连 DB）；恢复成功后吊销全部旧设备。
+- ☑ 登录/恢复限流（`AUTH_RATE_LIMIT_PER_MINUTE`，**独立 IP 桶 + 独立账号桶**，轮换账号打 IP / 多 IP 打同账号都会被拦）；恒定时间比较；统一 `invalid_credentials`（**不枚举账号**——账号不存在时对 dummy scrypt 跑 verify，时序一致）；审计 login/refresh/logout/device_revoke/setup/recover 全量落 `audit_log`。
+- ☑ Origin/CSRF：SameSite=Strict cookie（纵深）+ **`applyOriginCheck` 显式校验非 GET /api/ 的 Origin 与 Host 同源、拒绝 Sec-Fetch-Site=cross-site**（403 forbidden）。
+- ☑ 一次性恢复码（26 字符 Crockford Base32，仅存 SHA-256 哈希，消费后清空）+ 管理员 CLI 恢复（`scripts/account.ts`：create-account / reset-password / generate-recovery / revoke-sessions / list-sessions，离线直连 DB）；恢复流程**事务化**（`AuthService.recoverAccount`：消费码+重置密码+吊销设备+签发会话同一事务，任一步失败整体回滚）。
 
 ### §8.4 聊天和设置跨设备同步
 
 - ☑ 后端 DB 是唯一真相源（沿用既有表 + 新增 `user_preferences`；Provider/MCP 不返回 Secret）。
 - ☑ `GET /api/v1/sync/bootstrap`：Agent 摘要 / 会话列表+消息数 / 共享偏好 / Provider·MCP 脱敏状态（configured/needs_authorization）/ 设备列表，含 `wall`。
-- ☑ `GET /api/v1/sync/changes?since=<ISO>`：watermark 增量（只返回 `updated_at > since`），**幂等重放**（replace-by-id），`since` 早于保留窗口（`SYNC_RETENTION_SECONDS`）或非法 → `reset=true` 全量重拉。
-- ☑ `GET/PUT /api/v1/me/preferences`：version + ETag（`v<N>`）+ If-Match 防覆盖（不匹配 → 409 `version_conflict`）；`merge=true` 深合并（localStorage 一次性迁移协议，失败可重试不丢本地值）。
-- ☑ `sync.updated` SSE 失效通知：`GET /api/v1/sync/events`（`src/sse/global-bus.ts` 全局总线 + `src/routes/sync.ts`）；写路由（会话/消息/编辑/Agent/偏好）经 `syncNotifier.bump()` 广播，事件只含 `{ wall }`，**不携带正文或字节**；断线重连后客户端重新 bootstrap/changes（幂等）。
+- ☑ `GET /api/v1/sync/changes?since=<ISO>`：watermark 增量（`updated_at > since`，完整游标——含 `agent_profile` 与 `user_preferences`；消息编辑/删除/assistant 落库推进 `conversation.updated_at`），**幂等重放**（replace-by-id），`since` 早于保留窗口（`SYNC_RETENTION_SECONDS`）或非法 → `reset=true` 全量重拉。
+- ☑ `GET/PUT /api/v1/me/preferences`：version + ETag（`v<N>`）+ **原子 CAS**（`UPDATE ... WHERE version = expected SET version = version + 1`，并发同版本只有一个成功）；**强制版本**（既有行更新必须带 If-Match/version，缺省 → 409）；`merge=true` 深合并（localStorage 一次性迁移协议，失败可重试不丢本地值）。
+- ☑ `sync.updated` SSE 失效通知：`GET /api/v1/sync/events`（`src/sse/global-bus.ts` 全局总线 + `src/routes/sync.ts`）；**全部写路径**（会话/消息/编辑/Agent/偏好/附件/Provider/MCP/runtime-config/Generation lifecycle）经 `syncNotifier.bump()` 广播，事件只含 `{ wall }`，**不携带正文或字节**；断线重连后客户端重新 bootstrap/changes（幂等）。
 - ☑ localStorage 迁移所需后端协议：preferences GET/PUT + version/If-Match + merge 即协议面（前端侧迁移在另一 Codex 分支）。
-- ☑ Provider/MCP 只返回「已配置/需授权」：`provider_connections` / `mcp_servers` DTO 只含 `configured`、`needs_authorization`、状态与时间戳，**绝不返回 api_key / token / 明文**。
-- ☑ 冲突策略：消息只追加（`conversation_seq` 单调，既有）；偏好按 version（If-Match → 409）；删除使用 tombstone/软删（`conversation.deleted_at` / `message.deleted_at` / `device_session.revoked_at`，既有软删语义沿用）。
+- ☑ Provider/MCP 只返回「已配置/需授权」：`provider_connections` / `mcp_servers` DTO 只含 `configured`、`needs_authorization`、状态与时间戳，**绝不返回 api_key / token / 明文**；MCP `needs_authorization` = 需认证（auth_type != none）**且未配置 token**（auth_token_ref 为空）。
+- ☑ 冲突策略：消息只追加（`conversation_seq` 单调，既有）；偏好按 version（原子 CAS + If-Match → 409）；删除使用 tombstone/软删（`conversation.deleted_at` / `message.deleted_at` / `device_session.revoked_at`，既有软删语义沿用）。
 
 ### §8.5 PWA（后端部分）
 
@@ -64,7 +82,8 @@ yanlan_session cookie ── SHA-256 ──> device_session.token_hash 查找（
 
 - `hashPassword`：scrypt + 随机 salt，参数编码进哈希串（算法版本可升级）。
 - `verifyPassword`：恒定时间比较；格式损坏 → false（fail-safe，不泄漏）。
-- 恢复码：26 字符（约 130bit 熵），服务端只存 SHA-256；消费原子（`consumeRecoveryCode` WHERE hash IS NOT NULL）。
+- **防枚举**：`DUMMY_PASSWORD_HASH`（预计算合法 scrypt 串）——账号不存在时对提交密码跑 verify，使「账号存在/不存在」响应时间一致（配合统一 `invalid_credentials`）。
+- 恢复码：26 字符（约 130bit 熵），服务端只存 SHA-256；消费原子（`consumeRecoveryCode` WHERE hash IS NOT NULL）；**recover 全流程事务化**（见 §0.5）。
 
 ### 2.3 同步协议（`src/sync/sync-service.ts`）
 
@@ -77,8 +96,8 @@ yanlan_session cookie ── SHA-256 ──> device_session.token_hash 查找（
 
 | 实体 | 策略 | 实现 |
 |---|---|---|
-| 消息 | 只追加 | `conversation_seq` 单调（既有） |
-| 偏好 | 按 version 防覆盖 | PUT + If-Match/`version` → 409 `version_conflict` |
+| 消息 | 只追加 | `conversation_seq` 单调（既有）；编辑/删除/assistant 落库推进 `conversation.updated_at`（同步游标） |
+| 偏好 | 按 version 防覆盖（原子 CAS + 强制版本） | `UPDATE ... WHERE version = expected SET version = version + 1 RETURNING`；既有行更新必须带 If-Match/version → 409 `version_conflict` |
 | 删除 | tombstone/软删 | `deleted_at` / `revoked_at`（既有 + 设备会话） |
 
 ---
@@ -107,19 +126,20 @@ yanlan_session cookie ── SHA-256 ──> device_session.token_hash 查找（
 
 ---
 
-## 4. Migration（0007，只新增向前）
+## 4. Migration（0007 + 0008，只新增向前）
 
-`drizzle/0007_ancient_luckman.sql`（drizzle-kit generate 生成）+ `meta/0007_snapshot.json` + `meta/_journal.json` 追加：
+`drizzle/0007_ancient_luckman.sql` + `drizzle/0008_nice_giant_girl.sql`（均 drizzle-kit generate 生成）+ 各自 snapshot + `meta/_journal.json` 追加：
 
 | 表 | 关键列 / 约束 |
 |---|---|
-| `user_account` | `username` UNIQUE、`password_hash`、`password_algorithm`(default 'scrypt')、`recovery_code_hash`、`recovery_created_at` |
-| `device_session` | `user_id` FK CASCADE、`token_hash` UNIQUE、`label/user_agent/ip_address`、`expires_at`、`revoked_at`(tombstone) |
-| `user_preferences` | `user_id` PK FK CASCADE、`data` jsonb、`version` CHECK(>0)、`updated_at` |
+| `user_account`（0007） | `username` UNIQUE、`password_hash`、`password_algorithm`(default 'scrypt')、`recovery_code_hash`、`recovery_created_at` |
+| `device_session`（0007） | `user_id` FK CASCADE、`token_hash` UNIQUE、`label/user_agent/ip_address`、`expires_at`、`revoked_at`(tombstone) |
+| `user_preferences`（0007） | `user_id` PK FK CASCADE、`data` jsonb、`version` CHECK(>0)、`updated_at` |
+| `user_account_singleton_idx`（0008） | **partial unique index `(true)`** —— 单用户 DB 级 singleton（防公开 setup 并发抢占） |
 
-- 空库全量可执行；v0.1/既有库升级：仅新增 3 表 + 索引/CHECK，不改任何既有表/列/FK（向前兼容）。
-- `tests/schema.test.ts` TABLE_COUNT 27→30；`scripts/verify-migrations.ts` 同步 + 新表索引/CHECK 抽查。
-- 已在真实 `chat_backend_test` 应用（见 §5）。
+- 空库全量可执行；v0.1/既有库升级：仅新增表/索引/CHECK，不改任何既有表/列/FK（向前兼容）。
+- `tests/schema.test.ts` TABLE_COUNT 27→30（未计索引，索引不影响表数）；`scripts/verify-migrations.ts` 同步 + 新表索引/CHECK 抽查。
+- 已在真实 `chat_backend_test` 应用（0007 + 0008，见 §5）。
 
 ---
 
@@ -142,35 +162,44 @@ Test Files  44 passed | 40 skipped (84)
 ```
 新增 `tests/gate6-password.unit.test.ts`：**8/8 通过**（scrypt 往返/错密码/坏格式/参数异常/恢复码）。
 
-### 5.3 DB E2E（真实 `chat_backend_test`，`TEST_DB_SSH_HOST=fuxia-vps` 隧道；0007 已应用）
+### 5.3 DB E2E（真实 `chat_backend_test`，`TEST_DB_SSH_HOST=fuxia-vps` 隧道；0007 + 0008 已应用）
 
 ```
 $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate6-account-sync.e2e.test.ts --no-file-parallelism
-Test Files  1 passed (1) ; Tests  10 passed (10)
+Test Files  1 passed (1) ; Tests  16 passed (16)
 ```
-覆盖：
+覆盖（含 Codex 审查修复的新增用例）：
 1. setup → login（cookie）→ devices → 撤销 → 已撤销设备立即 401 `session_invalid`；
 2. 登录失败统一 `invalid_credentials`（未知账号同码，不枚举）；
-3. 登录限流 429（`AUTH_RATE_LIMIT_PER_MINUTE`）；
+3. 登录限流 429（`AUTH_RATE_LIMIT_PER_MINUTE`，独立 IP + 账号桶）；
 4. refresh 滚动续期；
-5. recover 一次性恢复码：重置密码 + 吊销全部设备 + 恢复码不可复用；
-6. preferences：GET null → PUT + merge → If-Match 409 `version_conflict` → ETag；
-7. sync/bootstrap 快照（Agent/会话+消息数/Provider·MCP 脱敏/设备）；
-8. sync/changes 增量 → 幂等重放 → since 过期 reset；
-9. 消息写入触发 `sync.updated`（经 `APP_SYNC_NOTIFIER` 总线）；
-10. `/api/` 响应 `Cache-Control: no-store` + `nosniff`。
+5. recover 一次性恢复码：重置密码 + 吊销全部设备 + 恢复码不可复用（事务化）；
+6. **并发 setup：一个 201 一个 409（DB singleton）**；
+7. **Cookie 写请求 Origin/CSRF：Origin 不匹配 / Sec-Fetch-Site=cross-site → 403**；
+8. **recover 失败注入：事务中途抛错 → 恢复码不被消耗、旧密码仍有效（回滚）**；
+9. **无效恢复码不消耗（前后 recovery_code_hash 一致）**；
+10. preferences：GET null → PUT 创建 v1 → **强制版本（无 If-Match 409）** → merge → **原子 CAS 409** → ETag；
+11. **并发 preferences CAS：同版本两个 PUT 一个 200 一个 409**；
+12. sync/bootstrap 快照（Agent/会话+消息数/Provider·MCP 脱敏/设备）；
+13. **MCP needs_authorization 语义：仅「需认证且未配置 token」为 true；不返回 auth_token_ref**；
+14. sync/changes 增量 → 幂等重放 → since 过期 reset；
+15. 消息写入触发 `sync.updated`（经 `APP_SYNC_NOTIFIER` 总线）；
+16. `/api/` 响应 `Cache-Control: no-store` + `nosniff`。
 
 ### 5.4 DB 回归（受影响套件，真实测试库）
 
 ```
-$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate4b-provider-multimodal.e2e.test.ts tests/gate6-account-sync.e2e.test.ts
-Test Files  2 passed (2) ; Tests  13 passed (13)        # Gate 4b + Gate 6 同时绿
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate4b-provider-multimodal.e2e.test.ts tests/gate6-account-sync.e2e.test.ts --no-file-parallelism
+Test Files  2 passed (2) ; Tests  19 passed (19)        # Gate 4b 3 + Gate 6 修复版 16 同时绿
 
 $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/attachment-route.test.ts tests/avatar-route.test.ts --no-file-parallelism
 Test Files  2 passed (2) ; Tests  35 passed (35)        # cache-control 未破坏附件/头像既有头
 
 $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/provider-connection.test.ts tests/agent-runtime-config.test.ts --no-file-parallelism
-2 文件通过                                            # auth 插件（Bearer + cookie）未破坏既有 API
+2 文件通过（28 + 21）                                  # auth 插件（Bearer + cookie）+ Origin 校验未破坏既有 API
+
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/generation-create.test.ts tests/mcp-server-route.test.ts --no-file-parallelism
+2 文件通过（28）                                       # lifecycle conversation touch + MCP syncNotifier 未破坏
 
 $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/sse.test.ts --no-file-parallelism
 Test Files  1 passed (1) ; Tests  17 passed (17)        # SSE 回归（单跑；合跑会因隧道抖动偶发超时，见 §6）

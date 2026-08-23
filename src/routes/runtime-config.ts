@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   ActorRepository,
   AuditLogRepository,
@@ -25,6 +26,8 @@ export interface RuntimeConfigRouteDeps {
    * 缺省 false（严格校验）；仅管理员显式开启。
    */
   allowCustomModels: boolean;
+  /** v0.2 Gate 6 §8.4：Agent runtime 变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek'] as const;
@@ -175,6 +178,7 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { runtime_config: toRuntimeConfigDto(row!) };
     },

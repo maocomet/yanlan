@@ -1,5 +1,6 @@
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { AuthService } from '../auth/auth-service.js';
 import { DeviceSessionService } from '../auth/device-session.js';
 import {
   GenerationAbortService,
@@ -119,6 +120,7 @@ import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
 import { applyCacheControl } from './plugins/cache-control.js';
 import { applyErrorHandler } from './plugins/error-handler.js';
+import { applyOriginCheck } from './plugins/origin-check.js';
 import { applyRateLimit } from './plugins/rate-limit.js';
 import { applyRequestId } from './plugins/request-id.js';
 import { registerTestRoutes } from './__test/routes.js';
@@ -338,6 +340,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   applyErrorHandler(app);
   // v0.2 Gate 6 §8.5：所有 /api/ 响应统一 no-store（Service Worker / 公共缓存不缓存私密数据）。
   applyCacheControl(app);
+  // v0.2 Gate 6 §8.3：Cookie 写请求 Origin/CSRF 校验（SameSite=Strict 之外第二道防线）。
+  applyOriginCheck(app);
 
   // v0.2 Gate 6 §8.3：单用户账号 + 设备会话服务（token 哈希校验；仅 db 可用时启用）。
   // applyAuth 同时放行 Bearer AUTH_TOKEN（旧版）与设备会话 cookie（Gate 6 登录签发）。
@@ -644,6 +648,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         attachmentLinkRepo: generationAttachmentLinkRepo,
         assetRepo: attachmentAssetRepo,
         loadAttachmentDataUrl: createLoadAttachmentDataUrl(attachmentAssetRepo, attachmentStorage),
+        // Gate 6 §8.4：assistant 消息落库推进会话 watermark + 广播 sync.updated（所有写路径通知）。
+        conversationRepo,
+        syncNotifier,
         log: app.log,
       });
       // 5.4 Review B：启动恢复 handle 挂到 app（startApp / 生产启动在 DB ready 后、接受请求前调用）。
@@ -734,9 +741,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // Gate 1 §2.2：保存 runtime_config 时校验 model 存在且 available（ALLOW_CUSTOM_MODELS 可跳过）。
       providerModelRepo,
       allowCustomModels: config.allowCustomModels ?? false,
+      syncNotifier,
     });
     if (providerConnectionService !== undefined) {
-      registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo });
+      registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo, syncNotifier });
     }
     // Gate 1b：模型列表读取 / 显式刷新（需 Secret 能力才能访问上游；未装配不注册）。
     if (providerConnectionService !== undefined && modelDiscovery !== undefined) {
@@ -754,7 +762,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // agent_mcp_link 绑定不依赖 Secret（仅存在性校验 + 关系管理），db 存在即注册。
     // 6.5：注入 MCPToolDiscoveryService——启用 `POST :id/tools/refresh` 端点 + PATCH enabled 0→1 触发刷新。
     if (mcpServerService !== undefined && mcpDiscovery !== undefined) {
-      registerMcpServerRoutes(app, { service: mcpServerService, auditRepo, discovery: mcpDiscovery });
+      registerMcpServerRoutes(app, { service: mcpServerService, auditRepo, discovery: mcpDiscovery, syncNotifier });
     }
     // 7.3 External Runtime 配置管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。
     if (externalRuntimeService !== undefined) {
@@ -790,12 +798,19 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       auditRepo,
       idempotencyService,
       limits: attachmentLimits,
+      syncNotifier,
     });
 
     // v0.2 Gate 6：单用户账号 / 设备会话 / 同步 / 偏好（db 可用即注册；sessionService / accountRepo /
-    // prefsRepo 在 buildApp 顶部按 opts.db 构造）。
+    // prefsRepo 在 buildApp 顶部按 opts.db 构造）。AuthService 需 tx（db 块内构造）。
     if (sessionService !== undefined && accountRepo !== undefined) {
-      registerAuthRoutes(app, { accountRepo, sessionService, auditRepo, config });
+      const authService = new AuthService({
+        tx,
+        accountRepo,
+        sessionRepo: deviceSessionRepo!,
+        ttlMs: (config.sessionTtlSeconds ?? 30 * 24 * 60 * 60) * 1000,
+      });
+      registerAuthRoutes(app, { authService, sessionService, auditRepo, config });
       registerPreferencesRoutes(app, { prefsRepo: prefsRepo!, syncNotifier });
     }
     registerSyncRoutes(app, { sync: syncService, notifier: syncNotifier });

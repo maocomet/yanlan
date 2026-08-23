@@ -66,6 +66,14 @@ export async function verifyPassword(password: string, encoded: string): Promise
   }
 }
 
+/**
+ * 防枚举 dummy 哈希（预先计算好的合法 scrypt 串）：账号不存在时对提交密码跑一次
+ * `verifyPassword(password, DUMMY_PASSWORD_HASH)`，使「账号存在/不存在」的响应时间一致
+ * （恒定时间防枚举；配合统一 invalid_credentials 错误信息）。
+ */
+export const DUMMY_PASSWORD_HASH =
+  'scrypt$16384$8$1$3f0ed3ffe72d3b00687900c06176b1d1$cb55faed880707ac1cd51abc08b4002a2c6de89cf09b189bb80fa50803e5755e';
+
 /** 生成一次性恢复码（26 字节 → 26 字符 Crockford Base32，去 I/L/O/U 防误读；约 130bit 熵）。 */
 export function generateRecoveryCode(): string {
   const bytes = randomBytes(26);

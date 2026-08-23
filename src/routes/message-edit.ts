@@ -120,6 +120,8 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
       });
 
       const attachments = await loadAttachmentsByMessages(deps, [updated!]);
+      // 同步 watermark：消息编辑推进会话 updated_at（否则另一设备 sync/changes 感知不到编辑）。
+      await deps.conversationRepo.touch(updated!.conversationId);
       deps.syncNotifier?.bump();
       reply.code(200);
       return { message: toMessageDto(updated!, attachments.get(mid) ?? []) };

@@ -286,6 +286,8 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     }
     const deleted = await deps.messageRepo.softDelete(mid);
     const attachments = await loadAttachmentsByMessages(deps, [deleted!]);
+    // 同步 watermark：消息软删推进会话 updated_at。
+    await deps.conversationRepo.touch(deleted!.conversationId);
     deps.syncNotifier?.bump();
     return { message: toMessageDto(deleted!, attachments.get(mid) ?? []) };
   });

@@ -14,12 +14,13 @@
  * 硬约束：本测试无 AUTH_TOKEN（device-session 是唯一身份来源）；Secret 不入响应 / SSE。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AuthService } from '../src/auth/auth-service.js';
 import type { AppConfig } from '../src/config/types.js';
+import { TransactionManager } from '../src/db/db.js';
 import {
-  ActorRepository,
-  AgentProfileRepository,
-  ConversationRepository,
-  MessageRepository,
+  DeviceSessionRepository,
+  MCPServerRepository,
+  UserAccountRepository,
 } from '../src/repository/index.js';
 import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
@@ -39,7 +40,8 @@ function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
     // 无 authToken：Gate 6 设备会话是唯一身份来源（证明 cookie-only 认证链路）。
     sessionTtlSeconds: 3600,
     syncRetentionSeconds: 60,
-    authRateLimitPerMinute: 5,
+    // 默认放宽限流（多用例同账号多次认证不互相干扰）；显式限流用例单独用小值。
+    authRateLimitPerMinute: 100,
     ...partial,
   };
 }
@@ -212,6 +214,119 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         await app.close();
       }
     });
+
+    it('并发 setup：DB singleton 只允许一个账号（第二个 409）', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        const [r1, r2] = await Promise.all([
+          app.inject({ method: 'POST', url: '/api/v1/auth/setup', payload: { username: USER.username, password: USER.password } }),
+          app.inject({ method: 'POST', url: '/api/v1/auth/setup', payload: { username: USER.username, password: USER.password } }),
+        ]);
+        const codes = [r1.statusCode, r2.statusCode].sort();
+        expect(codes).toEqual([201, 409]);
+        const ok = r1.statusCode === 201 ? r1 : r2;
+        expect((ok.json() as { recovery_code: string }).recovery_code).toMatch(/^[0-9A-Z]+$/);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('Cookie 写请求 Origin/CSRF：Origin 不匹配或 Sec-Fetch-Site=cross-site → 403', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+
+        // 同源 Origin → 放行
+        const sameOrigin = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/logout',
+          headers: { cookie, origin: 'http://127.0.0.1:4000', host: '127.0.0.1:4000' },
+        });
+        expect(sameOrigin.statusCode).toBe(200);
+
+        // 跨站 Origin → 403 forbidden
+        const cookie2 = cookieFrom(await login(app));
+        const evil = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/logout',
+          headers: { cookie: cookie2, origin: 'http://evil.example', host: '127.0.0.1:4000' },
+        });
+        expect(evil.statusCode).toBe(403);
+        expect((evil.json() as { error: { code: string } }).error.code).toBe('forbidden');
+
+        // Sec-Fetch-Site: cross-site → 403（即使无 Origin）
+        const cookie3 = cookieFrom(await login(app));
+        const fetchSite = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/logout',
+          headers: { cookie: cookie3, 'sec-fetch-site': 'cross-site' },
+        });
+        expect(fetchSite.statusCode).toBe(403);
+        expect((fetchSite.json() as { error: { code: string } }).error.code).toBe('forbidden');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('recover 失败注入：事务中途抛错 → 恢复码不被消耗、旧密码仍有效', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        const code = await setup(app);
+        await login(app);
+
+        // 构造「revokeAllForUser 抛错」的 AuthService（事务内失败 → 整体回滚）。
+        const failing = new AuthService({
+          tx: new TransactionManager(t.db),
+          accountRepo: new UserAccountRepository(t.db),
+          sessionRepo: new DeviceSessionRepository(t.db),
+          ttlMs: 3600_000,
+          recoverRepoFactory: {
+            session: () => ({
+              revokeAllForUser: async () => {
+                throw new Error('injected revoke failure');
+              },
+              create: async () => {
+                throw new Error('unreachable');
+              },
+            }),
+          },
+        });
+
+        await expect(failing.recoverAccount(USER.username, code, 'new-pw-12345', {})).rejects.toThrow(
+          'injected revoke failure',
+        );
+
+        // 回滚后：恢复码仍存在（未消耗），旧密码仍可登录。
+        const account = await new UserAccountRepository(t.db).findByUsername(USER.username);
+        expect(account?.recoveryCodeHash).not.toBeNull();
+        expect((await login(app, USER.username, USER.password)).statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('recover 失败注入：DB singleton 下重复 recover 无效码不消耗', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const before = await new UserAccountRepository(t.db).findByUsername(USER.username);
+        const bad = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/recover',
+          payload: { username: USER.username, recovery_code: 'WRONG-CODE-WRONG', new_password: 'new-pw-12345' },
+        });
+        expect(bad.statusCode).toBe(401);
+        const after = await new UserAccountRepository(t.db).findByUsername(USER.username);
+        expect(after?.recoveryCodeHash).toBe(before?.recoveryCodeHash);
+      } finally {
+        await app.close();
+      }
+    });
   });
 
   describe('§8.4 偏好 / 同步', () => {
@@ -240,7 +355,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       return { agentId: agent.id, conversationId: conv.id };
     }
 
-    it('preferences：GET null → PUT + If-Match → 409 version_conflict → merge', { timeout: 60_000 }, async () => {
+    it('preferences：GET null → PUT 创建 v1 → 强制版本 → merge → 原子 CAS 409', { timeout: 60_000 }, async () => {
       const app = makeApp();
       try {
         await t.truncateAll();
@@ -251,6 +366,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(empty.statusCode).toBe(200);
         expect((empty.json() as { preferences: unknown }).preferences).toBeNull();
 
+        // 首次（无既有行）→ 创建 v1
         const put1 = await app.inject({
           method: 'PUT',
           url: '/api/v1/me/preferences',
@@ -263,11 +379,21 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(prefs1.etag).toBe('v1');
         expect(prefs1.data).toEqual({ theme: 'dark', font: 'lxd' });
 
-        // merge=true：保留既有字段（font）+ 覆盖/新增字段
-        const merged = await app.inject({
+        // 强制版本：既有行更新不带 If-Match/version → 409（防覆盖）
+        const noVersion = await app.inject({
           method: 'PUT',
           url: '/api/v1/me/preferences',
           headers: { cookie },
+          payload: { data: { theme: 'light' } },
+        });
+        expect(noVersion.statusCode).toBe(409);
+        expect((noVersion.json() as { error: { code: string } }).error.code).toBe('version_conflict');
+
+        // merge=true + If-Match v1：保留既有字段（font）+ 覆盖/新增 → v2
+        const merged = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie, 'if-match': '"v1"' },
           payload: { data: { theme: 'light', extra: true }, merge: true },
         });
         expect(merged.statusCode).toBe(200);
@@ -285,7 +411,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(stale.statusCode).toBe(409);
         expect((stale.json() as { error: { code: string } }).error.code).toBe('version_conflict');
 
-        // 正确版本（v2）正常保存
+        // 正确版本（v2）正常保存 → v3
         const ok = await app.inject({
           method: 'PUT',
           url: '/api/v1/me/preferences',
@@ -293,11 +419,41 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
           payload: { data: { theme: 'solarized' } },
         });
         expect(ok.statusCode).toBe(200);
+        const okPrefs = (ok.json() as { preferences: { version: number } }).preferences;
+        expect(okPrefs.version).toBe(3);
 
         // ETag 响应头（当前版本 v3）
         const etagHeader = (await app.inject({ method: 'GET', url: '/api/v1/me/preferences', headers: { cookie } }))
           .headers['etag'] as string;
         expect(etagHeader).toBe('v3');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('并发 preferences 原子 CAS：同版本两个 PUT 只有一个成功', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        await app.inject({
+          method: 'PUT',
+          url: '/api/v1/me/preferences',
+          headers: { cookie },
+          payload: { data: { a: 1 } },
+        });
+        // 两个并发 PUT 都携带 If-Match "v1" → 原子 CAS 只允许一个成功，另一个 409。
+        const [r1, r2] = await Promise.all([
+          app.inject({ method: 'PUT', url: '/api/v1/me/preferences', headers: { cookie, 'if-match': '"v1"' }, payload: { data: { b: 2 } } }),
+          app.inject({ method: 'PUT', url: '/api/v1/me/preferences', headers: { cookie, 'if-match': '"v1"' }, payload: { data: { c: 3 } } }),
+        ]);
+        const codes = [r1.statusCode, r2.statusCode].sort();
+        expect(codes).toEqual([200, 409]);
+        // 最终版本推进 1（不是 2 次都成功）
+        const final = await app.inject({ method: 'GET', url: '/api/v1/me/preferences', headers: { cookie } });
+        const prefs = (final.json() as { preferences: { version: number; data: Record<string, unknown> } }).preferences;
+        expect(prefs.version).toBe(2);
       } finally {
         await app.close();
       }
@@ -323,6 +479,39 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         expect(Array.isArray(sync.providers)).toBe(true);
         expect(Array.isArray(sync.mcps)).toBe(true);
         expect(sync.devices).toHaveLength(1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('MCP needs_authorization 语义：仅「需认证且未配置 token」为 true', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        // 直接种三行 mcp_server（绕过需要 secretStore 的管理路由）：none / bearer 无 token / bearer 有 token。
+        const mcpRepo = new MCPServerRepository(t.db);
+        await mcpRepo.create({ id: ulid(), name: 'none-auth', url: 'https://m1.example', authType: 'none', enabled: 1 });
+        await mcpRepo.create({ id: ulid(), name: 'bearer-no-token', url: 'https://m2.example', authType: 'bearer', enabled: 1 });
+        await mcpRepo.create({
+          id: ulid(),
+          name: 'bearer-with-token',
+          url: 'https://m3.example',
+          authType: 'bearer',
+          authTokenRef: 'external:sk_mcp_token_ref',
+          authTokenCiphertext: Buffer.from('x'),
+          enabled: 1,
+        });
+
+        const res = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+        const mcps = (res.json() as { sync: { mcps: Array<{ name: string; needs_authorization: boolean; configured: boolean }> } }).sync.mcps;
+        const byName = new Map(mcps.map((m) => [m.name, m]));
+        expect(byName.get('none-auth')!.needs_authorization).toBe(false);
+        expect(byName.get('bearer-no-token')!.needs_authorization).toBe(true);
+        expect(byName.get('bearer-with-token')!.needs_authorization).toBe(false);
+        // 不返回任何 Secret（auth_token_ref 不出现）
+        expect(res.body).not.toContain('external:sk_mcp_token_ref');
       } finally {
         await app.close();
       }

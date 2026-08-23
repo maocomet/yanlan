@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { userPreferences } from '../db/schema/index.js';
 import { BaseRepository } from './base.js';
 
@@ -8,7 +8,9 @@ export type UserPreferencesNew = typeof userPreferences.$inferInsert;
 
 /**
  * UserPreferencesRepository：共享偏好（主题/背景/字体/可见模型/Spark 开关等）。
- * - version 由本仓储单调递增（compare-and-bump）；PUT 方必须带 If-Match 当前版本，否则 409；
+ * - **原子 CAS**：更新为 `UPDATE ... WHERE version = expectedVersion SET version = version + 1 RETURNING`——
+ *   并发两个同版本写入只有一个成功（另一个返回 undefined），杜绝 check-then-act 竞态；
+ * - **强制版本**：既有行更新必须带 `expectedVersion`（If-Match）；缺省 → 调用方映射 409；
  * - 冲突策略（§8.4）：偏好按 version 防覆盖；消息只追加；删除 tombstone（偏好无删除，全量替换语义）。
  */
 export class UserPreferencesRepository extends BaseRepository {
@@ -18,34 +20,26 @@ export class UserPreferencesRepository extends BaseRepository {
   }
 
   /**
-   * 首次写入 / 按版本替换。
-   * - `expectedVersion`：调用方持有版本（If-Match）。不匹配 → 返回 null（调用方映射 409 version_conflict）；
-   * - 匹配 → data 整体替换 + version+1 + updated_at 刷新；返回新行。
-   * - 缺省行（expectedVersion=undefined 且 DB 无行）→ 创建 version=1。
+   * 原子版本化更新：`WHERE user_id AND version = expectedVersion` → data 替换 + version+1。
+   * 成功返回新行；版本不匹配（已被并发更新）→ undefined（调用方映射 409 version_conflict）。
    */
-  async put(
+  async putAtomic(
     userId: string,
     data: Record<string, unknown>,
-    opts: { expectedVersion?: number; now?: Date } = {},
-  ): Promise<UserPreferencesRow | null> {
-    const now = opts.now ?? new Date();
-    const existing = await this.getByUser(userId);
-    if (existing !== undefined) {
-      if (opts.expectedVersion !== undefined && existing.version !== opts.expectedVersion) {
-        return null;
-      }
-      const [row] = await this.db
-        .update(userPreferences)
-        .set({ data, version: existing.version + 1, updatedAt: now })
-        .where(eq(userPreferences.userId, userId))
-        .returning();
-      return row!;
-    }
-    // 无既有行：仅允许首次创建（expectedVersion 缺省或 0）
+    expectedVersion: number,
+    now: Date = new Date(),
+  ): Promise<UserPreferencesRow | undefined> {
     const [row] = await this.db
-      .insert(userPreferences)
-      .values({ userId, data, version: 1, updatedAt: now })
+      .update(userPreferences)
+      .set({ data, version: sql`${userPreferences.version} + 1`, updatedAt: now })
+      .where(and(eq(userPreferences.userId, userId), eq(userPreferences.version, expectedVersion)))
       .returning();
+    return row;
+  }
+
+  /** 首次创建（无既有行时）；version=1。 */
+  async createFirst(userId: string, data: Record<string, unknown>, now: Date = new Date()): Promise<UserPreferencesRow> {
+    const [row] = await this.db.insert(userPreferences).values({ userId, data, version: 1, updatedAt: now }).returning();
     return row!;
   }
 }

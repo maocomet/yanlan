@@ -118,6 +118,15 @@ export class ConversationRepository extends BaseRepository {
     return row;
   }
 
+  /**
+   * 仅推进 `updated_at`（同步 watermark 触达）：消息编辑/删除、assistant 消息落库等不改变
+   * `title/status/pinned/last_message_at` 但必须让跨设备同步感知该会话变化的场景。
+   */
+  async touch(id: string, at: Date = now()): Promise<ConversationRow | undefined> {
+    const [row] = await this.db.update(conversation).set({ updatedAt: at }).where(eq(conversation.id, id)).returning();
+    return row;
+  }
+
   /** 软删除：设置 deleted_at（历史保留，列表默认过滤已删）。 */
   async softDelete(id: string, at: Date = now()): Promise<ConversationRow | undefined> {
     return this.update(id, { deletedAt: at });
