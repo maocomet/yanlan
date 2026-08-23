@@ -1,0 +1,11 @@
+{
+  "name": "yanlan-gate5-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node gate5.browser.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}
