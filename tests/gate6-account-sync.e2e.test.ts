@@ -21,6 +21,7 @@ import { TransactionManager } from '../src/db/db.js';
 import {
   DeviceSessionRepository,
   MCPServerRepository,
+  SyncTombstoneRepository,
   UserAccountRepository,
 } from '../src/repository/index.js';
 import { InMemorySecretStore } from '../src/secret/index.js';
@@ -81,8 +82,8 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
     });
   }
 
-  /** 带 secretStore 的 app（启用 MCP / External Runtime 管理路由，P1-2/P1-3 用）。 */
-  function makeSecretApp(partial: Partial<AppConfig> = {}) {
+  /** 带 secretStore 的 app（启用 MCP / External Runtime 管理路由，P1-2/P1-3/R3-1/R3-2 用）。 */
+  function makeSecretApp(partial: Partial<AppConfig> = {}, mcpTestHooks?: { beforeCommit?: () => Promise<void> }) {
     return buildApp({
       config: testConfig(partial),
       db: t.db,
@@ -90,6 +91,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       secretStore: new InMemorySecretStore('MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='),
       ssePingIntervalMs: 5000,
       sseChannelIdleMs: 300,
+      mcpRouteTestHooks: mcpTestHooks,
     });
   }
 
@@ -635,9 +637,16 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         const bootWall = (boot.json() as { sync: { wall: string; mcps: Array<{ id: string }> } }).sync;
         expect(bootWall.mcps.map((m) => m.id)).toContain(mcp.id);
 
-        // 硬删除 → 204 + tombstone
+        // 硬删除 → 204 + tombstone（同一事务；R3-1）
+        const beforeDel = notifierOf(app).currentSeq();
         const del = await app.inject({ method: 'DELETE', url: `/api/v1/mcp-servers/${mcp.id}`, headers: { cookie } });
         expect(del.statusCode).toBe(204);
+
+        // MCP 行消失 + tombstone 存在 + 通知一次
+        expect(await new MCPServerRepository(t.db).findById(mcp.id)).toBeUndefined();
+        const tombstone = await new SyncTombstoneRepository(t.db).listSince(new Date(bootWall.wall));
+        expect(tombstone.some((tb) => tb.entityType === 'mcp_server' && tb.entityId === mcp.id)).toBe(true);
+        expect(notifierOf(app).currentSeq()).toBe(beforeDel + 1);
 
         // changes?since=bootstrap wall → deleted 含 mcp_server id（另一设备据此删除本地）
         const changes = await app.inject({
@@ -647,6 +656,39 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         });
         const ch = (changes.json() as { sync: { deleted: Array<{ entity_type: string; entity_id: string }> } }).sync;
         expect(ch.deleted).toContainEqual({ entity_type: 'mcp_server', entity_id: mcp.id });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('R3-1 MCP 删除失败注入：事务内 tombstone 写失败 → delete 回滚、无 tombstone、无通知', { timeout: 60_000 }, async () => {
+      // 注入「commit 前抛错」→ 事务整体回滚（delete+tombstone+audit 都不落库）。
+      const app = makeSecretApp({}, {
+        beforeCommit: async () => {
+          throw new Error('injected tombstone failure');
+        },
+      });
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const createRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/mcp-servers',
+          headers: { cookie },
+          payload: { name: fakeSlug('mcp'), url: 'https://mcp.example', transport: 'streamable-http', auth_type: 'none', enabled: true },
+        });
+        expect(createRes.statusCode).toBe(201);
+        const mcp = (createRes.json() as { mcp_server: { id: string } }).mcp_server;
+
+        const beforeDel = notifierOf(app).currentSeq();
+        const del = await app.inject({ method: 'DELETE', url: `/api/v1/mcp-servers/${mcp.id}`, headers: { cookie } });
+        expect(del.statusCode).toBe(500); // 事务回滚 → 错误响应
+
+        // 回滚：MCP 仍存在、无 tombstone、无通知。
+        expect(await new MCPServerRepository(t.db).findById(mcp.id)).not.toBeUndefined();
+        expect(await new SyncTombstoneRepository(t.db).listSince(new Date(0))).toHaveLength(0);
+        expect(notifierOf(app).currentSeq()).toBe(beforeDel);
       } finally {
         await app.close();
       }
@@ -681,6 +723,37 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
         });
         expect(ok.statusCode).toBe(201);
         expect(notifier.currentSeq()).toBe(beforeOk + 1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('R3-2 External Runtime testConnection 写回 status → 触发通知（成功写路径）', { timeout: 60_000 }, async () => {
+      const app = makeSecretApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const cookie = cookieFrom(await login(app));
+        const notifier = notifierOf(app);
+
+        const created = await app.inject({
+          method: 'POST',
+          url: '/api/v1/external-runtimes',
+          headers: { cookie },
+          payload: { name: fakeSlug('ext'), base_url: 'https://ext.example', auth_token: 'sk-token' },
+        });
+        expect(created.statusCode).toBe(201);
+        const ext = (created.json() as { external_runtime: { id: string } }).external_runtime;
+
+        // testConnection 写回 status（ok/error 均属成功写路径）→ 通知 seq+1。
+        const beforeTest = notifier.currentSeq();
+        const testRes = await app.inject({ method: 'POST', url: `/api/v1/external-runtimes/${ext.id}/test`, headers: { cookie } });
+        expect(testRes.statusCode).toBe(200);
+        expect(notifier.currentSeq()).toBe(beforeTest + 1);
+
+        // status 已持久化（ok 或 error 之一）
+        const status = (testRes.json() as { test: { status: string } }).test.status;
+        expect(['ok', 'error']).toContain(status);
       } finally {
         await app.close();
       }

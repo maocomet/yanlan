@@ -44,6 +44,23 @@ import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
+/**
+ * R3-3：SSH 隧道环境感知的终态等待超时。
+ * 缺省 5000ms（本地/低延迟 DB）；SSH 隧道下完整生命周期约 20~25s，设
+ * `TEST_ASYNC_TERMINAL_TIMEOUT_MS`（如 60000）延长等待——**不是冒充通过**：
+ * 等待后仍断言真实终态与 DB 一致性（waitGenerationTerminal 只等终态，不吞断言）。
+ */
+const ASYNC_TERMINAL_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.TEST_ASYNC_TERMINAL_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 5000;
+})();
+
+/** R3-3：SSE 读取窗口（隧道下让 seq gap catch-up + live 送达有足够时间）。缺省 3000ms。 */
+const SSE_READ_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.TEST_SSE_READ_TIMEOUT_MS ?? process.env.TEST_ASYNC_TERMINAL_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 3000;
+})();
+
 const AUTH = { authorization: 'Bearer test-token' };
 const TOKEN = 'mock-service-token-9a2f';
 const TOKEN_REF = 'mock-ext-token-ref';
@@ -85,7 +102,7 @@ function readSse(
   port: number,
   path: string,
   headers: Record<string, string>,
-  timeoutMs = 3000,
+  timeoutMs = SSE_READ_TIMEOUT_MS,
 ): Promise<string> {
   return new Promise((resolve) => {
     const req = http.get(
@@ -123,6 +140,9 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       await mock.stop();
       mock = undefined;
     }
+    // R3-3：等待后台 Generation 终态，防止 timed-out 测试的后台事务污染 retry / 下一测试的
+    // truncateAll（否则会触发 deadlock detected）。等待是环境感知的（TEST_ASYNC_TERMINAL_TIMEOUT_MS）。
+    await waitAllActiveTerminal();
   });
   afterAll(async () => {
     await t.pool.end();
@@ -218,8 +238,8 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     return app.inject({ method: 'GET', url: `/api/v1/generations/${genId}`, headers: AUTH });
   }
 
-  /** 等 Mock 中某 generation 到终态（DB 侧就绪），供时序敏感测试。 */
-  async function waitGenerationTerminal(genId: string, timeoutMs = 5000): Promise<void> {
+  /** 等 Mock 中某 generation 到终态（DB 侧就绪），供时序敏感测试。缺省用环境感知超时。 */
+  async function waitGenerationTerminal(genId: string, timeoutMs = ASYNC_TERMINAL_TIMEOUT_MS): Promise<void> {
     const repo = new GenerationRepository(t.db);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -227,6 +247,26 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       if (g !== undefined && !['pending', 'running', 'streaming'].includes(g.status)) return;
       if (Date.now() > deadline) throw new Error(`generation ${genId} 未在 ${timeoutMs}ms 内终态`);
       await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  /**
+   * R3-3：等待真实生命周期（`startedAt` 已设）的 Generation 终态（后台收尾；有界，防污染下一测试）。
+   * Review A3/A4 等手动构造 `status='running'` 且 `startedAt=null` 的 Generation（无 lifecycle executor、
+   * 无后台事务）→ 跳过，避免 afterEach 空等超时。
+   */
+  async function waitAllActiveTerminal(timeoutMs = ASYNC_TERMINAL_TIMEOUT_MS): Promise<void> {
+    const repo = new GenerationRepository(t.db);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const active = await repo.findByStatus(['pending', 'running', 'streaming'], { limit: 100 });
+      const realLifecycle = active.items.filter((g) => g.startedAt !== null);
+      if (realLifecycle.length === 0) return;
+      if (Date.now() > deadline) {
+        console.warn(`[generation-lifecycle] ${realLifecycle.length} 个 lifecycle generation 未在 ${timeoutMs}ms 内终态`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 50));
     }
   }
 

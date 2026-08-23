@@ -158,6 +158,7 @@ export function registerExternalRuntimeConfigRoutes(
 
   app.post('/api/v1/external-runtimes/:id/test', async (req, reply) => {
     const { id } = req.params as { id: string };
+    // testConnection 会把 status（ok/error）写回 DB——属于成功写路径。
     const { config, result } = await deps.service.testConnection(id);
     await deps.auditRepo.create({
       actor: 'user',
@@ -168,6 +169,8 @@ export function registerExternalRuntimeConfigRoutes(
       requestId: req.id,
       ip: req.ip,
     });
+    // R3-2：status 已成功落库 + 审计成功后才通知；若 DB/审计失败（抛错）→ 不通知。
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       external_runtime: toExternalRuntimeConfigDto(config),

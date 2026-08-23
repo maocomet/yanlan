@@ -1,11 +1,17 @@
 import type { FastifyInstance } from 'fastify';
+import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository, type SyncTombstoneRepository } from '../repository/index.js';
+import {
+  AuditLogRepository,
+  MCPServerRepository,
+  SyncTombstoneRepository,
+} from '../repository/index.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
 import { MCP_AUTH_TYPES, MCP_TRANSPORTS, type McpServerSecretService, type MCPToolDiscoveryService } from '../mcp/index.js';
 import { toMcpServerDto } from './dto.js';
 
 export interface McpServerRouteDeps {
+  tx: TransactionManager;
   service: McpServerSecretService;
   auditRepo: AuditLogRepository;
   /**
@@ -16,8 +22,11 @@ export interface McpServerRouteDeps {
   discovery?: MCPToolDiscoveryService;
   /** v0.2 Gate 6 §8.4：MCP Server 变更/测试 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
-  /** v0.2 Gate 6 §8.4 P1-2：硬删除 tombstone（增量同步让另一设备收敛本地删除）。 */
-  tombstoneRepo?: Pick<SyncTombstoneRepository, 'record'>;
+  /**
+   * v0.2 Gate 6 R3-1：DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
+   * 生产不提供。
+   */
+  testHooks?: { beforeCommit?: () => Promise<void> };
 }
 
 const STATUSES = ['disconnected', 'connected', 'error'] as const;
@@ -182,29 +191,37 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
     },
   );
 
+  // R3-1：删除 + tombstone + audit 同一事务原子完成（findById → delete → record → audit），
+  // 任一失败整体回滚（不留下「实体已删除但无 tombstone」的永久不同步）；commit 后才
+  // discovery.unregister + syncNotifier.bump + 204。tombstone 用 tx client 构造（必写，非可选）。
   app.delete('/api/v1/mcp-servers/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const existing = await deps.service.findById(id);
-    if (existing === undefined) {
-      throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
-    }
-    await deps.service.delete(id);
-    // 6.5 B2：硬删除后从 Registry 可调用集合移除其 handler / 会话（冻结 snapshot 的执行经 executor
+    const before = await deps.tx.tx(async (client) => {
+      const mcpRepo = new MCPServerRepository(client);
+      const existing = await mcpRepo.findById(id);
+      if (existing === undefined) {
+        throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
+      }
+      await mcpRepo.delete(id);
+      await new SyncTombstoneRepository(client).record('mcp_server', id);
+      await new AuditLogRepository(client).create({
+        actor: 'user',
+        action: 'mcp_server.delete',
+        targetType: 'mcp_server',
+        targetId: id,
+        before: toMcpServerDto(existing),
+        requestId: req.id,
+        ip: req.ip,
+      });
+      // 失败注入钩子：抛错 → 整体回滚（delete + tombstone + audit 都不落库）。
+      await deps.testHooks?.beforeCommit?.();
+      return existing;
+    });
+    // commit 后：6.5 B2 Registry 移除 handler / 会话（冻结 snapshot 的执行经 executor
     // kind-aware not-found + lifecycle FK guard 归一化为 mcp_error，不崩溃）。
     if (deps.discovery !== undefined) {
       deps.discovery.unregisterServer(id);
     }
-    await deps.auditRepo.create({
-      actor: 'user',
-      action: 'mcp_server.delete',
-      targetType: 'mcp_server',
-      targetId: id,
-      before: toMcpServerDto(existing),
-      requestId: req.id,
-      ip: req.ip,
-    });
-    // P1-2：硬删除后写 tombstone，增量同步 `deleted` 返回该 ID（另一设备收敛本地删除）。
-    await deps.tombstoneRepo?.record('mcp_server', id);
     deps.syncNotifier?.bump();
     reply.code(204);
     return reply.send();

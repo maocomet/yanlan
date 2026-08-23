@@ -315,6 +315,11 @@ export interface BuildAppOptions {
   rateLimitUploadPerHour?: number;
   /** 8.0 rate limit 共享 limiter（测试注入以跨用例重置状态）。 */
   rateLimiter?: SlidingWindowRateLimiter;
+  /**
+   * v0.2 Gate 6 R3-1：MCP DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
+   * 生产不提供。
+   */
+  mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
 }
 
 /**
@@ -764,12 +769,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.5：注入 MCPToolDiscoveryService——启用 `POST :id/tools/refresh` 端点 + PATCH enabled 0→1 触发刷新。
     if (mcpServerService !== undefined && mcpDiscovery !== undefined) {
       registerMcpServerRoutes(app, {
+        tx,
         service: mcpServerService,
         auditRepo,
         discovery: mcpDiscovery,
         syncNotifier,
-        // P1-2：硬删除 tombstone（增量同步删除收敛）。
-        tombstoneRepo: new SyncTombstoneRepository(opts.db),
+        // R3-1：DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
+        testHooks: opts.mcpRouteTestHooks,
       });
     }
     // 7.3 External Runtime 配置管理 API（Secret persistence 需 secretStore；未提供不注册该组路由）。

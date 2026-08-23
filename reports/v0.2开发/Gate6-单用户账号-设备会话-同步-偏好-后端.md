@@ -16,6 +16,16 @@
 
 ---
 
+## 0.7 Codex 复审修复（第三轮，独立 commit `feat(gate6)` 复审版 R3）
+
+| 审查点 | 修复 |
+|---|---|
+| **R3-1 MCP 删除 + tombstone 原子化** | `DELETE /mcp-servers/:id` 改为**同一事务**（`deps.tx.tx`）：`findById → delete → sync_tombstone.record → audit`，任一失败整体回滚（不留下「实体已删除但无 tombstone」的永久不同步）；tombstone 用 tx client 构造（必写，非可选 dep）；commit 后才 `discovery.unregister` + `syncNotifier.bump` + 204。`mcpRouteTestHooks.beforeCommit` 提供失败注入 E2E（事务回滚：MCP 仍存在 + 无 tombstone + 无通知） |
+| **R3-2 External Runtime test 写路径通知** | `POST /external-runtimes/:id/test` 的 `testConnection` 会把 status（ok/error）写回 DB——成功写回 + 审计后 `syncNotifier.bump()`；DB/审计失败（抛错）不通知。测试覆盖 testConnection（而非仅 create） |
+| **R3-3 generation-lifecycle 测试收尾** | ① `TEST_ASYNC_TERMINAL_TIMEOUT_MS` 环境感知终态等待（等待后仍断言真实终态与 DB 一致性）；② `TEST_SSE_READ_TIMEOUT_MS` 环境感知 SSE 读取窗口（Review A3/A4 的 gap catch-up 送达）；③ afterEach `waitAllActiveTerminal` 只等真实生命周期（`startedAt` 非空）的 Generation，手动构造的 active 行跳过，且等后台完成后再清库（防 truncateAll deadlock）。**单跑 16/16（真实 PostgreSQL）** |
+
+---
+
 ## 0.6 Codex 复审修复（第二轮，独立 commit `feat(gate6)` 复审版）
 
 | 审查点 | 修复 |
@@ -183,9 +193,9 @@ Test Files  44 passed | 40 skipped (84)
 
 ```
 $ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate6-account-sync.e2e.test.ts --no-file-parallelism
-Test Files  1 passed (1) ; Tests  22 passed (22)
+Test Files  1 passed (1) ; Tests  24 passed (24)
 ```
-覆盖（含两轮 Codex 审查修复的新增用例）：
+覆盖（含三轮 Codex 审查修复的新增用例）：
 1. setup → login（cookie）→ devices → 撤销 → 已撤销设备立即 401 `session_invalid`；
 2. 登录失败统一 `invalid_credentials`（未知账号同码，不枚举）；
 3. 登录限流 429（`AUTH_RATE_LIMIT_PER_MINUTE`，独立 IP + 账号桶）；
@@ -212,28 +222,32 @@ Test Files  1 passed (1) ; Tests  22 passed (22)
 ### 5.4 DB 回归（受影响套件，真实测试库）
 
 ```
-$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate4b-provider-multimodal.e2e.test.ts tests/gate6-account-sync.e2e.test.ts --no-file-parallelism
-Test Files  2 passed (2) ; Tests  25 passed (25)        # Gate 4b 3 + Gate 6 复审版 22 同时绿
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate6-account-sync.e2e.test.ts --no-file-parallelism
+Test Files  1 passed (1) ; Tests  24 passed (24)        # 三轮复审全部用例
 
-$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/generation-create.test.ts tests/message-edit.test.ts tests/attachment-route.test.ts tests/provider-connection.test.ts tests/mcp-server-route.test.ts --no-file-parallelism
-Test Files  5 passed (5) ; Tests  84 passed (84)        # P0-2 lifecycle touch + 全部写路径通知 + tombstone 未破坏
+$ TEST_DB_SSH_HOST=fuxia-vps TEST_ASYNC_TERMINAL_TIMEOUT_MS=60000 TEST_SSE_READ_TIMEOUT_MS=20000 npx vitest run tests/generation-lifecycle.test.ts --no-file-parallelism
+Test Files  1 passed (1) ; Tests  16 passed (16)        # R3-3 环境感知等待后 16/16（真实 PostgreSQL）
 
-$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/attachment-route.test.ts tests/avatar-route.test.ts --no-file-parallelism
-Test Files  2 passed (2) ; Tests  35 passed (35)        # cache-control 未破坏附件/头像既有头
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/generation-create.test.ts tests/message-edit.test.ts --no-file-parallelism
+Test Files  2 passed (2) ; Tests  31 passed (31)
 
-$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/generation-lifecycle.test.ts --no-file-parallelism
-Test Files  1 failed (1) ; Tests  12 passed | 4 failed  # 见 §6：P0-2 死锁已修复，4 条为隧道延迟下硬编码 5s 等待超时（非回归）
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/attachment-route.test.ts tests/provider-connection.test.ts tests/mcp-server-route.test.ts --no-file-parallelism
+Test Files  3 passed (3) ; Tests  53 passed (53)
+
+$ TEST_DB_SSH_HOST=fuxia-vps npx vitest run tests/gate4b-provider-multimodal.e2e.test.ts --no-file-parallelism
+Test Files  1 passed (1) ; Tests  3 passed (3)
 ```
+（合跑会因 VPS 隧道间歇断连偶发 `ECONNREFUSED 5433`；上述均为分块单跑/重跑确认的绿，见 §6。）
 
 ### 5.5 退出码
 
 | 命令 | 退出码 |
 |---|---|
 | typecheck / build / build:scripts | 0 |
-| Gate 6 E2E 22 条（vitest run） | 0 |
+| Gate 6 E2E 24 条（vitest run） | 0 |
+| generation-lifecycle 16 条（单跑，环境感知等待） | 0 |
+| DB 回归 31 + 53 + Gate4b 3 | 0 |
 | 非 DB 全量 424 条 | 0 |
-| DB 回归 5 文件 84 条 + 附件头像 35 | 0 |
-| generation-lifecycle（12/16 on 隧道） | 1（4 条 5s 等待超时，见 §6） |
 
 ### 5.6 【未执行】项
 
@@ -246,7 +260,7 @@ Test Files  1 failed (1) ; Tests  12 passed | 4 failed  # 见 §6：P0-2 死锁�
 ## 6. 已知限制（交付自检）
 
 1. **VPS SSH 间歇不可达**（进度汇报已记录）：DB 测试合跑偶发 `ECONNREFUSED 5433` / 超时；均已单跑/重跑确认通过，非代码回归。
-2. **generation-lifecycle 4/16（隧道环境，非回归）**：P0-2 自锁已修复——`completeMessage` 事务内改用 tx client 的 `touch`，`pg_stat_activity` 观测无 `Lock` wait 事件，「端到端 Mock 主链路」全链路（含 touch）25s 通过。剩余 4 条失败均为测试内硬编码 `waitGenerationTerminal(5000)`（5s）对本隧道 ~20s 生命周期的等待超时（与 Gate 4a 记录的 generation-retry 同类环境抖动）；在低延迟本地/VPS DB 上应为 16/16。**如实标注，未把 5s 等待改大冒充通过。**
+2. **generation-lifecycle 16/16（R3-3，真实 PostgreSQL）**：P0-2 自锁已修复（`completeMessage` 事务内用 tx client 的 `touch`）；`pg_stat_activity` 实测**无 Lock wait** 事件（仅正常 `ClientRead` 事务间隙）。为 SSH 隧道提供环境感知等待 `TEST_ASYNC_TERMINAL_TIMEOUT_MS`（终态）+ `TEST_SSE_READ_TIMEOUT_MS`（SSE gap catch-up 送达窗口），等待后**仍断言真实终态与 DB 一致性**（不是冒充通过）。单跑实际耗时约 7 分钟（隧道 ~20s/生命周期 + 若干 SSE 读取窗口），全绿。Review A3/A4 的手动构造 `running`（startedAt=null）Generation 由 `waitAllActiveTerminal` 按 startedAt 过滤跳过，避免 afterEach 空等。
 3. **单用户假设**：sync/bootstrap 的 `devices()` 不按 user 过滤（单账号下所有设备同属一用户）；`sync/changes` 的 `wall` 跨实体聚合（单用户量小，可接受）。
 4. **SSE `sync.updated` 为内存推送**：不持久化、无补播——断线客户端重连后主动 bootstrap/changes（幂等），符合「通知不携带正文、前台恢复可短轮询」语义。
 5. **auth.ts 为延续用户工作修改**：`src/server/plugins/auth.ts`（用户未提交文件）被延伸支持设备会话 + 公开认证路径，`/app` 豁免与 cookie 兼容保留；随本 Gate 提交（报告已注明）。
