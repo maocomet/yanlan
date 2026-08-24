@@ -9,7 +9,8 @@ import * as schema from '../../src/db/schema/index.js';
  *
  * - 可通过显式 `TEST_DB_SSH_HOST=<host>` 从远端 `/etc/yanlan.env` 读取 `DATABASE_URL`，
  *   仅在当前测试进程内存中改写为 `chat_backend_test` + 本地 SSH 隧道地址
- *   （127.0.0.1:5433，对应 VPS 本机 127.0.0.1:5432）。
+ *   （127.0.0.1:5433，对应 VPS 本机 127.0.0.1:5432）。本助手不创建隧道；
+ *   调用者必须先在独立终端启动 `ssh -N -o ExitOnForwardFailure=yes -L ...`。
  * - 不写入 `.env` / `.env.test` / fixture / report / log 等任何工作树文件；
  *   不打印完整 DATABASE_URL 或口令。
  * - 用 `TEST_DATABASE_URL` 或已指向 `chat_backend_test` 的 `DATABASE_URL` 可显式覆盖；
@@ -22,6 +23,33 @@ import * as schema from '../../src/db/schema/index.js';
 const SSH_ENV_PATH = '/etc/yanlan.env';
 /** 本地 SSH 隧道端口 → VPS 本机 5432。 */
 const TUNNEL_PORT = 5433;
+
+const TUNNEL_PREFLIGHT_SCRIPT = `
+  const net = require('node:net');
+  const socket = net.createConnection({ host: '127.0.0.1', port: ${TUNNEL_PORT} });
+  const timer = setTimeout(() => { socket.destroy(); process.exit(1); }, 750);
+  socket.once('connect', () => { clearTimeout(timer); socket.destroy(); process.exit(0); });
+  socket.once('error', () => { clearTimeout(timer); process.exit(1); });
+`;
+
+/**
+ * `resolveTestDatabaseUrl` 是同步 API；用当前 Node 启动一个短命 TCP probe，以便在读取远程
+ * Secret 之前跨 Windows/Linux fail-fast。只检查固定本地端点，不传递或打印连接串。
+ */
+function assertSshTunnelReachable(sshHost: string): void {
+  try {
+    execFileSync(process.execPath, ['-e', TUNNEL_PREFLIGHT_SCRIPT], {
+      stdio: 'ignore',
+      timeout: 2_000,
+    });
+  } catch {
+    throw new Error(
+      'SSH 数据库隧道未就绪：127.0.0.1:5433 不可连接。请先在独立终端运行：\n' +
+        `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5432 ${sshHost}\n` +
+        '测试完成后在该终端按 Ctrl+C 关闭隧道。',
+    );
+  }
+}
 
 function parseDbName(url: string): string | undefined {
   try {
@@ -79,6 +107,10 @@ export function resolveTestDatabaseUrl(): string | undefined {
         '若本次明确只跑非 DB 验证，请显式设置 SKIP_DB_TESTS=1',
     );
   }
+
+  // TEST_DB_SSH_HOST 只负责读取远程配置，不会自动创建本地端口转发。
+  // 必须在 ssh 读取 Secret 前明确验证隧道，避免多次重试后才暴露 ECONNREFUSED。
+  assertSshTunnelReachable(sshHost);
 
   // 受控 ssh 读取测试环境连接串（仅本进程内存）。网络抖动时重试 3 次。
   const line = fetchViaSsh(sshHost);

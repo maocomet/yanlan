@@ -128,6 +128,9 @@ function readSse(
 runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_test）', () => {
   let t: TestDb;
   let mock: MockExternalRuntimeServer | undefined;
+  type TestApp = Awaited<ReturnType<typeof buildApp>>;
+  const openApps = new Set<TestApp>();
+  const generationsByApp = new Map<TestApp, Set<string>>();
 
   beforeAll(async () => {
     t = await createTestDb(url!);
@@ -136,16 +139,42 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     await t.truncateAll();
   });
   afterEach(async () => {
+    const errors: unknown[] = [];
     if (mock !== undefined) {
-      await mock.stop();
-      mock = undefined;
+      try {
+        await mock.stop();
+      } catch (err) {
+        errors.push(err);
+      } finally {
+        mock = undefined;
+      }
     }
-    // R3-3：等待后台 Generation 终态，防止 timed-out 测试的后台事务污染 retry / 下一测试的
-    // truncateAll（否则会触发 deadlock detected）。等待是环境感知的（TEST_ASYNC_TERMINAL_TIMEOUT_MS）。
-    await waitAllActiveTerminal();
+
+    // 先给真实 executor 完成的机会。若超时，走同一 app 的业务 abort 路径尽力取消，
+    // 再等待终态 commit 可见；不直接改数据库终态。首次超时仍会使测试明确失败。
+    try {
+      await waitAllActiveTerminal();
+    } catch (timeoutError) {
+      errors.push(timeoutError);
+      await abortTrackedActiveGenerations(errors);
+      try {
+        await waitAllActiveTerminal();
+      } catch (settleError) {
+        errors.push(settleError);
+      }
+    } finally {
+      const closeResults = await Promise.allSettled([...openApps].map(async (app) => app.close()));
+      for (const result of closeResults) {
+        if (result.status === 'rejected') errors.push(result.reason);
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'generation-lifecycle 后台收尾失败');
+    }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -211,10 +240,24 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     return { conv };
   }
 
+  function trackApp(app: TestApp): TestApp {
+    openApps.add(app);
+    generationsByApp.set(app, new Set());
+    const close = app.close.bind(app);
+    app.close = async (): Promise<void> => {
+      try {
+        await close();
+      } finally {
+        openApps.delete(app);
+      }
+    };
+    return app;
+  }
+
   async function makeApp(opts: { bus?: GenerationEventBus; secretStore?: SecretStore } = {}) {
     const bus = opts.bus ?? new GenerationEventBus();
     const secretStore = opts.secretStore ?? new InMemorySecretStore(KEY_B64);
-    return buildApp({
+    return trackApp(buildApp({
       config: testConfig(),
       db: t.db,
       logger: false,
@@ -222,16 +265,21 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       secretStore,
       ssePingIntervalMs: 5000,
       sseChannelIdleMs: 300,
-    });
+    }));
   }
 
   async function postGeneration(app: Awaited<ReturnType<typeof makeApp>>, convId: string, body?: unknown) {
-    return app.inject({
+    const response = await app.inject({
       method: 'POST',
       url: `/api/v1/conversations/${convId}/generations`,
       headers: AUTH,
       payload: (body as Record<string, unknown>) ?? undefined,
     });
+    if (response.statusCode === 202) {
+      const generationId = (response.json() as { generation?: { generation_id?: string } }).generation?.generation_id;
+      if (generationId !== undefined) generationsByApp.get(app)?.add(generationId);
+    }
+    return response;
   }
 
   async function getGeneration(app: Awaited<ReturnType<typeof makeApp>>, genId: string) {
@@ -263,10 +311,42 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       const realLifecycle = active.items.filter((g) => g.startedAt !== null);
       if (realLifecycle.length === 0) return;
       if (Date.now() > deadline) {
-        console.warn(`[generation-lifecycle] ${realLifecycle.length} 个 lifecycle generation 未在 ${timeoutMs}ms 内终态`);
-        return;
+        throw new Error(
+          `[generation-lifecycle] ${realLifecycle.length} 个 lifecycle generation 未在 ${timeoutMs}ms 内终态：` +
+            realLifecycle.map((g) => g.id).join(', '),
+        );
       }
       await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  /** 只取消本套件通过 postGeneration 调度、且仍有对应 executor app 的真实生命周期。 */
+  async function abortTrackedActiveGenerations(errors: unknown[]): Promise<void> {
+    const repo = new GenerationRepository(t.db);
+    for (const [app, generationIds] of generationsByApp) {
+      if (!openApps.has(app)) continue;
+      for (const generationId of generationIds) {
+        const generation = await repo.findById(generationId);
+        if (
+          generation?.startedAt === null ||
+          generation === undefined ||
+          !['pending', 'running', 'streaming'].includes(generation.status)
+        ) {
+          continue;
+        }
+        try {
+          const response = await app.inject({
+            method: 'POST',
+            url: `/api/v1/generations/${generationId}/abort`,
+            headers: AUTH,
+          });
+          if (response.statusCode !== 200) {
+            errors.push(new Error(`generation ${generationId} 收尾 abort 返回 HTTP ${response.statusCode}`));
+          }
+        } catch (err) {
+          errors.push(err);
+        }
+      }
     }
   }
 
@@ -694,7 +774,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     }
 
     // 真实启动路径：startApp（DB ready 后、接受请求前执行 recoverOrphans；失败 fail-fast）
-    const app = await startApp({ config: testConfig(), db: t.db, secretStore, logger: false });
+    const app = trackApp(await startApp({ config: testConfig(), db: t.db, secretStore, logger: false }));
 
     // 全部 orphan 已被恢复为 failed / stream_interrupted
     for (const o of orphans) {
@@ -710,6 +790,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     // active 锁释放：可创建新 Generation
     const res = await postGeneration(app, conv.id);
     expect(res.statusCode).toBe(202);
+    await waitGenerationTerminal((res.json() as { generation: { generation_id: string } }).generation.generation_id);
     // Trigger 仍未回答（failed 不标已回答）
     const unanswered = await new MessageRepository(t.db).listUnansweredUserMessages(conv.id);
     expect(unanswered.map((x) => x.id)).toContain(msg.id);

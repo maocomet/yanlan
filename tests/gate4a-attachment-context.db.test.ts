@@ -71,7 +71,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   // ── seed helpers ───────────────────────────────────────────────

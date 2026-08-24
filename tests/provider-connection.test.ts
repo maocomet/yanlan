@@ -93,7 +93,7 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(fetchImpl?: typeof fetch): ProviderConnectionSecretService {

@@ -137,7 +137,7 @@ runIfDb('Gate 1b · Provider 模型发现 API（chat_backend_test）', () => {
   });
   afterAll(async () => {
     await app.close();
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 创建 connection（经 Secret 服务加密落库），返回 id。 */

@@ -94,7 +94,7 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
   });
   afterAll(async () => {
     fs.rmSync(dir, { recursive: true, force: true });
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(limits: AttachmentLimits = makeLimits()) {

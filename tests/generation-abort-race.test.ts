@@ -201,7 +201,7 @@ runIfDb('5.5 Review · Runtime cancellation（非 External fake / barrier race /
     // 无 mock server；app 各自 close。
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

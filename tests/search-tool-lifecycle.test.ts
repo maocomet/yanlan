@@ -79,7 +79,7 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

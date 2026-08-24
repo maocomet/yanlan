@@ -92,7 +92,7 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
   });
   afterAll(async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp(partial: Partial<AppConfig> = {}) {

@@ -254,7 +254,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
   });
   afterAll(async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

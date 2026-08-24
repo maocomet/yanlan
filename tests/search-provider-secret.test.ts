@@ -29,7 +29,7 @@ runIfDb('6.3 · SearchProviderConfig Secret persistence adapter（chat_backend_t
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(store: SecretStore = secretStore): SearchProviderSecretService {

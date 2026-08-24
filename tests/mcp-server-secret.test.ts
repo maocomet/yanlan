@@ -36,7 +36,7 @@ runIfDb('6.4 · MCP Server auth Secret adapter（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(): McpServerSecretService {

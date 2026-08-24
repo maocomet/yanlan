@@ -305,7 +305,7 @@ runIfDb('7.2 · avatar 工具 DB 集成（chat_backend_test）', () => {
   });
   afterAll(async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(): AvatarService {

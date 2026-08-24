@@ -246,7 +246,7 @@ runIfDb('Gate 1a · ProviderModelRepository + ProviderModelDiscoveryService（ch
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeSecretService(fetchImpl?: typeof fetch): ProviderConnectionSecretService {

@@ -86,7 +86,7 @@ runIfDb('Gate 2b · DeepSeek 主链路端到端（fake 端点，chat_backend_tes
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

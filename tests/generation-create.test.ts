@@ -81,7 +81,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp(executor?: (id: string) => void | Promise<void>) {

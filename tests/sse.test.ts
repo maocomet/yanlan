@@ -67,7 +67,7 @@ runIfDb('4.8 · SSE 基础设施（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 先建 Generation（事件随后 append，以便引用 gen.id）。 */

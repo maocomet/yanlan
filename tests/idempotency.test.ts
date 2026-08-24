@@ -38,7 +38,7 @@ runIfDb('4.7 · Idempotency 基础设施（fixture route，chat_backend_test）'
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp(nodeEnv: 'test' | 'production' = 'test', db = t.db) {

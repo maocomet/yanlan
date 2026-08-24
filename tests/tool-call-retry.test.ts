@@ -87,7 +87,7 @@ runIfDb('6.1 · Generation retry 工具结果重用（chat_backend_test）', () 
     convId = (await new ConversationRepository(t.db).create({ agentId: actor.id, title: '会话' })).id;
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 造一个 Generation（可指定 status / parent / 运行时），并追加一条 user input link。 */

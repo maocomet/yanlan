@@ -109,7 +109,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

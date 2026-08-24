@@ -47,7 +47,7 @@ runIfDb('6.1 · Tool call 生命周期与持久化（chat_backend_test）', () =
     convId = (await new ConversationRepository(t.db).create({ agentId: actor.id, title: '会话' })).id;
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 造一个 active（running）Generation + 装配好的 sink。 */

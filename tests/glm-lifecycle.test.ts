@@ -85,7 +85,7 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

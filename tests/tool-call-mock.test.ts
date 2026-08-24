@@ -47,7 +47,7 @@ runIfDb('6.1 · Mock External tool 闭环（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   it('tool-loop 场景：tool.call → running 行 → executor 执行 → completed 行 + tool.completed 事件 + tool-results 回传 → generation.completed', async () => {

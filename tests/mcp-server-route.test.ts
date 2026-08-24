@@ -60,7 +60,7 @@ runIfDb('6.4 · MCP Server 管理 API（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {

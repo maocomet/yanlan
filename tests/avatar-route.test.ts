@@ -72,7 +72,7 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
   });
   afterAll(async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp(maxBytes?: number) {

@@ -31,7 +31,7 @@ runIfDb('6.1 · abort 取消 in-flight 工具（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function seedGenerationWithTools() {

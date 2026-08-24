@@ -46,7 +46,7 @@ runIfDb('6.4 · Agent ↔ MCP Server 绑定（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {

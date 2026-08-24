@@ -52,7 +52,7 @@ runIfDb('5.1 · 限时编辑 / MessageRevision（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {

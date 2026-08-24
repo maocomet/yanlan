@@ -54,7 +54,7 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {
