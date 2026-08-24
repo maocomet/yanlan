@@ -7,6 +7,8 @@
   const TERMINAL_AUTH_CODES = new Set(['session_invalid', 'session_revoked', 'authentication_error']);
   const state = {
     authenticated: false,
+    sessionInvalidated: false,
+    sessionInvalidationPromise: null,
     currentDeviceId: null,
     refreshPromise: null,
     refreshAttempted: false,
@@ -126,17 +128,23 @@
         && error.status === 401
         && options.authRetry !== false
         && !isAuthPath(path);
-      if (mayRefresh && await refreshSession()) {
-        return (await fetchDetailed(path, { ...options, authRetry: false })).data;
+      if (mayRefresh) {
+        if (await refreshSession()) return (await fetchDetailed(path, { ...options, authRetry: false })).data;
+        await invalidateSession();
       }
       if (error instanceof Gate6ApiError && error.status === 401 && TERMINAL_AUTH_CODES.has(error.code)) {
-        state.authenticated = false;
-        stopSync();
-        clearPrivateSessionState();
-        void showAuthMode('login', '登录已失效，请重新登录。');
+        await invalidateSession();
       }
       throw error;
     }
+  }
+
+  function invalidateSession(message = '登录已失效，请重新登录。') {
+    if (state.sessionInvalidationPromise) return state.sessionInvalidationPromise;
+    state.sessionInvalidated = true; state.authenticated = false;
+    stopSync(); clearPrivateSessionState();
+    state.sessionInvalidationPromise = Promise.resolve().then(() => showAuthMode('login', message));
+    return state.sessionInvalidationPromise;
   }
 
   function authScreen() { return document.getElementById('sessionScreen'); }
@@ -256,7 +264,7 @@
   }
 
   async function onAuthenticated() {
-    state.authenticated = true; state.refreshAttempted = false;
+    state.authenticated = true; state.sessionInvalidated = false; state.sessionInvalidationPromise = null; state.refreshAttempted = false;
     authScreen().classList.remove('visible'); clearSecretInputs(authCard());
     await Promise.allSettled([
       global.bootstrapBackend?.(true),
@@ -371,7 +379,7 @@
       try {
         const response = await fetch(`${API_BASE}/sync/events`, { credentials: 'same-origin', headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal });
         if (response.status === 401) {
-          if (!await refreshSession()) { await showAuthMode('login', '登录已失效，请重新登录。'); return; }
+          if (!await refreshSession()) { await invalidateSession(); return; }
           continue;
         }
         if (!response.ok || !response.body) throw new Error('sync stream unavailable');
@@ -657,7 +665,7 @@
       if (error.status === 401 && !upload.authRetried) {
         upload.authRetried = true;
         if (await refreshSession()) { await startUpload(upload); return; }
-        void showAuthMode('login', '登录已失效，请重新登录。');
+        await invalidateSession(); return;
       }
       upload.status = error.code === 'cancelled' ? 'cancelled' : 'error'; upload.error = error.message;
     }
@@ -682,10 +690,18 @@
 
   function revokeAttachmentBlobs() { state.attachmentBlobs.forEach((url) => URL.revokeObjectURL(url)); state.attachmentBlobs.clear(); }
 
+  async function fetchPrivateBytes(path, retried = false) {
+    const response = await fetch(`${API_BASE}${path}`, { credentials: 'same-origin', cache: 'no-store' });
+    if (response.status !== 401) return response;
+    if (!retried && await refreshSession()) return fetchPrivateBytes(path, true);
+    await invalidateSession();
+    throw new Gate6ApiError('登录已失效，请重新登录。', 401, 'session_invalid');
+  }
+
   async function fetchAttachmentBlob(attachment, kind, element) {
     const key = `${attachment.id}:${kind}`;
     try {
-      const response = await fetch(`${API_BASE}/attachments/${encodeURIComponent(attachment.id)}/${kind}`, { credentials: 'same-origin', cache: 'no-store' });
+      const response = await fetchPrivateBytes(`/attachments/${encodeURIComponent(attachment.id)}/${kind}`);
       if (!response.ok) throw new Gate6ApiError(`附件读取失败（${response.status}）`, response.status, response.status === 416 ? 'range_not_satisfiable' : 'attachment_read_failed');
       const url = URL.createObjectURL(await response.blob()); const old = state.attachmentBlobs.get(key); if (old) URL.revokeObjectURL(old); state.attachmentBlobs.set(key, url); element.src = url;
     } catch (error) { const text = document.createElement('div'); text.className = 'attachment-error'; text.textContent = error.message; element.replaceWith(text); }
@@ -693,10 +709,10 @@
 
   async function fetchAttachmentImage(attachment, image) {
     try {
-      const response = await fetch(`${API_BASE}/attachments/${encodeURIComponent(attachment.id)}/thumbnail`, { credentials: 'same-origin', cache: 'no-store' });
+      const response = await fetchPrivateBytes(`/attachments/${encodeURIComponent(attachment.id)}/thumbnail`);
       if (!response.ok) throw new Error('thumbnail unavailable');
       const key = `${attachment.id}:thumbnail`; const url = URL.createObjectURL(await response.blob()); state.attachmentBlobs.set(key, url); image.src = url;
-    } catch (_) { await fetchAttachmentBlob(attachment, 'content', image); }
+    } catch (error) { if (error.status !== 401) await fetchAttachmentBlob(attachment, 'content', image); }
   }
 
   async function renderMessageAttachments(article, attachments) {
@@ -911,5 +927,5 @@
   global.api = api;
   global.ensureBackendSession = ensureBackendSession;
   global.showSessionScreen = (message) => { void showAuthMode('login', message); };
-  global.YanlanGate6 = Object.freeze({ state, api, fetchDetailed, ensureBackendSession, showAuthMode, pullSync, parseSseChunk, queuePreferencePatch, savePreferences, loadDevices, loadProviderUi, refreshProviderModels, startUpload, sendWithAttachments, revokeAttachmentBlobs, clearPrivateSessionState, followGeneration, showWaitingWorker });
+  global.YanlanGate6 = Object.freeze({ state, api, fetchDetailed, fetchPrivateBytes, ensureBackendSession, showAuthMode, invalidateSession, pullSync, parseSseChunk, startSync, stopSync, queuePreferencePatch, savePreferences, loadDevices, loadProviderUi, refreshProviderModels, startUpload, sendWithAttachments, revokeAttachmentBlobs, clearPrivateSessionState, followGeneration, showWaitingWorker });
 }(window));

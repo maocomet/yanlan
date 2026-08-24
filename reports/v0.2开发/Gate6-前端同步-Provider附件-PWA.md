@@ -49,7 +49,7 @@
 
 ### 认证
 
-`status → setup | session → refresh(最多一次) → authenticated | login`。撤销、过期或 refresh 失败不会循环；Secret、密码、恢复码不进入 localStorage、dataset、URL、日志或 Service Worker。
+`status → setup | session → refresh(最多一次) → authenticated | login`。普通 API、sync SSE、附件上传 XHR 与附件缩略图/内容 raw fetch 的终态 401 共用幂等 `invalidateSession`：先标记未认证，再安全 abort sync/generation/upload，撤销 Blob、清空私有 DOM/内存，最后显示登录；并发通道只执行一次失效流程。撤销、过期或 refresh 失败不会循环；Secret、密码、恢复码不进入 localStorage、dataset、URL、日志或 Service Worker。
 
 ### 同步
 
@@ -68,7 +68,7 @@
 ## 5. PWA 缓存边界
 
 - Manifest：`/app/manifest.webmanifest`，standalone，scope/start URL 均为 `/app/`，含 192/512 `any maskable` PNG。
-- 缓存名：`yanlan-app-shell-v0.2.0-2`；URL 同版本 query。
+- 缓存名：`yanlan-app-shell-v0.2.0-3`；URL 同版本 query。
 - 导航：仅 `/app/` network-first；fetch reject 或 HTTP 非 `ok`（含 5xx）均回退版本化首页。
 - 静态 shell：只对显式 allowlist cache-first；其他请求不拦截。
 - `/api/`：Service Worker 首行排除，不调用 `respondWith`，因此认证、SSE、附件/头像字节、Provider/MCP/偏好响应均不进入 Cache Storage。
@@ -87,8 +87,8 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 ### Edge 浏览器
 
 - `ui/tests/gate5.browser.test.mjs`：9/9（Markdown/KaTeX/mhchem/XSS/流式节流/raw/滚动/字体/390×844/无 CDN）。
-- `ui/tests/gate6.browser.test.mjs`：19/19。
-- 覆盖 setup/login/recover 原表单失败后重试、临时 Secret、设备、偏好迁移、sync reset/SSE、Provider refresh/429、后端 modalities 动态筛选、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、两个真实 Page 并发发送与 completed/aborted 解锁、logout 失败重试与成功清理、撤销 401 清理/防循环、manifest/SW API 缓存边界与导航 5xx 离线回退、waiting worker、离线与 390×844。
+- `ui/tests/gate6.browser.test.mjs`：22/22。
+- 覆盖 setup/login/recover 原表单失败后重试、临时 Secret、设备、偏好迁移、sync reset/SSE、Provider refresh/429、后端 modalities 动态筛选、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、两个真实 Page 并发发送与 completed/aborted 解锁、logout 失败重试与成功清理、普通 API / sync SSE / attachment XHR / attachment raw bytes 四条 401 通道的一次 refresh、统一清理与防循环、thumbnail 401 不回退 content、manifest/SW API 缓存边界与导航 5xx 离线回退、waiting worker、离线与 390×844。
 
 ### 已运行命令
 
@@ -98,7 +98,7 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 | `npm run build` | exit 0 |
 | `npm run build:scripts` | exit 0 |
 | `npm ci --prefix ui/tests` | exit 0 |
-| `npm test --prefix ui/tests` | exit 0；28 browser checks（Gate 5 9 + Gate 6 19） |
+| `npm test --prefix ui/tests` | exit 0；31 browser checks（Gate 5 9 + Gate 6 22） |
 | `node --check ui/app.js` | exit 0 |
 | `node --check ui/sw.js` | exit 0 |
 | `node --check ui/tests/gate6.browser.test.mjs` | exit 0 |
@@ -106,6 +106,8 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 | `SKIP_DB_TESTS=1 npx vitest run` | exit 0；44 files / 427 tests passed，40 files / 466 DB tests skipped；116.58s |
 
 跳过项均由调用方显式设置 `SKIP_DB_TESTS=1`；未把 mock 结果表述为 DB E2E。
+
+第二轮复审修复后实际重跑：`npm test --prefix ui/tests`、`npm run typecheck`、`npm run build`、`npm run build:scripts` 及相关 `node --check` 均 exit 0。第二轮新增的三项 Gate 6 浏览器检查首次针对性运行即通过，没有隐藏失败；本轮未重新运行 DB E2E、真机或 Provider 实凭证测试。
 
 ### 第一轮复审与针对性测试失败记录
 
@@ -126,6 +128,8 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 - Gate 5 DOMPurify/KaTeX trust=false/raw source/节流与 XSS 测试未退化。
 - `/app/` 静态路由只发布明确文件与目录，不暴露仓库任意文件；realpath 防 symlink/path escape。
 - `.svg` 已从静态 MIME allowlist 移除；当前运行时无不可替代 SVG 文件，公开目录中的 SVG fixture 返回 404。
+- 附件 raw bytes 已统一使用 `no-store` 私有 fetch helper；401 只 refresh 一次，仍失败即走统一失效路径，缩略图 401 不再回退请求 content。
+- 头像仍保持既有专用 `/avatar-assets/:id/content` 端点与 Blob 契约，但 `v6.html` 内两处旧头像 raw fetch 尚未改用本轮附件 helper；它们依赖前置元数据 API 的认证状态，并会把字节 401 当读取失败/跳过。本轮未扩大头像协议，后续如统一只能复用相同终态认证处理，不能改成静态 URL。
 
 ## 8. 未执行
 
@@ -140,4 +144,5 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 - `b7e2549`：frontend prerequisites（auth/status + Fastify `/app/`）。
 - `27a32ad`：账号/同步、Provider/附件与 PWA 前端实现。
 - `cfde649`：初版报告与自动化证据。
-- 第一轮复审修复与更新证据：本报告所在独立提交（不 amend）。
+- `6675bff`：第一轮复审修复与更新证据。
+- 第二轮统一认证失效清理与任务书总览修复：本报告所在独立提交（不 amend）。

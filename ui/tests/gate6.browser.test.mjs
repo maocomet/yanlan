@@ -57,6 +57,8 @@ try {
     messageKeys: [], failFirstMessage: true, syncBootstrapCalls: 0, syncReset: false,
     modelRefreshError: 0, preferenceConflict: false, generationCalls: 0, streamCalls: 0,
     holdGenerationStreams: false, generationStreamEvent: 'generation.completed', streamResolvers: [],
+    syncEventStatus: 200, syncEventCalls: 0, uploadStatus: 201, holdUpload: false, uploadResolvers: [],
+    attachmentByteStatus: { thumbnail: 404, content: 200 }, attachmentByteCalls: { thumbnail: 0, content: 0 },
   };
 
   await context.route('**/api/v1/**', async (route) => {
@@ -73,7 +75,7 @@ try {
     if (path === '/auth/logout') { if (mock.logoutStatus !== 200) return json(route, mock.logoutStatus, { error: { code: 'provider_error', user_message: '服务暂不可用' } }); mock.loggedIn = false; return json(route, 200, { authenticated: false }); }
     if (path === '/sync/bootstrap') { mock.syncBootstrapCalls += 1; return json(route, 200, { sync: { wall: `2026-08-24T00:00:0${mock.syncBootstrapCalls}Z`, agents: [], conversations: [], providers: [], mcps: [], devices: [], preferences: mock.preferences } }); }
     if (path === '/sync/changes') { if (mock.syncReset) { mock.syncReset = false; return json(route, 200, { sync: { reset: true, wall: '2026-08-24T00:00:09Z' } }); } return json(route, 200, { sync: { reset: false, wall: '2026-08-24T00:00:02Z', next_since: '2026-08-24T00:00:02Z', agents: [], conversations: [], providers: [], mcps: [], deleted: [] } }); }
-    if (path === '/sync/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: ping\ndata: {"t":1}\n\n' });
+    if (path === '/sync/events') { mock.syncEventCalls += 1; if (mock.syncEventStatus === 401) return json(route, 401, { error: { code: 'session_invalid', message: 'revoked' } }); return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: ping\ndata: {"t":1}\n\n' }); }
     if (path === '/me/preferences' && method === 'GET') return json(route, 200, { preferences: mock.preferences }, mock.preferences ? { ETag: `"v${mock.preferences.version}"` } : {});
     if (path === '/me/preferences' && method === 'PUT') { if (mock.preferenceConflict) { mock.preferenceConflict = false; return json(route, 409, { error: { code: 'version_conflict', user_message: '另一设备已更新' } }, { ETag: '"v9"' }); } mock.preferencePut = request.postDataJSON(); mock.preferencePuts.push(mock.preferencePut); const version = (mock.preferences?.version || 0) + 1; mock.preferences = { version, etag: `v${version}`, data: { ...mock.preferences?.data, ...mock.preferencePut.data }, updated_at: new Date().toISOString() }; return json(route, 200, { preferences: mock.preferences }, { ETag: `"v${version}"` }); }
     if (path === '/provider-connections' && method === 'GET') return json(route, 200, { provider_connections: mock.connections });
@@ -84,9 +86,10 @@ try {
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [] });
     if (path === '/agents?limit=100' || path === '/agents') return json(route, 200, { agents: [], next_cursor: null });
     if (path === '/avatar-assets?limit=100') return json(route, 200, { avatar_assets: [], next_cursor: null });
-    if (path === '/attachments' && method === 'POST') { mock.uploadCalls += 1; return json(route, 201, { attachment: { id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready', processing_status: 'ready' } }); }
+    if (path === '/attachments' && method === 'POST') { mock.uploadCalls += 1; if (mock.holdUpload) await new Promise((resolveUpload) => mock.uploadResolvers.push(resolveUpload)); if (mock.uploadStatus === 401) return json(route, 401, { error: { code: 'session_invalid', user_message: '上传会话失效' } }); return json(route, 201, { attachment: { id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready', processing_status: 'ready' } }); }
     if (path === '/attachments/att1' && method === 'DELETE') return route.fulfill({ status: 204, body: '' });
-    if (path === '/attachments/att1/content') return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') });
+    if (path === '/attachments/att1/thumbnail') { mock.attachmentByteCalls.thumbnail += 1; if (mock.attachmentByteStatus.thumbnail === 401) return json(route, 401, { error: { code: 'session_invalid' } }); return json(route, 404, { error: { code: 'not_found' } }); }
+    if (path === '/attachments/att1/content') { mock.attachmentByteCalls.content += 1; if (mock.attachmentByteStatus.content === 401) return json(route, 401, { error: { code: 'session_invalid' } }); return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') }); }
     if (path === '/attachments/pdf1') return json(route, 200, { attachment: { id: 'pdf1', metadata: { page_count: 7 } } });
     if (path === '/attachments/audio1/content') return route.fulfill({ status: 200, contentType: 'audio/mpeg', body: Buffer.from([0x49, 0x44, 0x33, 0x04]) });
     if (path === '/conversations/c1/messages' && method === 'POST') { mock.messageCalls += 1; mock.messageKeys.push(request.headers()['idempotency-key']); if (mock.failFirstMessage) { mock.failFirstMessage = false; return json(route, 500, { error: { code: 'internal_error', user_message: '暂时失败' } }); } const body = request.postDataJSON(); return json(route, 201, { message: { id: 'm1', conversation_id: 'c1', role: 'user', author_kind: 'user', content: body.content, attachments: [{ id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready' }], created_at: new Date().toISOString(), deleted_at: null } }); }
@@ -246,6 +249,39 @@ try {
 
   await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
 
+  mock.syncEventStatus = 401; mock.refreshCalls = 0; mock.refreshStatus = 401;
+  await page.evaluate(() => {
+    YanlanGate6.stopSync(); YanlanGate6.state.refreshAttempted = false;
+    window.__syncInvalidUpload = { file: new File(['private'], 'sync-private.txt'), xhr: { abort() {} } };
+    YanlanGate6.state.uploads = [window.__syncInvalidUpload]; YanlanGate6.state.attachmentBlobs.set('sync-private', 'blob:sync-private');
+    document.getElementById('msgList').innerHTML = '<article>sync private message</article>'; YanlanGate6.startSync();
+  });
+  await page.waitForFunction(() => !YanlanGate6.state.authenticated && document.getElementById('sessionScreen').classList.contains('visible'));
+  assert.equal(mock.refreshCalls, 1);
+  assert.deepEqual(await page.evaluate(() => ({ syncStopped: YanlanGate6.state.syncAbort === null, uploads: YanlanGate6.state.uploads.length, fileCleared: window.__syncInvalidUpload.file === null, blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { syncStopped: true, uploads: 0, fileCleared: true, blobs: 0, messages: 0 });
+  passed('sync SSE 401 uses one refresh then the shared terminal-auth cleanup without looping');
+
+  mock.syncEventStatus = 200; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+  mock.uploadStatus = 401; mock.holdUpload = true; mock.refreshCalls = 0; mock.refreshStatus = 401;
+  await page.setInputFiles('#attachmentInput', { name: 'expired.png', mimeType: 'image/png', buffer: Buffer.from('private-upload') });
+  await page.waitForFunction(() => YanlanGate6.state.uploads.length === 1);
+  await page.evaluate(() => { YanlanGate6.state.refreshAttempted = false; window.__xhrInvalidUpload = YanlanGate6.state.uploads[0]; YanlanGate6.state.attachmentBlobs.set('xhr-private', 'blob:xhr-private'); document.getElementById('msgList').innerHTML = '<article>xhr private message</article>'; });
+  await waitFor(() => mock.uploadResolvers.length === 1, 'held attachment 401');
+  mock.uploadResolvers.splice(0).forEach((resolveUpload) => resolveUpload());
+  await page.waitForFunction(() => !YanlanGate6.state.authenticated && document.getElementById('sessionScreen').classList.contains('visible'));
+  assert.equal(mock.refreshCalls, 1);
+  assert.deepEqual(await page.evaluate(() => ({ uploads: YanlanGate6.state.uploads.length, fileCleared: window.__xhrInvalidUpload.file === null, xhrCleared: window.__xhrInvalidUpload.xhr === null, blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { uploads: 0, fileCleared: true, xhrCleared: true, blobs: 0, messages: 0 });
+  passed('attachment XHR 401 uses one refresh and cannot restore the cleared upload after terminal auth');
+
+  mock.uploadStatus = 201; mock.holdUpload = false; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+  mock.attachmentByteStatus.thumbnail = 401; mock.attachmentByteCalls = { thumbnail: 0, content: 0 }; mock.refreshCalls = 0; mock.refreshStatus = 401;
+  await page.evaluate(() => { YanlanGate6.stopSync(); YanlanGate6.state.refreshAttempted = false; YanlanGate6.state.attachmentBlobs.set('raw-private', 'blob:raw-private'); renderMessages([{ id: 'raw401', role: 'assistant', content: 'private bytes', created_at: new Date().toISOString(), attachments: [{ id: 'att1', original_name: 'private.png', mime_type: 'image/png', size_bytes: 8, kind: 'image' }] }]); });
+  await page.waitForFunction(() => !YanlanGate6.state.authenticated && document.getElementById('sessionScreen').classList.contains('visible'));
+  assert.equal(mock.refreshCalls, 1); assert.deepEqual(mock.attachmentByteCalls, { thumbnail: 1, content: 0 });
+  assert.deepEqual(await page.evaluate(() => ({ blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { blobs: 0, messages: 0 });
+  passed('authenticated attachment bytes retry 401 once, never fall through to content and share terminal cleanup');
+
+  mock.attachmentByteStatus.thumbnail = 404; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
   mock.refreshCalls = 0; mock.refreshStatus = 401;
   await page.evaluate(() => { YanlanGate6.state.attachmentBlobs.set('revoked', 'blob:revoked-session'); YanlanGate6.state.uploads = [{ file: new File(['private'], 'revoked.txt'), xhr: { abort() {} } }]; document.getElementById('msgList').innerHTML = '<article>private session message</article>'; });
   const refreshResult = await page.evaluate(async () => { YanlanGate6.state.refreshAttempted = false; try { await YanlanGate6.api('/force-401'); } catch (error) { return error.code; } return 'unexpected'; });
