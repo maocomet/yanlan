@@ -1,8 +1,8 @@
 'use strict';
 
-const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-1';
+const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-2';
 const CACHE_PREFIX = 'yanlan-app-shell-';
-const VERSION = '0.2.0-1';
+const VERSION = '0.2.0-2';
 const APP_SHELL = [
   `/app/?v=${VERSION}`,
   `/app/app.js?v=${VERSION}`,
@@ -48,10 +48,16 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate' && url.pathname.startsWith('/app/')) {
-    event.respondWith(fetch(request).catch(async () => {
-      const cache = await caches.open(SHELL_VERSION);
-      return (await cache.match(`/app/?v=${VERSION}`)) || Response.error();
-    }));
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        if (!response.ok) throw new Error(`navigation failed: ${response.status}`);
+        return response;
+      } catch (_) {
+        const cache = await caches.open(SHELL_VERSION);
+        return (await cache.match(`/app/?v=${VERSION}`)) || Response.error();
+      }
+    })());
     return;
   }
 

@@ -16,6 +16,7 @@ const mime = new Map([
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+    if (pathname === '/app/navigation-503') { response.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }); response.end('<title>broken upstream</title>'); return; }
     const relative = pathname === '/app/' || pathname === '/app' ? 'v6.html' : pathname.startsWith('/app/') ? pathname.slice(5) : '';
     const file = resolve(uiRoot, relative);
     if (!relative || (file !== uiRoot && !file.startsWith(`${uiRoot}${sep}`))) throw new Error('not found');
@@ -38,6 +39,7 @@ assert.ok(executablePath, '需要本机 Edge/Chrome，或设置 YANLAN_TEST_BROW
 const results = [];
 function passed(name) { results.push(name); console.log(`PASS ${name}`); }
 function json(route, status, body, headers = {}) { return route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) }); }
+async function waitFor(check, label, timeoutMs = 5000) { const started = Date.now(); while (!check()) { if (Date.now() - started > timeoutMs) throw new Error(`timeout: ${label}`); await new Promise((resolveWait) => setTimeout(resolveWait, 20)); } }
 
 let browser;
 try {
@@ -49,23 +51,26 @@ try {
 
   const mock = {
     setupRequired: true, loggedIn: false, refreshStatus: 401, refreshCalls: 0,
+    setupFailures: 0, loginFailures: 0, recoverFailures: 0, logoutStatus: 200,
     setupAuthorization: '', preferences: null, preferencePut: null, preferencePuts: [],
     connections: [], modelRefreshCalls: 0, uploadCalls: 0, messageCalls: 0,
     messageKeys: [], failFirstMessage: true, syncBootstrapCalls: 0, syncReset: false,
-    modelRefreshError: 0, preferenceConflict: false,
+    modelRefreshError: 0, preferenceConflict: false, generationCalls: 0, streamCalls: 0,
+    holdGenerationStreams: false, generationStreamEvent: 'generation.completed', streamResolvers: [],
   };
 
-  await page.route('**/api/v1/**', async (route) => {
+  await context.route('**/api/v1/**', async (route) => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname.slice('/api/v1'.length); const method = request.method();
     if (path === '/auth/status') return json(route, 200, { setup_required: mock.setupRequired });
-    if (path === '/auth/setup' && method === 'POST') { mock.setupAuthorization = request.headers().authorization || ''; mock.setupRequired = false; return json(route, 201, { account: { id: 'u1', username: 'cat' }, recovery_code: 'RECOVERY-CODE-ONLY-ONCE' }); }
-    if (path === '/auth/login' && method === 'POST') { mock.loggedIn = true; return json(route, 200, { authenticated: true, user: { id: 'u1', username: 'cat' }, device: { id: 'd1' } }); }
+    if (path === '/auth/setup' && method === 'POST') { mock.setupAuthorization = request.headers().authorization || ''; if (mock.setupFailures-- > 0) return json(route, 401, { error: { code: 'authentication_error', user_message: '初始化凭证错误' } }); mock.setupRequired = false; return json(route, 201, { account: { id: 'u1', username: 'cat' }, recovery_code: 'RECOVERY-CODE-ONLY-ONCE' }); }
+    if (path === '/auth/login' && method === 'POST') { if (mock.loginFailures-- > 0) return json(route, 401, { error: { code: 'authentication_error', user_message: '登录失败' } }); mock.loggedIn = true; return json(route, 200, { authenticated: true, user: { id: 'u1', username: 'cat' }, device: { id: 'd1' } }); }
+    if (path === '/auth/recover' && method === 'POST') { if (mock.recoverFailures-- > 0) return json(route, 401, { error: { code: 'authentication_error', user_message: '恢复码错误' } }); mock.loggedIn = true; return json(route, 200, { authenticated: true, device: { id: 'd1' } }); }
     if (path === '/auth/session') return mock.loggedIn ? json(route, 200, { authenticated: true, device_id: 'd1' }) : json(route, 401, { error: { code: 'session_invalid', message: 'login' } });
     if (path === '/auth/refresh') { mock.refreshCalls += 1; return json(route, mock.refreshStatus, mock.refreshStatus === 200 ? { authenticated: true } : { error: { code: 'session_revoked', message: 'revoked' } }); }
     if (path === '/force-401') return json(route, 401, { error: { code: 'session_invalid', message: 'revoked' } });
     if (path === '/auth/devices') return json(route, 200, { devices: [{ id: 'd1', label: '当前设备', user_agent: 'Edge', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: true }, { id: 'd2', label: '手机', user_agent: 'Android', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: false }] });
     if (path === '/auth/devices/d2' && method === 'DELETE') return json(route, 200, { device: { id: 'd2', revoked: true } });
-    if (path === '/auth/logout') { mock.loggedIn = false; return json(route, 200, { authenticated: false }); }
+    if (path === '/auth/logout') { if (mock.logoutStatus !== 200) return json(route, mock.logoutStatus, { error: { code: 'provider_error', user_message: '服务暂不可用' } }); mock.loggedIn = false; return json(route, 200, { authenticated: false }); }
     if (path === '/sync/bootstrap') { mock.syncBootstrapCalls += 1; return json(route, 200, { sync: { wall: `2026-08-24T00:00:0${mock.syncBootstrapCalls}Z`, agents: [], conversations: [], providers: [], mcps: [], devices: [], preferences: mock.preferences } }); }
     if (path === '/sync/changes') { if (mock.syncReset) { mock.syncReset = false; return json(route, 200, { sync: { reset: true, wall: '2026-08-24T00:00:09Z' } }); } return json(route, 200, { sync: { reset: false, wall: '2026-08-24T00:00:02Z', next_since: '2026-08-24T00:00:02Z', agents: [], conversations: [], providers: [], mcps: [], deleted: [] } }); }
     if (path === '/sync/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: ping\ndata: {"t":1}\n\n' });
@@ -73,7 +78,7 @@ try {
     if (path === '/me/preferences' && method === 'PUT') { if (mock.preferenceConflict) { mock.preferenceConflict = false; return json(route, 409, { error: { code: 'version_conflict', user_message: '另一设备已更新' } }, { ETag: '"v9"' }); } mock.preferencePut = request.postDataJSON(); mock.preferencePuts.push(mock.preferencePut); const version = (mock.preferences?.version || 0) + 1; mock.preferences = { version, etag: `v${version}`, data: { ...mock.preferences?.data, ...mock.preferencePut.data }, updated_at: new Date().toISOString() }; return json(route, 200, { preferences: mock.preferences }, { ETag: `"v${version}"` }); }
     if (path === '/provider-connections' && method === 'GET') return json(route, 200, { provider_connections: mock.connections });
     if (path === '/provider-connections' && method === 'POST') { const body = request.postDataJSON(); const connection = { id: `pc${mock.connections.length + 1}`, provider: body.provider, name: body.name, status: 'untested', enabled: true }; mock.connections.push(connection); return json(route, 201, { provider_connection: connection }); }
-    if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
+    if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }, { id: 'deepseek-vision', display_name: 'DeepSeek Vision', context_length: null, input_modalities: ['text', 'image'], output_modalities: ['text'], supports_streaming: null, supports_tools: false, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
     if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [], fetched_at: null, stale: false, next_cursor: null });
     if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [] });
@@ -85,9 +90,9 @@ try {
     if (path === '/attachments/pdf1') return json(route, 200, { attachment: { id: 'pdf1', metadata: { page_count: 7 } } });
     if (path === '/attachments/audio1/content') return route.fulfill({ status: 200, contentType: 'audio/mpeg', body: Buffer.from([0x49, 0x44, 0x33, 0x04]) });
     if (path === '/conversations/c1/messages' && method === 'POST') { mock.messageCalls += 1; mock.messageKeys.push(request.headers()['idempotency-key']); if (mock.failFirstMessage) { mock.failFirstMessage = false; return json(route, 500, { error: { code: 'internal_error', user_message: '暂时失败' } }); } const body = request.postDataJSON(); return json(route, 201, { message: { id: 'm1', conversation_id: 'c1', role: 'user', author_kind: 'user', content: body.content, attachments: [{ id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready' }], created_at: new Date().toISOString(), deleted_at: null } }); }
-    if (path === '/conversations/c1/generations' && method === 'POST') return json(route, 202, { generation: { generation_id: 'g1' } });
-    if (path === '/generations/g1/stream') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'id: 1\nevent: generation.completed\ndata: {"generation_id":"g1","status":"completed","message_ids":[]}\n\n' });
-    if (path === '/generations/g1') return json(route, 200, { generation: { generation_id: 'g1', status: 'completed', output_messages: [] } });
+    if (path === '/conversations/c1/generations' && method === 'POST') { mock.generationCalls += 1; return json(route, 202, { generation: { generation_id: `g${mock.generationCalls}` } }); }
+    if (/^\/generations\/g\d+\/stream$/.test(path)) { mock.streamCalls += 1; if (mock.holdGenerationStreams) await new Promise((resolveStream) => mock.streamResolvers.push(resolveStream)); const generationId = path.split('/')[2]; const event = mock.generationStreamEvent; return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `id: 1\nevent: ${event}\ndata: {"generation_id":"${generationId}","status":"${event.split('.')[1]}","message_ids":[]}\n\n` }); }
+    if (/^\/generations\/g\d+$/.test(path)) { const generationId = path.split('/')[2]; return json(route, 200, { generation: { generation_id: generationId, status: mock.generationStreamEvent.split('.')[1], output_messages: [] } }); }
     return json(route, 404, { error: { code: 'not_found', message: path } });
   });
 
@@ -96,23 +101,35 @@ try {
   await page.evaluate(() => YanlanGate6.ensureBackendSession());
   assert.equal(await page.locator('.session-title').textContent(), '首次初始化檐岚');
   assert.equal(await page.locator('input[name="bootstrap"]').getAttribute('type'), 'password');
-  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890x'); await page.fill('input[name="confirm"]', '1234567890x'); await page.fill('input[name="bootstrap"]', 'temporary-bootstrap');
+  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890x'); await page.fill('input[name="confirm"]', 'mismatch-value'); await page.fill('input[name="bootstrap"]', 'temporary-bootstrap');
+  await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => document.querySelector('.auth-error')?.textContent.includes('不一致'));
+  await page.fill('input[name="password"]', '1234567890x'); await page.fill('input[name="confirm"]', '1234567890x'); await page.fill('input[name="bootstrap"]', 'temporary-bootstrap');
   await page.click('#sessionForm button[type="submit"]'); await page.waitForSelector('.auth-recovery');
   assert.equal(mock.setupAuthorization, 'Bearer temporary-bootstrap');
   assert.equal(await page.locator('.auth-recovery').textContent(), 'RECOVERY-CODE-ONLY-ONCE');
   assert.equal(await page.locator('#sessionForm input[type="password"]').count(), 0);
-  passed('setup status gates setup UI; bootstrap/password are transient and recovery code is one-screen only');
+  passed('setup form retries after validation failure; bootstrap/password are transient and recovery code is one-screen only');
 
-  await page.click('#sessionForm button'); await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890x'); await page.click('#sessionForm button[type="submit"]');
+  mock.loginFailures = 1;
+  await page.click('#sessionForm button'); await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', 'wrong-password'); await page.click('#sessionForm button[type="submit"]');
+  await page.waitForFunction(() => document.querySelector('.auth-error')?.textContent.includes('登录失败'));
+  await page.fill('input[name="password"]', '1234567890x'); await page.click('#sessionForm button[type="submit"]');
   await page.waitForFunction(() => window.YanlanGate6.state.authenticated && document.getElementById('syncPill')?.textContent.includes('同步'));
   await page.waitForFunction(() => localStorage.getItem('yl.preferencesMigrated.v2') === '1' && localStorage.getItem('yl.theme') === null);
   const migrationPut = mock.preferencePuts.find((value) => value.data?.appearance?.theme === 'sky');
   assert.equal(migrationPut.data.appearance.theme, 'sky'); assert.equal(migrationPut.data.appearance.font, 'wenkai');
   assert.equal(await page.evaluate(() => localStorage.getItem('yl.theme')), null);
   assert.equal(await page.locator('#deviceList .device-row').count(), 2);
-  passed('login, device list, sync bootstrap and retry-safe local preference migration');
+  passed('login retries on the same form, then loads devices/sync and migrates preferences');
 
-  mock.syncReset = true; const beforeBootstrap = mock.syncBootstrapCalls;
+  mock.recoverFailures = 1; await page.evaluate(() => YanlanGate6.showAuthMode('recover'));
+  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="recovery"]', 'wrong-code'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]');
+  await page.waitForFunction(() => document.querySelector('.auth-error')?.textContent.includes('恢复码错误'));
+  await page.fill('input[name="recovery"]', 'RECOVERY-CODE-ONLY-ONCE'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]');
+  await page.waitForFunction(() => YanlanGate6.state.authenticated);
+  passed('recover retries after 401 on the same form and succeeds without persisting recovery input');
+
+  await page.waitForFunction(() => YanlanGate6.state.syncPromise === null); mock.syncReset = true; const beforeBootstrap = mock.syncBootstrapCalls;
   await page.evaluate(async () => { YanlanGate6.state.syncCursor = '2026-08-24T00:00:01Z'; await YanlanGate6.pullSync(false); });
   assert.ok(mock.syncBootstrapCalls > beforeBootstrap);
   const frames = await page.evaluate(() => { const out = []; const rest = YanlanGate6.parseSseChunk('event: sync.updated\ndata: {"wall":"w2"}\n\n', (event, data) => out.push([event, data.wall])); return { out, rest }; });
@@ -123,8 +140,14 @@ try {
   await page.click('[data-provider-v2="deepseek"] .accordion-head'); await page.fill('[data-provider-v2="deepseek"] .provider-key', 'secret-key'); await page.click('[data-provider-v2="deepseek"] .provider-add');
   await page.waitForFunction(() => document.querySelector('[data-provider-v2="deepseek"] .model-option-name')?.textContent === 'DeepSeek Chat');
   assert.equal(mock.modelRefreshCalls, 1); assert.equal(await page.inputValue('[data-provider-v2="deepseek"] .provider-key'), '');
-  assert.match(await page.locator('[data-provider-v2="deepseek"] .model-option-meta').textContent(), /64,000 ctx.*工具.*流式/);
+  assert.match(await page.locator('[data-provider-v2="deepseek"] .model-option-meta').first().textContent(), /64,000 ctx.*工具.*流式/);
   passed('DeepSeek key is write-only; save invokes real models:refresh and renders backend capabilities');
+
+  assert.deepEqual(await page.locator('[data-provider-v2="deepseek"] .provider-modality-filter option').allTextContents(), ['全部输入模态', 'image', 'text']);
+  await page.selectOption('[data-provider-v2="deepseek"] .provider-modality-filter', 'image');
+  assert.deepEqual(await page.locator('[data-provider-v2="deepseek"] .model-option-name').allTextContents(), ['DeepSeek Vision']);
+  await page.selectOption('[data-provider-v2="deepseek"] .provider-modality-filter', '');
+  passed('model modality filters are generated from backend input_modalities and actually filter the catalog');
 
   mock.modelRefreshError = 429; await page.click('[data-provider-v2="deepseek"] .provider-refresh'); await page.waitForFunction(() => document.querySelector('[data-provider-v2="deepseek"] .provider-status')?.textContent.includes('429')); mock.modelRefreshError = 0;
   assert.match(await page.locator('[data-provider-v2="deepseek"] .provider-status').textContent(), /429/);
@@ -155,6 +178,33 @@ try {
   assert.equal(await page.locator('.message-attachment').count(), 2);
   passed('history restores PDF page metadata and authenticated playable audio blobs');
 
+  const page2 = await context.newPage(); page2.on('pageerror', (error) => errors.push(`page2: ${error.message}`));
+  await page2.goto(`${origin}/app/`, { waitUntil: 'load' });
+  await page2.evaluate(async () => { document.getElementById('lockScreen').classList.add('hidden'); await YanlanGate6.ensureBackendSession(); openScreen('scr-chat'); window.curConversation = { id: 'c1' }; window.activeGeneration = null; YanlanGate6.state.sendAttempt = null; YanlanGate6.state.uploads = []; });
+  await page.evaluate(() => { openScreen('scr-chat'); window.curConversation = { id: 'c1' }; window.activeGeneration = null; YanlanGate6.state.sendAttempt = null; YanlanGate6.state.uploads = []; document.getElementById('msgInput').value = ''; });
+  mock.messageCalls = 0; mock.messageKeys = []; mock.generationCalls = 0; mock.streamCalls = 0; mock.failFirstMessage = false; mock.holdGenerationStreams = true; mock.generationStreamEvent = 'generation.completed';
+  await Promise.all([page.fill('#msgInput', '双窗口只发一次'), page2.fill('#msgInput', '双窗口只发一次')]);
+  await Promise.all([page.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true }))), page2.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true })))]);
+  await waitFor(() => mock.messageCalls === 1 && mock.generationCalls === 1 && mock.streamCalls === 2, 'two-window generation start');
+  assert.equal(await page.evaluate(() => activeGeneration), 'g1'); assert.equal(await page2.evaluate(() => activeGeneration), 'g1');
+  assert.equal(await page.locator('#sendBtn').isDisabled(), true); assert.equal(await page2.locator('#sendBtn').isDisabled(), true);
+  mock.streamResolvers.splice(0).forEach((resolveStream) => resolveStream());
+  await Promise.all([page.waitForFunction(() => activeGeneration === null), page2.waitForFunction(() => activeGeneration === null)]);
+
+  mock.holdGenerationStreams = true; mock.generationStreamEvent = 'generation.aborted';
+  await page.fill('#msgInput', '中止后应解锁'); await page.click('#sendBtn');
+  await waitFor(() => mock.generationCalls === 2 && mock.streamCalls === 4, 'aborted generation followers');
+  assert.equal(await page2.evaluate(() => activeGeneration), 'g2');
+  mock.streamResolvers.splice(0).forEach((resolveStream) => resolveStream());
+  await Promise.all([page.waitForFunction(() => activeGeneration === null), page2.waitForFunction(() => activeGeneration === null)]);
+  mock.holdGenerationStreams = false; mock.generationStreamEvent = 'generation.completed';
+  await page2.fill('#msgInput', '中止后再次发送'); await page2.click('#sendBtn');
+  await waitFor(() => mock.messageCalls === 3 && mock.generationCalls === 3 && mock.streamCalls === 6, 'send unlocked after abort');
+  await Promise.all([page.waitForFunction(() => activeGeneration === null), page2.waitForFunction(() => activeGeneration === null)]);
+  assert.equal(mock.streamCalls, 6);
+  passed('two real pages coordinate one message/generation, follow one SSE each, share terminal state and unlock after abort');
+  await page2.close();
+
   await page.evaluate(() => YanlanGate6.state.syncAbort?.abort());
   await page.waitForFunction(() => navigator.serviceWorker?.ready);
   const manifest = await page.evaluate(async () => (await fetch('/app/manifest.webmanifest')).json());
@@ -163,14 +213,45 @@ try {
   assert.ok(cacheBoundary.keys.some((key) => key.startsWith('yanlan-app-shell-'))); assert.ok(cacheBoundary.urls.every((url) => !url.includes('/api/')));
   passed('manifest completeness and Service Worker app-shell cache excludes all API responses');
 
+  const swPage = await context.newPage(); swPage.on('pageerror', (error) => errors.push(`swPage: ${error.message}`));
+  await swPage.goto(`${origin}/app/`); await swPage.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const fallbackResponse = await swPage.goto(`${origin}/app/navigation-503`, { waitUntil: 'domcontentloaded' });
+  assert.equal(fallbackResponse.status(), 200); assert.equal(await swPage.title(), '檐岚');
+  await swPage.close();
+  passed('Service Worker treats app navigation HTTP 5xx as network failure and returns cached shell');
+
   const updateMessages = await page.evaluate(() => { const sent = []; YanlanGate6.showWaitingWorker({ postMessage: (value) => sent.push(value) }); document.getElementById('msgInput').value = '未发送草稿'; document.getElementById('updatePwaBtn').click(); const deferred = sent.length === 0; document.getElementById('msgInput').value = ''; document.getElementById('updatePwaBtn').click(); return { deferred, sent }; });
   assert.deepEqual(updateMessages, { deferred: true, sent: [{ type: 'SKIP_WAITING' }] });
   passed('waiting worker never forces reload while draft/stream state is active');
 
+  await page.evaluate(() => openScreen('scr-settings')); mock.logoutStatus = 503;
+  await page.click('#logoutBtn'); await page.waitForFunction(() => document.getElementById('preferenceStatus')?.textContent.includes('退出失败'));
+  assert.equal(await page.evaluate(() => YanlanGate6.state.authenticated), true); assert.equal(await page.locator('#sessionScreen').evaluate((element) => element.classList.contains('visible')), false);
+  passed('failed logout remains authenticated, reports failure and can be retried');
+
+  await page.evaluate(() => {
+    window.__logoutAborts = 0; window.__logoutRevokes = []; window.__originalRevoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url) => { window.__logoutRevokes.push(url); return window.__originalRevoke.call(URL, url); };
+    YanlanGate6.state.attachmentBlobs.set('private', 'blob:private-attachment');
+    YanlanGate6.state.uploads = [{ file: new File(['secret'], 'private.txt'), status: 'uploading', xhr: { abort: () => { window.__logoutAborts += 1; } } }];
+    YanlanGate6.state.sendAttempt = { content: 'private', file: new File(['secret'], 'attempt.txt') };
+    document.getElementById('msgList').innerHTML = '<article><img src="blob:private-attachment"></article>';
+    localStorage.setItem('yl.draft.c1', '允许保留的本地草稿');
+  });
+  mock.logoutStatus = 200; await page.click('#logoutBtn'); await page.waitForFunction(() => document.getElementById('sessionScreen').classList.contains('visible'));
+  const logoutCleanup = await page.evaluate(() => { const result = { authenticated: YanlanGate6.state.authenticated, uploads: YanlanGate6.state.uploads.length, blobs: YanlanGate6.state.attachmentBlobs.size, sendAttempt: YanlanGate6.state.sendAttempt, messageNodes: document.getElementById('msgList').childElementCount, aborts: window.__logoutAborts, revokes: window.__logoutRevokes, draft: localStorage.getItem('yl.draft.c1') }; URL.revokeObjectURL = window.__originalRevoke; return result; });
+  assert.deepEqual({ ...logoutCleanup, revokes: undefined }, { authenticated: false, uploads: 0, blobs: 0, sendAttempt: null, messageNodes: 0, aborts: 1, revokes: undefined, draft: '允许保留的本地草稿' });
+  assert.ok(logoutCleanup.revokes.includes('blob:private-attachment')); assert.ok(logoutCleanup.revokes.length >= 1);
+  passed('successful logout aborts uploads, revokes attachment blobs and clears private memory/DOM while retaining local draft contract');
+
+  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+
   mock.refreshCalls = 0; mock.refreshStatus = 401;
+  await page.evaluate(() => { YanlanGate6.state.attachmentBlobs.set('revoked', 'blob:revoked-session'); YanlanGate6.state.uploads = [{ file: new File(['private'], 'revoked.txt'), xhr: { abort() {} } }]; document.getElementById('msgList').innerHTML = '<article>private session message</article>'; });
   const refreshResult = await page.evaluate(async () => { YanlanGate6.state.refreshAttempted = false; try { await YanlanGate6.api('/force-401'); } catch (error) { return error.code; } return 'unexpected'; });
   assert.equal(refreshResult, 'session_invalid'); assert.equal(mock.refreshCalls, 1);
-  passed('revoked 401 performs at most one refresh and returns to login without a loop');
+  assert.deepEqual(await page.evaluate(() => ({ uploads: YanlanGate6.state.uploads.length, blobs: YanlanGate6.state.attachmentBlobs.size, messageNodes: document.getElementById('msgList').childElementCount })), { uploads: 0, blobs: 0, messageNodes: 0 });
+  passed('revoked 401 performs one refresh, clears private session state and returns to login without a loop');
 
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

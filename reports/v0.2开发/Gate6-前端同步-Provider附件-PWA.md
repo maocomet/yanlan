@@ -43,7 +43,7 @@
 | 附件上传 | `POST /attachments` | XHR 进度/取消；稳定 Idempotency-Key；401 单次 refresh |
 | 附件历史/字节 | `GET /attachments/:id`、`/thumbnail`、`/content` | 图片认证缩略图→原图回退；PDF 元数据；音频认证 Blob；统一 revoke |
 | 带附件消息 | `POST /conversations/:id/messages` | `{content,attachment_ids}`；失败保留草稿和已上传资源，复用消息幂等键 |
-| Generation | `POST /conversations/:id/generations` + 原 SSE | 独立稳定幂等键；Web Locks 防同浏览器窗口重复 Message/Generation；后端 active unique 仍为最终权威 |
+| Generation | `POST /conversations/:id/generations` + 原 SSE | 独立稳定幂等键；Web Lock 持续到 generation 终态；BroadcastChannel 广播 `generation.started/terminal`，同会话窗口各自复用同一 generation SSE 且不重复订阅；后端 active unique 仍为最终权威 |
 
 ## 4. 状态机与冲突策略
 
@@ -59,15 +59,17 @@
 
 共享字段为 appearance（主题/背景/字体/气泡）、可见模型、Spark enabled。首次将旧 localStorage 值以 `merge=true` 迁移；成功后清除共享键。失败时旧值/patch 保留；409 获取最新版本但不丢本地 patch，用户可重试。Spark 坐标、手势哈希、草稿与窗口本地状态不上传。
 
-### 附件与发送
+### 附件、发送与跨窗口 Generation
 
 `pending → uploading → ready | error | cancelled`。消息失败保持输入和 ready 附件；同一重试复用 message/generation key，不重新上传。移除已上传附件会调用 DELETE；清理失败明确提示，不静默吞掉。
+
+发送窗口取得 `yanlan-send-<conversation>` Web Lock 后，锁覆盖“写用户消息 → 创建 generation → SSE 终态”全周期。创建成功广播 `generation.started`；同会话其他窗口同步 `activeGeneration`、禁用发送并各自订阅该 generation，`generation.completed/aborted/error` 后发起窗口广播 terminal 清理。每个窗口以 `generationStreams` 去重订阅；认证失效或成功退出会 Abort SSE、终止上传、撤销附件/头像 Blob、清空消息私有 DOM 与私有内存。草稿仍按既定本地契约保留。
 
 ## 5. PWA 缓存边界
 
 - Manifest：`/app/manifest.webmanifest`，standalone，scope/start URL 均为 `/app/`，含 192/512 `any maskable` PNG。
-- 缓存名：`yanlan-app-shell-v0.2.0-1`；URL 同版本 query。
-- 导航：仅 `/app/` network-first，失败回退版本化首页。
+- 缓存名：`yanlan-app-shell-v0.2.0-2`；URL 同版本 query。
+- 导航：仅 `/app/` network-first；fetch reject 或 HTTP 非 `ok`（含 5xx）均回退版本化首页。
 - 静态 shell：只对显式 allowlist cache-first；其他请求不拦截。
 - `/api/`：Service Worker 首行排除，不调用 `respondWith`，因此认证、SSE、附件/头像字节、Provider/MCP/偏好响应均不进入 Cache Storage。
 - `activate` 删除同前缀旧缓存；waiting worker 只在用户确认且没有草稿/流式回复时 `SKIP_WAITING`。
@@ -79,14 +81,14 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 
 ### 前置路由
 
-- `tests/gate6-frontend-prerequisites.test.ts`：5/5。
-- 覆盖 auth/status 未初始化/已初始化/无凭证/no-store；`/app` redirect、首页/资源 MIME/cache、真实 HTTP 编码穿越、危险扩展/目录/测试文件拒绝、`/app/session` 404、API 认证边界。
+- `tests/gate6-frontend-prerequisites.test.ts`：6/6。
+- 覆盖 auth/status 未初始化/已初始化/无凭证/no-store；`/app` redirect、首页/资源 MIME/cache、真实 HTTP 编码穿越、危险扩展/目录/测试文件拒绝、同源 SVG 主动内容拒绝、`/app/session` 404、API 认证边界。
 
 ### Edge 浏览器
 
 - `ui/tests/gate5.browser.test.mjs`：9/9（Markdown/KaTeX/mhchem/XSS/流式节流/raw/滚动/字体/390×844/无 CDN）。
-- `ui/tests/gate6.browser.test.mjs`：13/13。
-- 覆盖 setup 显示门禁、临时 Secret、登录/设备、偏好迁移、sync reset/SSE、Provider refresh/429、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、manifest/SW 缓存边界、waiting worker、撤销 401 防循环、离线与 390×844。
+- `ui/tests/gate6.browser.test.mjs`：19/19。
+- 覆盖 setup/login/recover 原表单失败后重试、临时 Secret、设备、偏好迁移、sync reset/SSE、Provider refresh/429、后端 modalities 动态筛选、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、两个真实 Page 并发发送与 completed/aborted 解锁、logout 失败重试与成功清理、撤销 401 清理/防循环、manifest/SW API 缓存边界与导航 5xx 离线回退、waiting worker、离线与 390×844。
 
 ### 已运行命令
 
@@ -96,14 +98,23 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 | `npm run build` | exit 0 |
 | `npm run build:scripts` | exit 0 |
 | `npm ci --prefix ui/tests` | exit 0 |
-| `npm test --prefix ui/tests` | exit 0；22 browser checks |
+| `npm test --prefix ui/tests` | exit 0；28 browser checks（Gate 5 9 + Gate 6 19） |
 | `node --check ui/app.js` | exit 0 |
 | `node --check ui/sw.js` | exit 0 |
 | `node --check ui/tests/gate6.browser.test.mjs` | exit 0 |
-| `npx vitest run tests/auth.test.ts tests/gate6-frontend-prerequisites.test.ts` | exit 0；14/14 |
-| `SKIP_DB_TESTS=1 npx vitest run` | exit 0；44 files / 426 tests passed，40 files / 466 DB tests skipped；101.69s |
+| `npx vitest run tests/auth.test.ts tests/gate6-frontend-prerequisites.test.ts` | exit 0；15/15 |
+| `SKIP_DB_TESTS=1 npx vitest run` | exit 0；44 files / 427 tests passed，40 files / 466 DB tests skipped；116.58s |
 
 跳过项均由调用方显式设置 `SKIP_DB_TESTS=1`；未把 mock 结果表述为 DB E2E。
+
+### 第一轮复审与针对性测试失败记录
+
+- **生产缺陷：认证 listener 跨模式残留。** 首次修复只移除 submit 的 `{once:true}` 后，recover 测试实际显示“`两次密码不一致`”而不是恢复错误；原因是 setup listener 仍挂在复用的 `#sessionForm` 节点。改为每次 `showAuthMode` 替换表单节点，保证模式 listener 隔离，同时保留同一模式失败后的重试能力。
+- **测试夹具：双页真实 click actionability。** 两个 Playwright `page.click()` 中，先发窗口很快广播并禁用了另一页按钮，第二个 click 等待 enabled 而超时。测试改为两页并行派发 click 事件，使 Web Locks 的同刻竞争可重复；生产逻辑未因该失败更改。
+- **测试夹具：双页 SSE 计数断言过早。** 第三次发送已经创建 generation，但断言在两页 SSE route 均进入前读取计数，得到 4 而非 6。改为等待 message、generation 与两个订阅计数共同收敛。
+- **测试夹具：离线回退标题期望错误。** 实际 `v6.html` 标题为“檐岚”，测试误写旧展示名；修正 fixture 断言。
+- **测试夹具：sync reset 与 recover 后后台 bootstrap 竞态。** 偶发复用了仍在进行的 `syncPromise`，reset 调用未产生新 bootstrap；测试先等待既有同步完成再注入 reset。
+- **测试夹具：logout revoke 精确数组假设错误。** 页面已有 PDF/音频历史 Blob，成功退出正确撤销了全部 URL，不只人工加入的一个；断言改为验证私有目标包含于完整撤销集合并确认 Map 清空。
 
 ## 7. 安全自查
 
@@ -114,6 +125,7 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 - 模型、Provider/MCP、sync SSE 只展示后端脱敏 DTO；不显示 Key/Token。
 - Gate 5 DOMPurify/KaTeX trust=false/raw source/节流与 XSS 测试未退化。
 - `/app/` 静态路由只发布明确文件与目录，不暴露仓库任意文件；realpath 防 symlink/path escape。
+- `.svg` 已从静态 MIME allowlist 移除；当前运行时无不可替代 SVG 文件，公开目录中的 SVG fixture 返回 404。
 
 ## 8. 未执行
 
@@ -127,4 +139,5 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 
 - `b7e2549`：frontend prerequisites（auth/status + Fastify `/app/`）。
 - `27a32ad`：账号/同步、Provider/附件与 PWA 前端实现。
-- 文档与最终回归结果：本报告所在收尾提交。
+- `cfde649`：初版报告与自动化证据。
+- 第一轮复审修复与更新证据：本报告所在独立提交（不 amend）。

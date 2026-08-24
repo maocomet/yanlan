@@ -23,10 +23,13 @@
     broadcast: typeof BroadcastChannel === 'function' ? new BroadcastChannel('yanlan-v02-sync') : null,
     providerConnections: [],
     providerModels: { openrouter: [], glm: [], deepseek: [] },
+    providerModalityFilters: { openrouter: '', glm: '', deepseek: '' },
     externalRuntimes: [],
     uploads: [],
     sendAttempt: null,
     attachmentBlobs: new Map(),
+    activeGenerations: new Map(),
+    generationStreams: new Map(),
     installPrompt: null,
     waitingWorker: null,
     updateApproved: false,
@@ -47,7 +50,7 @@
     const style = document.createElement('style');
     style.textContent = `
       .session-card{max-height:calc(100vh - 40px);overflow:auto}.auth-fields{display:grid;gap:9px}.auth-actions{display:flex;gap:8px;margin-top:10px}.auth-link{flex:1;padding:8px;color:var(--a);font-size:12px}.auth-recovery{margin:12px 0;padding:12px;border:1px dashed var(--a);border-radius:12px;background:var(--a2);color:var(--t);font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:text}.auth-error{min-height:18px;margin-top:8px;color:#aa5965;font-size:11px;line-height:1.45}.sync-pill{margin-left:auto;padding:3px 8px;border-radius:12px;background:var(--soft);color:var(--t2);font-size:10px;white-space:nowrap}.sync-pill[data-state="ok"]{color:#56816e}.sync-pill[data-state="offline"],.sync-pill[data-state="stale"]{color:#a67549}.sync-pill[data-state="conflict"],.sync-pill[data-state="error"]{color:#aa5965}.device-row{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid var(--ln)}.device-row:last-child{border-bottom:0}.device-main{flex:1;min-width:0}.device-name{font-size:13px;color:var(--t);font-weight:600}.device-meta{font-size:10px;color:var(--t2);overflow-wrap:anywhere}.device-revoke{padding:6px 9px;border-radius:9px;background:var(--a2);color:var(--a);font-size:11px}.preference-status{padding:9px 12px;color:var(--t2);font-size:11px}.spark-toggle-row{display:flex;align-items:center;justify-content:space-between;padding:12px}.offline-disabled{opacity:.48;pointer-events:none}.setup-secret-note{margin-top:5px;color:var(--t2);font-size:10px;line-height:1.45}
-      .provider-status{min-height:18px;margin-top:8px;color:var(--t2);font-size:10.5px;line-height:1.45}.provider-tools{display:flex;gap:8px;align-items:center;margin-top:9px}.provider-tools .set-input{flex:1}.provider-icon-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:transparent;color:var(--a)}.provider-icon-btn:active{transform:scale(.88)}.provider-icon-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.model-catalog{display:grid;gap:6px;max-height:230px;overflow:auto;margin-top:8px}.model-option{display:flex;gap:7px;align-items:flex-start;padding:7px 9px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);text-align:left}.model-option.on{border-color:var(--a);background:var(--a2)}.model-option-main{flex:1;min-width:0}.model-option-name{color:var(--t);font-size:11.5px;overflow-wrap:anywhere}.model-option-meta{color:var(--t2);font-size:9.5px;line-height:1.4}.external-row{padding:10px 12px;border-top:1px solid var(--ln);font-size:11px;color:var(--t)}
+      .provider-status{min-height:18px;margin-top:8px;color:var(--t2);font-size:10.5px;line-height:1.45}.provider-tools{display:flex;gap:8px;align-items:center;margin-top:9px}.provider-tools .set-input{flex:1}.provider-filter-row{display:flex;gap:8px;margin-top:7px}.provider-modality-filter{width:100%;padding:7px 9px;border:1px solid var(--ln);border-radius:9px;background:var(--sf);color:var(--t);font-size:10.5px}.provider-icon-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:transparent;color:var(--a)}.provider-icon-btn:active{transform:scale(.88)}.provider-icon-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.model-catalog{display:grid;gap:6px;max-height:230px;overflow:auto;margin-top:8px}.model-option{display:flex;gap:7px;align-items:flex-start;padding:7px 9px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);text-align:left}.model-option.on{border-color:var(--a);background:var(--a2)}.model-option-main{flex:1;min-width:0}.model-option-name{color:var(--t);font-size:11.5px;overflow-wrap:anywhere}.model-option-meta{color:var(--t2);font-size:9.5px;line-height:1.4}.external-row{padding:10px 12px;border-top:1px solid var(--ln);font-size:11px;color:var(--t)}
       .attachment-tray{display:none;gap:7px;overflow-x:auto;padding:0 2px 7px}.attachment-tray.on{display:flex}.upload-chip{min-width:145px;max-width:220px;padding:7px 8px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);font-size:10px}.upload-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t)}.upload-state{margin-top:3px;color:var(--t2)}.upload-state.error{color:#aa5965}.upload-progress{height:3px;margin-top:4px;border-radius:2px;background:var(--soft);overflow:hidden}.upload-progress span{display:block;height:100%;background:var(--a);transition:width .15s}.upload-actions{display:flex;gap:8px;margin-top:5px}.upload-actions button{color:var(--a);font-size:10px}.attach-btn{width:31px;height:31px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;color:var(--a)}.attach-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.message-attachments{display:grid;gap:7px;margin-top:8px}.message-attachment{max-width:100%;padding:7px;border:1px solid var(--ln);border-radius:10px;background:rgba(255,255,255,.45);font-size:10px;color:var(--t2)}.message-attachment img{display:block;max-width:100%;max-height:230px;border-radius:8px;object-fit:contain}.message-attachment audio{display:block;width:min(280px,100%);margin-top:5px}.attachment-error{color:#aa5965}.app.chat-active .spark-pet{visibility:hidden}`;
     document.head.appendChild(style);
   }
@@ -129,6 +132,7 @@
       if (error instanceof Gate6ApiError && error.status === 401 && TERMINAL_AUTH_CODES.has(error.code)) {
         state.authenticated = false;
         stopSync();
+        clearPrivateSessionState();
         void showAuthMode('login', '登录已失效，请重新登录。');
       }
       throw error;
@@ -142,7 +146,7 @@
   }
 
   function authShell(title, help, fields, actions = '') {
-    const card = authCard();
+    const previous = authCard(); const card = previous.cloneNode(false); previous.replaceWith(card);
     card.innerHTML = `<div class="session-title"></div><div class="session-help"></div><div class="auth-fields">${fields}</div><div class="auth-error" aria-live="polite"></div>${actions}`;
     card.querySelector('.session-title').textContent = title;
     card.querySelector('.session-help').textContent = help;
@@ -169,13 +173,14 @@
         <button class="session-submit" type="submit">创建唯一账号</button>`);
       card.addEventListener('submit', async (event) => {
         event.preventDefault();
+        const submit = card.querySelector('[type="submit"]'); if (submit.disabled) return;
         const form = new FormData(card);
         const username = String(form.get('username') || '').trim();
         const password = String(form.get('password') || '');
         const confirm = String(form.get('confirm') || '');
         const bootstrap = String(form.get('bootstrap') || '');
         if (password !== confirm) { setAuthError(card, '两次密码不一致'); clearSecretInputs(card); return; }
-        const submit = card.querySelector('[type="submit"]'); submit.disabled = true;
+        submit.disabled = true;
         try {
           const { data } = await fetchDetailed('/auth/setup', {
             method: 'POST',
@@ -188,7 +193,7 @@
           clearSecretInputs(card);
           setAuthError(card, error.message);
         } finally { submit.disabled = false; }
-      }, { once: true });
+      });
       return;
     }
 
@@ -200,13 +205,13 @@
         <button class="session-submit" type="submit">恢复并登录</button>`, '<div class="auth-actions"><button class="auth-link" type="button" data-auth="login">返回登录</button></div>');
       card.querySelector('[data-auth="login"]').addEventListener('click', () => { clearSecretInputs(card); void showAuthMode('login'); });
       card.addEventListener('submit', async (event) => {
-        event.preventDefault(); const form = new FormData(card); const submit = card.querySelector('[type="submit"]'); submit.disabled = true;
+        event.preventDefault(); const submit = card.querySelector('[type="submit"]'); if (submit.disabled) return; const form = new FormData(card); submit.disabled = true;
         try {
           await fetchDetailed('/auth/recover', { method: 'POST', body: { username: String(form.get('username') || '').trim(), recovery_code: String(form.get('recovery') || ''), new_password: String(form.get('password') || '') } });
           clearSecretInputs(card); await onAuthenticated();
         } catch (error) { clearSecretInputs(card); setAuthError(card, error.message); }
         finally { submit.disabled = false; }
-      }, { once: true });
+      });
       return;
     }
 
@@ -216,13 +221,13 @@
       <button class="session-submit" type="submit">登录</button>`, '<div class="auth-actions"><button class="auth-link" type="button" data-auth="recover">使用恢复码</button></div>');
     card.querySelector('[data-auth="recover"]').addEventListener('click', () => { clearSecretInputs(card); void showAuthMode('recover'); });
     card.addEventListener('submit', async (event) => {
-      event.preventDefault(); const form = new FormData(card); const submit = card.querySelector('[type="submit"]'); submit.disabled = true;
+      event.preventDefault(); const submit = card.querySelector('[type="submit"]'); if (submit.disabled) return; const form = new FormData(card); submit.disabled = true;
       try {
         const { data } = await fetchDetailed('/auth/login', { method: 'POST', body: { username: String(form.get('username') || '').trim(), password: String(form.get('password') || '') } });
         state.currentDeviceId = data.device?.id || null; clearSecretInputs(card); await onAuthenticated();
       } catch (error) { clearSecretInputs(card); setAuthError(card, error.message); }
       finally { submit.disabled = false; }
-    }, { once: true });
+    });
   }
 
   function showRecoveryCode(code, username) {
@@ -270,8 +275,14 @@
     section.innerHTML = `<div class="settings-section-title">账号与同步</div><div class="settings-card"><div class="preference-status" id="preferenceStatus">等待登录</div><div id="deviceList"></div><div class="spark-toggle-row"><span>显示 Spark</span><div class="mini-toggle" id="sparkEnabledToggle" role="switch" aria-checked="true"></div></div><button class="set-btn" id="retryPreferencesBtn" style="display:none;margin:12px;width:calc(100% - 24px)">重试同步设置</button><button class="set-btn" id="logoutBtn" style="margin:12px;width:calc(100% - 24px)">退出当前设备</button></div>`;
     host.appendChild(section);
     section.querySelector('#logoutBtn').addEventListener('click', async () => {
-      try { await fetchDetailed('/auth/logout', { method: 'POST', body: {} }); } catch (_) {}
-      state.authenticated = false; stopSync(); clearPrivateBlobs(); await showAuthMode('login', '已退出当前设备。');
+      const button = section.querySelector('#logoutBtn'); if (button.disabled) return; button.disabled = true;
+      try {
+        await fetchDetailed('/auth/logout', { method: 'POST', body: {} });
+        state.authenticated = false; stopSync(); clearPrivateSessionState(); await showAuthMode('login', '已退出当前设备。');
+      } catch (error) {
+        const status = section.querySelector('#preferenceStatus'); if (status) status.textContent = `退出失败：${error.message}，请重试。`;
+        global.showToast?.(`退出失败：${error.message}`);
+      } finally { button.disabled = false; }
     });
     section.querySelector('#retryPreferencesBtn').addEventListener('click', () => savePreferences());
     section.querySelector('#sparkEnabledToggle').addEventListener('click', function () {
@@ -482,10 +493,25 @@
     return `${input} · ${context} · ${tools} · ${stream}`;
   }
 
+  function renderModalityOptions(provider, host) {
+    const select = host.closest('[data-provider-v2]')?.querySelector('.provider-modality-filter'); if (!select) return;
+    const modalities = [...new Set(state.providerModels[provider].flatMap((model) => Array.isArray(model.input_modalities) ? model.input_modalities.filter((value) => typeof value === 'string' && value) : []))].sort();
+    let selected = state.providerModalityFilters[provider] || '';
+    if (selected && !modalities.includes(selected)) { selected = ''; state.providerModalityFilters[provider] = ''; }
+    select.replaceChildren();
+    const all = document.createElement('option'); all.value = ''; all.textContent = '全部输入模态'; select.appendChild(all);
+    modalities.forEach((modality) => { const option = document.createElement('option'); option.value = modality; option.textContent = modality; select.appendChild(option); });
+    select.value = selected;
+    select.disabled = modalities.length === 0;
+  }
+
   function renderModelCatalog(provider, host, query = '') {
+    renderModalityOptions(provider, host);
     const selected = new Set(visibleModelsFor(provider)); host.innerHTML = '';
-    const models = state.providerModels[provider].filter((model) => `${model.id} ${model.display_name || ''}`.toLowerCase().includes(query.toLowerCase()));
-    if (!models.length) { host.innerHTML = '<div class="set-help">尚未获取模型，点击刷新。</div>'; return; }
+    const modality = state.providerModalityFilters[provider] || '';
+    const models = state.providerModels[provider].filter((model) => `${model.id} ${model.display_name || ''}`.toLowerCase().includes(query.toLowerCase())
+      && (!modality || (Array.isArray(model.input_modalities) && model.input_modalities.includes(modality))));
+    if (!models.length) { host.innerHTML = `<div class="set-help">${state.providerModels[provider].length ? '没有匹配的模型。' : '尚未获取模型，点击刷新。'}</div>`; return; }
     models.forEach((model) => {
       const button = document.createElement('button'); button.type = 'button'; button.className = `model-option${selected.has(model.id) ? ' on' : ''}`;
       const main = document.createElement('span'); main.className = 'model-option-main';
@@ -519,11 +545,12 @@
 
   function providerPanel(provider, label) {
     const item = document.createElement('div'); item.className = 'accordion-item'; item.dataset.providerV2 = provider;
-    item.innerHTML = `<div class="accordion-head"><span class="accordion-label"></span><span class="accordion-status off">未配置</span><div class="accordion-chev"><i data-lucide="chevron-down"></i></div></div><div class="accordion-body"><div class="accordion-inner"><div class="set-lbl">API Key</div><input type="password" class="set-input provider-key protected-key" autocomplete="off" placeholder="仅写入，不会回显"><div class="provider-tools"><input class="set-input provider-search" type="search" placeholder="搜索模型"><button class="provider-icon-btn provider-refresh" type="button" aria-label="刷新模型" title="刷新模型"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.2A7 7 0 0 1 18.6 7M17.9 15.8A7 7 0 0 1 5.4 17"/></svg></button><button class="provider-icon-btn provider-add" type="button" aria-label="新增连接" title="新增连接"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div><div class="provider-status" aria-live="polite">尚未获取模型</div><div class="model-catalog"></div></div></div>`;
+    item.innerHTML = `<div class="accordion-head"><span class="accordion-label"></span><span class="accordion-status off">未配置</span><div class="accordion-chev"><i data-lucide="chevron-down"></i></div></div><div class="accordion-body"><div class="accordion-inner"><div class="set-lbl">API Key</div><input type="password" class="set-input provider-key protected-key" autocomplete="off" placeholder="仅写入，不会回显"><div class="provider-tools"><input class="set-input provider-search" type="search" placeholder="搜索模型"><button class="provider-icon-btn provider-refresh" type="button" aria-label="刷新模型" title="刷新模型"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.2A7 7 0 0 1 18.6 7M17.9 15.8A7 7 0 0 1 5.4 17"/></svg></button><button class="provider-icon-btn provider-add" type="button" aria-label="新增连接" title="新增连接"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div><div class="provider-filter-row"><select class="provider-modality-filter" aria-label="按输入模态筛选模型"><option value="">全部输入模态</option></select></div><div class="provider-status" aria-live="polite">尚未获取模型</div><div class="model-catalog"></div></div></div>`;
     item.querySelector('.accordion-label').textContent = label;
     const ui = { status: item.querySelector('.provider-status'), refresh: item.querySelector('.provider-refresh'), search: item.querySelector('.provider-search'), catalog: item.querySelector('.model-catalog') };
     item.querySelector('.accordion-head').addEventListener('click', () => global.toggleAccordion?.(item));
     ui.search.addEventListener('input', () => renderModelCatalog(provider, ui.catalog, ui.search.value));
+    item.querySelector('.provider-modality-filter').addEventListener('change', (event) => { state.providerModalityFilters[provider] = event.target.value; renderModelCatalog(provider, ui.catalog, ui.search.value); });
     ui.refresh.addEventListener('click', () => { const connection = state.providerConnections.filter((value) => value.provider === provider && value.enabled !== false).at(-1); void refreshProviderModels(provider, connection?.id, ui, true); });
     item.querySelector('.provider-add').addEventListener('click', async () => {
       const key = item.querySelector('.provider-key').value; if (!key) { ui.status.textContent = '请输入 API Key'; return; }
@@ -689,6 +716,39 @@
     stack.insertBefore(host, stack.querySelector('.msg-meta'));
   }
 
+  function setActiveGeneration(conversationId, generationId) {
+    if (!conversationId || !generationId) return;
+    state.activeGenerations.set(conversationId, generationId);
+    if (global.curConversation?.id === conversationId) {
+      global.activeGeneration = generationId;
+      global.showGenerationUi?.(true);
+    }
+  }
+
+  function clearActiveGeneration(conversationId, generationId) {
+    if (state.activeGenerations.get(conversationId) === generationId) state.activeGenerations.delete(conversationId);
+    if (global.curConversation?.id === conversationId && global.activeGeneration === generationId) {
+      global.activeGeneration = null;
+      global.showGenerationUi?.(false);
+    }
+  }
+
+  function followGeneration(conversationId, generationId, announceTerminal = false) {
+    const existing = state.generationStreams.get(generationId); if (existing) return existing.promise;
+    setActiveGeneration(conversationId, generationId);
+    const controller = new AbortController();
+    const stream = (async () => {
+      try { await original.streamGeneration?.(generationId, controller.signal); }
+      finally {
+        clearActiveGeneration(conversationId, generationId);
+        state.generationStreams.delete(generationId);
+        if (announceTerminal && !controller.signal.aborted) state.broadcast?.postMessage({ type: 'generation.terminal', conversationId, generationId });
+      }
+    })();
+    state.generationStreams.set(generationId, { promise: stream, controller });
+    return stream;
+  }
+
   async function sendWithAttachments(lockHeld = false) {
     const input = document.getElementById('msgInput'); const content = input.value.trim();
     const ready = state.uploads.filter((upload) => upload.status === 'ready');
@@ -714,8 +774,10 @@
         attempt.message = sent.message; document.getElementById('msgList').appendChild(global.createMessageElement(sent.message)); global.scrollChat?.(true);
       }
       const created = await api(`/conversations/${encodeURIComponent(global.curConversation.id)}/generations`, { method: 'POST', headers: { 'Idempotency-Key': attempt.generationKey }, body: { message_ids: [attempt.message.id] } });
-      global.activeGeneration = created.generation.generation_id; state.broadcast?.postMessage({ type: 'generation', conversationId: global.curConversation.id, generationId: global.activeGeneration });
-      input.value = ''; input.style.height = ''; localStorage.removeItem(`yl.draft.${global.curConversation.id}`); state.uploads = []; state.sendAttempt = null; renderUploadTray(); global.streamGeneration?.(global.activeGeneration);
+      const conversationId = global.curConversation.id; const generationId = created.generation.generation_id;
+      setActiveGeneration(conversationId, generationId); state.broadcast?.postMessage({ type: 'generation.started', conversationId, generationId });
+      input.value = ''; input.style.height = ''; localStorage.removeItem(`yl.draft.${global.curConversation.id}`); state.uploads = []; state.sendAttempt = null; renderUploadTray();
+      await followGeneration(conversationId, generationId, true);
     } catch (error) { global.showGenerationUi?.(false); input.value = content; global.showToast?.(error.status === 422 ? `附件或上下文不受支持：${error.message}` : error.message); }
   }
 
@@ -740,6 +802,7 @@
     disposeMessageElements: global.disposeMessageElements,
     openChat: global.openChat,
     closeScreen: global.closeScreen,
+    streamGeneration: global.streamGeneration,
   };
   if (original.applyTheme) global.applyTheme = (id) => { original.applyTheme(id); queuePreferencePatch({ appearance: { theme: id } }); };
   if (original.applyBackground) global.applyBackground = (id) => { original.applyBackground(id); queuePreferencePatch({ appearance: { background: id } }); };
@@ -758,7 +821,7 @@
     return article;
   };
   if (original.disposeMessageElements) global.disposeMessageElements = () => { revokeAttachmentBlobs(); original.disposeMessageElements(); };
-  if (original.openChat) global.openChat = async (...args) => { document.getElementById('app')?.classList.add('chat-active'); const result = await original.openChat(...args); const draft = global.curConversation ? localStorage.getItem(`yl.draft.${global.curConversation.id}`) : null; if (draft) { const input = document.getElementById('msgInput'); input.value = draft; input.dispatchEvent(new Event('input')); } return result; };
+  if (original.openChat) global.openChat = async (...args) => { document.getElementById('app')?.classList.add('chat-active'); const result = await original.openChat(...args); const conversationId = global.curConversation?.id; const active = conversationId ? state.activeGenerations.get(conversationId) : null; if (active) void followGeneration(conversationId, active, false); const draft = global.curConversation ? localStorage.getItem(`yl.draft.${global.curConversation.id}`) : null; if (draft) { const input = document.getElementById('msgInput'); input.value = draft; input.dispatchEvent(new Event('input')); } return result; };
   if (original.closeScreen) global.closeScreen = (id) => { if (id === 'scr-chat') document.getElementById('app')?.classList.remove('chat-active'); return original.closeScreen(id); };
   global.modelsForAgent = (agent) => {
     const provider = String(agent.runtimeType ?? agent.runtime_type ?? agent.runtime_config?.runtime_type ?? '').toLowerCase();
@@ -768,9 +831,18 @@
   };
   global.isApiBackedAgent = (agent) => ['openrouter', 'glm', 'deepseek', 'external'].includes(String(agent.runtimeType ?? agent.runtime_type ?? agent.runtime_config?.runtime_type ?? '').toLowerCase());
 
-  function clearPrivateBlobs() {
-    if (global.AVATAR_URLS instanceof Map) global.AVATAR_URLS.forEach((url) => URL.revokeObjectURL(url));
-    if (Array.isArray(global.GALLERY_URLS)) global.GALLERY_URLS.forEach((url) => URL.revokeObjectURL(url));
+  function clearPrivateSessionState() {
+    state.uploads.forEach((upload) => { try { upload.xhr?.abort(); } catch (_) {} upload.xhr = null; upload.file = null; });
+    state.uploads = []; state.sendAttempt = null; renderUploadTray();
+    revokeAttachmentBlobs();
+    if (global.AVATAR_URLS instanceof Map) { global.AVATAR_URLS.forEach((url) => URL.revokeObjectURL(url)); global.AVATAR_URLS.clear(); }
+    if (Array.isArray(global.GALLERY_URLS)) { global.GALLERY_URLS.forEach((url) => URL.revokeObjectURL(url)); global.GALLERY_URLS.length = 0; }
+    original.disposeMessageElements?.();
+    document.getElementById('msgList')?.replaceChildren();
+    state.activeGenerations.clear(); state.generationStreams.forEach((entry) => entry.controller.abort()); state.generationStreams.clear(); global.activeGeneration = null; global.showGenerationUi?.(false);
+    state.currentDeviceId = null; state.syncCursor = null; state.preferences = null; state.preferencePatch = {}; state.conflict = false;
+    state.providerConnections = []; state.providerModels = { openrouter: [], glm: [], deepseek: [] }; state.externalRuntimes = [];
+    global.curAgent = null; global.curConversation = null;
   }
 
   function updateOnlineUi() {
@@ -824,11 +896,20 @@
   global.addEventListener('offline', updateOnlineUi);
   global.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); state.installPrompt = event; const button = document.getElementById('installPwaBtn'); if (button) button.style.display = ''; });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.authenticated) { void pullSync(false).catch(() => {}); if (!state.syncAbort) startSync(); } });
-  state.broadcast?.addEventListener('message', (event) => { if (event.data?.type === 'preferences' && state.authenticated) void loadPreferences(); });
+  state.broadcast?.addEventListener('message', (event) => {
+    const message = event.data || {};
+    if (message.type === 'preferences' && state.authenticated) { void loadPreferences(); return; }
+    if (message.type === 'generation.started' && state.authenticated && message.conversationId && message.generationId) {
+      setActiveGeneration(message.conversationId, message.generationId);
+      if (global.curConversation?.id === message.conversationId) void followGeneration(message.conversationId, message.generationId, false);
+      return;
+    }
+    if (message.type === 'generation.terminal' && message.conversationId && message.generationId) clearActiveGeneration(message.conversationId, message.generationId);
+  });
 
   detachLegacySessionForm(); injectStyles(); installSyncPill(); installAccountSettings(); installProviderUi(); installAttachments(); installPwaUi(); void registerPwa();
   global.api = api;
   global.ensureBackendSession = ensureBackendSession;
   global.showSessionScreen = (message) => { void showAuthMode('login', message); };
-  global.YanlanGate6 = Object.freeze({ state, api, fetchDetailed, ensureBackendSession, pullSync, parseSseChunk, queuePreferencePatch, savePreferences, loadDevices, loadProviderUi, refreshProviderModels, startUpload, sendWithAttachments, revokeAttachmentBlobs, showWaitingWorker });
+  global.YanlanGate6 = Object.freeze({ state, api, fetchDetailed, ensureBackendSession, showAuthMode, pullSync, parseSseChunk, queuePreferencePatch, savePreferences, loadDevices, loadProviderUi, refreshProviderModels, startUpload, sendWithAttachments, revokeAttachmentBlobs, clearPrivateSessionState, followGeneration, showWaitingWorker });
 }(window));

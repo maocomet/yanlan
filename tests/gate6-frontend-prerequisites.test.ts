@@ -39,6 +39,7 @@ async function uiFixture(): Promise<string> {
     writeFile(join(root, 'manifest.webmanifest'), '{"name":"檐岚"}'),
     writeFile(join(root, 'vendor', 'theme.css'), ':root{color-scheme:light}'),
     writeFile(join(root, 'icons', 'app.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47])),
+    writeFile(join(root, 'icons', 'active.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
     writeFile(join(root, 'spark-demo', 'dist-pet', 'spark-pet.js'), 'window.spark = true;'),
     writeFile(join(root, 'tests', 'package.json'), '{"private":true}'),
     writeFile(join(root, 'private.md'), 'must not be public'),
@@ -157,6 +158,16 @@ describe('Gate 6 frontend prerequisites: Fastify /app/', () => {
     const address = app.server.address();
     if (address === null || typeof address === 'string') throw new Error('test server address unavailable');
     expect(await rawHttpStatus(address.port, '/app/vendor/%2e%2e/v6.html')).not.toBe(200);
+    await app.close();
+  });
+
+  it('拒绝同源公开目录中的 SVG 主动内容', async () => {
+    const root = await uiFixture();
+    const app = buildApp({ config: config({ authToken: 'protected-token' }), logger: false, appUiRoot: root });
+    const response = await app.inject({ method: 'GET', url: '/app/icons/active.svg' });
+    expect(response.statusCode).toBe(404);
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.body).not.toContain('<svg');
     await app.close();
   });
 

@@ -7,20 +7,20 @@
 <meta name="theme-color" content="#f7f9fc">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.2.0-1">
-<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.2.0-1">
-<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.2.0-1">
-<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.2.0-1">
-<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.2.0-1">
-<script src="vendor/lucide/lucide.min.js?v=0.2.0-1"></script>
-<script src="vendor/markdown-it/markdown-it.min.js?v=0.2.0-1"></script>
-<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.2.0-1"></script>
-<script src="vendor/dompurify/purify.min.js?v=0.2.0-1"></script>
-<script src="vendor/highlight/highlight.min.js?v=0.2.0-1"></script>
-<script src="vendor/katex/katex.min.js?v=0.2.0-1"></script>
-<script src="vendor/katex/contrib/mhchem.min.js?v=0.2.0-1"></script>
-<script src="vendor/katex/contrib/auto-render.min.js?v=0.2.0-1"></script>
-<script src="richtext.js?v=0.2.0-1"></script>
+<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.2.0-2">
+<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.2.0-2">
+<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.2.0-2">
+<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.2.0-2">
+<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.2.0-2">
+<script src="vendor/lucide/lucide.min.js?v=0.2.0-2"></script>
+<script src="vendor/markdown-it/markdown-it.min.js?v=0.2.0-2"></script>
+<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.2.0-2"></script>
+<script src="vendor/dompurify/purify.min.js?v=0.2.0-2"></script>
+<script src="vendor/highlight/highlight.min.js?v=0.2.0-2"></script>
+<script src="vendor/katex/katex.min.js?v=0.2.0-2"></script>
+<script src="vendor/katex/contrib/mhchem.min.js?v=0.2.0-2"></script>
+<script src="vendor/katex/contrib/auto-render.min.js?v=0.2.0-2"></script>
+<script src="richtext.js?v=0.2.0-2"></script>
 <style>
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:linear-gradient(145deg,#edf4fb 0%,#f8eef3 52%,#f7f5ee 100%);font-family:var(--font,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
@@ -1341,16 +1341,17 @@ function handleGenerationEvent(event,data){
   else if(['generation.completed','generation.aborted'].includes(event)){messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});scrollChat();}
   else if(event==='generation.error'){messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});showToast(data.error?.user_message||data.error?.message||'回复失败');}
 }
-async function streamGeneration(generationId){
+async function streamGeneration(generationId,signal){
   let lastSeq=0,retries=0,terminal=false;
   while(!terminal&&retries<4){
     try{
-      const response=await fetch(`${API_BASE}/generations/${encodeURIComponent(generationId)}/stream?after_seq=${lastSeq}`,{credentials:'same-origin',headers:{Accept:'text/event-stream'}});if(!response.ok)throw new ApiError(`SSE 连接失败（${response.status}）`,response.status);
+      const response=await fetch(`${API_BASE}/generations/${encodeURIComponent(generationId)}/stream?after_seq=${lastSeq}`,{credentials:'same-origin',headers:{Accept:'text/event-stream'},signal});if(!response.ok)throw new ApiError(`SSE 连接失败（${response.status}）`,response.status);
       const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
       while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replace(/\r\n/g,'\n');let boundary;while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);let event='message',id='';const dataLines=[];frame.split('\n').forEach(line=>{if(line.startsWith('event:'))event=line.slice(6).trim();else if(line.startsWith('id:'))id=line.slice(3).trim();else if(line.startsWith('data:'))dataLines.push(line.slice(5).trimStart());});if(id&&Number(id)<=lastSeq)continue;if(id)lastSeq=Number(id);let data={};try{data=JSON.parse(dataLines.join('\n')||'{}');}catch(_){}handleGenerationEvent(event,data);if(['generation.completed','generation.aborted','generation.error'].includes(event)){terminal=true;break;}}if(done||terminal)break;}
       if(!terminal)retries++;
     }catch(error){if(error.name==='AbortError')break;retries++;if(retries<4)await new Promise(resolve=>setTimeout(resolve,500*retries));else showToast(error.message||'消息流已断开');}
   }
+  if(signal?.aborted){if(activeGeneration===generationId){activeGeneration=null;showGenerationUi(false);}return;}
   try{const snapshot=await api(`/generations/${encodeURIComponent(generationId)}`);(snapshot.generation?.output_messages||[]).forEach(message=>{const target=ensureAssistantMessage(message.message_id);setMessageRawContent(target,message.content??target.rawContent,{final:true});target.meta.textContent='刚刚';});}catch(_){}
   activeGeneration=null;showGenerationUi(false);await refreshAgentConversations(curAgent).catch(()=>{});renderChatList();scrollChat();
 }
@@ -1448,6 +1449,6 @@ document.getElementById('galleryUpload')?.addEventListener('change',async functi
   if(window.lucide) lucide.createIcons();
 })();
 </script>
-<script src="app.js?v=0.2.0-1"></script>
+<script src="app.js?v=0.2.0-2"></script>
 </body>
 </html>
