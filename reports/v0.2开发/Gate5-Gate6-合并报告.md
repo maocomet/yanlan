@@ -32,7 +32,7 @@ git merge --no-ff --no-commit codex/gate5-richtext
 ## 3. 提交图
 
 ```text
-*   HEAD  merge(v0.2): integrate Gate 5 richtext and Gate 6 backend
+*   41de7f3  merge(v0.2): integrate Gate 5 richtext and Gate 6 backend
 |\
 | * 948a8f4 feat(gate5): 安全富文本与本地公式渲染
 * | 8649f17 test(gate6): guard teardown resources and pending lifecycles
@@ -42,7 +42,7 @@ git merge --no-ff --no-commit codex/gate5-richtext
 * 68f2eda merge: integrate Gate 4b multimodal attachment support
 ```
 
-`HEAD` 表示本报告所在的非快进 merge commit。提交后另以 `merge-base --is-ancestor` 验证两个来源 commit 均为最终 HEAD 的祖先。
+非快进 merge commit 为 `41de7f38a30294a7d96fdcdb253bee04ab96c657`。提交后已以 `merge-base --is-ancestor` 验证两个来源 commit 均为该 merge commit 的祖先。
 
 ## 4. 本轮验证结果
 
@@ -94,4 +94,3 @@ Gate 6 来源分支的已验收报告 `Gate6-单用户账号-设备会话-同步
 - 未修改 Cloudflare、VPS、生产数据库或生产环境。
 - 未读取、索取、记录或输出 Secret、OAuth、API Key、代理凭据或数据库密码。
 - 未修改或清理主工作区用户现有改动，未删除任何现有 worktree。
-
