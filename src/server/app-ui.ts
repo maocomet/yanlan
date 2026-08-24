@@ -75,6 +75,8 @@ async function sendAsset(
   configuredRoot: string,
   requestedPath: string,
 ): Promise<FastifyReply> {
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('Cache-Control', 'no-store');
   if (!isPublishedAsset(requestedPath)) return reply.code(404).send({ error: 'not found' });
 
   let root: string;
@@ -103,7 +105,11 @@ async function sendAsset(
 export function registerAppUiRoutes(app: FastifyInstance, options: AppUiRouteOptions = {}): void {
   const root = resolve(options.root ?? defaultUiRoot());
 
-  app.get('/app', async (_req, reply) => reply.redirect('/app/', 308));
+  app.get('/app', async (_req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Cache-Control', 'no-store');
+    return reply.redirect('/app/', 308);
+  });
   app.get('/app/', async (req, reply) => sendAsset(req, reply, root, 'v6.html'));
   app.get('/app/*', async (req, reply) => {
     const path = rawAssetPath(req);

@@ -4,20 +4,23 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>檐岚</title>
-<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css">
-<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css">
-<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css">
-<link rel="stylesheet" href="vendor/katex/katex.min.css">
-<link rel="stylesheet" href="vendor/highlight/github.min.css">
-<script src="vendor/lucide/lucide.min.js"></script>
-<script src="vendor/markdown-it/markdown-it.min.js"></script>
-<script src="vendor/markdown-it/markdown-it-task-lists.min.js"></script>
-<script src="vendor/dompurify/purify.min.js"></script>
-<script src="vendor/highlight/highlight.min.js"></script>
-<script src="vendor/katex/katex.min.js"></script>
-<script src="vendor/katex/contrib/mhchem.min.js"></script>
-<script src="vendor/katex/contrib/auto-render.min.js"></script>
-<script src="richtext.js"></script>
+<meta name="theme-color" content="#f7f9fc">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.2.0-1">
+<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.2.0-1">
+<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.2.0-1">
+<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.2.0-1">
+<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.2.0-1">
+<script src="vendor/lucide/lucide.min.js?v=0.2.0-1"></script>
+<script src="vendor/markdown-it/markdown-it.min.js?v=0.2.0-1"></script>
+<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.2.0-1"></script>
+<script src="vendor/dompurify/purify.min.js?v=0.2.0-1"></script>
+<script src="vendor/highlight/highlight.min.js?v=0.2.0-1"></script>
+<script src="vendor/katex/katex.min.js?v=0.2.0-1"></script>
+<script src="vendor/katex/contrib/mhchem.min.js?v=0.2.0-1"></script>
+<script src="vendor/katex/contrib/auto-render.min.js?v=0.2.0-1"></script>
+<script src="richtext.js?v=0.2.0-1"></script>
 <style>
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:linear-gradient(145deg,#edf4fb 0%,#f8eef3 52%,#f7f5ee 100%);font-family:var(--font,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
@@ -420,10 +423,8 @@ textarea.msg-input::placeholder{color:var(--t2)}
 </div>
 <div class="session-screen" id="sessionScreen" aria-label="连接檐岚后端">
   <form class="session-card" id="sessionForm">
-    <div class="session-title">连接檐岚</div>
-    <div class="session-help" id="sessionHelp">输入后端访问凭证。凭证只会发给同源后端，并换成安全 Cookie，不保存在浏览器里。</div>
-    <input class="session-input protected-key" id="sessionToken" type="password" placeholder="后端访问凭证" autocomplete="off" required>
-    <button class="session-submit" id="sessionSubmit" type="submit">连接</button>
+    <div class="session-title">檐岚</div>
+    <div class="session-help" id="sessionHelp">正在检查账号与设备会话…</div>
   </form>
 </div>
 <div class="spark-pet" id="sparkPet" role="button" tabindex="0" aria-label="Spark 小精灵：点击播放动画，拖动改变位置"><svg class="spark-fallback-svg" viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"><path d="M50 7v25M50 68v25M7 50h25M68 50h25M19.5 19.5l17.7 17.7M62.8 62.8l17.7 17.7M80.5 19.5 62.8 37.2M37.2 62.8 19.5 80.5"/></g><circle cx="50" cy="50" r="7" fill="currentColor"/></svg></div>
@@ -709,17 +710,6 @@ let ALL_MCPS = [];
 let MCP_SERVERS = [];
 let PROVIDER_CONNECTIONS = [];
 const AVATAR_URLS = new Map();
-const NATIVE_MODELS = ['Claude Sonnet 4.6','Claude Opus 4.6'];
-const PROVIDER_MODELS = {
-  glm:['GLM-4.7','GLM-4.6','GLM-4-Flash'],
-  openrouter:['Claude Sonnet 4.6','Claude Opus 4.6','GPT-5.2','Gemini 2.5 Pro']
-};
-let savedProviderModels={};
-try{savedProviderModels=JSON.parse(localStorage.getItem('yl.providerModels')||'{}');}catch(_){savedProviderModels={};}
-const ENABLED_PROVIDER_MODELS={
-  glm:savedProviderModels.glm||['GLM-4.7','GLM-4-Flash'],
-  openrouter:savedProviderModels.openrouter||['Claude Sonnet 4.6']
-};
 const FONTS=[
   {id:'system',name:'系统',value:'-apple-system,"PingFang SC","Microsoft YaHei",sans-serif'},
   {id:'rounded',name:'圆体',value:'"SF Pro Rounded","Arial Rounded MT Bold","Microsoft YaHei",sans-serif'},
@@ -860,17 +850,8 @@ function showSessionScreen(message){
 function hideSessionScreen(){document.getElementById('sessionScreen').classList.remove('visible');}
 let backendReady=false,backendLoading=null;
 async function ensureBackendSession(){
-  if(location.protocol==='file:'){showSessionScreen('请通过 https://yanlan.maomao.im/app/ 打开，直接打开本地文件无法连接同源后端。');return;}
-  try{const response=await fetch('/app/session',{credentials:'same-origin',headers:{Accept:'application/json'}});const data=await response.json();if(data.authenticated){hideSessionScreen();await bootstrapBackend();}else showSessionScreen();}
-  catch(_){showSessionScreen('暂时连不上后端，请检查网络后再试。');}
+  showSessionScreen('正在加载账号与设备会话…');
 }
-document.getElementById('sessionForm')?.addEventListener('submit',async event=>{
-  event.preventDefault();const input=document.getElementById('sessionToken'),button=document.getElementById('sessionSubmit');const token=input.value.trim();if(!token)return;
-  button.disabled=true;button.textContent='连接中…';
-  try{const response=await fetch('/app/session',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({token})});if(!response.ok)throw new Error();input.value='';hideSessionScreen();showToast('后端已连接');await bootstrapBackend(true);}
-  catch(_){document.getElementById('sessionHelp').textContent='凭证不正确或后端暂时不可用，请再试一次咪。';input.select();}
-  finally{button.disabled=false;button.textContent='连接';}
-});
 async function loadAvatar(agent){
   try{const data=await api(`/agents/${encodeURIComponent(agent.id)}/avatar`);const current=data?.avatar;if(!current?.avatar_asset_id)return;const response=await fetch(`${API_BASE}/avatar-assets/${encodeURIComponent(current.avatar_asset_id)}/content`,{credentials:'same-origin'});if(!response.ok)throw new Error();const blob=await response.blob();const url=URL.createObjectURL(blob);const old=AVATAR_URLS.get(agent.id);if(old)URL.revokeObjectURL(old);AVATAR_URLS.set(agent.id,url);agent.avatarUrl=url;}
   catch(error){console.warn('avatar load failed',error);}
@@ -911,61 +892,14 @@ function providerForAgent(agent){
   return String(agent.provider ?? '').toLowerCase();
 }
 function modelsForAgent(agent){
-  const provider=providerForAgent(agent);
-  return ENABLED_PROVIDER_MODELS[provider]?.length ? ENABLED_PROVIDER_MODELS[provider] : NATIVE_MODELS;
+  return [agent.model].filter(Boolean);
 }
-function saveProviderModels(){
-  localStorage.setItem('yl.providerModels',JSON.stringify(ENABLED_PROVIDER_MODELS));
-  AGENTS.forEach(agent=>{
-    const choices=modelsForAgent(agent);
-    if(!choices.includes(agent.model))agent.model=choices[0];
-  });
-  renderContacts();
-}
-function buildProviderModelUI(){
-  document.querySelectorAll('[data-model-provider]').forEach(list=>{
-    const provider=list.dataset.modelProvider;list.innerHTML='';
-    (PROVIDER_MODELS[provider]||[]).forEach(model=>{
-      const chip=document.createElement('button');
-      chip.type='button';chip.className='api-model-chip'+(ENABLED_PROVIDER_MODELS[provider]?.includes(model)?' on':'');chip.textContent=model;
-      chip.addEventListener('click',()=>{
-        const chosen=ENABLED_PROVIDER_MODELS[provider]||[];
-        if(chosen.includes(model)){
-          if(chosen.length===1){showToast('至少保留一个模型咪');return;}
-          ENABLED_PROVIDER_MODELS[provider]=chosen.filter(m=>m!==model);
-        }else ENABLED_PROVIDER_MODELS[provider]=[...chosen,model];
-        chip.classList.toggle('on',ENABLED_PROVIDER_MODELS[provider].includes(model));
-        saveProviderModels();
-      });
-      list.appendChild(chip);
-    });
-  });
-  document.querySelectorAll('.api-save-btn').forEach(btn=>btn.addEventListener('click',async()=>{
-    const item=btn.closest('[data-provider]');
-    const key=item.querySelector('.api-key-input').value.trim();
-    if(!key){showToast('请先输入 API Key');return;}
-    btn.disabled=true;
-    try{const provider=item.dataset.provider;const created=await api('/provider-connections',{method:'POST',body:{provider,name:`${provider==='glm'?'GLM':'OpenRouter'} · ${new Date().toLocaleDateString('zh-CN')}`,api_key:key}});item.querySelector('.api-key-input').value='';const tested=await api(`/provider-connections/${encodeURIComponent(created.provider_connection.id)}/test`,{method:'POST',body:{}});PROVIDER_CONNECTIONS=PROVIDER_CONNECTIONS.filter(p=>p.id!==tested.provider_connection.id);PROVIDER_CONNECTIONS.push(tested.provider_connection);renderProviderSettings();saveProviderModels();showToast(tested.test?.status==='ok'?'已加密保存，连接正常':'已保存，但连接测试未通过');}catch(error){showToast(error.message);}finally{btn.disabled=false;}
-  }));
-  document.querySelectorAll('.refresh-models').forEach(btn=>btn.addEventListener('click',()=>{
-    const item=btn.closest('[data-provider]');buildProviderModelList(item.dataset.provider);showToast('已显示当前支持的模型；后端暂未提供动态模型列表接口');
-  }));
-}
+function saveProviderModels(){}
+function buildProviderModelUI(){}
 function renderProviderSettings(){
-  document.querySelectorAll('[data-provider]').forEach(item=>{const connections=PROVIDER_CONNECTIONS.filter(p=>p.provider===item.dataset.provider&&p.enabled);const ok=connections.some(p=>p.status==='ok');const status=item.querySelector('.accordion-status');status.textContent=!connections.length?'未配置':ok?'已连接':connections.at(-1).status==='error'?'连接异常':'待测试';status.classList.toggle('off',!ok);});
+  window.YanlanGate6?.loadProviderUi?.();
 }
-function buildProviderModelList(provider){
-  const list=document.querySelector(`[data-model-provider="${provider}"]`);if(!list)return;
-  list.innerHTML='';(PROVIDER_MODELS[provider]||[]).forEach(model=>{
-    const chip=document.createElement('button');chip.type='button';chip.className='api-model-chip'+(ENABLED_PROVIDER_MODELS[provider]?.includes(model)?' on':'');chip.textContent=model;
-    chip.addEventListener('click',()=>{
-      const chosen=ENABLED_PROVIDER_MODELS[provider]||[];
-      if(chosen.includes(model)){if(chosen.length===1){showToast('至少保留一个模型咪');return;}ENABLED_PROVIDER_MODELS[provider]=chosen.filter(m=>m!==model);}
-      else ENABLED_PROVIDER_MODELS[provider]=[...chosen,model];
-      chip.classList.toggle('on',ENABLED_PROVIDER_MODELS[provider].includes(model));saveProviderModels();
-    });list.appendChild(chip);
-  });
-}
+function buildProviderModelList(){}
 
 // ── MCP CONNECTIONS ──
 function addMcpSettingsItem(name,url,server=null){
@@ -1303,6 +1237,11 @@ function makeHistItem(conv,agent){
 
 // ── CHAT ──
 let curAgent=null,curConversation=null,activeGeneration=null;
+Object.defineProperties(window,{
+  curAgent:{configurable:true,get:()=>curAgent,set:value=>{curAgent=value;}},
+  curConversation:{configurable:true,get:()=>curConversation,set:value=>{curConversation=value;}},
+  activeGeneration:{configurable:true,get:()=>activeGeneration,set:value=>{activeGeneration=value;}}
+});
 const messageElements=new Map();
 const STREAM_RENDER_INTERVAL=75;
 let chatAutoFollow=true;
@@ -1509,5 +1448,6 @@ document.getElementById('galleryUpload')?.addEventListener('change',async functi
   if(window.lucide) lucide.createIcons();
 })();
 </script>
+<script src="app.js?v=0.2.0-1"></script>
 </body>
 </html>

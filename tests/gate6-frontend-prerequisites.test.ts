@@ -148,6 +148,7 @@ describe('Gate 6 frontend prerequisites: Fastify /app/', () => {
       // reaches the protected boundary and returns 401. In every case it must not
       // be served as an app asset.
       expect(response.statusCode, `${url} must be rejected`).not.toBe(200);
+      if (response.statusCode === 404) expect(response.headers['x-content-type-options'], url).toBe('nosniff');
     }
 
     // light-my-request normalizes dot segments before Fastify sees the raw URL;

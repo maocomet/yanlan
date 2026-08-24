@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { dirname, extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const uiRoot = resolve(testDir, '..');
+const mime = new Map([
+  ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'], ['.woff2', 'font/woff2'], ['.woff', 'font/woff'],
+  ['.ttf', 'font/ttf'], ['.png', 'image/png'], ['.webmanifest', 'application/manifest+json'],
+]);
+const server = createServer(async (request, response) => {
+  try {
+    const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+    const relative = pathname === '/app/' || pathname === '/app' ? 'v6.html' : pathname.startsWith('/app/') ? pathname.slice(5) : '';
+    const file = resolve(uiRoot, relative);
+    if (!relative || (file !== uiRoot && !file.startsWith(`${uiRoot}${sep}`))) throw new Error('not found');
+    const body = await readFile(file);
+    const headers = { 'content-type': mime.get(extname(file)) || 'application/octet-stream', 'x-content-type-options': 'nosniff' };
+    if (relative === 'sw.js') { headers['cache-control'] = 'no-cache'; headers['service-worker-allowed'] = '/app/'; }
+    response.writeHead(200, headers); response.end(body);
+  } catch (_) { response.writeHead(404); response.end('not found'); }
+});
+await new Promise((done) => server.listen(0, '127.0.0.1', done));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const executablePath = [
+  process.env.YANLAN_TEST_BROWSER,
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+].filter(Boolean).find(existsSync);
+assert.ok(executablePath, '需要本机 Edge/Chrome，或设置 YANLAN_TEST_BROWSER');
+
+const results = [];
+function passed(name) { results.push(name); console.log(`PASS ${name}`); }
+function json(route, status, body, headers = {}) { return route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) }); }
+
+let browser;
+try {
+  browser = await chromium.launch({ executablePath, headless: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  const mock = {
+    setupRequired: true, loggedIn: false, refreshStatus: 401, refreshCalls: 0,
+    setupAuthorization: '', preferences: null, preferencePut: null, preferencePuts: [],
+    connections: [], modelRefreshCalls: 0, uploadCalls: 0, messageCalls: 0,
+    messageKeys: [], failFirstMessage: true, syncBootstrapCalls: 0, syncReset: false,
+    modelRefreshError: 0, preferenceConflict: false,
+  };
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request(); const url = new URL(request.url()); const path = url.pathname.slice('/api/v1'.length); const method = request.method();
+    if (path === '/auth/status') return json(route, 200, { setup_required: mock.setupRequired });
+    if (path === '/auth/setup' && method === 'POST') { mock.setupAuthorization = request.headers().authorization || ''; mock.setupRequired = false; return json(route, 201, { account: { id: 'u1', username: 'cat' }, recovery_code: 'RECOVERY-CODE-ONLY-ONCE' }); }
+    if (path === '/auth/login' && method === 'POST') { mock.loggedIn = true; return json(route, 200, { authenticated: true, user: { id: 'u1', username: 'cat' }, device: { id: 'd1' } }); }
+    if (path === '/auth/session') return mock.loggedIn ? json(route, 200, { authenticated: true, device_id: 'd1' }) : json(route, 401, { error: { code: 'session_invalid', message: 'login' } });
+    if (path === '/auth/refresh') { mock.refreshCalls += 1; return json(route, mock.refreshStatus, mock.refreshStatus === 200 ? { authenticated: true } : { error: { code: 'session_revoked', message: 'revoked' } }); }
+    if (path === '/force-401') return json(route, 401, { error: { code: 'session_invalid', message: 'revoked' } });
+    if (path === '/auth/devices') return json(route, 200, { devices: [{ id: 'd1', label: '当前设备', user_agent: 'Edge', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: true }, { id: 'd2', label: '手机', user_agent: 'Android', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: false }] });
+    if (path === '/auth/devices/d2' && method === 'DELETE') return json(route, 200, { device: { id: 'd2', revoked: true } });
+    if (path === '/auth/logout') { mock.loggedIn = false; return json(route, 200, { authenticated: false }); }
+    if (path === '/sync/bootstrap') { mock.syncBootstrapCalls += 1; return json(route, 200, { sync: { wall: `2026-08-24T00:00:0${mock.syncBootstrapCalls}Z`, agents: [], conversations: [], providers: [], mcps: [], devices: [], preferences: mock.preferences } }); }
+    if (path === '/sync/changes') { if (mock.syncReset) { mock.syncReset = false; return json(route, 200, { sync: { reset: true, wall: '2026-08-24T00:00:09Z' } }); } return json(route, 200, { sync: { reset: false, wall: '2026-08-24T00:00:02Z', next_since: '2026-08-24T00:00:02Z', agents: [], conversations: [], providers: [], mcps: [], deleted: [] } }); }
+    if (path === '/sync/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'event: ping\ndata: {"t":1}\n\n' });
+    if (path === '/me/preferences' && method === 'GET') return json(route, 200, { preferences: mock.preferences }, mock.preferences ? { ETag: `"v${mock.preferences.version}"` } : {});
+    if (path === '/me/preferences' && method === 'PUT') { if (mock.preferenceConflict) { mock.preferenceConflict = false; return json(route, 409, { error: { code: 'version_conflict', user_message: '另一设备已更新' } }, { ETag: '"v9"' }); } mock.preferencePut = request.postDataJSON(); mock.preferencePuts.push(mock.preferencePut); const version = (mock.preferences?.version || 0) + 1; mock.preferences = { version, etag: `v${version}`, data: { ...mock.preferences?.data, ...mock.preferencePut.data }, updated_at: new Date().toISOString() }; return json(route, 200, { preferences: mock.preferences }, { ETag: `"v${version}"` }); }
+    if (path === '/provider-connections' && method === 'GET') return json(route, 200, { provider_connections: mock.connections });
+    if (path === '/provider-connections' && method === 'POST') { const body = request.postDataJSON(); const connection = { id: `pc${mock.connections.length + 1}`, provider: body.provider, name: body.name, status: 'untested', enabled: true }; mock.connections.push(connection); return json(route, 201, { provider_connection: connection }); }
+    if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
+    if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [], fetched_at: null, stale: false, next_cursor: null });
+    if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
+    if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [] });
+    if (path === '/agents?limit=100' || path === '/agents') return json(route, 200, { agents: [], next_cursor: null });
+    if (path === '/avatar-assets?limit=100') return json(route, 200, { avatar_assets: [], next_cursor: null });
+    if (path === '/attachments' && method === 'POST') { mock.uploadCalls += 1; return json(route, 201, { attachment: { id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready', processing_status: 'ready' } }); }
+    if (path === '/attachments/att1' && method === 'DELETE') return route.fulfill({ status: 204, body: '' });
+    if (path === '/attachments/att1/content') return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') });
+    if (path === '/attachments/pdf1') return json(route, 200, { attachment: { id: 'pdf1', metadata: { page_count: 7 } } });
+    if (path === '/attachments/audio1/content') return route.fulfill({ status: 200, contentType: 'audio/mpeg', body: Buffer.from([0x49, 0x44, 0x33, 0x04]) });
+    if (path === '/conversations/c1/messages' && method === 'POST') { mock.messageCalls += 1; mock.messageKeys.push(request.headers()['idempotency-key']); if (mock.failFirstMessage) { mock.failFirstMessage = false; return json(route, 500, { error: { code: 'internal_error', user_message: '暂时失败' } }); } const body = request.postDataJSON(); return json(route, 201, { message: { id: 'm1', conversation_id: 'c1', role: 'user', author_kind: 'user', content: body.content, attachments: [{ id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready' }], created_at: new Date().toISOString(), deleted_at: null } }); }
+    if (path === '/conversations/c1/generations' && method === 'POST') return json(route, 202, { generation: { generation_id: 'g1' } });
+    if (path === '/generations/g1/stream') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'id: 1\nevent: generation.completed\ndata: {"generation_id":"g1","status":"completed","message_ids":[]}\n\n' });
+    if (path === '/generations/g1') return json(route, 200, { generation: { generation_id: 'g1', status: 'completed', output_messages: [] } });
+    return json(route, 404, { error: { code: 'not_found', message: path } });
+  });
+
+  await page.goto(`${origin}/app/`, { waitUntil: 'load' });
+  await page.evaluate(() => { document.getElementById('lockScreen').classList.add('hidden'); localStorage.setItem('yl.theme', 'sky'); localStorage.setItem('yl.font', 'wenkai'); });
+  await page.evaluate(() => YanlanGate6.ensureBackendSession());
+  assert.equal(await page.locator('.session-title').textContent(), '首次初始化檐岚');
+  assert.equal(await page.locator('input[name="bootstrap"]').getAttribute('type'), 'password');
+  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890x'); await page.fill('input[name="confirm"]', '1234567890x'); await page.fill('input[name="bootstrap"]', 'temporary-bootstrap');
+  await page.click('#sessionForm button[type="submit"]'); await page.waitForSelector('.auth-recovery');
+  assert.equal(mock.setupAuthorization, 'Bearer temporary-bootstrap');
+  assert.equal(await page.locator('.auth-recovery').textContent(), 'RECOVERY-CODE-ONLY-ONCE');
+  assert.equal(await page.locator('#sessionForm input[type="password"]').count(), 0);
+  passed('setup status gates setup UI; bootstrap/password are transient and recovery code is one-screen only');
+
+  await page.click('#sessionForm button'); await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890x'); await page.click('#sessionForm button[type="submit"]');
+  await page.waitForFunction(() => window.YanlanGate6.state.authenticated && document.getElementById('syncPill')?.textContent.includes('同步'));
+  await page.waitForFunction(() => localStorage.getItem('yl.preferencesMigrated.v2') === '1' && localStorage.getItem('yl.theme') === null);
+  const migrationPut = mock.preferencePuts.find((value) => value.data?.appearance?.theme === 'sky');
+  assert.equal(migrationPut.data.appearance.theme, 'sky'); assert.equal(migrationPut.data.appearance.font, 'wenkai');
+  assert.equal(await page.evaluate(() => localStorage.getItem('yl.theme')), null);
+  assert.equal(await page.locator('#deviceList .device-row').count(), 2);
+  passed('login, device list, sync bootstrap and retry-safe local preference migration');
+
+  mock.syncReset = true; const beforeBootstrap = mock.syncBootstrapCalls;
+  await page.evaluate(async () => { YanlanGate6.state.syncCursor = '2026-08-24T00:00:01Z'; await YanlanGate6.pullSync(false); });
+  assert.ok(mock.syncBootstrapCalls > beforeBootstrap);
+  const frames = await page.evaluate(() => { const out = []; const rest = YanlanGate6.parseSseChunk('event: sync.updated\ndata: {"wall":"w2"}\n\n', (event, data) => out.push([event, data.wall])); return { out, rest }; });
+  assert.deepEqual(frames, { out: [['sync.updated', 'w2']], rest: '' });
+  passed('sync changes cursor, expired reset full bootstrap and SSE parsing');
+
+  await page.evaluate(() => openScreen('scr-settings'));
+  await page.click('[data-provider-v2="deepseek"] .accordion-head'); await page.fill('[data-provider-v2="deepseek"] .provider-key', 'secret-key'); await page.click('[data-provider-v2="deepseek"] .provider-add');
+  await page.waitForFunction(() => document.querySelector('[data-provider-v2="deepseek"] .model-option-name')?.textContent === 'DeepSeek Chat');
+  assert.equal(mock.modelRefreshCalls, 1); assert.equal(await page.inputValue('[data-provider-v2="deepseek"] .provider-key'), '');
+  assert.match(await page.locator('[data-provider-v2="deepseek"] .model-option-meta').textContent(), /64,000 ctx.*工具.*流式/);
+  passed('DeepSeek key is write-only; save invokes real models:refresh and renders backend capabilities');
+
+  mock.modelRefreshError = 429; await page.click('[data-provider-v2="deepseek"] .provider-refresh'); await page.waitForFunction(() => document.querySelector('[data-provider-v2="deepseek"] .provider-status')?.textContent.includes('429')); mock.modelRefreshError = 0;
+  assert.match(await page.locator('[data-provider-v2="deepseek"] .provider-status').textContent(), /429/);
+  passed('Provider refresh surfaces stale/error-class details including 429');
+
+  mock.preferenceConflict = true;
+  await page.evaluate(async () => { YanlanGate6.queuePreferencePatch({ appearance: { theme: 'mint' } }); await YanlanGate6.savePreferences(); });
+  assert.equal(await page.evaluate(() => YanlanGate6.state.conflict && YanlanGate6.state.preferencePatch.appearance.theme), 'mint');
+  await page.evaluate(() => YanlanGate6.savePreferences()); await page.waitForFunction(() => Object.keys(YanlanGate6.state.preferencePatch).length === 0);
+  passed('preferences If-Match conflict keeps local value and explicit retry converges');
+
+  await page.evaluate(() => { closeScreen('scr-settings'); openScreen('scr-chat'); window.curConversation = { id: 'c1' }; window.activeGeneration = null; });
+  await page.setInputFiles('#attachmentInput', { name: 'tiny.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') });
+  await page.waitForFunction(() => YanlanGate6.state.uploads[0]?.status === 'ready');
+  await page.fill('#msgInput', '带图消息'); await page.click('#sendBtn'); await page.waitForFunction(() => document.getElementById('msgInput').value === '带图消息');
+  assert.equal(mock.uploadCalls, 1); assert.equal(await page.locator('#attachmentTray .upload-chip').count(), 1);
+  await page.click('#sendBtn'); await page.waitForFunction(() => YanlanGate6.state.uploads.length === 0);
+  assert.equal(mock.uploadCalls, 1); assert.equal(mock.messageCalls, 2); assert.equal(mock.messageKeys[0], mock.messageKeys[1]);
+  assert.ok(await page.locator('.message-attachment img').count());
+  passed('attachment upload progress state, failed-send retention and idempotent retry without duplicate upload/message');
+
+  const revoked = await page.evaluate(async () => { let count = 0; const original = URL.revokeObjectURL; URL.revokeObjectURL = (...args) => { count += 1; return original.apply(URL, args); }; disposeMessageElements(); await new Promise((resolve) => setTimeout(resolve, 0)); URL.revokeObjectURL = original; return count; });
+  assert.ok(revoked >= 1);
+  passed('authenticated attachment blob URLs are revoked when message elements are disposed');
+
+  await page.evaluate(() => renderMessages([{ id: 'history1', role: 'assistant', content: '历史附件', created_at: new Date().toISOString(), attachments: [{ id: 'pdf1', original_name: 'manual.pdf', mime_type: 'application/pdf', size_bytes: 2000, kind: 'pdf' }, { id: 'audio1', original_name: 'voice.mp3', mime_type: 'audio/mpeg', size_bytes: 4000, kind: 'audio' }] }]));
+  await page.waitForFunction(() => document.querySelector('.message-attachment')?.parentElement?.textContent.includes('7 页') && document.querySelector('.message-attachment audio')?.src.startsWith('blob:'));
+  assert.equal(await page.locator('.message-attachment').count(), 2);
+  passed('history restores PDF page metadata and authenticated playable audio blobs');
+
+  await page.evaluate(() => YanlanGate6.state.syncAbort?.abort());
+  await page.waitForFunction(() => navigator.serviceWorker?.ready);
+  const manifest = await page.evaluate(async () => (await fetch('/app/manifest.webmanifest')).json());
+  assert.equal(manifest.scope, '/app/'); assert.equal(manifest.display, 'standalone'); assert.deepEqual(manifest.icons.map((icon) => icon.sizes), ['192x192', '512x512']);
+  const cacheBoundary = await page.evaluate(async () => { await fetch('/api/v1/auth/status'); const keys = await caches.keys(); const urls = (await Promise.all(keys.map(async (key) => (await caches.open(key)).keys()))).flat().map((request) => request.url); return { keys, urls }; });
+  assert.ok(cacheBoundary.keys.some((key) => key.startsWith('yanlan-app-shell-'))); assert.ok(cacheBoundary.urls.every((url) => !url.includes('/api/')));
+  passed('manifest completeness and Service Worker app-shell cache excludes all API responses');
+
+  const updateMessages = await page.evaluate(() => { const sent = []; YanlanGate6.showWaitingWorker({ postMessage: (value) => sent.push(value) }); document.getElementById('msgInput').value = '未发送草稿'; document.getElementById('updatePwaBtn').click(); const deferred = sent.length === 0; document.getElementById('msgInput').value = ''; document.getElementById('updatePwaBtn').click(); return { deferred, sent }; });
+  assert.deepEqual(updateMessages, { deferred: true, sent: [{ type: 'SKIP_WAITING' }] });
+  passed('waiting worker never forces reload while draft/stream state is active');
+
+  mock.refreshCalls = 0; mock.refreshStatus = 401;
+  const refreshResult = await page.evaluate(async () => { YanlanGate6.state.refreshAttempted = false; try { await YanlanGate6.api('/force-401'); } catch (error) { return error.code; } return 'unexpected'; });
+  assert.equal(refreshResult, 'session_invalid'); assert.equal(mock.refreshCalls, 1);
+  passed('revoked 401 performs at most one refresh and returns to login without a loop');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await context.setOffline(true); await page.waitForFunction(() => document.getElementById('sendBtn').classList.contains('offline-disabled'));
+  assert.match(await page.locator('#syncPill').textContent(), /离线/);
+  assert.equal(await page.locator('[data-provider-v2="deepseek"] .provider-add').evaluate((element) => element.classList.contains('offline-disabled')), true);
+  passed('390x844 layout and offline write controls');
+
+  assert.deepEqual(errors, []);
+  console.log(`\n${results.length} Gate 6 browser checks passed with ${executablePath}`);
+} finally {
+  await browser?.close();
+  await new Promise((done) => server.close(done));
+}

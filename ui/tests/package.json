@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node gate5.browser.test.mjs"
+    "test": "node gate5.browser.test.mjs && node gate6.browser.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.62.1"
