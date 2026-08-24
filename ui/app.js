@@ -129,7 +129,13 @@
         && options.authRetry !== false
         && !isAuthPath(path);
       if (mayRefresh) {
-        if (await refreshSession()) return (await fetchDetailed(path, { ...options, authRetry: false })).data;
+        if (await refreshSession()) {
+          try { return (await fetchDetailed(path, { ...options, authRetry: false })).data; }
+          catch (retryError) {
+            if (retryError instanceof Gate6ApiError && retryError.status === 401) await invalidateSession();
+            throw retryError;
+          }
+        }
         await invalidateSession();
       }
       if (error instanceof Gate6ApiError && error.status === 401 && TERMINAL_AUTH_CODES.has(error.code)) {
@@ -374,15 +380,19 @@
   }
 
   async function syncEventLoop(signal) {
+    let authRetried = false;
     while (!signal.aborted && state.authenticated) {
       if (!navigator.onLine) { await new Promise((resolve) => global.addEventListener('online', resolve, { once: true })); continue; }
       try {
         const response = await fetch(`${API_BASE}/sync/events`, { credentials: 'same-origin', headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal });
         if (response.status === 401) {
+          if (authRetried) { await invalidateSession(); return; }
+          authRetried = true;
           if (!await refreshSession()) { await invalidateSession(); return; }
           continue;
         }
         if (!response.ok || !response.body) throw new Error('sync stream unavailable');
+        authRetried = false;
         const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
         while (!signal.aborted) {
           const { value, done } = await reader.read();
@@ -657,14 +667,13 @@
     });
   }
 
-  async function startUpload(upload) {
+  async function startUpload(upload, authRetried = false) {
     if (!navigator.onLine) { upload.status = 'error'; upload.error = '当前离线，无法上传'; renderUploadTray(); return; }
     upload.status = 'uploading'; upload.progress = 0; upload.error = ''; renderUploadTray();
     try { const data = await uploadAttachment(upload); upload.asset = data.attachment; upload.status = 'ready'; upload.progress = 100; }
     catch (error) {
-      if (error.status === 401 && !upload.authRetried) {
-        upload.authRetried = true;
-        if (await refreshSession()) { await startUpload(upload); return; }
+      if (error.status === 401) {
+        if (!authRetried && await refreshSession()) { await startUpload(upload, true); return; }
         await invalidateSession(); return;
       }
       upload.status = error.code === 'cancelled' ? 'cancelled' : 'error'; upload.error = error.message;

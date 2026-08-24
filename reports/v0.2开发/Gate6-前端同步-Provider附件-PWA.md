@@ -49,7 +49,7 @@
 
 ### 认证
 
-`status → setup | session → refresh(最多一次) → authenticated | login`。普通 API、sync SSE、附件上传 XHR 与附件缩略图/内容 raw fetch 的终态 401 共用幂等 `invalidateSession`：先标记未认证，再安全 abort sync/generation/upload，撤销 Blob、清空私有 DOM/内存，最后显示登录；并发通道只执行一次失效流程。撤销、过期或 refresh 失败不会循环；Secret、密码、恢复码不进入 localStorage、dataset、URL、日志或 Service Worker。
+`status → setup | session → refresh(每个逻辑操作最多一次) → authenticated | login`。普通 API、sync SSE、附件上传 XHR 与附件缩略图/内容 raw fetch 的终态 401 共用幂等 `invalidateSession`：refresh 失败或 refresh 成功但原通道重试仍 401，都会先标记未认证，再安全 abort sync/generation/upload，撤销 Blob、清空私有 DOM/内存，最后显示登录；并发通道只执行一次失效流程。SSE 只有真正成功建连后才重置本周期 auth-retry 额度，不会形成 refresh/401 忙循环。Secret、密码、恢复码不进入 localStorage、dataset、URL、日志或 Service Worker。
 
 ### 同步
 
@@ -68,7 +68,7 @@
 ## 5. PWA 缓存边界
 
 - Manifest：`/app/manifest.webmanifest`，standalone，scope/start URL 均为 `/app/`，含 192/512 `any maskable` PNG。
-- 缓存名：`yanlan-app-shell-v0.2.0-3`；URL 同版本 query。
+- 缓存名：`yanlan-app-shell-v0.2.0-4`；URL 同版本 query。
 - 导航：仅 `/app/` network-first；fetch reject 或 HTTP 非 `ok`（含 5xx）均回退版本化首页。
 - 静态 shell：只对显式 allowlist cache-first；其他请求不拦截。
 - `/api/`：Service Worker 首行排除，不调用 `respondWith`，因此认证、SSE、附件/头像字节、Provider/MCP/偏好响应均不进入 Cache Storage。
@@ -87,8 +87,8 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 ### Edge 浏览器
 
 - `ui/tests/gate5.browser.test.mjs`：9/9（Markdown/KaTeX/mhchem/XSS/流式节流/raw/滚动/字体/390×844/无 CDN）。
-- `ui/tests/gate6.browser.test.mjs`：22/22。
-- 覆盖 setup/login/recover 原表单失败后重试、临时 Secret、设备、偏好迁移、sync reset/SSE、Provider refresh/429、后端 modalities 动态筛选、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、两个真实 Page 并发发送与 completed/aborted 解锁、logout 失败重试与成功清理、普通 API / sync SSE / attachment XHR / attachment raw bytes 四条 401 通道的一次 refresh、统一清理与防循环、thumbnail 401 不回退 content、manifest/SW API 缓存边界与导航 5xx 离线回退、waiting worker、离线与 390×844。
+- `ui/tests/gate6.browser.test.mjs`：25/25。
+- 覆盖 setup/login/recover 原表单失败后重试、临时 Secret、设备、偏好迁移、sync reset/SSE、Provider refresh/429、后端 modalities 动态筛选、ETag 409、附件上传/失败重试/历史 PDF/音频/Blob revoke、两个真实 Page 并发发送与 completed/aborted 解锁、logout 失败重试与成功清理、普通 API / sync SSE / attachment XHR / attachment raw bytes 四条 401 通道的一次 refresh、统一清理与防循环，以及 API / sync SSE / attachment XHR 在 refresh 成功但重试仍 401 时的有限请求次数与终态清理；thumbnail 401 不回退 content；manifest/SW API 缓存边界与导航 5xx 离线回退、waiting worker、离线与 390×844。
 
 ### 已运行命令
 
@@ -98,7 +98,7 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 | `npm run build` | exit 0 |
 | `npm run build:scripts` | exit 0 |
 | `npm ci --prefix ui/tests` | exit 0 |
-| `npm test --prefix ui/tests` | exit 0；31 browser checks（Gate 5 9 + Gate 6 22） |
+| `npm test --prefix ui/tests` | exit 0；34 browser checks（Gate 5 9 + Gate 6 25） |
 | `node --check ui/app.js` | exit 0 |
 | `node --check ui/sw.js` | exit 0 |
 | `node --check ui/tests/gate6.browser.test.mjs` | exit 0 |
@@ -109,6 +109,8 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 
 第二轮复审修复后实际重跑：`npm test --prefix ui/tests`、`npm run typecheck`、`npm run build`、`npm run build:scripts` 及相关 `node --check` 均 exit 0。第二轮新增的三项 Gate 6 浏览器检查首次针对性运行即通过，没有隐藏失败；本轮未重新运行 DB E2E、真机或 Provider 实凭证测试。
 
+第三轮复审修复后再次实际重跑上述前端、typecheck/build/build:scripts 与语法检查，均 exit 0。Gate 6 为 25/25；第三轮新增三项用例覆盖 refresh endpoint 成功、原 API/SSE/XHR 重试仍 401。全量非 DB、DB E2E、真机及真实 Provider 本轮未重跑。
+
 ### 第一轮复审与针对性测试失败记录
 
 - **生产缺陷：认证 listener 跨模式残留。** 首次修复只移除 submit 的 `{once:true}` 后，recover 测试实际显示“`两次密码不一致`”而不是恢复错误；原因是 setup listener 仍挂在复用的 `#sessionForm` 节点。改为每次 `showAuthMode` 替换表单节点，保证模式 listener 隔离，同时保留同一模式失败后的重试能力。
@@ -117,6 +119,10 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 - **测试夹具：离线回退标题期望错误。** 实际 `v6.html` 标题为“檐岚”，测试误写旧展示名；修正 fixture 断言。
 - **测试夹具：sync reset 与 recover 后后台 bootstrap 竞态。** 偶发复用了仍在进行的 `syncPromise`，reset 调用未产生新 bootstrap；测试先等待既有同步完成再注入 reset。
 - **测试夹具：logout revoke 精确数组假设错误。** 页面已有 PDF/音频历史 Blob，成功退出正确撤销了全部 URL，不只人工加入的一个；断言改为验证私有目标包含于完整撤销集合并确认 Map 清空。
+
+### 第三轮针对性测试失败记录
+
+- **测试夹具：旧 sync loop 计入新周期。** 第一次运行 refresh-success/SSE-retry-401 用例时，断言收到 3 次而非预期 2 次 `/sync/events`。原因是测试先清零 Node 侧计数、后停止登录自动启动的旧 sync loop，旧请求在两步之间进入 route；不是生产状态机重复 refresh。夹具改为先 `stopSync()` 并等待旧 AbortSignal 退出，再清零计数并启动被测周期。修正后稳定断言 SSE 请求 2 次、refresh 1 次、随后统一失效；API 与 XHR 新用例首次通过。
 
 ## 7. 安全自查
 
@@ -145,4 +151,5 @@ PWA 图标由内置 ImageGen 生成，项目文件为 `ui/icons/icon-192.png` �
 - `27a32ad`：账号/同步、Provider/附件与 PWA 前端实现。
 - `cfde649`：初版报告与自动化证据。
 - `6675bff`：第一轮复审修复与更新证据。
-- 第二轮统一认证失效清理与任务书总览修复：本报告所在独立提交（不 amend）。
+- `3aeac4c`：第二轮统一认证失效清理与任务书总览修复。
+- 第三轮 refresh-success/retry-401 有限重试修复：本报告所在独立提交（不 amend）。

@@ -50,7 +50,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
 
   const mock = {
-    setupRequired: true, loggedIn: false, refreshStatus: 401, refreshCalls: 0,
+    setupRequired: true, loggedIn: false, refreshStatus: 401, refreshCalls: 0, force401Calls: 0,
     setupFailures: 0, loginFailures: 0, recoverFailures: 0, logoutStatus: 200,
     setupAuthorization: '', preferences: null, preferencePut: null, preferencePuts: [],
     connections: [], modelRefreshCalls: 0, uploadCalls: 0, messageCalls: 0,
@@ -69,7 +69,7 @@ try {
     if (path === '/auth/recover' && method === 'POST') { if (mock.recoverFailures-- > 0) return json(route, 401, { error: { code: 'authentication_error', user_message: '恢复码错误' } }); mock.loggedIn = true; return json(route, 200, { authenticated: true, device: { id: 'd1' } }); }
     if (path === '/auth/session') return mock.loggedIn ? json(route, 200, { authenticated: true, device_id: 'd1' }) : json(route, 401, { error: { code: 'session_invalid', message: 'login' } });
     if (path === '/auth/refresh') { mock.refreshCalls += 1; return json(route, mock.refreshStatus, mock.refreshStatus === 200 ? { authenticated: true } : { error: { code: 'session_revoked', message: 'revoked' } }); }
-    if (path === '/force-401') return json(route, 401, { error: { code: 'session_invalid', message: 'revoked' } });
+    if (path === '/force-401') { mock.force401Calls += 1; return json(route, 401, { error: { code: 'session_invalid', message: 'revoked' } }); }
     if (path === '/auth/devices') return json(route, 200, { devices: [{ id: 'd1', label: '当前设备', user_agent: 'Edge', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: true }, { id: 'd2', label: '手机', user_agent: 'Android', last_seen_at: new Date().toISOString(), revoked_at: null, is_current: false }] });
     if (path === '/auth/devices/d2' && method === 'DELETE') return json(route, 200, { device: { id: 'd2', revoked: true } });
     if (path === '/auth/logout') { if (mock.logoutStatus !== 200) return json(route, mock.logoutStatus, { error: { code: 'provider_error', user_message: '服务暂不可用' } }); mock.loggedIn = false; return json(route, 200, { authenticated: false }); }
@@ -282,6 +282,35 @@ try {
   passed('authenticated attachment bytes retry 401 once, never fall through to content and share terminal cleanup');
 
   mock.attachmentByteStatus.thumbnail = 404; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+
+  await page.evaluate(() => YanlanGate6.stopSync()); await page.waitForTimeout(50);
+  mock.syncEventStatus = 401; mock.syncEventCalls = 0; mock.refreshCalls = 0; mock.refreshStatus = 200;
+  await page.evaluate(() => { YanlanGate6.state.refreshAttempted = false; YanlanGate6.state.attachmentBlobs.set('sync-retry-private', 'blob:sync-retry-private'); document.getElementById('msgList').innerHTML = '<article>sync retry private</article>'; YanlanGate6.startSync(); });
+  await page.waitForFunction(() => !YanlanGate6.state.authenticated && document.getElementById('sessionScreen').classList.contains('visible'));
+  assert.equal(mock.refreshCalls, 1); assert.equal(mock.syncEventCalls, 2);
+  assert.deepEqual(await page.evaluate(() => ({ syncStopped: YanlanGate6.state.syncAbort === null, blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { syncStopped: true, blobs: 0, messages: 0 });
+  passed('sync SSE refresh succeeds once but second 401 invalidates with two finite connection attempts');
+
+  mock.syncEventStatus = 200; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+  mock.uploadStatus = 401; mock.holdUpload = true; mock.uploadCalls = 0; mock.refreshCalls = 0; mock.refreshStatus = 200;
+  await page.setInputFiles('#attachmentInput', { name: 'retry401.png', mimeType: 'image/png', buffer: Buffer.from('private-retry-upload') });
+  await waitFor(() => mock.uploadResolvers.length === 1, 'first held upload 401');
+  await page.evaluate(() => { window.__xhrRetryUpload = YanlanGate6.state.uploads[0]; YanlanGate6.state.attachmentBlobs.set('xhr-retry-private', 'blob:xhr-retry-private'); document.getElementById('msgList').innerHTML = '<article>xhr retry private</article>'; YanlanGate6.state.refreshAttempted = false; });
+  mock.uploadResolvers.shift()(); await waitFor(() => mock.uploadCalls === 2 && mock.uploadResolvers.length === 1, 'second held upload 401'); mock.uploadResolvers.shift()();
+  await page.waitForFunction(() => !YanlanGate6.state.authenticated && document.getElementById('sessionScreen').classList.contains('visible'));
+  assert.equal(mock.refreshCalls, 1); assert.equal(mock.uploadCalls, 2);
+  assert.deepEqual(await page.evaluate(() => ({ uploads: YanlanGate6.state.uploads.length, fileCleared: window.__xhrRetryUpload.file === null, xhrCleared: window.__xhrRetryUpload.xhr === null, blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { uploads: 0, fileCleared: true, xhrCleared: true, blobs: 0, messages: 0 });
+  passed('attachment refresh succeeds once but second XHR 401 invalidates without reviving upload/file');
+
+  mock.uploadStatus = 201; mock.holdUpload = false; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
+  mock.force401Calls = 0; mock.refreshCalls = 0; mock.refreshStatus = 200;
+  await page.evaluate(() => { YanlanGate6.stopSync(); YanlanGate6.state.refreshAttempted = false; YanlanGate6.state.attachmentBlobs.set('api-retry-private', 'blob:api-retry-private'); document.getElementById('msgList').innerHTML = '<article>api retry private</article>'; });
+  const retry401Result = await page.evaluate(async () => { try { await YanlanGate6.api('/force-401'); } catch (error) { return error.code; } return 'unexpected'; });
+  assert.equal(retry401Result, 'session_invalid'); assert.equal(mock.refreshCalls, 1); assert.equal(mock.force401Calls, 2);
+  assert.deepEqual(await page.evaluate(() => ({ blobs: YanlanGate6.state.attachmentBlobs.size, messages: document.getElementById('msgList').childElementCount })), { blobs: 0, messages: 0 });
+  passed('ordinary API refresh succeeds once but retry 401 invalidates and rethrows with two finite requests');
+
+  await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
   mock.refreshCalls = 0; mock.refreshStatus = 401;
   await page.evaluate(() => { YanlanGate6.state.attachmentBlobs.set('revoked', 'blob:revoked-session'); YanlanGate6.state.uploads = [{ file: new File(['private'], 'revoked.txt'), xhr: { abort() {} } }]; document.getElementById('msgList').innerHTML = '<article>private session message</article>'; });
   const refreshResult = await page.evaluate(async () => { YanlanGate6.state.refreshAttempted = false; try { await YanlanGate6.api('/force-401'); } catch (error) { return error.code; } return 'unexpected'; });
