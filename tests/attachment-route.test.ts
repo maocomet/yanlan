@@ -86,12 +86,13 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     }
   });
   afterEach(() => {
+    if (tempDir === undefined) return;
     for (const f of fs.readdirSync(tempDir)) {
       fs.rmSync(path.join(tempDir, f), { force: true });
     }
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
     await t?.pool.end();
   });
 

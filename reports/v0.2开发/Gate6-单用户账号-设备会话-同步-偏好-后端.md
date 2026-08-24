@@ -20,9 +20,9 @@
 
 | 项目 | 收尾结果 |
 |---|---|
-| beforeAll 失败后 teardown | 审查全部同类 DB 测试：48 处 pool close 中，1 处原本已有 `t !== undefined` 守卫，其余 47 处改为只关闭成功创建的 pool。`createTestDb` 失败时保留原始错误，不再由 `t.pool` 二次崩溃覆盖。 |
+| beforeAll 失败后 teardown | 审查全部同类 DB 测试：48 处 pool close 中，1 处原本已有 `t !== undefined` 守卫，其余 47 处改为只关闭成功创建的 pool。后续复查所有本轮触及的 afterAll/afterEach，为 `tempDir` / `dir` / 共享 app 补充赋值守卫，已有 Mock 守卫保留。`createTestDb` 失败时保留原始错误。 |
 | SSH 隧道前置 | `TEST_DB_SSH_HOST` 仍只读取远程环境，不管理 tunnel。读取远程配置前先跨 Windows/Linux 探测 `127.0.0.1:5433`；不可连时 fail-fast，只提示显式 `ssh -N -o ExitOnForwardFailure=yes -L ...`。不打印 `DATABASE_URL`、口令或 `/etc/yanlan.env` 正文。 |
-| generation-lifecycle 收尾 | `waitAllActiveTerminal` 超时改为明确失败；afterEach 先停 Mock，给真实 executor 有界收尾时间，超时后通过所属 app 的真实 abort API 尽力取消，再等待终态 commit 可见。不直改 DB 终态；`startedAt=null` 的无 executor 手工行仍排除。 |
+| generation-lifecycle 收尾 | `waitAllActiveTerminal` 超时明确失败；active 行若 ID 属于 `generationsByApp` 跟踪集合，即使仍为 `pending/startedAt=null` 也必须收尾。abort 不再跳过 tracked pending；app close 后删除对应 map 项。只排除未跟踪且 `startedAt=null` 的手工行。 |
 
 ---
 
@@ -32,7 +32,7 @@
 |---|---|
 | **R3-1 MCP 删除 + tombstone 原子化** | `DELETE /mcp-servers/:id` 改为**同一事务**（`deps.tx.tx`）：`findById → delete → sync_tombstone.record → audit`，任一失败整体回滚（不留下「实体已删除但无 tombstone」的永久不同步）；tombstone 用 tx client 构造（必写，非可选 dep）；commit 后才 `discovery.unregister` + `syncNotifier.bump` + 204。`mcpRouteTestHooks.beforeCommit` 提供失败注入 E2E（事务回滚：MCP 仍存在 + 无 tombstone + 无通知） |
 | **R3-2 External Runtime test 写路径通知** | `POST /external-runtimes/:id/test` 的 `testConnection` 会把 status（ok/error）写回 DB——成功写回 + 审计后 `syncNotifier.bump()`；DB/审计失败（抛错）不通知。测试覆盖 testConnection（而非仅 create） |
-| **R3-3 generation-lifecycle 测试收尾** | ① `TEST_ASYNC_TERMINAL_TIMEOUT_MS` 环境感知终态等待（等待后仍断言真实终态与 DB 一致性）；② `TEST_SSE_READ_TIMEOUT_MS` 环境感知 SSE 读取窗口（Review A3/A4 的 gap catch-up 送达）；③ afterEach 只等真实生命周期（`startedAt` 非空），超时明确失败并走真实 abort 路径尽力收尾，确认无 active lifecycle 后才允许下一次清库。**单跑 16/16（真实 PostgreSQL）** |
+| **R3-3 generation-lifecycle 测试收尾** | ① `TEST_ASYNC_TERMINAL_TIMEOUT_MS` 环境感知终态等待；② `TEST_SSE_READ_TIMEOUT_MS` 环境感知 SSE 读取窗口；③ afterEach 等待 `startedAt` 非空或 ID 已跟踪的所有 active Generation，因此 pending 竞态不会被漏掉；超时明确失败并走真实 abort 路径尽力收尾。**单跑 16/16（真实 PostgreSQL）** |
 
 ---
 
@@ -230,16 +230,30 @@ npx vitest run tests/gate6-account-sync.e2e.test.ts tests/generation-lifecycle.t
 ```
 
 - 结果：exit `1`；2 个 suite 在 collect 前失败，`Tests no tests`。
-- 耗时：Vitest `13.31s`；外部秒表 `28.502s`。
+- 复验结果：Vitest `6.38s`；外部秒表 `8.237s`；exit `1`。
 - 唯一核心错误：`SSH 数据库隧道未就绪：127.0.0.1:5433 不可连接`，并给出终端 A 命令及 `Ctrl+C` 收尾提示。
 - 未出现 `TypeError: Cannot read properties of undefined (reading 'pool')`，未打印连接串、口令或远程环境正文。
+
+#### beforeAll 内建库失败的真实 teardown 验证
+
+使用本机关闭端口和明确假凭据，数据库名仍为 `chat_backend_test`；这使 `resolveTestDatabaseUrl` 成功，但 `createTestDb` 在 beforeAll 内失败。本验证不读取 SSH 配置，不连接 VPS。
+
+```powershell
+$env:TEST_DATABASE_URL='postgresql://fake_user:fake_password@127.0.0.1:1/chat_backend_test'
+npx vitest run tests/attachment-route.test.ts tests/attachment-service.test.ts tests/avatar-route.test.ts tests/avatar-tools.test.ts tests/gate9-e2e.test.ts tests/rate-limit.test.ts tests/provider-model-route.test.ts tests/gate6-account-sync.e2e.test.ts tests/generation-lifecycle.test.ts --no-file-parallelism
+```
+
+- 结果：9 个 DB suite 均只报原始 `connect ECONNREFUSED 127.0.0.1:1`；exit `1`。
+- 混合文件中的非 DB 单测仍为 18 passed；DB 用例 124 skipped。
+- 耗时：Vitest `44.26s`；外部秒表 `45.925s`。
+- 未出现 undefined `tempDir` / `dir` / `app` / `t.pool` 或其他 teardown 二次异常；未使用或输出真实凭据。
 
 #### Gate 6 E2E 真实结果
 
 ```text
 Test Files  1 passed (1)
 Tests       24 passed (24)
-Duration    111.82s (Vitest) / 113.454s (external stopwatch)
+Duration    99.92s (Vitest) / 101.409s (external stopwatch)
 Exit code   0
 ```
 
@@ -272,7 +286,7 @@ Exit code   0
 ```text
 Test Files  1 passed (1)
 Tests       16 passed (16)
-Duration    185.09s (Vitest) / 186.638s (external stopwatch)
+Duration    194.75s (Vitest) / 196.276s (external stopwatch)
 Exit code   0
 ```
 
@@ -285,8 +299,9 @@ Exit code   0
 
 | 命令 | 退出码 |
 |---|---|
-| `npm run typecheck` | 0（`3.999s`，最终 diff） |
+| `npm run typecheck` | 0（`14.266s`，本轮最终代码 diff） |
 | 无 tunnel 双套件 fail-fast | 1（预期失败，无用例收集） |
+| beforeAll 内 `createTestDb` 失败（9 suite） | 1（预期失败，只报原始 ECONNREFUSED） |
 | Gate 6 E2E 24 条 | 0（24/24） |
 | generation-lifecycle 16 条 | 0（16/16） |
 
@@ -301,7 +316,7 @@ Exit code   0
 ## 6. 已知限制（交付自检）
 
 1. **SSH tunnel 是显式人工前置**：测试助手不创建或回收 tunnel。先启动终端 A，再运行终端 B；无 5433 监听时会在读取远程 Secret 前立即报出唯一清晰前置错误。测试后必须在终端 A 按 `Ctrl+C`。
-2. **generation-lifecycle 16/16（R3-3，真实 PostgreSQL）**：保留 `TEST_ASYNC_TERMINAL_TIMEOUT_MS`（终态）+ `TEST_SSE_READ_TIMEOUT_MS`（SSE gap catch-up 送达窗口），等待后**仍断言真实终态与 DB 一致性**。`waitAllActiveTerminal` 不再 warn 后静默继续；超时必定失败，失败前停 Mock、通过业务 abort 取消已跟踪的真实 executor，并再次等待无 active lifecycle。Review A3/A4 的手动 `running`（`startedAt=null`）仍按原说明排除。
+2. **generation-lifecycle 16/16（R3-3，真实 PostgreSQL）**：保留 `TEST_ASYNC_TERMINAL_TIMEOUT_MS`（终态）+ `TEST_SSE_READ_TIMEOUT_MS`（SSE gap catch-up 送达窗口），等待后**仍断言真实终态与 DB 一致性**。tracked ID 不论 `startedAt` 是否为空都参与收尾；超时必定失败，失败前停 Mock、通过业务 abort 取消已跟踪的真实 executor，并再次等待无 active lifecycle。Review A3/A4 只有未跟踪且 `startedAt=null` 的手工 active 行被排除。
 3. **单用户假设**：sync/bootstrap 的 `devices()` 不按 user 过滤（单账号下所有设备同属一用户）；`sync/changes` 的 `wall` 跨实体聚合（单用户量小，可接受）。
 4. **SSE `sync.updated` 为内存推送**：不持久化、无补播——断线客户端重连后主动 bootstrap/changes（幂等），符合「通知不携带正文、前台恢复可短轮询」语义。
 5. **auth.ts 为延续用户工作修改**：`src/server/plugins/auth.ts`（用户未提交文件）被延伸支持设备会话 + 公开认证路径，`/app` 豁免与 cookie 兼容保留；随本 Gate 提交（报告已注明）。

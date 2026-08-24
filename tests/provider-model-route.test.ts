@@ -136,7 +136,7 @@ runIfDb('Gate 1b · Provider 模型发现 API（chat_backend_test）', () => {
     currentFetch = jsonFetch(200, { data: [] });
   });
   afterAll(async () => {
-    await app.close();
+    if (app !== undefined) await app.close();
     await t?.pool.end();
   });
 

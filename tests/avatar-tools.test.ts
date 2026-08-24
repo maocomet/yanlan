@@ -299,12 +299,13 @@ runIfDb('7.2 · avatar 工具 DB 集成（chat_backend_test）', () => {
     }
   });
   afterEach(async () => {
+    if (tempDir === undefined) return;
     for (const f of fs.readdirSync(tempDir)) {
       fs.rmSync(path.join(tempDir, f), { force: true });
     }
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
     await t?.pool.end();
   });
 

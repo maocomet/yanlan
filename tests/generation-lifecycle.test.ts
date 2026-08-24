@@ -139,6 +139,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     await t.truncateAll();
   });
   afterEach(async () => {
+    if (t === undefined) return;
     const errors: unknown[] = [];
     if (mock !== undefined) {
       try {
@@ -249,6 +250,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
         await close();
       } finally {
         openApps.delete(app);
+        generationsByApp.delete(app);
       }
     };
     return app;
@@ -308,7 +310,8 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const active = await repo.findByStatus(['pending', 'running', 'streaming'], { limit: 100 });
-      const realLifecycle = active.items.filter((g) => g.startedAt !== null);
+      const trackedIds = new Set([...generationsByApp.values()].flatMap((ids) => [...ids]));
+      const realLifecycle = active.items.filter((g) => trackedIds.has(g.id) || g.startedAt !== null);
       if (realLifecycle.length === 0) return;
       if (Date.now() > deadline) {
         throw new Error(
@@ -327,11 +330,7 @@ runIfDb('5.4 · Generation 生命周期编排 · Mock 端到端（chat_backend_t
       if (!openApps.has(app)) continue;
       for (const generationId of generationIds) {
         const generation = await repo.findById(generationId);
-        if (
-          generation?.startedAt === null ||
-          generation === undefined ||
-          !['pending', 'running', 'streaming'].includes(generation.status)
-        ) {
+        if (generation === undefined || !['pending', 'running', 'streaming'].includes(generation.status)) {
           continue;
         }
         try {

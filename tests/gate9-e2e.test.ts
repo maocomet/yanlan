@@ -253,7 +253,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
     extMock = undefined;
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
     await t?.pool.end();
   });
 

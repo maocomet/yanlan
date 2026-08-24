@@ -88,12 +88,13 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
     }
   });
   afterEach(() => {
+    if (dir === undefined) return;
     for (const f of fs.readdirSync(dir)) {
       fs.rmSync(path.join(dir, f), { force: true });
     }
   });
   afterAll(async () => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true });
     await t?.pool.end();
   });
 

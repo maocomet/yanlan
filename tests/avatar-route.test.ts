@@ -66,12 +66,13 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     }
   });
   afterEach(async () => {
+    if (tempDir === undefined) return;
     for (const f of fs.readdirSync(tempDir)) {
       fs.rmSync(path.join(tempDir, f), { force: true });
     }
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
     await t?.pool.end();
   });
 
