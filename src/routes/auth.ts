@@ -25,6 +25,16 @@ export interface AuthRouteDeps {
   config: AppConfig;
 }
 
+/** 公开、只读且最小化的首次初始化状态；不返回任何账号或 bootstrap 元数据。 */
+export function registerAuthStatusRoute(
+  app: FastifyInstance,
+  authService: Pick<AuthService, 'hasAccount'>,
+): void {
+  app.get('/api/v1/auth/status', async () => ({
+    setup_required: !(await authService.hasAccount()),
+  }));
+}
+
 /** 登录/恢复等敏感操作的限流：独立 IP 桶 + 独立账号桶（AUTH_RATE_LIMIT_PER_MINUTE）。 */
 class AuthRateLimiter {
   private readonly limiter: SlidingWindowRateLimiter;
@@ -51,6 +61,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   const { config } = deps;
   const secure = config.cookieSecure ?? false;
   const rate = new AuthRateLimiter(config.authRateLimitPerMinute ?? 10);
+  registerAuthStatusRoute(app, deps.authService);
 
   const setSessionCookie = (reply: { header(name: string, value: string): void }, token: string, maxAgeSeconds: number): void => {
     reply.header('Set-Cookie', sessionCookieValue(token, { maxAgeSeconds, secure }));

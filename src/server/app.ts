@@ -125,6 +125,7 @@ import { applyOriginCheck } from './plugins/origin-check.js';
 import { applyRateLimit } from './plugins/rate-limit.js';
 import { applyRequestId } from './plugins/request-id.js';
 import { registerTestRoutes } from './__test/routes.js';
+import { registerAppUiRoutes } from './app-ui.js';
 
 /** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
@@ -250,6 +251,8 @@ export interface BuildAppOptions {
   config?: AppConfig;
   /** logger=false 关闭 pino（测试静音）；默认按 config 开启 */
   logger?: boolean;
+  /** Gate 6 同源 `/app/` 静态资源根目录；测试可注入 fixture。 */
+  appUiRoot?: string;
   /** 覆盖 readyz DB 检查（测试注入 mock；默认用真实 pg pool `SELECT 1`） */
   dbCheck?: () => Promise<boolean>;
   /** 注入 Drizzle 实例（4.7+：Idempotency 持久化 / Repository 使用）。测试注入 chat_backend_test。 */
@@ -370,6 +373,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     uploadPerHour: opts.rateLimitUploadPerHour ?? config.rateLimitUploadPerHour ?? DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR,
     limiter: opts.rateLimiter,
   });
+
+  registerAppUiRoutes(app, { root: opts.appUiRoot });
 
   registerHealthRoutes(app, { config, startedAt, checkDb });
 

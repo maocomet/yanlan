@@ -14,6 +14,7 @@ const EXEMPT_PATHS = new Set(['/healthz', '/readyz', '/meta']);
  * 其余端点仍全部要求有效 Bearer（AUTH_TOKEN）或设备会话 cookie。
  */
 const PUBLIC_AUTH_PATHS = new Set([
+  '/api/v1/auth/status',
   '/api/v1/auth/setup',
   '/api/v1/auth/login',
   '/api/v1/auth/refresh',
