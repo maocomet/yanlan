@@ -251,3 +251,81 @@ R1 仍未执行：Linux/systemd 真实启动与 socket owner/group、真实 OAut
 明确未执行：真实 Claude Code 2.1.231 stream-json、OAuth/Agent SDK credit、PostgreSQL lifecycle/audit/补播、真实 MCP/OB、Linux Unix socket/systemd/cgroup、VPS、Cloudflare、浏览器真机、部署、push、tag/release。OB 第一版仍只读且生产默认 off/unsupported；没有 `chat_history.json`、没有额外 Haiku、没有记忆写改删，也没有 `--dangerously-skip-permissions`。
 
 R2 本地实现到此停止，等待原 Codex 复审；本报告不构成 Gate 7 线上验收或 Gate 8 授权。
+
+## 8. R2.1 原 Codex 复审返修（2026-08-25）
+
+### 8.1 范围与提交
+
+- Worktree：`C:\Users\hp\.codex\worktrees\938a\yannan`；分支：`codex/v0.2-gate7-local`。
+- 返修基线：`d10da10a09b15d13c9eb2c7520ab0c262b2223c3`。开始前分支、HEAD、洁净状态和祖先关系均核验通过。
+- 代码提交：`dc2e6ad`（`fix(gate7): harden R2.1 worker boundaries`）；单一 quota owner 收口提交：`2d304fa`（`refactor(gate7): keep one quota state owner`）。本节文档另作后续提交。
+- 无 migration、公共 API/SSE 或 UI 改动；未部署、推送、创建 tag/Release，未进入 Gate 8。
+
+### 8.2 P0：Claude Code 内置工具与配置隔离
+
+修复位置：`src/cc-worker/session.ts`、`tests/cc-worker-runtime.test.ts`、`tests/cc-cli-adapter.test.ts`。
+
+- 官方 CLI 将 `--tools` 定义为只限制 built-in set，空字符串禁用全部；`--strict-mcp-config` 则只采用显式 `--mcp-config`，两者职责独立：<https://code.claude.com/docs/en/cli-usage>。
+- 最终 argv 固定包含 `--permission-mode dontAsk --tools "" --setting-sources "" --disable-slash-commands --strict-mcp-config --mcp-config <absolute path>`。因此内置 Read/Bash/Edit 等不向模型提供，user/project/local settings、hooks、plugins、skills 与自动发现 MCP 不进入此 headless 进程；唯一 MCP config 仍由 `validateStrictMcpConfig` 强制为绝对命令的 `yanlan-mcp-bridge` stdio 服务。
+- argv 不含 `--dangerously-skip-permissions` 或 `--allow-dangerously-skip-permissions`。OAuth 与 Tool Runtime token 仍仅在子进程 env；测试只使用明显 fake token，未打印或读取真实 Secret。
+- 本机只读 `claude --version/--help` 返回 2.1.226，和部署模板锁定的 2.1.231 不同；没有运行真实 Claude 请求。因此本地证据是官方契约 + argv/fake config 测试，不是 2.1.231 真机或 OAuth 验收。
+
+### 8.3 P1：quota 单一状态链
+
+修复位置：`src/cc-worker/quota.ts`、`src/cc-worker/main.ts`、`src/cc-worker/server.ts` 既有注入点、`deploy/systemd/yanlan-cc-worker.service.example`、`tests/cc-worker-{quota,server,config}.test.ts`。
+
+- Worker 只创建一个 `QuotaRefreshCoordinator`。stream-json `observe()`、`GET /v1/quota` 的 `refresh()`、Generation 完成后的事件驱动 `refresh()` 和可选 `QuotaEndpointClient` 全部读写该实例；旧 `StreamQuotaTracker` 已删除，不再有两份状态。
+- coordinator 统一持有 visible snapshot、last-good cache、10 分钟最低 TTL、single-flight、bounded stale、失败次数和 next-allowed 时间。成功 stream/endpoint 更新同一 last-good；429 使用 Retry-After，其他失败指数退避；失败时返回合规 stale last-good，过期或从未成功则 unsupported。
+- endpoint 由 `CC_QUOTA_ENDPOINT_ENABLED=1` 才启用，systemd 示例默认 `0`。disabled/unconfigured 安全返回 unsupported；401/403 返回 `usage_unauthorized`，不改变聊天健康。没有 30–60 秒轮询，也没有 Claude ping/hello。
+- 集成级测试先让 coordinator 得到成功窗口，再注入 429，随后通过 Worker 私有 socket 实际请求 `/v1/quota`，确认 HTTP 响应依次包含同一 coordinator 的 `request_failed` stale last-good 与 `backoff` 状态。
+
+### 8.4 P1：MCP JSON-RPC lifecycle 与 ID 隔离
+
+修复位置：`src/mcp-bridge/stdio.ts`、`tests/mcp-bridge-stdio.test.ts`。
+
+- 按 MCP 2025-06-18 lifecycle：initialize 必须先完成版本/能力协商，之后 client 才发送 `notifications/initialized`；notification 不得收到响应：<https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle>、<https://modelcontextprotocol.io/specification/2025-06-18/basic/index>。
+- 状态机为 `new → awaiting_initialized → initialized`。提前或重复 `notifications/initialized` 不产生响应且不能绕过状态；重复 initialize request 返回稳定错误；operation request 在 initialized 前返回 `Server not initialized`。所有合法未知 notification 均静默无响应。
+- 若 client 请求版本不受支持，server 按规范返回自己支持的最新 `2025-06-18`；不能接受的 client 应断开。缺失版本仍为 invalid params。
+- pending/cancel key 使用 `n:<number>` / `s:<string>`，external tool call id 同步保留该类型。测试并发启动 ID `1` 与 `"1"`，分别取消并证明 signal 不串扰。
+
+### 8.5 P1：工具调用幂等指纹
+
+修复位置：`src/mcp-bridge/generation-registry.ts`、`src/mcp-bridge/service.ts`、`tests/mcp-bridge-service.test.ts`。
+
+- 每个 externalToolCallId 记录 `{fingerprint,promise}`。fingerprint 对 generationId、agentId、toolName、arguments 做对象 key 排序的 canonical JSON 后计算 SHA-256。
+- 相同 ID 与语义相同请求（包括 arguments 不同 key 顺序）复用同一 Promise；不同工具名或参数返回稳定 `idempotency_conflict`、HTTP 409，绝不返回旧调用结果。
+- 指纹检查仍位于 active Generation/agent authority 内；实际执行继续复用原 executor、sink、audit 与 abort signal，没有新增副作用路径。
+
+### 8.6 P2：quota 响应流式限长
+
+修复位置：`src/cc-worker/quota.ts`、`tests/cc-worker-quota.test.ts`。
+
+- 不再调用 `response.arrayBuffer()`；使用 `ReadableStream` reader 逐块累计，超过 `maxResponseBytes` 立即 `reader.cancel()` 并 abort request。
+- Content-Length 大于上限时读取前拒绝；缺失或虚假偏小 Content-Length 仍由实际流量硬上限保护。测试覆盖无 Content-Length 超大流、虚假偏大/偏小、刚好边界、timeout 和 caller AbortSignal。
+- 对外错误仅为固定 `quota response too large`、`quota response invalid`、endpoint/abort 类错误；不拼接 Authorization、响应正文或 Secret。
+
+### 8.7 R2.1 测试证据
+
+| 命令 | exit | 结果 |
+|---|---:|---|
+| `npm run typecheck` | 0 | 最终代码类型检查通过 |
+| `npm run build` | 0 | 最终代码构建通过 |
+| `npm run build:scripts` | 0 | migration/scripts 构建通过 |
+| `npx eslint <12 个 R2.1 修改源码与测试文件>` | 0 | targeted ESLint 通过 |
+| `npx vitest run tests/cc-worker-runtime.test.ts tests/cc-cli-adapter.test.ts tests/mcp-bridge-stdio.test.ts tests/mcp-bridge-service.test.ts tests/cc-worker-quota.test.ts tests/cc-worker-server.test.ts tests/cc-worker-config.test.ts` | 0 | 修正后 7 files / 52 tests passed |
+| `npx vitest run <17 个 Gate 7/R2/R2.1 聚焦文件>` | 0 | 17 files / 131 tests passed |
+| `npx vitest run tests/cc-worker-quota.test.ts tests/cc-worker-server.test.ts` | 0 | 单一 quota owner 收口后 2 files / 20 tests passed |
+| `SKIP_DB_TESTS=1 npx vitest run` | 0 | 最终代码 56 files passed / 40 skipped；510 passed / 466 skipped（96 files / 976 tests） |
+| `git diff --check` | 0 | 无 whitespace error；只有 CRLF warning |
+| `Get-Process -Name node,vitest,claude` | 0 | 无匹配输出；没有本轮遗留 Node/Vitest/Claude 测试进程 |
+
+失败证据单独记录：首次组合检查中 typecheck 因 `RpcId` 的 TypeScript 窄化错误失败，随后已修复；同次 Vitest 在进入测试前因 Codex filesystem sandbox 无权读取 worktree 上层目录而启动失败。获准后的第一次聚焦测试为 51 passed / 1 failed，失败原因是 synthetic stream cancellation callback 的构造方式不能证明 cancel，修正 fixture 后原命令得到 52/52。上述失败未混写为通过。
+
+### 8.8 未执行与停止点
+
+- 未执行锁定 Claude Code 2.1.231 的真实 argv/MCP/stream-json 验证；本机仅查看 2.1.226 的 version/help，未运行模型请求。
+- 未读取或使用真实 OAuth、S5、API Key、Token；未访问真实 usage/quota endpoint。
+- 未连接真实 PostgreSQL、OB、MCP、VPS、Cloudflare；Linux Unix socket owner/mode、systemd/cgroup、真实 lifecycle/audit/SSE 补播均未验证。
+- 未部署、推送、修改 UI/其他 Gate、创建 tag/Release 或进入 Gate 8。Gate 7 总状态仍为本地阶段，不能标记完成。
+
+R2.1 到此停止，等待原 Codex 再次复审。
