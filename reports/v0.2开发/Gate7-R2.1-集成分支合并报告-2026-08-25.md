@@ -53,6 +53,7 @@
 | 7 | `node --check ui/richtext.js` | 0 | 无输出，语法检查通过 |
 | 8 | `git diff --check` | 0 | 工作区无 whitespace error |
 | 8a | `git diff --check 575366cf..HEAD` | 0 | 完整 fast-forward 范围无 whitespace error |
+| 9 | `Get-Process -Name node,vitest,claude -ErrorAction SilentlyContinue` | 0 | 无匹配输出；没有遗留 Node、Vitest 或 Claude 测试进程 |
 
 测试全部在目标集成 worktree 执行。未设置真实 DB 连接；完整 Vitest 使用调用方明确允许的 `SKIP_DB_TESTS=1`，所有 PostgreSQL 用例按测试框架明确跳过。
 
