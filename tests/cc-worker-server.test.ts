@@ -2,7 +2,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CcWorkerServer, FakeCcRuntimeAdapter, selectCcPromptMessages, serializeCcContext } from '../src/cc-worker/index.js';
+import { CcWorkerServer, FakeCcRuntimeAdapter, parseQuota, QuotaRefreshCoordinator, selectCcPromptMessages, serializeCcContext } from '../src/cc-worker/index.js';
 
 const G1 = '01K00000000000000000000001';
 const G2 = '01K00000000000000000000002';
@@ -73,6 +73,32 @@ describe('CC Worker local IPC server', () => {
     expect((await request(socket, '/healthz', 'GET', undefined, false)).status).toBe(200);
     expect((await request(socket, '/readyz', 'GET', undefined, false)).status).toBe(200);
     expect(adapter.requests).toEqual([]);
+  });
+
+  it('/v1/quota returns the shared coordinator last-good, stale, and backoff state', async () => {
+    const start = new Date('2026-08-25T00:00:00Z');
+    const retry = Object.assign(new Error('fixture 429'), { retryAfterMs: 30_000 });
+    const load = vi.fn()
+      .mockResolvedValueOnce(parseQuota({ windows: [{ kind: 'monthly_agent_sdk', used_percentage: 11 }] }, start))
+      .mockRejectedValue(retry);
+    const quota = new QuotaRefreshCoordinator(load, { ttlMs: 600_000, maxStaleMs: 3_600_000 });
+    await quota.refresh(start);
+    await quota.refresh(new Date(start.getTime() + 600_001));
+    const viewTime = new Date(start.getTime() + 610_000);
+    const server = new CcWorkerServer({
+      adapter: new FakeCcRuntimeAdapter([]), serviceToken: 'local-service-token-123', version: 'test',
+      dependencyReady: async () => true, quota: async () => quota.snapshot(viewTime),
+    });
+    servers.push(server);
+    const socket = localSocket(`yanlan-quota-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const stale = JSON.parse((await request(socket, '/v1/quota')).body) as Record<string, unknown>;
+    expect(stale).toMatchObject({ supported: true, stale: true, reason: 'request_failed', windows: [{ kind: 'monthly_agent_sdk' }] });
+
+    await quota.refresh(viewTime);
+    const backedOff = JSON.parse((await request(socket, '/v1/quota')).body) as Record<string, unknown>;
+    expect(backedOff).toMatchObject({ supported: true, stale: true, reason: 'backoff', windows: [{ kind: 'monthly_agent_sdk' }] });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it('requires service auth, captures init session, falls back to result text, and locks a conversation', async () => {

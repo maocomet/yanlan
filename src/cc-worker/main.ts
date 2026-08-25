@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node
 import { delimiter, isAbsolute } from 'node:path';
 import { ClaudeCliAdapter } from './cli-adapter.js';
 import { CcWorkerServer } from './server.js';
-import { QuotaRefreshCoordinator, StreamQuotaTracker } from './quota.js';
+import { QuotaEndpointClient, QuotaRefreshCoordinator } from './quota.js';
 
 export interface WorkerConfig {
   socketPath: string;
@@ -17,6 +17,9 @@ export interface WorkerConfig {
   expectedClaudeVersion: string;
   workerVersion: string;
   cliEnv: NodeJS.ProcessEnv;
+  quotaEndpointEnabled: boolean;
+  quotaEndpoint?: string;
+  quotaAuthorization?: string;
 }
 
 function required(name: string): string {
@@ -67,6 +70,9 @@ export function loadWorkerConfig(): WorkerConfig {
     expectedClaudeVersion: required('CLAUDE_CODE_VERSION'),
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
     cliEnv,
+    quotaEndpointEnabled: process.env.CC_QUOTA_ENDPOINT_ENABLED === '1',
+    ...(process.env.CC_QUOTA_ENDPOINT === undefined ? {} : { quotaEndpoint: process.env.CC_QUOTA_ENDPOINT }),
+    ...(process.env.CC_QUOTA_ENDPOINT_ENABLED === '1' ? { quotaAuthorization: oauthToken } : {}),
   };
 }
 
@@ -122,17 +128,21 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     privateTempDir: config.privateTempDir,
     env: config.cliEnv,
   });
-  const quota = new StreamQuotaTracker();
-  const quotaRefresh = new QuotaRefreshCoordinator(async () => quota.snapshot(), { ttlMs: 600_000, maxStaleMs: 24 * 60 * 60 * 1_000 });
+  const quotaClient = new QuotaEndpointClient({
+    enabled: config.quotaEndpointEnabled,
+    ...(config.quotaEndpoint === undefined ? {} : { endpoint: config.quotaEndpoint }),
+    ...(config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),
+  });
+  const quota = new QuotaRefreshCoordinator((now) => quotaClient.load(now), { ttlMs: 600_000, maxStaleMs: 24 * 60 * 60 * 1_000 });
   const server = new CcWorkerServer({
     adapter,
     serviceToken: config.serviceToken,
     version: config.workerVersion,
     dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir, config.toolRuntimeSocket].every(existsSync),
     chmodSocket: (path, mode) => chmodSync(path, mode),
-    quota: async () => quota.snapshot(),
+    quota: async () => quota.refresh(),
     onQuotaPayload: (payload) => { quota.observe(payload); },
-    onGenerationFinished: async () => { await quotaRefresh.refresh(); },
+    onGenerationFinished: async () => { await quota.refresh(); },
     onSchemaDrift: (summary) => { process.stderr.write(`${JSON.stringify({ event: 'cc_schema_drift', ...summary })}\n`); },
   });
   await server.listen(config.socketPath);

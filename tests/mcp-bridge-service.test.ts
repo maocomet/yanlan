@@ -44,6 +44,19 @@ describe('private Tool Runtime service (synthetic/fake)', () => {
     expect(audits).toHaveLength(1);
   });
 
+  it('binds an idempotency id to the canonical request fingerprint', async () => {
+    const { service, handler } = harness();
+    const one = service.call({ generationId: G, agentId: A, externalToolCallId: 'mcp:n:8', toolName: 'read_memory', arguments: { b: 2, a: 1 } });
+    const same = service.call({ generationId: G, agentId: A, externalToolCallId: 'mcp:n:8', toolName: 'read_memory', arguments: { a: 1, b: 2 } });
+    expect(one).toBe(same);
+    expect(() => service.call({ generationId: G, agentId: A, externalToolCallId: 'mcp:n:8', toolName: 'read_memory', arguments: { a: 9, b: 2 } }))
+      .toThrowError(expect.objectContaining({ code: 'idempotency_conflict', status: 409 }));
+    expect(() => service.call({ generationId: G, agentId: A, externalToolCallId: 'mcp:n:8', toolName: 'other', arguments: { a: 1, b: 2 } }))
+      .toThrowError(expect.objectContaining({ code: 'idempotency_conflict', status: 409 }));
+    await expect(one).resolves.toMatchObject({ status: 'completed' });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it('fails closed for unbound, write-capable, conflicted, wrong-agent, deleted, and aborted contexts', async () => {
     const write = harness([{ name: 'write_memory', read_only_hint: false }]);
     expect(() => write.service.call({ generationId: G, agentId: A, externalToolCallId: '1', toolName: 'write_memory' })).toThrowError(

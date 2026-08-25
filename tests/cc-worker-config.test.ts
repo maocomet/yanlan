@@ -35,7 +35,18 @@ describe('CC worker secure config', () => {
       HOME: expect.stringContaining('home'), CLAUDE_CONFIG_DIR: expect.stringContaining('.claude'),
       CLAUDE_CODE_OAUTH_TOKEN: expect.any(String), DISABLE_AUTOUPDATER: '1',
     });
+    expect(config).toMatchObject({ quotaEndpointEnabled: false });
+    expect(config.quotaAuthorization).toBeUndefined();
     expect(JSON.stringify({ ...config, cliEnv: { ...config.cliEnv, CLAUDE_CODE_OAUTH_TOKEN: '[REDACTED]' } })).not.toContain('fake-oauth-token-never-print');
+  });
+
+  it('wires the optional quota endpoint only behind an explicit feature flag', () => {
+    stubValidConfig();
+    vi.stubEnv('CC_QUOTA_ENDPOINT_ENABLED', '1');
+    vi.stubEnv('CC_QUOTA_ENDPOINT', 'https://fixture.invalid/usage');
+    const config = loadWorkerConfig();
+    expect(config).toMatchObject({ quotaEndpointEnabled: true, quotaEndpoint: 'https://fixture.invalid/usage', quotaAuthorization: expect.any(String) });
+    expect(JSON.stringify({ ...config, quotaAuthorization: '[REDACTED]', cliEnv: {} })).not.toContain('fake-oauth-token-never-print');
   });
 
   it('fails closed when ANTHROPIC_API_KEY could override subscription OAuth identity', () => {

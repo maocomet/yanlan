@@ -23,6 +23,7 @@ Environment=YANLAN_MCP_CONFIG=/etc/yanlan/claude-mcp.strict.json
 Environment=CC_PRIVATE_TEMP_DIR=/var/lib/yanlan-cc/private
 Environment=CLAUDE_CODE_VERSION=2.1.231
 Environment=CC_WORKER_VERSION=0.2-gate7
+Environment=CC_QUOTA_ENDPOINT_ENABLED=0
 Environment=DISABLE_AUTOUPDATER=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/yanlan-cc

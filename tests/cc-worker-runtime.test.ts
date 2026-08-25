@@ -9,14 +9,16 @@ describe('CC session argv contract', () => {
   it('uses stream-json without a shell or unsafe permission flags', () => {
     expect(buildClaudeStreamArgv({ session: { mode: 'new' }, model: 'claude-sonnet' })).toEqual([
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--include-partial-messages', '--permission-mode', 'dontAsk', '--strict-mcp-config',
+      '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
+      '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
       '--model', 'claude-sonnet',
     ]);
     const resume = buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'session-1' } });
     const fork = buildClaudeStreamArgv({ session: { mode: 'fork', sessionId: 'session-1' } });
     expect(resume).toEqual([
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--include-partial-messages', '--permission-mode', 'dontAsk', '--strict-mcp-config',
+      '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
+      '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
       '--resume', 'session-1',
     ]);
     expect(fork).toEqual([...resume, '--fork-session']);
@@ -34,6 +36,9 @@ describe('CC session argv contract', () => {
     });
     expect(argv).toContain('--strict-mcp-config');
     expect(argv).toEqual(expect.arrayContaining(['--mcp-config', '/run/yanlan/mcp.json', '--system-prompt-file', '/run/yanlan/private/system.txt']));
+    expect(argv.slice(argv.indexOf('--tools'), argv.indexOf('--tools') + 2)).toEqual(['--tools', '']);
+    expect(argv.slice(argv.indexOf('--setting-sources'), argv.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', '']);
+    expect(argv).not.toEqual(expect.arrayContaining(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']));
   });
 });
 

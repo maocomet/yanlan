@@ -7,7 +7,12 @@ export interface BridgeGenerationContext {
   executor: ToolExecutor;
   sink: AdapterEventSink;
   signal: AbortSignal;
-  calls: Map<string, Promise<BridgeToolCallResult>>;
+  calls: Map<string, BridgeCallRecord>;
+}
+
+export interface BridgeCallRecord {
+  fingerprint: string;
+  promise: Promise<BridgeToolCallResult>;
 }
 
 export interface BridgeToolCallResult {

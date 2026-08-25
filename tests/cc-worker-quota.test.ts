@@ -71,7 +71,8 @@ describe('CC quota windows', () => {
     release();
     await one;
     expect(load).toHaveBeenCalledTimes(1);
-    await expect(coordinator.refresh(new Date('2026-08-25T00:01:00Z'))).resolves.toMatchObject({ stale: true, reason: 'ttl' });
+    await expect(coordinator.refresh(new Date('2026-08-25T00:01:00Z'))).resolves.toMatchObject({ stale: false, windows: [{ kind: 'monthly' }] });
+    expect(load).toHaveBeenCalledTimes(1);
 
     const error = Object.assign(new Error('429'), { retryAfterMs: 30_000 });
     const failing = new QuotaRefreshCoordinator(vi.fn(async () => { throw error; }), { ttlMs: 600_000, maxStaleMs: 3_600_000 });
@@ -107,5 +108,53 @@ describe('CC quota windows', () => {
     await expect(failed.load()).rejects.toThrow('quota endpoint failed');
     const timeout = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', timeoutMs: 5, fetchImpl: vi.fn(async (_url, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))) as typeof fetch });
     await expect(timeout.load()).rejects.toThrow('aborted');
+  });
+
+  it('streams quota responses with a hard byte cap, including missing or false content-length', async () => {
+    const secret = 'fake-oauth-never-output';
+    const stream = (chunks: string[], headers?: HeadersInit, onCancel?: () => void): Response => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk)); controller.close(); },
+      cancel() { onCancel?.(); },
+    }), { status: 200, headers });
+    const options = { enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: secret, maxResponseBytes: 32 };
+
+    let cancelled = false;
+    let chunk = 0;
+    const unboundedBody = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new TextEncoder().encode(chunk++ === 0 ? '{"windows":[' : '"'.repeat(40))); },
+      cancel() { cancelled = true; },
+    });
+    const unbounded = new QuotaEndpointClient({ ...options, fetchImpl: vi.fn(async () => new Response(unboundedBody, { status: 200 })) });
+    await expect(unbounded.load()).rejects.toThrow('quota response too large');
+    expect(cancelled).toBe(true);
+
+    const falseSmallLength = new QuotaEndpointClient({ ...options, fetchImpl: vi.fn(async () => stream(['x'.repeat(33)], { 'Content-Length': '1' })) });
+    await expect(falseSmallLength.load()).rejects.toThrow('quota response too large');
+    const falseLargeLength = new QuotaEndpointClient({ ...options, fetchImpl: vi.fn(async () => stream(['{}'], { 'Content-Length': '999' })) });
+    await expect(falseLargeLength.load()).rejects.toThrow('quota response too large');
+
+    const body = JSON.stringify({ windows: [] });
+    const exact = new QuotaEndpointClient({ ...options, maxResponseBytes: Buffer.byteLength(body), fetchImpl: vi.fn(async () => stream([body])) });
+    await expect(exact.load()).resolves.toMatchObject({ supported: true, windows: [] });
+
+    for (const client of [unbounded, falseSmallLength, falseLargeLength]) {
+      try { await client.load(); } catch (error) {
+        expect(String(error)).not.toContain(secret);
+        expect(String(error)).not.toContain('windows');
+      }
+    }
+  });
+
+  it('preserves caller abort while streaming without exposing response data', async () => {
+    const controller = new AbortController();
+    const client = new QuotaEndpointClient({
+      enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-never-output', timeoutMs: 5_000,
+      fetchImpl: vi.fn(async (_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      })) as typeof fetch,
+    });
+    const pending = client.load(new Date(), controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow('aborted');
   });
 });

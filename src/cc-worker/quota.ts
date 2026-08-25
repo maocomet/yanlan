@@ -103,36 +103,69 @@ export interface QuotaRefreshError extends Error { retryAfterMs?: number }
 export class QuotaRefreshCoordinator {
   private readonly cache: QuotaLastGoodCache;
   private inFlight: Promise<QuotaSnapshot> | undefined;
-  private lastSuccessAt = 0;
+  private visible: QuotaSnapshot | undefined;
+  private lastAttemptAt = 0;
   private failures = 0;
   private nextAllowedAt = 0;
 
   constructor(
-    private readonly load: () => Promise<QuotaSnapshot>,
+    private readonly load: (now?: Date) => Promise<QuotaSnapshot>,
     private readonly options: { ttlMs: number; maxStaleMs: number; backoffBaseMs?: number; backoffCapMs?: number },
   ) {
     if (options.ttlMs < 600_000) throw new RangeError('quota TTL must be at least 10 minutes');
     this.cache = new QuotaLastGoodCache(options.maxStaleMs);
   }
 
+  /** Records passive stream-json quota in the same state chain used by refresh and /v1/quota. */
+  observe(payload: unknown, now = new Date()): QuotaSnapshot {
+    const snapshot = parseQuota(payload, now);
+    if (snapshot.supported) {
+      this.visible = this.cache.record(snapshot);
+      this.lastAttemptAt = now.getTime();
+      this.failures = 0;
+      this.nextAllowedAt = 0;
+    } else if (this.visible === undefined) {
+      this.visible = snapshot;
+    }
+    return structuredClone(this.visible ?? snapshot);
+  }
+
+  snapshot(now = new Date()): QuotaSnapshot {
+    if (this.visible === undefined) {
+      return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'not_observed' };
+    }
+    if (this.visible.supported && !this.visible.stale && now.getTime() - Date.parse(this.visible.observedAt) >= this.options.ttlMs) {
+      this.visible = this.cache.fallback(now, 'ttl');
+    }
+    return structuredClone(this.visible);
+  }
+
   refresh(now = new Date()): Promise<QuotaSnapshot> {
     if (this.inFlight !== undefined) return this.inFlight;
     const time = now.getTime();
-    if (time < this.nextAllowedAt || (this.lastSuccessAt > 0 && time - this.lastSuccessAt < this.options.ttlMs)) {
-      return Promise.resolve(this.cache.fallback(now, time < this.nextAllowedAt ? 'backoff' : 'ttl'));
+    if (time < this.nextAllowedAt) {
+      this.visible = this.cache.fallback(now, 'backoff');
+      return Promise.resolve(structuredClone(this.visible));
     }
-    const pending = this.load().then((snapshot) => {
+    if (this.failures === 0 && this.lastAttemptAt > 0 && time - this.lastAttemptAt < this.options.ttlMs) {
+      return Promise.resolve(this.snapshot(now));
+    }
+    const pending = this.load(now).then((snapshot) => {
       this.failures = 0;
       this.nextAllowedAt = 0;
-      this.lastSuccessAt = time;
-      return this.cache.record(snapshot);
+      this.lastAttemptAt = time;
+      this.visible = snapshot.supported
+        ? this.cache.record(snapshot)
+        : this.cache.fallback(now, snapshot.reason ?? 'unsupported');
+      return structuredClone(this.visible);
     }, (error: unknown) => {
       this.failures += 1;
       const retryAfterMs = typeof error === 'object' && error !== null && typeof (error as QuotaRefreshError).retryAfterMs === 'number'
         ? Math.max(0, (error as QuotaRefreshError).retryAfterMs!)
         : Math.min(this.options.backoffCapMs ?? 600_000, (this.options.backoffBaseMs ?? 1_000) * 2 ** (this.failures - 1));
       this.nextAllowedAt = time + retryAfterMs;
-      return this.cache.fallback(now, 'request_failed');
+      this.visible = this.cache.fallback(now, 'request_failed');
+      return structuredClone(this.visible);
     }).finally(() => { if (this.inFlight === pending) this.inFlight = undefined; });
     this.inFlight = pending;
     return pending;
@@ -169,12 +202,15 @@ export interface QuotaEndpointClientOptions {
 export class QuotaEndpointClient {
   constructor(private readonly options: QuotaEndpointClientOptions) {}
 
-  async load(now = new Date()): Promise<QuotaSnapshot> {
+  async load(now = new Date(), signal?: AbortSignal): Promise<QuotaSnapshot> {
     if (!this.options.enabled) return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_disabled' };
     if (this.options.endpoint === undefined || this.options.authorization === undefined) {
       return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_unconfigured' };
     }
     const controller = new AbortController();
+    const abortFromCaller = (): void => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 5_000);
     try {
       const response = await (this.options.fetchImpl ?? fetch)(this.options.endpoint, {
@@ -189,11 +225,52 @@ export class QuotaEndpointClient {
         throw error;
       }
       if (!response.ok) throw new Error('quota endpoint failed');
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > (this.options.maxResponseBytes ?? 256 * 1024)) throw new Error('quota response too large');
+      const bytes = await readBoundedBody(response, this.options.maxResponseBytes ?? 256 * 1024, controller);
       return parseQuota(JSON.parse(new TextDecoder().decode(bytes)) as unknown, now);
-    } finally { clearTimeout(timer); }
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error('quota response invalid');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abortFromCaller);
+    }
   }
+}
+
+async function readBoundedBody(response: Response, maxBytes: number, controller: AbortController): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new RangeError('invalid quota response limit');
+  const declared = response.headers.get('content-length');
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      controller.abort();
+      throw new Error('quota response too large');
+    }
+  }
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        controller.abort();
+        throw new Error('quota response too large');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
 }
 
 function parseRetryAfter(value: string | null, now: Date): number | undefined {

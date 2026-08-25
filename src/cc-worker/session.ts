@@ -19,7 +19,13 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 export function buildClaudeStreamArgv(input: ClaudeStreamArgvInput): string[] {
   const argv = [
     '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--include-partial-messages', '--permission-mode', 'dontAsk', '--strict-mcp-config',
+    '--include-partial-messages', '--permission-mode', 'dontAsk',
+    // CLI contract: --tools restricts only the built-in set; the empty value disables all of it.
+    '--tools', '',
+    // Do not inherit user/project/local settings, hooks, plugins, skills, or auto-discovered MCP.
+    '--setting-sources', '', '--disable-slash-commands',
+    // The sole Yanlan stdio bridge is supplied explicitly below.
+    '--strict-mcp-config',
   ];
   if (input.model !== undefined) {
     if (input.model.length === 0 || input.model.startsWith('-')) throw new Error('invalid model');

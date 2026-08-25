@@ -5,6 +5,7 @@ import { PrivateToolRuntimeClient, PrivateToolRuntimeClientError } from './priva
 
 export const MCP_PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'] as const;
 type RpcId = string | number | null;
+type InitializationState = 'new' | 'awaiting_initialized' | 'initialized';
 interface RpcRequest { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown }
 interface RpcResponse { jsonrpc: '2.0'; id: RpcId; result?: unknown; error?: { code: number; message: string; data?: unknown } }
 
@@ -14,26 +15,24 @@ export interface McpBridgeBackend {
 }
 
 export class McpStdioBridge {
-  private initialized = false;
+  private initializationState: InitializationState = 'new';
   private readonly pending = new Map<string, AbortController>();
 
   constructor(private readonly backend: McpBridgeBackend) {}
 
   async dispatch(raw: unknown): Promise<RpcResponse | undefined> {
     const request = object(raw) as RpcRequest | undefined;
+    const hasId = request !== undefined && Object.prototype.hasOwnProperty.call(request, 'id');
     const id = rpcId(request?.id);
     const method = typeof request?.method === 'string' ? request.method : undefined;
     if (request?.jsonrpc !== '2.0' || method === undefined) return error(id, -32600, 'Invalid Request');
-    if (method === 'notifications/initialized') { this.initialized = true; return undefined; }
-    if (method === 'notifications/cancelled') {
-      const params = object(request.params);
-      const cancelledId = rpcId(params?.requestId);
-      if (cancelledId !== null) this.pending.get(String(cancelledId))?.abort();
+    if (!hasId) {
+      this.notification(method, object(request.params));
       return undefined;
     }
-    if (id === null) return error(null, -32600, 'Request id is required');
+    if (id === null) return error(null, -32600, 'Request id must be a string or number');
     if (method === 'initialize') return this.initialize(id, object(request.params));
-    if (!this.initialized) return error(id, -32002, 'Server not initialized');
+    if (this.initializationState !== 'initialized') return error(id, -32002, 'Server not initialized');
     if (method === 'tools/list') {
       try {
         const tools = await this.backend.list();
@@ -44,23 +43,36 @@ export class McpStdioBridge {
     return error(id, -32601, 'Method not found');
   }
 
-  private initialize(id: RpcId, params: Record<string, unknown> | undefined): RpcResponse {
-    const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
-    if (!(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested)) {
-      return error(id, -32602, 'Unsupported protocol version', { supported: MCP_PROTOCOL_VERSIONS });
+  private notification(method: string, params: Record<string, unknown> | undefined): void {
+    if (method === 'notifications/initialized') {
+      if (this.initializationState === 'awaiting_initialized') this.initializationState = 'initialized';
+      return;
     }
+    if (method === 'notifications/cancelled') {
+      const cancelledId = rpcId(params?.requestId);
+      if (this.initializationState === 'initialized' && cancelledId !== null) this.pending.get(rpcIdKey(cancelledId))?.abort();
+    }
+  }
+
+  private initialize(id: RpcId, params: Record<string, unknown> | undefined): RpcResponse {
+    if (this.initializationState !== 'new') return error(id, -32600, 'Initialize request already received');
+    const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+    if (requested === '') return error(id, -32602, 'Invalid protocol version');
+    const negotiated = (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested) ? requested : MCP_PROTOCOL_VERSIONS[0];
+    this.initializationState = 'awaiting_initialized';
     return ok(id, {
-      protocolVersion: requested,
+      protocolVersion: negotiated,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: 'yanlan-mcp-bridge', version: '0.2-gate7-r2' },
     });
   }
 
-  private async call(id: RpcId, params: Record<string, unknown> | undefined): Promise<RpcResponse> {
+  private async call(id: Exclude<RpcId, null>, params: Record<string, unknown> | undefined): Promise<RpcResponse> {
     const name = typeof params?.name === 'string' ? params.name : '';
     if (name === '' || name.length > 128) return error(id, -32602, 'Invalid tool name');
     const controller = new AbortController();
-    const key = String(id);
+    const key = rpcIdKey(id);
+    if (this.pending.has(key)) return error(id, -32600, 'Request id is already in flight');
     this.pending.set(key, controller);
     try {
       const result = await this.backend.call(`mcp:${key}`, name, params?.arguments, controller.signal);
@@ -156,5 +168,6 @@ function error(id: RpcId, code: number, message: string, data?: unknown): RpcRes
   return { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } };
 }
 function rpcId(value: unknown): RpcId { return typeof value === 'string' || typeof value === 'number' || value === null ? value : null; }
+function rpcIdKey(id: Exclude<RpcId, null>): string { return typeof id === 'number' ? `n:${id}` : `s:${id}`; }
 function object(value: unknown): Record<string, unknown> | undefined { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
 function safeJson(value: unknown): string { try { return JSON.stringify(value ?? null); } catch { return 'null'; } }

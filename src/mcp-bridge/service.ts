@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { redactDeep } from '../secret/redact.js';
 import type { NormalizedToolCall, RuntimeToolDeclaration } from '../runtime/types.js';
 import { ulid } from '../types/ulid.js';
@@ -47,8 +48,14 @@ export class PrivateToolRuntimeService {
 
   call(request: BridgeCallRequest): Promise<BridgeToolCallResult> {
     const context = this.context(request.generationId, request.agentId);
+    const fingerprint = requestFingerprint(request);
     const existing = context.calls.get(request.externalToolCallId);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined) {
+      if (existing.fingerprint !== fingerprint) {
+        throw new PrivateToolRuntimeError('idempotency_conflict', 'tool call id is already bound to a different request', 409);
+      }
+      return existing.promise;
+    }
     if (this.activeCalls >= this.maxConcurrentCalls) {
       throw new PrivateToolRuntimeError('provider_overloaded', 'tool concurrency limit reached', 429);
     }
@@ -62,7 +69,7 @@ export class PrivateToolRuntimeService {
     }
     const pending = this.execute(context, declaration, request).finally(() => { this.activeCalls -= 1; });
     this.activeCalls += 1;
-    context.calls.set(request.externalToolCallId, pending);
+    context.calls.set(request.externalToolCallId, { fingerprint, promise: pending });
     return pending;
   }
 
@@ -122,6 +129,24 @@ export class PrivateToolRuntimeService {
     if (context.signal.aborted) throw new PrivateToolRuntimeError('generation_aborted', 'Generation has been aborted', 409);
     return context;
   }
+}
+
+function requestFingerprint(request: BridgeCallRequest): string {
+  const canonical = canonicalJson({
+    generationId: request.generationId,
+    agentId: request.agentId,
+    toolName: request.toolName,
+    arguments: request.arguments ?? null,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).sort().filter((key) => record[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
 }
 
 function sanitizeDeclaration(tool: RuntimeToolDeclaration): RuntimeToolDeclaration {

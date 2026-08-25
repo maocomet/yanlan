@@ -24,17 +24,28 @@ describe('Yanlan MCP stdio Bridge (official MCP JSON-RPC shape, fake backend)', 
     });
     backend.call.mockResolvedValueOnce({ status: 'failed', error: { code: 'tool_error', message: 'failed' } });
     await expect(bridge.dispatch(request(4, 'tools/call', { name: 'broken', arguments: {} }))).resolves.toMatchObject({ result: { isError: true } });
-    expect(backend.call).toHaveBeenCalledWith('mcp:3', 'read_memory', { q: 'x' }, expect.any(AbortSignal));
+    expect(backend.call).toHaveBeenCalledWith('mcp:n:3', 'read_memory', { q: 'x' }, expect.any(AbortSignal));
   });
 
-  it('rejects unsupported versions, pre-init methods, malformed requests, and unknown methods', async () => {
+  it('negotiates unsupported versions and rejects pre-init, repeated init, malformed, and unknown requests', async () => {
     const bridge = new McpStdioBridge({ list: async () => [], call: async () => ({ status: 'completed' }) });
-    await expect(bridge.dispatch(request(1, 'initialize', { protocolVersion: '1900-01-01' }))).resolves.toMatchObject({ error: { code: -32602 } });
+    await expect(bridge.dispatch(request(1, 'initialize', { protocolVersion: '1900-01-01' }))).resolves.toMatchObject({ result: { protocolVersion: '2025-06-18' } });
     await expect(bridge.dispatch(request(2, 'tools/list'))).resolves.toMatchObject({ error: { code: -32002 } });
     await expect(bridge.dispatch({ jsonrpc: '1.0', id: 3, method: 'initialize' })).resolves.toMatchObject({ error: { code: -32600 } });
-    await bridge.dispatch(request(4, 'initialize', { protocolVersion: '2024-11-05' }));
+    await expect(bridge.dispatch(request(4, 'initialize', { protocolVersion: '2024-11-05' }))).resolves.toMatchObject({ error: { code: -32600 } });
     await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' });
     await expect(bridge.dispatch(request(5, 'secrets/list'))).resolves.toMatchObject({ error: { code: -32601 } });
+  });
+
+  it('never responds to notifications and ignores initialized before a successful initialize', async () => {
+    const bridge = new McpStdioBridge({ list: async () => [], call: async () => ({ status: 'completed' }) });
+    await expect(bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/unknown', params: { future: true } })).resolves.toBeUndefined();
+    await expect(bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' })).resolves.toBeUndefined();
+    await expect(bridge.dispatch(request(1, 'tools/list'))).resolves.toMatchObject({ error: { code: -32002 } });
+    await bridge.dispatch(request(2, 'initialize', { protocolVersion: '2025-06-18' }));
+    await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    await expect(bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' })).resolves.toBeUndefined();
+    await expect(bridge.dispatch(request(3, 'tools/list'))).resolves.toMatchObject({ result: { tools: [] } });
   });
 
   it('processes cancellation while a tool call is pending', async () => {
@@ -53,6 +64,27 @@ describe('Yanlan MCP stdio Bridge (official MCP JSON-RPC shape, fake backend)', 
     await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9 } });
     await expect(pending).resolves.toMatchObject({ result: { isError: true } });
     expect(seenSignal.aborted).toBe(true);
+  });
+
+  it('isolates numeric and string request ids for pending calls and cancellation', async () => {
+    const signals = new Map<string, AbortSignal>();
+    const bridge = new McpStdioBridge({
+      list: async () => [],
+      call: async (id, _name, _args, signal) => {
+        signals.set(id, signal!);
+        return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ status: 'failed', error: { code: 'cancelled', message: id } }), { once: true }));
+      },
+    });
+    await bridge.dispatch(request(1, 'initialize', { protocolVersion: '2025-06-18' }));
+    await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const numeric = bridge.dispatch(request(1, 'tools/call', { name: 'slow' }));
+    const string = bridge.dispatch({ ...request(1, 'tools/call', { name: 'slow' }), id: '1' });
+    await vi.waitFor(() => expect(signals.size).toBe(2));
+    await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } });
+    await expect(numeric).resolves.toMatchObject({ id: 1, result: { isError: true } });
+    expect(signals.get('mcp:s:1')?.aborted).toBe(false);
+    await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: '1' } });
+    await expect(string).resolves.toMatchObject({ id: '1', result: { isError: true } });
   });
 
   it('keeps stdout protocol-only for malformed, oversized, and truncated lines without echoing body or Secret', async () => {
