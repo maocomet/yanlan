@@ -329,3 +329,14 @@ R2 本地实现到此停止，等待原 Codex 复审；本报告不构成 Gate 7
 - 未部署、推送、修改 UI/其他 Gate、创建 tag/Release 或进入 Gate 8。Gate 7 总状态仍为本地阶段，不能标记完成。
 
 R2.1 到此停止，等待原 Codex 再次复审。
+
+## 9. R3 真实环境验收暂停摘要（2026-08-25）
+
+R3 在独立 worktree `D:\yannan.worktrees\gate7-r3-real-validation`、分支 `codex/v0.2-gate7-r3-real-validation` 上从已复审基线 `f17a58a70f75e5b80a8fe3295a1d47b1cc8a8a34` 开始。代码提交 `662c3df` 只包含真实 DB 验收所需的 migration verifier、安全测试库选择与测试改动；没有 UI/API/SSE/migration SQL 变更。
+
+- 真实 PostgreSQL（仅 `_test`）：journal 0000~0011、空库全量/幂等、0010→0011/数据保留/幂等均 exit 0；`chat_backend_test` 仅前向应用 0011。新增 Gate 7 DB lifecycle 2/2；12-file 聚焦回归最终 138/138。首次回归 137/138 暴露既有 race fake 以 `outboundRuns` 错当异步 DB sink 完成信号，补充 `midStreamReached` barrier 后隔离 3/3、全量 138/138。
+- 测试安全边界：安全审查拒绝从远端环境文件取得数据库连接信息，未读取 Secret；改用 postgres peer auth。所有临时库名含 `_test`，共享测试库不被 truncate；两个一次性库和两个 `/tmp` 测试目录在零会话后精确删除。最终共享测试库 Active Generation=0、非 idle 会话=0，本地 5433 listener/Node/Vitest/Claude 测试进程=0。
+- CC VPS 只读：Node 22.23.2、Claude Code 2.1.231；GOST 与 egress kill switch active/enabled；7890 仅回环、非回环 TCP 仅 SSH。Secret 文件只检查 metadata/非空，未读正文。仅用 `--version`/`--help` 取得 `--tools ""`、settings sources、slash commands、strict MCP 与 MCP config 的真实 CLI help 证据；没有模型请求。
+- Phase D 暂停：VPS 没有 PostgreSQL，真实 private Tool Runtime/backend staging 需要本地 DB。安装 Ubuntu PostgreSQL 会持久修改系统，审批要求用户明确授权；安装命令未执行，staging release/unit/socket/Secret 均未创建。未进入 OAuth、真实 stream-json、MCP/OB/quota smoke 或 Gate 8。
+
+完整命令、exit code、数量、脱敏范围和未执行项见 `Gate7-R3-真实环境验收报告-2026-08-25.md`。Gate 7 总状态仍未完成。
