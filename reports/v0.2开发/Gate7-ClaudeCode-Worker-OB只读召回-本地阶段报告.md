@@ -124,4 +124,17 @@
 - 浏览器/真机、Cloudflare、VPS、部署、远程 migration、tag/release：全部未执行。
 - 未进入 Gate 8。
 
+## 6. 变更文件清单
+
+- Worker/协议：`src/cc-worker/*.ts`（adapter、CLI/fake、NDJSON/events/stderr、server/main、session/coordinator、quota/state machine）。
+- Backend 集成：`src/chat/{generation-create,lifecycle,retry,types}.ts`、`src/context/{assembler,truncation}.ts`、`src/server/app.ts`。
+- IPC/External Runtime：`src/external/{adapter,protocol,unix-fetch}.ts`、`src/external-runtime/external-runtime-secret.ts`、`src/runtime/{external-adapter-runtime,types}.ts`。
+- 记忆召回：`src/memory-recall/{index,service,types}.ts`。
+- DB/repository：`src/db/schema/index.ts`、`src/repository/{index,cc-session-binding,cc-generation-run}.ts`。
+- API：`src/routes/{conversation,generation}.ts`。
+- Migration：`drizzle/0011_wild_slyde.sql`、`drizzle/meta/0011_snapshot.json`、`drizzle/meta/_journal.json`、`scripts/verify-migrations.ts`。
+- 服务模板：`deploy/systemd/yanlan-cc-worker.service.example`、`deploy/claude-code/mcp.strict.example.json`、`package.json`。
+- 测试：新增 `tests/cc-*.test.ts`、`tests/memory-recall.unit.test.ts`；修改 `tests/context-assembler.unit.test.ts`、`tests/schema.test.ts`。
+- 文档：本报告与 `reports/v0.2开发/檐岚-v0.2-开发任务书.md` Gate 7 复选框。
+
 因此本提交是 **Gate 7 可独立复审的本地阶段**，不是 Gate 7 全部上线验收完成。真实协议/DB/VPS 项必须由原 Codex 在授权环境复审并另行决定。
