@@ -7,14 +7,17 @@ import { runMigrations } from './migrate.js';
 /**
  * 9.1 · Migration 空库 / 旧库升级验证脚本（第九关顺序书 §13 ② 决策）。
  *
- * 功能（零 schema / migration 变更，9-6）：
- *  ① 空库全量执行：CREATE `chat_backend_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0003）
- *     → 断言 23 表（以 tests/schema.test.ts 清单为基准）+ 关键索引 + CHECK 约束 → **再执行一次确认幂等**
+ * 功能（零 schema / migration 变更）：
+ *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0011）
+ *     → 断言 33 表（以 tests/schema.test.ts 清单为基准）+ 关键索引 + CHECK 约束 → **再执行一次确认幂等**
  *     （重复执行不报重复对象错误）→ 清理临时库。
- *  ② 旧库升级：CREATE `chat_backend_legacy_<suffix>` → 临时迁移目录只含 0000~0002（复制 SQL + 精简
- *     _journal.json）→ `runMigrations(临时目录)` 构造旧版本库 → 插入一条旧数据 →
- *     `runMigrations(drizzle 全量)` 应用 0003 → 断言 `external_runtime_config.auth_token_ciphertext`
- *     列存在 + 旧数据保留 → 清理临时库。
+ *  ② Gate 7 升级：CREATE `chat_backend_test_upgrade0010_<suffix>` → 临时迁移目录只含 0000~0010
+ *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011 → 断言 Gate 7
+ *     两表、索引、CHECK、哨兵数据保留与二次 migrate 幂等 → 清理临时库。
+ *
+ * 受控环境可预先创建两个 `_test` 数据库，再通过 `MIGRATION_VERIFY_EMPTY_DB` 与
+ * `MIGRATION_VERIFY_UPGRADE_DB` 交给本脚本验证；此模式不创建或删除数据库，适用于业务 role
+ * 没有 CREATEDB、由 postgres peer auth 在脚本外管理测试库生命周期的场景。
  *
  * 权限：CREATE / DROP DATABASE 需 postgres superuser 或 `chat_backend` role 的 CREATEDB 权限；
  *  VPS 由父进程以 postgres peer auth（或 DATABASE_URL 指定有 CREATEDB 的 role）执行。
@@ -24,7 +27,7 @@ import { runMigrations } from './migrate.js';
  * 用法：`npm run verify:migrations`（编译后 `node dist/scripts/verify-migrations.js`，需 DATABASE_URL）
  */
 
-// ── 断言基准（与 tests/schema.test.ts 的 27 表清单一致；索引 / CHECK 为关键抽查） ──────────
+// ── 断言基准（与 tests/schema.test.ts 的 33 表清单一致；索引 / CHECK 为关键抽查） ──────────
 const TABLE_COUNT = 33;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
@@ -123,6 +126,38 @@ function withSuffix(): string {
   return `${process.pid}_${Date.now().toString(36)}_${Math.floor(Math.random() * 0xffff).toString(36)}`;
 }
 
+function assertTestDatabaseName(name: string, label: string): void {
+  if (!/^[a-z0-9_]+$/u.test(name) || !name.includes('_test')) {
+    throw new Error(`${label} 必须是仅含小写字母/数字/下划线且明确包含 _test 的数据库名`);
+  }
+}
+
+function readJournal(): {
+  version: string;
+  dialect: string;
+  entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
+} {
+  return JSON.parse(readFileSync(join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')) as {
+    version: string;
+    dialect: string;
+    entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
+  };
+}
+
+function assertJournalThrough0011(): void {
+  const entries = readJournal().entries;
+  if (entries.length !== 12) throw new Error(`migration journal 应有 12 项（0000~0011），实际 ${entries.length}`);
+  entries.forEach((entry, index) => {
+    const prefix = index.toString().padStart(4, '0');
+    if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
+      throw new Error(`migration journal 在 idx=${index} 不连续或 tag 不匹配`);
+    }
+    readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
+  });
+  if (!entries[11]?.tag.startsWith('0011_')) throw new Error('migration journal 最后一项必须是 0011');
+  console.log('[journal] 0000~0011 连续，SQL 文件均存在');
+}
+
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
 async function createDatabase(databaseUrl: string, name: string): Promise<void> {
   const client = new pg.Client({ connectionString: adminUrl(databaseUrl) });
@@ -192,7 +227,7 @@ async function listCheckConstraints(databaseUrl: string): Promise<Set<string>> {
   return new Set(rows.map((r) => `${r.table_name as string}.${r.name as string}`));
 }
 
-/** 断言 23 表 + 关键索引 + 关键 CHECK；多余业务表也视为失败（防漂移）。 */
+/** 断言 33 表 + 关键索引 + 关键 CHECK；多余业务表也视为失败（防漂移）。 */
 async function assertFullSchema(databaseUrl: string, label: string): Promise<void> {
   const tables = await listPublicTables(databaseUrl);
   const missing = KEY_TABLES.filter((t) => !tables.has(t));
@@ -221,120 +256,117 @@ async function assertFullSchema(databaseUrl: string, label: string): Promise<voi
   );
 }
 
-// ── 旧库升级 ─────────────────────────────────────────────────────────────────────────────
-/** 构造只含 0000~0002 的临时迁移目录（复制 SQL + 精简 _journal.json），返回目录路径。 */
-function buildLegacyMigrationsFolder(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'drizzle-legacy-'));
+// ── 0010 → 0011 升级 ────────────────────────────────────────────────────────────────────
+/** 构造只含 0000~lastIndex 的临时迁移目录（复制 SQL + 精简 _journal.json）。 */
+function buildMigrationsFolderThrough(lastIndex: number): string {
+  const dir = mkdtempSync(join(tmpdir(), `drizzle-through-${lastIndex}-`));
   const metaDir = join(dir, 'meta');
   mkdirSync(metaDir, { recursive: true });
-  const journal = JSON.parse(readFileSync(join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')) as {
-    version: string;
-    dialect: string;
-    entries: Array<{ idx: number; version: string; when: number; tag: string; breakpoints: boolean }>;
-  };
-  const legacyJournal = {
+  const journal = readJournal();
+  const partialJournal = {
     version: journal.version,
     dialect: journal.dialect,
-    entries: journal.entries.slice(0, 3),
+    entries: journal.entries.slice(0, lastIndex + 1),
   };
-  writeFileSync(join(metaDir, '_journal.json'), `${JSON.stringify(legacyJournal, null, 2)}\n`);
-  for (const entry of legacyJournal.entries) {
+  writeFileSync(join(metaDir, '_journal.json'), `${JSON.stringify(partialJournal, null, 2)}\n`);
+  for (const entry of partialJournal.entries) {
     const sql = readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
     writeFileSync(join(dir, `${entry.tag}.sql`), sql);
   }
   return dir;
 }
 
-async function verifyLegacyUpgrade(databaseUrl: string, legacyDb: string): Promise<void> {
-  const url = dbUrl(databaseUrl, legacyDb);
-  const legacyDir = buildLegacyMigrationsFolder();
+async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promise<void> {
+  const url = dbUrl(databaseUrl, upgradeDb);
+  const through0010Dir = buildMigrationsFolderThrough(10);
   try {
-    // 1. 构造旧版本库：只应用 0000~0002
-    await runMigrations(url, legacyDir);
-    console.log('[legacy] 0000~0002 应用完成（旧版本库构造成功）');
+    await runMigrations(url, through0010Dir);
+    console.log('[upgrade0010] 0000~0010 应用完成（Gate 6 基线构造成功）');
 
-    // 2. 前置断言：0003 的 auth_token_ciphertext 列尚不存在（确认处于旧版本状态）
-    const colsBefore = await query(
+    const gate7TablesBefore = await query(
       url,
-      `SELECT column_name AS name FROM information_schema.columns
-        WHERE table_name = 'external_runtime_config' AND column_name = 'auth_token_ciphertext'`,
+      `SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name IN ('cc_session_binding', 'cc_generation_run')`,
     );
-    if (colsBefore.length > 0) {
-      throw new Error('[legacy] 前置断言失败：0000~0002 之后不应存在 auth_token_ciphertext 列');
+    if (gate7TablesBefore.length !== 0) {
+      throw new Error('[upgrade0010] 前置断言失败：0010 基线不应存在 Gate 7 表');
     }
 
-    // 3. 插入一条旧数据（0000 已建 external_runtime_config 表）
     await query(
       url,
-      `INSERT INTO external_runtime_config
-         (id, name, base_url, auth_token_ref, capabilities, status, enabled, created_at, updated_at)
-       VALUES
-         ('legacy-check-1', 'legacy-ext', 'http://127.0.0.1:9', 'external:sk_legacy', '{}'::jsonb, 'unknown', 1, now(), now())`,
+      `INSERT INTO settings (key, value, description, updated_at)
+       VALUES ('gate7-migration-sentinel', '{"safe":true}'::jsonb, 'non-secret migration sentinel', now())`,
     );
 
-    // 4. 应用 0003（全量迁移目录；0000~0002 同内容 hash 已应用 → 幂等跳过，只跑 0003）
     await runMigrations(url, DRIZZLE_DIR);
-    console.log('[legacy] 0003~0004 应用完成（旧库升级成功）');
+    console.log('[upgrade0010] 0011 应用完成');
+    await assertFullSchema(url, 'upgrade0010');
 
-    // 5. 断言 0003 列存在
-    const colsAfter = await query(
-      url,
-      `SELECT column_name AS name FROM information_schema.columns
-        WHERE table_name = 'external_runtime_config' AND column_name = 'auth_token_ciphertext'`,
-    );
-    if (colsAfter.length !== 1) {
-      throw new Error('[legacy] 断言失败：应用 0003 后 external_runtime_config.auth_token_ciphertext 列应存在');
+    const rows = await query(url, `SELECT value FROM settings WHERE key = 'gate7-migration-sentinel'`);
+    if (rows.length !== 1 || (rows[0]?.value as { safe?: boolean } | undefined)?.safe !== true) {
+      throw new Error('[upgrade0010] 断言失败：0010 基线哨兵数据未保留');
     }
 
-    // 6. 断言旧数据保留（id / name 未被 0003 影响）
-    const rows = await query(url, `SELECT id, name FROM external_runtime_config WHERE id = 'legacy-check-1'`);
-    if (rows.length !== 1 || rows[0]?.name !== 'legacy-ext') {
-      throw new Error('[legacy] 断言失败：升级后旧数据未保留');
-    }
-
-    console.log('[legacy] 旧库升级断言通过：0000~0002 → 0003，auth_token_ciphertext 列存在，旧数据保留');
+    await runMigrations(url, DRIZZLE_DIR);
+    await assertFullSchema(url, 'upgrade0010-recheck');
+    console.log('[upgrade0010] 0010 → 0011、数据保留与二次 migrate 幂等通过');
   } finally {
-    rmSync(legacyDir, { recursive: true, force: true });
+    rmSync(through0010Dir, { recursive: true, force: true });
   }
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────────────────────────
 async function main(): Promise<void> {
+  assertJournalThrough0011();
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     console.error('[verify-migrations] DATABASE_URL 未配置（指向可连接的主库；脚本自动建/删临时库）');
     process.exit(1);
   }
 
-  // 尽早验证管理库连通性（避免在无权限 / 连不上时才暴露）。
-  const probe = new pg.Client({ connectionString: adminUrl(databaseUrl) });
-  let probed = false;
-  try {
-    await probe.connect();
-    probed = true;
-    await probe.query('SELECT 1');
-  } catch (err) {
-    console.error(`[verify-migrations] 无法连接管理库 ${ADMIN_DB}：${describe(err)}`);
-    process.exit(1);
-  } finally {
-    if (probed) await probe.end().catch(() => undefined);
+  const suffix = withSuffix();
+  const suppliedVerifyDb = process.env.MIGRATION_VERIFY_EMPTY_DB?.trim();
+  const suppliedUpgradeDb = process.env.MIGRATION_VERIFY_UPGRADE_DB?.trim();
+  if ((suppliedVerifyDb === undefined) !== (suppliedUpgradeDb === undefined)) {
+    throw new Error('MIGRATION_VERIFY_EMPTY_DB 与 MIGRATION_VERIFY_UPGRADE_DB 必须同时设置或同时省略');
+  }
+  const externallyManaged = suppliedVerifyDb !== undefined && suppliedUpgradeDb !== undefined;
+  const verifyDb = suppliedVerifyDb ?? `chat_backend_test_verify_${suffix}`;
+  const upgradeDb = suppliedUpgradeDb ?? `chat_backend_test_upgrade0010_${suffix}`;
+  assertTestDatabaseName(verifyDb, '空库验证目标');
+  assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
+  if (verifyDb === upgradeDb) throw new Error('空库与升级验证必须使用两个不同的 _test 数据库');
+
+  if (!externallyManaged) {
+    const probe = new pg.Client({ connectionString: adminUrl(databaseUrl) });
+    let probed = false;
+    try {
+      await probe.connect();
+      probed = true;
+      await probe.query('SELECT 1');
+    } catch (err) {
+      console.error(`[verify-migrations] 无法连接管理库 ${ADMIN_DB}：${describe(err)}`);
+      process.exit(1);
+    } finally {
+      if (probed) await probe.end().catch(() => undefined);
+    }
   }
 
-  const suffix = withSuffix();
-  const verifyDb = `chat_backend_verify_${suffix}`;
-  const legacyDb = `chat_backend_legacy_${suffix}`;
+  console.log(`[targets] empty=${verifyDb} upgrade=${upgradeDb} environment=test externally_managed=${externallyManaged}`);
   let verifyCreated = false;
-  let legacyCreated = false;
+  let upgradeCreated = false;
 
   try {
     // ── ① 空库全量执行 ─────────────────────────────────────────────────────────────────
     console.log(`[verify] 创建临时空库 ${verifyDb}`);
-    await createDatabase(databaseUrl, verifyDb);
-    verifyCreated = true;
+    if (!externallyManaged) {
+      await createDatabase(databaseUrl, verifyDb);
+      verifyCreated = true;
+    }
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
-    console.log('[verify] 空库全量 migrate（0000~0004）完成');
+    console.log('[verify] 空库全量 migrate（0000~0011）完成');
     await assertFullSchema(verifyUrl, 'verify');
 
     // 幂等重跑：再次执行不得报重复对象错误
@@ -342,21 +374,23 @@ async function main(): Promise<void> {
     console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
     await assertFullSchema(verifyUrl, 'verify-recheck');
 
-    // ── ② 旧库升级 ─────────────────────────────────────────────────────────────────────
-    console.log(`[legacy] 创建临时旧库 ${legacyDb}`);
-    await createDatabase(databaseUrl, legacyDb);
-    legacyCreated = true;
-    await verifyLegacyUpgrade(databaseUrl, legacyDb);
+    // ── ② 0010 → 0011 升级 ──────────────────────────────────────────────────────────────
+    console.log(`[upgrade0010] 使用临时测试库 ${upgradeDb}`);
+    if (!externallyManaged) {
+      await createDatabase(databaseUrl, upgradeDb);
+      upgradeCreated = true;
+    }
+    await verify0010Upgrade(databaseUrl, upgradeDb);
 
-    console.log('\n[verify-migrations] 全部通过：空库全量执行（23 表 + 索引 + CHECK + 幂等）+ 旧库升级（0000~0002→0004，数据保留）');
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0011 + 空库全量/幂等 + 0010→0011/数据保留/幂等');
   } finally {
     if (verifyCreated) {
       console.log(`[verify] 清理临时库 ${verifyDb}`);
       await dropDatabase(databaseUrl, verifyDb);
     }
-    if (legacyCreated) {
-      console.log(`[legacy] 清理临时库 ${legacyDb}`);
-      await dropDatabase(databaseUrl, legacyDb);
+    if (upgradeCreated) {
+      console.log(`[upgrade0010] 清理临时库 ${upgradeDb}`);
+      await dropDatabase(databaseUrl, upgradeDb);
     }
   }
 }

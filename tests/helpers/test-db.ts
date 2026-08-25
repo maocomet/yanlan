@@ -23,6 +23,7 @@ import * as schema from '../../src/db/schema/index.js';
 const SSH_ENV_PATH = '/etc/yanlan.env';
 /** 本地 SSH 隧道端口 → VPS 本机 5432。 */
 const TUNNEL_PORT = 5433;
+const DEFAULT_TEST_DATABASE = 'chat_backend_test';
 
 const TUNNEL_PREFLIGHT_SCRIPT = `
   const net = require('node:net');
@@ -60,20 +61,33 @@ function parseDbName(url: string): string | undefined {
   }
 }
 
+/**
+ * 默认只允许共享测试库；R3 等隔离验收可显式指定另一个名称包含 `_test` 的一次性数据库。
+ * 环境值只声明精确库名，不能携带 URL、host 或凭据。
+ */
+function expectedTestDatabase(): string {
+  const name = process.env.TEST_DATABASE_NAME?.trim() || DEFAULT_TEST_DATABASE;
+  if (!/^[a-z0-9_]+$/u.test(name) || !name.includes('_test')) {
+    throw new Error('TEST_DATABASE_NAME 必须是仅含小写字母/数字/下划线且明确包含 _test 的数据库名');
+  }
+  return name;
+}
+
 /** 仅把测试库 URL 注入当前进程内存（process.env.DATABASE_URL）；返回 undefined 表示不可达。 */
 export function resolveTestDatabaseUrl(): string | undefined {
+  const expectedDb = expectedTestDatabase();
   const override = process.env.TEST_DATABASE_URL;
   if (override !== undefined && override !== '') {
     const db = parseDbName(override);
-    if (db !== 'chat_backend_test') {
-      throw new Error('TEST_DATABASE_URL 必须指向 chat_backend_test');
+    if (db !== expectedDb) {
+      throw new Error(`TEST_DATABASE_URL 必须指向显式测试库 ${expectedDb}`);
     }
     process.env.DATABASE_URL = override;
     return override;
   }
 
   const existing = process.env.DATABASE_URL;
-  if (existing !== undefined && existing !== '' && parseDbName(existing) === 'chat_backend_test') {
+  if (existing !== undefined && existing !== '' && parseDbName(existing) === expectedDb) {
     return existing;
   }
 
@@ -90,8 +104,10 @@ export function resolveTestDatabaseUrl(): string | undefined {
       .find((l) => l.startsWith('DATABASE_URL='));
     if (line !== undefined) {
       const url = line.slice('DATABASE_URL='.length);
-      const rewritten = url.replace(/\/chat_backend$/, '/chat_backend_test');
-      if (parseDbName(rewritten) === 'chat_backend_test') {
+      const rewrittenUrl = new URL(url);
+      rewrittenUrl.pathname = `/${expectedDb}`;
+      const rewritten = rewrittenUrl.toString();
+      if (parseDbName(rewritten) === expectedDb) {
         process.env.DATABASE_URL = rewritten;
         return rewritten;
       }
@@ -103,7 +119,7 @@ export function resolveTestDatabaseUrl(): string | undefined {
   const sshHost = process.env.TEST_DB_SSH_HOST?.trim();
   if (sshHost === undefined || sshHost === '') {
     throw new Error(
-      'DB integration tests 需要 TEST_DATABASE_URL（目标库 chat_backend_test）或 TEST_DB_SSH_HOST；' +
+      `DB integration tests 需要 TEST_DATABASE_URL（目标库 ${expectedDb}）或 TEST_DB_SSH_HOST；` +
         '若本次明确只跑非 DB 验证，请显式设置 SKIP_DB_TESTS=1',
     );
   }
@@ -129,15 +145,17 @@ export function resolveTestDatabaseUrl(): string | undefined {
   }
 
   const db = parseDbName(url);
-  if (db !== 'chat_backend' && db !== 'chat_backend_test') {
+  if (db !== 'chat_backend' && db !== DEFAULT_TEST_DATABASE) {
     warnSkip(`DATABASE_URL 目标库不是 chat_backend*（实际 ${db}）`);
     return undefined;
   }
 
   // 改写：host:port → 本地隧道 5433；database → chat_backend_test
-  const rewritten = url
-    .replace(/127\.0\.0\.1:5432/, `127.0.0.1:${TUNNEL_PORT}`)
-    .replace(/\/chat_backend$/, '/chat_backend_test');
+  const rewrittenUrl = new URL(url);
+  rewrittenUrl.hostname = '127.0.0.1';
+  rewrittenUrl.port = String(TUNNEL_PORT);
+  rewrittenUrl.pathname = `/${expectedDb}`;
+  const rewritten = rewrittenUrl.toString();
   process.env.DATABASE_URL = rewritten;
   return rewritten;
 }
@@ -198,6 +216,7 @@ export interface TestDb {
  * 隧道链路抖动时建连可能间歇失败，内部重试 3 次（1s/2s 退避）骑过瞬时断连。
  */
 export async function createTestDb(url: string): Promise<TestDb> {
+  const expectedDb = expectedTestDatabase();
   const pool = new pg.Pool({
     connectionString: url,
     max: 5,
@@ -222,9 +241,9 @@ export async function createTestDb(url: string): Promise<TestDb> {
       await sleep(1000 * attempt);
     }
   }
-  if (dbName !== 'chat_backend_test') {
+  if (dbName !== expectedDb) {
     await pool.end();
-    throw new Error(`DB integration test 目标必须为 chat_backend_test，实际为 ${dbName}；拒绝执行`);
+    throw new Error(`DB integration test 目标必须为 ${expectedDb}，实际为 ${dbName}；拒绝执行`);
   }
 
   const db = createDb(pool);
