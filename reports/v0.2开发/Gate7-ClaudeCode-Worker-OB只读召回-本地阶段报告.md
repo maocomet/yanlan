@@ -1,6 +1,6 @@
 # Gate 7 — Claude Code Worker、会话映射与 OB 只读召回（本地阶段报告）
 
-> 日期：2026-08-25（America/Chicago）  
+> 日期：2026-08-25（America/Chicago）
 > 范围：只做本地代码、向前 migration、fake 协议/集成测试与文档；未 SSH、未读取 Secret、未 OAuth、未部署、未进入 Gate 8。
 
 ## 1. 基线与隔离
@@ -10,6 +10,8 @@
 - 来源分支：`codex/v0.2-gate5-gate6-integration`
 - 核验基线：`575366cf689d71ba997beb75b45a245777c1e822`
 - Gate 7 契约独立提交：`c08eaea docs(gate7): define memory recall contract`
+- Gate 7 本地实现提交：`c3e9900 feat(gate7): add local Claude Code worker foundation`
+- Gate 7 阶段证据提交：`430d792 docs(gate7): record local evidence and limitations`
 - 启动时已核验来源祖先链和工作区洁净；未修改/清理 `D:\yannan` 主工作区及其他 worktree。
 
 基线内缺少任务指定的三份早期方案文件，因此仅从 `D:\yannan\reports\v0.2开发` 只读完整阅读：
