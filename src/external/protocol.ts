@@ -102,8 +102,14 @@ export interface ExternalRuntimeStatus {
 
 /** `GET /v1/quota`（预留）：supported 或明确 unsupported（unsupported 不得判 Runtime 失败）。 */
 export type ExternalQuota =
-  | { supported: true; available: boolean; remaining?: number | null; limit?: number | null; reset_at?: string | null }
-  | { supported: false; reason?: string };
+  | {
+      supported: true;
+      /** Legacy aggregate fields remain additive for existing External Runtimes. */
+      available?: boolean; remaining?: number | null; limit?: number | null; reset_at?: string | null;
+      /** Gate 7 canonical shape: vendor-defined windows; never assumes fixed 5h/7d buckets. */
+      windows?: Array<Record<string, unknown>>; stale?: boolean; observedAt?: string; observed_at?: string; source?: string;
+    }
+  | { supported: false; reason?: string; stale?: boolean; observedAt?: string; observed_at?: string; source?: string };
 
 // ── streaming 事件（第三关 §8.3 + abort 补充） ──────────────────────────
 
@@ -123,6 +129,9 @@ export interface ExternalStartedEvent {
   provider?: string;
   model?: string;
   started_at?: string;
+  /** Gate 7 service-internal control metadata; adapter consumes it and never forwards to public SSE. */
+  cc_session_id?: string;
+  process_id?: string;
 }
 
 export interface ExternalMessageStartedEvent {

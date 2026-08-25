@@ -1,4 +1,6 @@
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
+import type { MemoryRecallSnapshot } from '../memory-recall/index.js';
+import type { FrozenCcSessionPlan } from '../cc-worker/index.js';
 import type {
   ExternalRuntimeConfigRow,
   ProviderConnectionRow,
@@ -47,6 +49,10 @@ export interface RuntimeSnapshot {
    * 声明冻结、实现执行时按 name 解析（ToolRegistry，6.2/6.5 注册）——本代工具配置变化下代生效。
    */
   tools?: RuntimeToolDeclaration[];
+  /** Gate 7：生成前后端只读召回的完整冻结快照；retry 原样复制，执行不重读 OB。 */
+  memory_recall?: MemoryRecallSnapshot;
+  /** Gate 7：官方 session API 输入冻结；session 捕获结果另存 cc_generation_run。 */
+  cc?: FrozenCcSessionPlan;
 }
 
 /** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
@@ -62,7 +68,12 @@ export type RuntimeBackendSnapshot =
 export function toRuntimeSnapshot(
   row: RuntimeConfigRow,
   backend: RuntimeBackendSnapshot,
-  opts: { conversationId?: string | null; tools?: RuntimeToolDeclaration[] } = {},
+  opts: {
+    conversationId?: string | null;
+    tools?: RuntimeToolDeclaration[];
+    memoryRecall?: MemoryRecallSnapshot;
+    cc?: FrozenCcSessionPlan;
+  } = {},
 ): RuntimeSnapshot {
   const base: RuntimeSnapshot = {
     runtime_type: row.runtimeType as RuntimeSnapshot['runtime_type'],
@@ -75,6 +86,8 @@ export function toRuntimeSnapshot(
   };
   // 6.0：tools 为可选加法（创建时已解析则冻结；缺省不写字段，5.x 既有快照形态不变）。
   if (opts.tools !== undefined) base.tools = opts.tools;
+  if (opts.memoryRecall !== undefined) base.memory_recall = opts.memoryRecall;
+  if (opts.cc !== undefined) base.cc = opts.cc;
   if (backend.kind === 'provider') {
     return {
       ...base,
@@ -96,6 +109,10 @@ export type GenerationExecutor = (generationId: string) => void | Promise<void>;
 /** 创建请求（服务层输入）。 */
 export interface GenerationCreateInput {
   conversationId: string;
+  /** manual 模式的用户显式 query；auto/off 时后端忽略。 */
+  manualMemoryQuery?: string;
+  /** 仅历史分支创建的新 conversation 可传；普通后续消息不得设置。 */
+  forkedFromCcSessionId?: string;
   /**
    * 显式 Trigger message_ids（5.3 Review 语义）：
    * - 缺省（undefined）→ 自动 per-message 未答复判定；

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as schema from '../src/db/schema/index.js';
 
-const TABLE_COUNT = 31;
+const TABLE_COUNT = 33;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -12,6 +12,8 @@ const KEY_TABLES = [
   'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
   // Gate 6：单用户账号 + 设备会话 + 共享偏好 + 增量删除 tombstone
   'user_account', 'device_session', 'user_preferences', 'sync_tombstone',
+  // Gate 7：Claude Code session mapping / generation audit
+  'cc_session_binding', 'cc_generation_run',
 ];
 
 const DRIZZLE_NAME = Symbol.for('drizzle:Name');
@@ -64,6 +66,11 @@ describe('4.5 Drizzle schema（第二关 23 张表）', () => {
     expect(ir).toContain('response_status');
     expect(ir).toContain('response_snapshot');
     expect(ir).toContain('expires_at');
+
+    const binding = tableColumns('cc_session_binding');
+    expect(binding).toEqual(expect.arrayContaining(['conversation_id', 'cc_session_id', 'active_generation_id', 'config_hash', 'forked_from_session_id']));
+    const run = tableColumns('cc_generation_run');
+    expect(run).toEqual(expect.arrayContaining(['generation_id', 'session_mode', 'requested_session_id', 'captured_session_id', 'process_id', 'status']));
   });
 
   it('Gate 1 · provider_model 模型发现兼容列存在（display_name/context_length/modalities/parameters/pricing/raw/available/last_seen_at）', () => {

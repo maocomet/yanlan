@@ -60,7 +60,13 @@ export interface ExternalRuntimeAdapterOptions {
   now?: () => Date;
   /** 五态变化回调（status 测试）。 */
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  /** Service-internal lifecycle metadata hook. Never forwarded to the browser event sink. */
+  onControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
 }
+
+export type ExternalRuntimeControlEvent =
+  | { type: 'session.captured'; generationId: string; sessionId: string; processId?: string }
+  | { type: 'terminal'; generationId: string; status: 'completed' | 'failed' | 'aborted'; errorCode?: string };
 
 /** 流上下文（一次 stream() 调用的可变状态；abort() 经 activeCtx 标记）。 */
 interface StreamContext {
@@ -116,9 +122,22 @@ function normalizeUsage(u: ExternalUsage | undefined): NormalizedUsage {
 
 function normalizeQuota(q: ExternalQuota): NormalizedQuota {
   if (q.supported === true) {
-    return { supported: true, available: q.available, remaining: q.remaining ?? null, limit: q.limit ?? null, resetAt: q.reset_at ?? null };
+    return {
+      supported: true,
+      ...(q.available === undefined ? {} : { available: q.available }),
+      ...(q.remaining === undefined ? {} : { remaining: q.remaining ?? null }),
+      ...(q.limit === undefined ? {} : { limit: q.limit ?? null }),
+      ...(q.reset_at === undefined ? {} : { resetAt: q.reset_at ?? null }),
+      ...(q.windows === undefined ? {} : { windows: q.windows }),
+      stale: q.stale ?? false,
+      observedAt: q.observedAt ?? q.observed_at,
+      source: q.source,
+    };
   }
-  return { supported: false, reason: q.reason };
+  return {
+    supported: false, reason: q.reason, stale: q.stale ?? false,
+    observedAt: q.observedAt ?? q.observed_at, source: q.source,
+  };
 }
 
 function normalizeRunStatus(s: string): RuntimeRunStatus {
@@ -160,6 +179,7 @@ export class ExternalRuntimeAdapter {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
   private readonly onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  private readonly onControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
 
   /** 当前活动流的 abort 控制器（abort() 可中断流式读取）。 */
   private abortController: AbortController | null = null;
@@ -175,6 +195,7 @@ export class ExternalRuntimeAdapter {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => new Date());
     this.onRunStatusChange = options.onRunStatusChange;
+    this.onControl = options.onControl;
   }
 
   private headers(requestId?: string, extra: Record<string, string> = {}): Record<string, string> {
@@ -456,6 +477,7 @@ export class ExternalRuntimeAdapter {
     const onSignalAbort = (): void => this.cancelLocal();
     if (deps.signal !== undefined) {
       if (deps.signal.aborted) {
+        await this.onControl?.({ type: 'terminal', generationId, status: 'aborted' });
         return { status: 'aborted', messageIds: [], usage: null, error: null };
       }
       deps.signal.addEventListener('abort', onSignalAbort, { once: true });
@@ -467,6 +489,10 @@ export class ExternalRuntimeAdapter {
       res = await this.openStream('/v1/generate', toExternalRequest(req, true));
     } catch (err) {
       ctx.mark('error');
+      await this.onControl?.({
+        type: 'terminal', generationId, status: 'failed',
+        errorCode: err instanceof ExternalRuntimeError ? err.code : 'runtime_unavailable',
+      });
       if (deps.signal !== undefined) deps.signal.removeEventListener('abort', onSignalAbort);
       this.activeCtx = null;
       throw err; // 流未建立（runtime_unavailable / runtime_timeout）→ 抛规范化错误
@@ -519,6 +545,11 @@ export class ExternalRuntimeAdapter {
 
     const terminalStatus: 'completed' | 'aborted' | 'error' = ctx.terminal ?? 'error';
     ctx.mark(terminalStatus);
+    await this.onControl?.({
+      type: 'terminal', generationId,
+      status: terminalStatus === 'error' ? 'failed' : terminalStatus,
+      ...(terminalStatus === 'error' && ctx.error?.code !== undefined ? { errorCode: ctx.error.code } : {}),
+    });
     return { status: terminalStatus, messageIds: [...ctx.messageIds], usage: ctx.usage, error: ctx.error };
   }
 
@@ -562,6 +593,12 @@ export class ExternalRuntimeAdapter {
         if (ctx.startedEmitted) break;
         ctx.startedEmitted = true;
         const d = data as Partial<ExternalStartedEvent>;
+        if (typeof d.cc_session_id === 'string' && this.onControl !== undefined) {
+          await this.onControl({
+            type: 'session.captured', generationId: g, sessionId: d.cc_session_id,
+            ...(typeof d.process_id === 'string' ? { processId: d.process_id } : {}),
+          });
+        }
         ctx.mark('running');
         await ctx.sink('generation.started', {
           generation_id: g,

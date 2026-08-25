@@ -127,4 +127,37 @@ export class ContextAssembler {
       truncatedCount: droppedHistoryCount,
     };
   }
+
+  /**
+   * Gate 7 final ContextAssembler pass: fit an independent untrusted reference into the global
+   * context budget without weakening protected system+trigger semantics. Returned messages omit
+   * the synthetic reference because generation_message_link requires real message FKs; the exact
+   * fitted reference is frozen separately in runtime_snapshot and injected by lifecycle.
+   */
+  includeMemoryReference(
+    assembled: ContextAssembled,
+    referenceContent: string | undefined,
+    tokenBudget = DEFAULT_CONTEXT_TOKEN_BUDGET,
+  ): ContextAssembled & { memoryReference?: string; memoryContextTruncated: boolean } {
+    if (referenceContent === undefined || referenceContent === '') {
+      return { ...assembled, memoryContextTruncated: false };
+    }
+    const triggers = assembled.messages.filter((m) => m.isTrigger === true);
+    const history = assembled.messages.filter((m) => m.isTrigger !== true);
+    const syntheticId = 'memory-reference';
+    const fitted = truncateContext({
+      systemPrompt: assembled.systemPrompt,
+      historyRounds: history.length === 0 ? [] : [history],
+      triggers,
+      reference: { messageId: syntheticId, role: 'user', content: referenceContent, isTrigger: false },
+      tokenBudget,
+    });
+    return {
+      ...assembled,
+      messages: fitted.messages.filter((m) => m.messageId !== syntheticId),
+      truncatedCount: assembled.truncatedCount + fitted.droppedHistoryCount,
+      ...(fitted.reference !== undefined ? { memoryReference: fitted.reference.content } : {}),
+      memoryContextTruncated: fitted.referenceTruncated,
+    };
+  }
 }

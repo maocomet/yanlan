@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildClaudeStreamArgv,
+  FakeCcRuntimeAdapter,
+  WorkerRunStateMachine,
+} from '../src/cc-worker/index.js';
+
+describe('CC session argv contract', () => {
+  it('uses stream-json without a shell or unsafe permission flags', () => {
+    expect(buildClaudeStreamArgv({ session: { mode: 'new' }, model: 'claude-sonnet' })).toEqual([
+      '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--include-partial-messages', '--permission-mode', 'dontAsk', '--strict-mcp-config',
+      '--model', 'claude-sonnet',
+    ]);
+    const resume = buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'session-1' } });
+    const fork = buildClaudeStreamArgv({ session: { mode: 'fork', sessionId: 'session-1' } });
+    expect(resume).toEqual([
+      '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--include-partial-messages', '--permission-mode', 'dontAsk', '--strict-mcp-config',
+      '--resume', 'session-1',
+    ]);
+    expect(fork).toEqual([...resume, '--fork-session']);
+    expect([...resume, ...fork]).not.toContain('--dangerously-skip-permissions');
+  });
+
+  it('rejects option injection in model and malformed session ids', () => {
+    expect(() => buildClaudeStreamArgv({ session: { mode: 'new' }, model: '--evil' })).toThrow('invalid model');
+    expect(() => buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'x y' } })).toThrow('invalid session id');
+  });
+
+  it('passes MCP and system prompt files as separate validated argv values', () => {
+    const argv = buildClaudeStreamArgv({
+      session: { mode: 'new' }, mcpConfigPath: '/run/yanlan/mcp.json', systemPromptPath: '/run/yanlan/private/system.txt',
+    });
+    expect(argv).toContain('--strict-mcp-config');
+    expect(argv).toEqual(expect.arrayContaining(['--mcp-config', '/run/yanlan/mcp.json', '--system-prompt-file', '/run/yanlan/private/system.txt']));
+  });
+});
+
+describe('CC Worker run state machine', () => {
+  it('allows exactly one terminal winner in abort/completion races', () => {
+    const terminals: string[] = [];
+    const run = new WorkerRunStateMachine((state) => terminals.push(state));
+    expect(run.start()).toBe(true);
+    expect(run.abort()).toBe(true);
+    expect(run.complete()).toBe(false);
+    expect(run.fail()).toBe(false);
+    expect(run.state).toBe('aborted');
+    expect(terminals).toEqual(['aborted']);
+  });
+
+  it('transitions to timed_out and ignores late completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = new WorkerRunStateMachine();
+      run.start(50);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(run.state).toBe('timed_out');
+      expect(run.complete()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('fake CC adapter/process', () => {
+  it('captures a session, preserves unknown events, sanitizes stderr, and exits', async () => {
+    const adapter = new FakeCcRuntimeAdapter([
+      { type: 'event', value: { type: 'system', session_id: 'session-42' } },
+      { type: 'event', value: { type: 'new_event' } },
+      { type: 'stderr', value: 'token=supersecret' },
+      { type: 'exit', code: 0 },
+    ]);
+    const handle = adapter.run({ generationId: 'g1', prompt: 'hello', session: { mode: 'new' } });
+    const events = [];
+    for await (const event of handle.events) events.push(event);
+    expect(events).toHaveLength(4);
+    expect(events[1]).toMatchObject({ type: 'protocol', event: { kind: 'unknown', type: 'new_event' } });
+    expect(events[2]).toEqual({ type: 'stderr', text: 'token=[REDACTED]' });
+    await expect(handle.completion).resolves.toEqual({
+      state: 'completed', sessionId: 'session-42', exitCode: 0,
+    });
+    expect(adapter.requests[0]?.session).toEqual({ mode: 'new' });
+  });
+
+  it('aborts a delayed fake process and does not emit later events', async () => {
+    const adapter = new FakeCcRuntimeAdapter([
+      { type: 'delay', ms: 10_000 },
+      { type: 'event', value: { type: 'assistant' } },
+    ]);
+    const handle = adapter.run({ generationId: 'g2', prompt: 'hello', session: { mode: 'new' } });
+    const collected = (async () => {
+      const events = [];
+      for await (const event of handle.events) events.push(event);
+      return events;
+    })();
+    handle.abort();
+    await expect(handle.completion).resolves.toMatchObject({ state: 'aborted' });
+    await expect(collected).resolves.toEqual([]);
+  });
+});

@@ -97,6 +97,8 @@ export interface GenerationLifecycleDeps {
    * abort 经同一实例取消；**必须与 GenerationAbortService 共享同一 registry**。
    */
   runRegistry: GenerationRunRegistry;
+  /** Gate 7: mirror boot-recovered terminal state into CC audit/binding tables. */
+  onOrphanRecovered?: (generationId: string) => Promise<void>;
   /**
    * 6.1 ToolCallRepository（tool_call 行生命周期 / retry 工具结果上下文）。
    * 缺省未提供 → tool 事件保持 5.x 透传持久化（不写行）、retry child 不带工具上下文
@@ -738,8 +740,23 @@ export class GenerationLifecycleService {
           isTrigger: l.isTrigger,
         };
       }),
-      params: snapshot.params,
+      params: snapshot.cc === undefined ? snapshot.params : { ...snapshot.params, cc_session: snapshot.cc },
     };
+    // Gate 7：只从 Generation 冻结快照注入，retry/restart 不重读 OB。作为 user-role 的独立
+    // untrusted reference 数据置于真实历史前，绝不拼入 system/developer/persona。
+    if (snapshot.memory_recall !== undefined) {
+      const reference = snapshot.memory_recall.renderedReference;
+      if (reference !== undefined) {
+        request.messages.unshift({
+            messageId: `memory-reference:${gen.id}`,
+            role: 'user',
+            content: reference,
+            // Runtime-only marker: resume/fork appends this Generation's frozen reference with its real triggers.
+            // It is never a generation_message_link and never changes public trigger semantics.
+            isTrigger: true,
+        });
+      }
+    }
 
     // Gate 4b：附件 wire 内容（dataUrl）瞬态解析——image/file/audio 出站 wire 映射需要真实字节。
     // 字节缺失（磁盘文件丢失）→ `attachment_integrity_error`（同 Gate 4a 完整性语义，不向上游发请求）。
@@ -1028,7 +1045,10 @@ export class GenerationLifecycleService {
           const row = await evtRepo.appendNext(g.id, 'generation.error', payload);
           return row.seq;
         });
-        if (seq !== null) recovered += 1;
+        if (seq !== null) {
+          await this.deps.onOrphanRecovered?.(g.id);
+          recovered += 1;
+        }
       }
       cursor = page.next_cursor ?? undefined;
       if (cursor === undefined) break;

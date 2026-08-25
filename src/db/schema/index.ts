@@ -725,3 +725,57 @@ export const syncTombstone = pgTable(
     uniqueIndex('sync_tombstone_entity_uq').on(t.entityType, t.entityId),
   ],
 );
+
+// ── 32. cc_session_binding（v0.2 Gate 7）────────────────────────
+// Yanlan conversation 当前 Claude Code session 映射。session id 仅由官方 system/init 捕获；
+// processId 是 worker opaque run id，不信任为 OS PID。Yanlan DB 仍是聊天历史事实源。
+export const ccSessionBinding = pgTable(
+  'cc_session_binding',
+  {
+    conversationId: text('conversation_id').primaryKey().references(() => conversation.id, { onDelete: 'cascade' }),
+    ccSessionId: text('cc_session_id'),
+    processId: text('process_id'),
+    configHash: text('config_hash').notNull(),
+    status: text('status').notNull().default('new'),
+    activeGenerationId: text('active_generation_id').references(() => generation.id, { onDelete: 'set null' }),
+    forkedFromConversationId: text('forked_from_conversation_id').references(() => conversation.id, { onDelete: 'set null' }),
+    forkedFromSessionId: text('forked_from_session_id'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('cc_session_binding_session_uq').on(t.ccSessionId),
+    uniqueIndex('cc_session_binding_active_generation_uq').on(t.activeGenerationId),
+    check('cc_session_binding_status_check', sql`${t.status} in ('new','idle','running','rotating','interrupted','error')`),
+  ],
+);
+
+// ── 33. cc_generation_run（v0.2 Gate 7）─────────────────────────
+// 每 Generation 的 requested/captured session 与 worker run 审计。绝不读取/拼接 Claude JSONL/parentUuid。
+export const ccGenerationRun = pgTable(
+  'cc_generation_run',
+  {
+    generationId: text('generation_id').primaryKey().references(() => generation.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
+    sessionMode: text('session_mode').notNull(),
+    requestedSessionId: text('requested_session_id'),
+    capturedSessionId: text('captured_session_id'),
+    forkedFromSessionId: text('forked_from_session_id'),
+    processId: text('process_id'),
+    configHash: text('config_hash').notNull(),
+    status: text('status').notNull().default('planned'),
+    errorCode: text('error_code'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('cc_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
+    index('cc_generation_run_captured_session_idx').on(t.capturedSessionId),
+    check('cc_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','resume','fork')`),
+    check('cc_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted','interrupted')`),
+  ],
+);

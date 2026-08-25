@@ -87,3 +87,9 @@ export { UserPreferencesRepository } from './user-preferences.js';
 export type { UserPreferencesRow, UserPreferencesNew } from './user-preferences.js';
 export { SyncTombstoneRepository } from './sync-tombstone.js';
 export type { SyncTombstoneRow, SyncTombstoneNew } from './sync-tombstone.js';
+
+// 4.6-E v0.2 Gate 7 Claude Code session / run audit
+export { CcSessionBindingRepository } from './cc-session-binding.js';
+export type { CcSessionBindingRow, CcSessionBindingNew } from './cc-session-binding.js';
+export { CcGenerationRunRepository } from './cc-generation-run.js';
+export type { CcGenerationRunRow, CcGenerationRunNew } from './cc-generation-run.js';

@@ -44,12 +44,33 @@ function toGenerationCreatedDto(result: GenerationCreateResult) {
       conversation_seq: t.conversationSeq,
       content: t.content,
     })),
-    runtime_snapshot: result.runtimeSnapshot,
+    runtime_snapshot: toPublicRuntimeSnapshot(result.runtimeSnapshot),
     system_prompt_snapshot: result.systemPromptSnapshot,
     context: {
       system_prompt: result.context.systemPrompt,
       message_count: result.context.messageCount,
       assembled_by: result.context.assembledBy,
+    },
+  };
+}
+
+/** 召回正文只供后端执行/retry；前端只见审计 metadata/hash，避免同步面扩大记忆内容。 */
+function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapshot']): GenerationCreateResult['runtimeSnapshot'] {
+  const publicCc = snapshot.cc === undefined ? undefined : (() => {
+    const { requestedSessionId: _requested, forkedFromSessionId: _forked, ...safe } = snapshot.cc;
+    return safe;
+  })();
+  const publicSnapshot = {
+    ...snapshot,
+    ...(publicCc === undefined ? {} : { cc: publicCc }),
+  };
+  if (snapshot.memory_recall === undefined) return publicSnapshot;
+  const { renderedReference: _reference, ...safeMemory } = snapshot.memory_recall;
+  return {
+    ...publicSnapshot,
+    memory_recall: {
+      ...safeMemory,
+      items: snapshot.memory_recall.items.map(({ content: _content, ...item }) => ({ ...item, content: '[redacted]' })),
     },
   };
 }
@@ -96,18 +117,20 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
               maxItems: 100,
               items: { type: 'string', minLength: 1 },
             },
+            manual_memory_query: { type: 'string', minLength: 1, maxLength: 2000 },
           },
         },
       },
     },
     async (req, reply) => {
       const { conversation_id } = req.params as { conversation_id: string };
-      const body = req.body as { message_ids?: string[] } | null;
+      const body = req.body as { message_ids?: string[]; manual_memory_query?: string } | null;
       let result: GenerationCreateResult;
       try {
         result = await deps.createService.create({
           conversationId: conversation_id,
           triggerMessageIds: body?.message_ids,
+          manualMemoryQuery: body?.manual_memory_query,
         });
       } catch (err) {
         // 5.3 Review：Context budget 超限为 Chat/Context domain error，在 Generation API 层
@@ -215,7 +238,7 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
       generation: {
         generation_id: gen.id,
         status: gen.status,
-        runtime_snapshot: gen.runtimeSnapshot,
+        runtime_snapshot: toPublicRuntimeSnapshot(gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
         system_prompt_snapshot: gen.systemPromptSnapshot,
         trigger_messages,
         context: {

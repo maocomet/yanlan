@@ -1,0 +1,125 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { delimiter, isAbsolute } from 'node:path';
+import { ClaudeCliAdapter } from './cli-adapter.js';
+import { CcWorkerServer } from './server.js';
+
+interface WorkerConfig {
+  socketPath: string;
+  binaryPath: string;
+  cwd: string;
+  mcpConfigPath: string;
+  privateTempDir: string;
+  serviceToken: string;
+  expectedClaudeVersion: string;
+  workerVersion: string;
+  cliEnv: NodeJS.ProcessEnv;
+}
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === '') throw new Error(`${name} is required`);
+  return value;
+}
+
+function absolute(name: string): string {
+  const value = required(name);
+  if (!isAbsolute(value) || value.includes('\u0000')) throw new Error(`${name} must be an absolute path`);
+  return value;
+}
+
+export function loadWorkerConfig(): WorkerConfig {
+  const pathValue = required('PATH');
+  if (pathValue.split(delimiter).some((part) => part === '' || !isAbsolute(part))) {
+    throw new Error('PATH must contain absolute entries only');
+  }
+  const cliEnv: NodeJS.ProcessEnv = {
+    PATH: pathValue,
+    HOME: absolute('HOME'),
+    DISABLE_AUTOUPDATER: '1',
+  };
+  for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '') cliEnv[name] = value;
+  }
+  return {
+    socketPath: absolute('CC_WORKER_SOCKET'),
+    binaryPath: absolute('CLAUDE_BINARY'),
+    cwd: absolute('CC_WORKDIR'),
+    mcpConfigPath: absolute('YANLAN_MCP_CONFIG'),
+    privateTempDir: absolute('CC_PRIVATE_TEMP_DIR'),
+    serviceToken: required('CC_SERVICE_TOKEN'),
+    expectedClaudeVersion: required('CLAUDE_CODE_VERSION'),
+    workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
+    cliEnv,
+  };
+}
+
+function verifyLocalDependencies(config: WorkerConfig): void {
+  for (const path of [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir]) {
+    if (!existsSync(path)) throw new Error(`required local dependency missing: ${path}`);
+  }
+  validateStrictMcpConfig(config.mcpConfigPath);
+  // Local version probe only; never sends a prompt and never performs a model request.
+  const output = execFileSync(config.binaryPath, ['--version'], {
+    cwd: config.cwd, env: config.cliEnv, encoding: 'utf8', timeout: 5_000, windowsHide: true,
+  }).trim();
+  if (!output.includes(config.expectedClaudeVersion)) {
+    throw new Error(`Claude Code version mismatch; expected ${config.expectedClaudeVersion}`);
+  }
+}
+
+/** Fail closed unless Claude Code is configured for the single Yanlan stdio bridge only. */
+export function validateStrictMcpConfig(path: string): void {
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('invalid MCP config');
+  const servers = (parsed as Record<string, unknown>).mcpServers;
+  if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) throw new Error('invalid MCP servers');
+  const entries = Object.entries(servers as Record<string, unknown>);
+  if (entries.length !== 1 || entries[0]?.[0] !== 'yanlan-mcp-bridge') throw new Error('only yanlan-mcp-bridge is allowed');
+  const value = entries[0][1];
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('invalid Yanlan MCP bridge');
+  const bridge = value as Record<string, unknown>;
+  if (typeof bridge.command !== 'string' || !isAbsolute(bridge.command) || bridge.command.includes('\u0000')) {
+    throw new Error('Yanlan MCP bridge command must be absolute');
+  }
+  if ('url' in bridge || 'httpUrl' in bridge || 'sseUrl' in bridge) throw new Error('Yanlan MCP bridge must use stdio');
+  if (bridge.args !== undefined && (!Array.isArray(bridge.args) || bridge.args.some((arg) => typeof arg !== 'string'))) {
+    throw new Error('invalid Yanlan MCP bridge args');
+  }
+}
+
+function removeStaleSocket(path: string): void {
+  if (!existsSync(path)) return;
+  const stat = lstatSync(path);
+  if (!stat.isSocket()) throw new Error('CC_WORKER_SOCKET exists and is not a Unix socket');
+  unlinkSync(path);
+}
+
+export async function startCcWorker(): Promise<CcWorkerServer> {
+  const config = loadWorkerConfig();
+  verifyLocalDependencies(config);
+  removeStaleSocket(config.socketPath);
+  const adapter = new ClaudeCliAdapter({
+    binaryPath: config.binaryPath,
+    cwd: config.cwd,
+    mcpConfigPath: config.mcpConfigPath,
+    privateTempDir: config.privateTempDir,
+    env: config.cliEnv,
+  });
+  const server = new CcWorkerServer({
+    adapter,
+    serviceToken: config.serviceToken,
+    version: config.workerVersion,
+    dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir].every(existsSync),
+  });
+  await server.listen(config.socketPath);
+  return server;
+}
+
+if (import.meta.url === `file://${process.argv[1]?.replace(/\\/gu, '/')}`) {
+  const server = await startCcWorker();
+  const shutdown = (): void => { void server.close().finally(() => process.exit(0)); };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}

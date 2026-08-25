@@ -8,6 +8,8 @@ import {
   MessageRepository,
 } from '../repository/index.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
+import type { TransactionManager } from '../db/db.js';
+import { CcSessionBindingRepository } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toConversationDto, toMessageDto } from './dto.js';
 import { loadAttachmentsByMessages } from './message.js';
@@ -21,6 +23,8 @@ export interface ConversationRouteDeps {
   assetRepo: AttachmentAssetRepository;
   /** v0.2 Gate 6 §8.4：会话变更 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
+  tx?: TransactionManager;
+  ccSessionBindingRepo?: CcSessionBindingRepository;
 }
 
 /**
@@ -42,25 +46,56 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
           properties: {
             agent_id: { type: 'string', minLength: 1 },
             title: { type: 'string', maxLength: 200 },
+            forked_from_conversation_id: { type: 'string', minLength: 1 },
           },
         },
       },
     },
     async (req, reply) => {
-      const body = req.body as { agent_id: string; title?: string };
+      const body = req.body as { agent_id: string; title?: string; forked_from_conversation_id?: string };
       const agent = await deps.actorRepo.findById(body.agent_id);
       if (agent === undefined) {
         throw new AppError('not_found', { message: `agent not found: ${body.agent_id}` });
       }
       const now = new Date();
-      const row = await deps.conversationRepo.create({
-        id: ulid(),
-        agentId: body.agent_id,
-        title: body.title ?? null,
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
-      });
+      const id = ulid();
+      let forkSource: Awaited<ReturnType<CcSessionBindingRepository['findByConversation']>>;
+      if (body.forked_from_conversation_id !== undefined) {
+        if (deps.tx === undefined || deps.ccSessionBindingRepo === undefined) {
+          throw new AppError('provider_unconfigured', { message: 'CC conversation fork is not configured' });
+        }
+        const sourceConversation = await deps.conversationRepo.findById(body.forked_from_conversation_id);
+        if (sourceConversation === undefined || sourceConversation.agentId !== body.agent_id) {
+          throw new AppError('not_found', { message: 'fork source conversation not found for this agent' });
+        }
+        forkSource = await deps.ccSessionBindingRepo.findByConversation(body.forked_from_conversation_id);
+        if (forkSource?.ccSessionId === null || forkSource?.ccSessionId === undefined) {
+          throw new AppError('invalid_state', { message: 'fork source has no captured CC session' });
+        }
+      }
+      const row = body.forked_from_conversation_id === undefined
+        ? await deps.conversationRepo.create({
+            id, agentId: body.agent_id, title: body.title ?? null, status: 'active', createdAt: now, updatedAt: now,
+          })
+        : await deps.tx!.tx(async (client) => {
+            const created = await new ConversationRepository(client).create({
+              id, agentId: body.agent_id, title: body.title ?? null, status: 'active', createdAt: now, updatedAt: now,
+            });
+            await new CcSessionBindingRepository(client).upsert({
+              conversationId: id,
+              ccSessionId: null,
+              processId: null,
+              configHash: forkSource!.configHash,
+              status: 'new',
+              activeGenerationId: null,
+              forkedFromConversationId: body.forked_from_conversation_id!,
+              forkedFromSessionId: forkSource!.ccSessionId!,
+              lastSeenAt: now,
+              createdAt: now,
+              updatedAt: now,
+            });
+            return created;
+          });
       req.idemResourceId = row.id;
       deps.syncNotifier?.bump();
       reply.code(201);

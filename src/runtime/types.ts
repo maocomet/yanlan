@@ -251,6 +251,11 @@ export interface NormalizedQuota {
   remaining?: number | null;
   limit?: number | null;
   resetAt?: string | null;
+  /** Gate 7 generic quota windows; opaque additive vendor fields are preserved. */
+  windows?: Array<Record<string, unknown>>;
+  stale?: boolean;
+  observedAt?: string;
+  source?: string;
   reason?: string;
 }
 

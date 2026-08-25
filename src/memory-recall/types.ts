@@ -1,0 +1,57 @@
+export type MemoryRecallMode = 'auto' | 'manual' | 'off';
+
+export interface MemoryRecallBudget {
+  topK: number;
+  maxItemChars: number;
+  maxTotalChars: number;
+  maxEstimatedTokens: number;
+  timeoutMs: number;
+}
+
+export interface MemoryRecallConfig extends MemoryRecallBudget {
+  mode: MemoryRecallMode;
+  toolName: 'breath_search';
+  toolVersion: string;
+}
+
+export interface FrozenMemoryItem {
+  id: string;
+  content: string;
+  contentHash: string;
+  truncated: boolean;
+}
+
+export type MemoryRecallStatus = 'disabled' | 'unsupported' | 'completed' | 'empty' | 'failed' | 'timeout';
+
+export interface MemoryRecallSnapshot {
+  schemaVersion: 1;
+  mode: MemoryRecallMode;
+  query: string | null;
+  normalizedQuery: string | null;
+  toolName: 'breath_search';
+  toolVersion: string;
+  bridgeVersion: string;
+  requestedAt: string;
+  completedAt: string;
+  status: MemoryRecallStatus;
+  budget: MemoryRecallBudget;
+  items: FrozenMemoryItem[];
+  truncated: boolean;
+  contextTruncated: boolean;
+  /** Exact backend-only reference submitted to ContextAssembler/runtime; never returned by public DTO. */
+  renderedReference?: string;
+  failureCode?: string;
+}
+
+export interface MemoryRecallRequest {
+  agentId: string;
+  modeConfig: unknown;
+  triggerText: string;
+  manualQuery?: string;
+  toolDeclarations: Array<{
+    name: string;
+    tool_kind?: 'builtin' | 'mcp';
+    mcp_server_id?: string;
+    read_only_hint?: boolean;
+  }>;
+}

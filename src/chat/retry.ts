@@ -82,6 +82,15 @@ export class GenerationRetryService {
     if (parent === undefined) {
       throw new AppError('not_found', { message: `Generation ${input.generationId} 不存在` });
     }
+    // Gate 7：同 conversation 的普通 retry 不能把同一用户轮再次 append 到原 CC session，
+    // 也不能伪装成历史分支。第一版明确要求用户通过 conversation fork 创建新分支。
+    const parentSnapshot = parent.runtimeSnapshot as RuntimeSnapshot;
+    if (parentSnapshot.cc !== undefined) {
+      throw new AppError('invalid_state', {
+        message: 'Claude Code generation retry requires an explicit conversation fork',
+        userMessage: 'Claude Code 回复请从历史会话分叉后重试，避免重复写入原会话',
+      });
+    }
 
     // 源状态集合：active 源不可 retry（子 Generation 同为 active，违反 single-active）。
     if (ACTIVE_GENERATION_STATUSES.includes(parent.status as GenerationStatus)) {

@@ -55,6 +55,8 @@ export interface TruncateInput {
   historyRounds: NormalizedInputMessage[][];
   /** 本轮 Trigger（必保留）。 */
   triggers: NormalizedInputMessage[];
+  /** Gate 7：可选的不可信记忆 reference；不是 protected context，可截断/丢弃。 */
+  reference?: NormalizedInputMessage;
   tokenBudget: number;
 }
 
@@ -63,6 +65,9 @@ export interface TruncateOutput {
   messages: NormalizedInputMessage[];
   /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
   droppedHistoryCount: number;
+  /** 实际纳入 runtime context 的 reference（可能被进一步截断）；undefined = 无空间/未提供。 */
+  reference?: NormalizedInputMessage;
+  referenceTruncated: boolean;
 }
 
 function countAll(rounds: NormalizedInputMessage[][]): number {
@@ -96,7 +101,23 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
     });
   }
 
-  const budget = input.tokenBudget - spCost - triggerCost;
+  let budget = input.tokenBudget - spCost - triggerCost;
+  let reference: NormalizedInputMessage | undefined;
+  let referenceTruncated = false;
+  if (input.reference !== undefined && budget > 0) {
+    const cost = estimateMessageTokens(input.reference);
+    if (cost <= budget) {
+      reference = input.reference;
+      budget -= cost;
+    } else {
+      const content = truncateTextToTokenBudget(input.reference.content, budget);
+      if (content !== '') reference = { ...input.reference, content };
+      referenceTruncated = true;
+      budget = 0;
+    }
+  } else if (input.reference !== undefined) {
+    referenceTruncated = true;
+  }
 
   // 从最新轮往前，整轮保留。
   const keptRounds: NormalizedInputMessage[][] = [];
@@ -136,7 +157,23 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
 
   keptRounds.reverse(); // 回到旧 → 新
   return {
-    messages: [...keptRounds.flat(), ...input.triggers],
+    messages: [...keptRounds.flat(), ...(reference === undefined ? [] : [reference]), ...input.triggers],
     droppedHistoryCount: dropped,
+    reference,
+    referenceTruncated,
   };
+}
+
+/** Unicode code-point safe deterministic truncation under the same heuristic token budget. */
+export function truncateTextToTokenBudget(text: string, tokenBudget: number): string {
+  if (tokenBudget <= 0 || text === '') return '';
+  const points = Array.from(text);
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokens(points.slice(0, mid).join('')) <= tokenBudget) low = mid;
+    else high = mid - 1;
+  }
+  return points.slice(0, low).join('');
 }

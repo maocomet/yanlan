@@ -42,6 +42,8 @@ import {
   AuditLogRepository,
   AvatarAssetRepository,
   ConversationRepository,
+  CcGenerationRunRepository,
+  CcSessionBindingRepository,
   DeviceSessionRepository,
   ExternalRuntimeConfigRepository,
   GenerationAttachmentLinkRepository,
@@ -116,6 +118,9 @@ import { registerSyncRoutes } from '../routes/sync.js';
 import { registerToolCallRoutes } from '../routes/tool-call.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
+import { MemoryRecallService } from '../memory-recall/index.js';
+import { CcSessionCoordinator } from '../cc-worker/index.js';
+import type { ExternalRuntimeControlEvent } from '../external/adapter.js';
 import { SyncService } from '../sync/sync-service.js';
 import { ulid } from '../types/ulid.js';
 import { applyAuth } from './plugins/auth.js';
@@ -194,6 +199,7 @@ export function createSnapshotRuntimeRegistry(
      * 用它替换 `secretStore.get` 路径；不提供则保持既有路径（fake/test 显式注入兼容）。
      */
     resolveExternalTokenByRef?: (ref: string) => Promise<string | undefined>;
+    onExternalControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -206,7 +212,7 @@ export function createSnapshotRuntimeRegistry(
     return createExternalRuntimeChatRuntimeFromConfig(
       { name: 'external-runtime', baseUrl: snapshot.base_url ?? null, authTokenRef: snapshot.auth_token_ref ?? null },
       secretStore,
-      undefined,
+      { onControl: opts.onExternalControl },
       opts.resolveExternalTokenByRef,
     );
   });
@@ -402,6 +408,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const actorRepo = new ActorRepository(opts.db);
     const settingsRepo = new SettingsRepository(opts.db);
     const generationRepo = new GenerationRepository(opts.db);
+    const ccSessionBindingRepo = new CcSessionBindingRepository(opts.db);
+    const ccGenerationRunRepo = new CcGenerationRunRepository(opts.db);
+    const ccSessionCoordinator = new CcSessionCoordinator(ccSessionBindingRepo, ccGenerationRunRepo);
     const linkRepo = new GenerationMessageLinkRepository(opts.db);
     const usageRepo = new GenerationUsageRepository(opts.db);
     const eventRepo = new GenerationEventRepository(opts.db);
@@ -495,6 +504,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
       syncNotifier,
+      tx,
+      ccSessionBindingRepo,
     });
     registerMessageRoutes(app, {
       conversationRepo,
@@ -546,6 +557,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.2 ToolRegistry（内存注册表）——web_search（6.3）与 MCP handler（6.5）共享；提升作用域供
     // UnifiedToolExecutor 与 MCPToolDiscoveryService 共用。
     let toolRegistry: ToolRegistry | undefined;
+    let runtimeToolExecutor: ToolExecutor | undefined;
     // 6.4/6.5 MCP Server Secret persistence service + 工具发现服务（6.5 注册 MCP handler + 启动水合）。
     let mcpServerService: McpServerSecretService | undefined;
     let mcpDiscovery: MCPToolDiscoveryService | undefined;
@@ -597,6 +609,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           // Gate 2b：deepseek 走同一 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow fail-closed。
           resolveDeepSeekApiKey: resolveKeyByRef,
           resolveExternalTokenByRef,
+          onExternalControl: async (event) => {
+            if (event.type === 'session.captured') {
+              await ccSessionCoordinator.capture(event.generationId, event.sessionId, event.processId);
+            } else {
+              await ccSessionCoordinator.finish(event.generationId, event.status, event.errorCode);
+            }
+          },
         });
       // 6.3：web_search 内置工具——SearchProviderSecretService（5.7 模式 Secret persistence）+ Tavily
       // provider + handler（查首个 enabled 配置 → resolveApiKeyByRefOrThrow fail-closed → 搜索 →
@@ -620,7 +639,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.3：注册内置 web_search；6.5：MCP handler 经 MCPToolDiscoveryService 动态注册到同一 registry。
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
-      const toolExecutor = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
+      runtimeToolExecutor = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // 6.4/6.5：MCP Server Secret persistence service（连接测试 + 工具执行 fail-closed 解析 token）+
       // McpClientService（tools/list / tools/call + session）+ MCPToolDiscoveryService（发现 / 缓存 /
       // Registry 映射 / 同名冲突 fail-closed / 启动水合）。
@@ -652,8 +671,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         registry,
         secretStore: opts.secretStore,
         runRegistry,
+        onOrphanRecovered: (generationId) => ccSessionCoordinator.finish(generationId, 'interrupted', 'stream_interrupted'),
         toolCallRepo,
-        toolExecutor,
+        toolExecutor: runtimeToolExecutor,
         // Gate 4a/4b：附件快照重建（generation_attachment_link）+ 完整性校验（asset 存在）+
         // 出站 wire 内容（image/file/audio → base64 data URL，仅内存瞬态）。
         attachmentLinkRepo: generationAttachmentLinkRepo,
@@ -686,6 +706,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       attachmentLinkRepoFactory: (client) => new GenerationAttachmentLinkRepository(client),
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
       toolSetResolver: (agentId) => resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo }),
+      // Gate 7：只通过同一 UnifiedToolExecutor/MCP Bridge 调 breath_search；未装配 Secret/Bridge 时
+      // memoryRecall 保持 undefined，绝不让浏览器或 CC 直连 OB。
+      memoryRecall: runtimeToolExecutor === undefined ? undefined : new MemoryRecallService(runtimeToolExecutor),
+      ccSessionBindingRepo,
+      ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
+      ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
       executor,
       log: app.log,
     });

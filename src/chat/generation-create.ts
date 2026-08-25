@@ -1,8 +1,12 @@
 import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import { renderUntrustedMemoryReference, type MemoryRecallService } from '../memory-recall/index.js';
+import { computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
 import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
+  CcGenerationRunRepository,
+  CcSessionBindingRepository,
   ConversationRepository,
   ExternalRuntimeConfigRepository,
   GenerationAttachmentLinkRepository,
@@ -79,6 +83,11 @@ export interface GenerationCreateDeps {
    * 注入 `resolveAgentTools`（app.ts）。
    */
   toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
+  /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
+  memoryRecall?: MemoryRecallService;
+  ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
+  ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
+  ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
   /** 5.4 编排入口；本阶段缺省 stub（测试注入 fake 证明"调度被调用"）。 */
   executor?: GenerationExecutor;
   /**
@@ -166,7 +175,7 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
-    const assembled = await this.deps.assembler.assemble({
+    let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
@@ -188,10 +197,55 @@ export class GenerationCreateService {
     // 不带着不确定的工具集创建 Generation）。
     const toolDeclarations =
       this.deps.toolSetResolver === undefined ? [] : await this.deps.toolSetResolver(conv.agentId);
+    const triggerText = assembled.messages
+      .filter((m) => m.isTrigger === true)
+      .map((m) => m.content)
+      .join('\n');
+    let memoryRecall = this.deps.memoryRecall === undefined
+      ? undefined
+      : await this.deps.memoryRecall.recall({
+          agentId: conv.agentId,
+          modeConfig: ((runtimeConfig.params ?? {}) as Record<string, unknown>).memory_recall,
+          triggerText,
+          manualQuery: input.manualMemoryQuery,
+          toolDeclarations,
+        });
+    if (memoryRecall !== undefined) {
+      const fitted = this.deps.assembler.includeMemoryReference(
+        assembled,
+        renderUntrustedMemoryReference(memoryRecall),
+      );
+      assembled = fitted;
+      memoryRecall = {
+        ...memoryRecall,
+        contextTruncated: fitted.memoryContextTruncated,
+        ...(fitted.memoryReference !== undefined ? { renderedReference: fitted.memoryReference } : {}),
+      };
+    }
+    const runtimeParams = (runtimeConfig.params ?? {}) as Record<string, unknown>;
+    const isCcRuntime = runtimeConfig.runtimeType === 'external' && runtimeParams.adapter === 'claude-code';
+    let ccPlan: FrozenCcSessionPlan | undefined;
+    let ccBinding: Awaited<ReturnType<CcSessionBindingRepository['findByConversation']>>;
+    if (isCcRuntime) {
+      if (this.deps.ccSessionBindingRepo === undefined) {
+        throw new AppError('provider_unconfigured', { message: 'Claude Code session repository is not configured' });
+      }
+      ccBinding = await this.deps.ccSessionBindingRepo.findByConversation(input.conversationId);
+      const configHash = computeCcConfigHash({
+        model: runtimeConfig.model,
+        systemPrompt: assembled.systemPrompt,
+        tools: toolDeclarations,
+        capabilities: runtimeConfig.capabilities,
+        params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
+      });
+      ccPlan = planCcSession(ccBinding, configHash, input.forkedFromCcSessionId);
+    }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
     const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {
       conversationId: input.conversationId,
       tools: toolDeclarations,
+      memoryRecall,
+      cc: ccPlan,
     });
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
@@ -214,6 +268,36 @@ export class GenerationCreateService {
           status: 'pending',
           createdAt: now,
         });
+
+        if (ccPlan !== undefined) {
+          const runRepo = this.deps.ccGenerationRunRepoFactory?.(client) ?? new CcGenerationRunRepository(client);
+          const bindingRepo = this.deps.ccSessionBindingRepoFactory?.(client) ?? new CcSessionBindingRepository(client);
+          await runRepo.create({
+            generationId,
+            conversationId: input.conversationId,
+            sessionMode: ccPlan.mode,
+            requestedSessionId: ccPlan.requestedSessionId ?? null,
+            forkedFromSessionId: ccPlan.forkedFromSessionId ?? null,
+            configHash: ccPlan.configHash,
+            status: 'planned',
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await bindingRepo.upsert({
+            conversationId: input.conversationId,
+            ccSessionId: ccBinding?.ccSessionId ?? null,
+            processId: null,
+            configHash: ccPlan.configHash,
+            status: 'new',
+            activeGenerationId: generationId,
+            forkedFromConversationId: ccBinding?.forkedFromConversationId ?? null,
+            forkedFromSessionId: ccPlan.forkedFromSessionId ?? ccBinding?.forkedFromSessionId ?? null,
+            lastSeenAt: now,
+            createdAt: ccBinding?.createdAt ?? now,
+            updatedAt: now,
+          });
+        }
 
         const linkRepo = linkRepoFactory(client);
         let seq = 0;

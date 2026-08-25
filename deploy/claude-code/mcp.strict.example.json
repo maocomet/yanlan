@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "yanlan-mcp-bridge": {
+      "command": "/opt/yanlan/current/bin/yanlan-mcp-bridge",
+      "args": ["--socket", "/run/yanlan/tool-runtime.sock"]
+    }
+  }
+}

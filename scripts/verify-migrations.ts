@@ -25,7 +25,7 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（与 tests/schema.test.ts 的 27 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 31;
+const TABLE_COUNT = 33;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -36,6 +36,8 @@ const KEY_TABLES = [
   'attachment_asset', 'message_attachment', 'attachment_derivative', 'generation_attachment_link',
   // Gate 6：单用户账号 + 设备会话 + 共享偏好 + 增量删除 tombstone
   'user_account', 'device_session', 'user_preferences', 'sync_tombstone',
+  // Gate 7：CC conversation/session mapping + per-generation audit
+  'cc_session_binding', 'cc_generation_run',
 ];
 const KEY_INDEXES = [
   'ai_actor_slug_uq',
@@ -61,6 +63,10 @@ const KEY_INDEXES = [
   'device_session_token_hash_uq',
   'device_session_user_id_idx',
   'sync_tombstone_deleted_at_idx',
+  // Gate 7：session/run lifecycle
+  'cc_session_binding_session_uq',
+  'cc_session_binding_active_generation_uq',
+  'cc_generation_run_conversation_created_idx',
 ];
 const KEY_CHECKS = [
   'ai_actor.ai_actor_kind_check',
@@ -86,6 +92,10 @@ const KEY_CHECKS = [
   'generation_attachment_link.generation_attachment_link_direction_check',
   // Gate 6：偏好版本 CHECK
   'user_preferences.user_preferences_version_check',
+  // Gate 7：session mode/status
+  'cc_session_binding.cc_session_binding_status_check',
+  'cc_generation_run.cc_generation_run_session_mode_check',
+  'cc_generation_run.cc_generation_run_status_check',
 ];
 
 const DRIZZLE_DIR = 'drizzle';
