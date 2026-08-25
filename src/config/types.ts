@@ -88,4 +88,7 @@ export interface AppConfig {
    * `BOOTSTRAP_SECRET`（高熵随机值）；两者任一匹配即放行。缺省 undefined（仅 AUTH_TOKEN 可 bootstrap）。
    */
   bootstrapSecret?: string;
+  /** Gate 7 private Backend Tool Runtime. Both values are required together; never exposed as a public route. */
+  toolRuntimeSocket?: string;
+  toolRuntimeToken?: string;
 }

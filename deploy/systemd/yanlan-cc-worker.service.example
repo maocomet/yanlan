@@ -1,6 +1,6 @@
 [Unit]
 Description=Yanlan Claude Code Worker (Gate 7)
-After=network-online.target
+After=network-online.target yanlan.service
 Wants=network-online.target
 
 [Service]
@@ -16,6 +16,7 @@ UMask=0077
 
 # Local-only IPC. The Backend encodes this absolute path in its http+unix External Runtime URL.
 Environment=CC_WORKER_SOCKET=/run/yanlan/cc-worker.sock
+Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan/tool-runtime.sock
 Environment=CLAUDE_BINARY=/home/claude/.local/bin/claude
 Environment=CC_WORKDIR=/var/lib/yanlan-cc/workspace
 Environment=YANLAN_MCP_CONFIG=/etc/yanlan/claude-mcp.strict.json
@@ -30,7 +31,7 @@ Environment=HTTP_PROXY=http://127.0.0.1:7890
 Environment=HTTPS_PROXY=http://127.0.0.1:7890
 Environment=NO_PROXY=localhost,127.0.0.1
 EnvironmentFile=/etc/yanlan/cc-worker.secret.env
-# secret.env is root:claude 0640 and contains CC_SERVICE_TOKEN + CLAUDE_CODE_OAUTH_TOKEN only.
+# secret.env is root:claude 0640 and contains CC_SERVICE_TOKEN + CLAUDE_CODE_OAUTH_TOKEN + YANLAN_TOOL_RUNTIME_TOKEN only.
 RuntimeDirectory=yanlan
 RuntimeDirectoryMode=0770
 StateDirectory=yanlan-cc
@@ -42,6 +43,10 @@ ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/run/yanlan /var/lib/yanlan-cc
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=256
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=64
 
 [Install]
 WantedBy=multi-user.target

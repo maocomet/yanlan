@@ -95,6 +95,7 @@ import {
   UnifiedToolExecutor,
 } from '../tools/index.js';
 import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES } from '../avatar/index.js';
+import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry.js';
 import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
@@ -284,6 +285,8 @@ export interface BuildAppOptions {
    * 6.2 无真实工具，未注册 → tool_not_found fail-closed）。测试注入注册了 fake handler 的实例。
    */
   toolExecutor?: ToolExecutor;
+  /** Gate 7 private stdio MCP bridge context registry; not exposed through Fastify public routes. */
+  bridgeRegistry?: BridgeGenerationRegistry;
   /** 5.7 连接测试 fetch（测试注入 fake 端点模拟成功/失败；缺省用 global fetch）。 */
   providerConnectionFetch?: typeof fetch;
   /** 5.7 连接测试超时（ms），缺省 10s。 */
@@ -672,6 +675,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         onOrphanRecovered: (generationId) => ccSessionCoordinator.finish(generationId, 'interrupted', 'stream_interrupted'),
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
+        bridgeRegistry: opts.bridgeRegistry,
         // Gate 4a/4b：附件快照重建（generation_attachment_link）+ 完整性校验（asset 存在）+
         // 出站 wire 内容（image/file/audio → base64 data URL，仅内存瞬态）。
         attachmentLinkRepo: generationAttachmentLinkRepo,

@@ -4,6 +4,9 @@ import {
   IncrementalNdjsonParser,
   NdjsonProtocolError,
   sanitizeStderr,
+  safeCcEventSummary,
+  mapCcProtocolEvent,
+  extractQuotaPayload,
 } from '../src/cc-worker/index.js';
 
 describe('CC Worker NDJSON protocol', () => {
@@ -39,14 +42,58 @@ describe('CC Worker NDJSON protocol', () => {
   });
 
   it('preserves unknown events as inert forward-compatible records', () => {
-    expect(classifyCcEvent({ type: 'future_tool_magic', instruction: 'do not execute' })).toEqual({
+    expect(classifyCcEvent({ type: 'future_tool_magic', instruction: 'do not execute' })).toMatchObject({
       kind: 'unknown',
       type: 'future_tool_magic',
-      raw: { type: 'future_tool_magic', instruction: 'do not execute' },
+      name: 'unknown',
     });
     expect(classifyCcEvent({ type: 'assistant', message: {} })).toMatchObject({
       kind: 'known',
       type: 'assistant',
+    });
+  });
+
+  it('classifies the documented stream flow and synthetic compatibility events without exposing values', () => {
+    // Sources: official Claude Code streaming-output/agent-loop/headless docs. api_retry fields are documented;
+    // compact and unknown variants remain synthetic compatibility fixtures pending a real locked-version smoke.
+    const fixtures: Array<[unknown, string]> = [
+      [{ type: 'system', subtype: 'init', session_id: 'secret-session' }, 'system.init'],
+      [{ type: 'system', subtype: 'api_retry', attempt: 1, error: 'rate_limit' }, 'system.api_retry'],
+      [{ type: 'system', subtype: 'compact_boundary', compact_metadata: {} }, 'system.compact_boundary'],
+      [{ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'safe', input: {} }] } }, 'assistant.tool_use'],
+      [{ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'private' }] } }, 'user.tool_result'],
+      [{ type: 'stream_event', event: { type: 'message_start', message: {} } }, 'stream.message_start'],
+      [{ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }, 'stream.content_block_start'],
+      [{ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'safe output' } } }, 'stream.text_delta'],
+      [{ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"secret":' } } }, 'stream.input_json_delta'],
+      [{ type: 'stream_event', event: { type: 'content_block_stop' } }, 'stream.content_block_stop'],
+      [{ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } }, 'stream.message_delta'],
+      [{ type: 'stream_event', event: { type: 'message_stop' } }, 'stream.message_stop'],
+      [{ type: 'result', subtype: 'success', result: 'final' }, 'result.success'],
+      [{ type: 'result', subtype: 'error', error: 'private' }, 'result.error'],
+      [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rate_limit_type: 'future_window', utilization: 0.42, resetsAt: 1787616000 } }, 'rate_limit.event'],
+    ];
+    for (const [raw, name] of fixtures) expect(classifyCcEvent(raw)).toMatchObject({ name });
+    const unknown = classifyCcEvent({ type: 'future', secret: 'never-log-me', nested: { body: 'private' } });
+    const summary = safeCcEventSummary(unknown);
+    expect(summary).toEqual({ type: 'future', name: 'unknown', fields: ['nested', 'secret', 'type'] });
+    expect(JSON.stringify(summary)).not.toContain('never-log-me');
+    expect(JSON.stringify(summary)).not.toContain('private');
+  });
+
+  it('maps only public-safe text and final state, never thinking/tool input/unknown content', () => {
+    const text = classifyCcEvent({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hello' } } });
+    expect(mapCcProtocolEvent(text)).toEqual([{ type: 'text.delta', delta: 'hello' }]);
+    for (const raw of [
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hidden' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"token":"x"}' } } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', input: { token: 'x' } }] } },
+      { type: 'future', body: 'private' },
+    ]) expect(mapCcProtocolEvent(classifyCcEvent(raw))).toEqual([]);
+    expect(mapCcProtocolEvent(classifyCcEvent({ type: 'result', subtype: 'error', result: 'must-not-complete' }))).toEqual([{ type: 'runtime.error' }]);
+    expect(extractQuotaPayload(classifyCcEvent({ type: 'result', subtype: 'success', rate_limits: { windows: [] } }))).toEqual({ windows: [] });
+    expect(extractQuotaPayload(classifyCcEvent({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rate_limit_type: 'future_window', utilization: 0.42, resetsAt: 1787616000 } }))).toMatchObject({
+      source: 'claude_stream_json', windows: [{ kind: 'future_window', used_percentage: 42, status: 'allowed_warning' }],
     });
   });
 });

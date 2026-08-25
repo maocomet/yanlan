@@ -139,6 +139,71 @@ export class QuotaRefreshCoordinator {
   }
 }
 
+/** Passive official stream-json observer. It never polls or sends a model request. */
+export class StreamQuotaTracker {
+  private snapshotValue: QuotaSnapshot | undefined;
+
+  observe(payload: unknown, now = new Date()): QuotaSnapshot {
+    const parsed = parseQuota(payload, now);
+    this.snapshotValue = parsed;
+    return structuredClone(parsed);
+  }
+
+  snapshot(now = new Date()): QuotaSnapshot {
+    return this.snapshotValue === undefined
+      ? { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'not_observed' }
+      : structuredClone(this.snapshotValue);
+  }
+}
+
+export interface QuotaEndpointClientOptions {
+  enabled: boolean;
+  endpoint?: string;
+  authorization?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+/** Undocumented compatibility endpoint client. The feature flag is off by default and never affects chat health. */
+export class QuotaEndpointClient {
+  constructor(private readonly options: QuotaEndpointClientOptions) {}
+
+  async load(now = new Date()): Promise<QuotaSnapshot> {
+    if (!this.options.enabled) return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_disabled' };
+    if (this.options.endpoint === undefined || this.options.authorization === undefined) {
+      return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_unconfigured' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 5_000);
+    try {
+      const response = await (this.options.fetchImpl ?? fetch)(this.options.endpoint, {
+        headers: { Authorization: `Bearer ${this.options.authorization}`, Accept: 'application/json' }, signal: controller.signal,
+      });
+      if (response.status === 401 || response.status === 403) {
+        return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'usage_unauthorized' };
+      }
+      if (response.status === 429) {
+        const error = new Error('quota rate limited') as QuotaRefreshError;
+        error.retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), now);
+        throw error;
+      }
+      if (!response.ok) throw new Error('quota endpoint failed');
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > (this.options.maxResponseBytes ?? 256 * 1024)) throw new Error('quota response too large');
+      return parseQuota(JSON.parse(new TextDecoder().decode(bytes)) as unknown, now);
+    } finally { clearTimeout(timer); }
+  }
+}
+
+function parseRetryAfter(value: string | null, now: Date): number | undefined {
+  if (value === null) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now.getTime()) : undefined;
+}
+
 function nullableFinite(value: unknown): number | null | undefined {
   if (value === null) return null;
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;

@@ -54,6 +54,7 @@ import type { TransactionManager } from '../db/db.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { GenerationRunRegistry } from './run-registry.js';
 import type { RuntimeSnapshot } from './types.js';
+import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry.js';
 
 /**
  * 5.4 Generation 生命周期编排（顺序书 §5.4）：pending → running → streaming → 终态。
@@ -112,6 +113,8 @@ export interface GenerationLifecycleDeps {
    * （工具执行返回 tool_error，fail-closed；5.x 无工具路径零影响）。
    */
   toolExecutor?: ToolExecutor;
+  /** Gate 7 R2: active Generation capability registry consumed only by the private Unix-socket MCP Bridge. */
+  bridgeRegistry?: BridgeGenerationRegistry;
   /**
    * Gate 4a：`generation_attachment_link`（每 Generation 附件快照）。提供时按冻结
    * `snapshot.content_part` 重建消息附件 parts（历史快照不被当前附件状态/软删悄悄改写，
@@ -822,6 +825,17 @@ export class GenerationLifecycleService {
         return;
       }
 
+      if (this.deps.bridgeRegistry !== undefined && this.deps.toolExecutor !== undefined) {
+        this.deps.bridgeRegistry.register({
+          generationId,
+          agentId: request.agentId,
+          tools: request.tools ?? [],
+          executor: this.deps.toolExecutor,
+          sink: sink.handle,
+          signal: abortController.signal,
+        });
+      }
+
       let result: StreamResult;
       try {
         // 6.2：装配统一 ToolExecutor（6-1 桥）。RuntimeStreamDeps.toolExecutor 为 5.0 可选参数，
@@ -857,6 +871,7 @@ export class GenerationLifecycleService {
       }
     } finally {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
+      this.deps.bridgeRegistry?.unregister(generationId);
       this.deps.runRegistry.unregister(generationId);
     }
   }

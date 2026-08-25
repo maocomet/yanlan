@@ -7,6 +7,7 @@ import { CcWorkerServer, FakeCcRuntimeAdapter, selectCcPromptMessages, serialize
 const G1 = '01K00000000000000000000001';
 const G2 = '01K00000000000000000000002';
 const C1 = '01K00000000000000000000003';
+const A1 = '01K00000000000000000000004';
 
 const servers: CcWorkerServer[] = [];
 afterEach(async () => { for (const server of servers.splice(0)) await server.close(); });
@@ -87,7 +88,7 @@ describe('CC Worker local IPC server', () => {
     await server.listen(socket);
     expect((await request(socket, '/v1/usage', 'GET', undefined, false)).status).toBe(401);
     const body = {
-      generation_id: G1, conversation_id: C1, agent_id: 'a1', model: 'sonnet', system_prompt: 'persona',
+      generation_id: G1, conversation_id: C1, agent_id: A1, model: 'sonnet', system_prompt: 'persona',
       messages: [{ role: 'user', content: 'hello', message_id: 'm1' }], params: { cc_session: { mode: 'new' } }, stream: true,
     };
     const first = request(socket, '/v1/generate', 'POST', body);
@@ -113,7 +114,7 @@ describe('CC Worker local IPC server', () => {
     servers.push(server);
     const socket = localSocket(`yanlan-id-${process.pid}-${Date.now()}`);
     await server.listen(socket);
-    const base = { generation_id: G1, conversation_id: C1, messages: [], params: { cc_session: { mode: 'new' } } };
+    const base = { generation_id: G1, conversation_id: C1, agent_id: A1, messages: [], params: { cc_session: { mode: 'new' } } };
     for (const bad of ['../escape', 'x\\y', `x\0y`, 'a'.repeat(200), 'control\n']) {
       expect((await request(socket, '/v1/generate', 'POST', { ...base, generation_id: bad })).status).toBe(400);
       expect((await request(socket, '/v1/abort', 'POST', { generation_id: bad })).status).toBe(400);
@@ -132,9 +133,69 @@ describe('CC Worker local IPC server', () => {
     servers.push(server);
     const socket = localSocket(`yanlan-session-${process.pid}-${Date.now()}`);
     await server.listen(socket);
-    const response = await request(socket, '/v1/generate', 'POST', { generation_id: G1, conversation_id: C1, messages: [], params: { cc_session: { mode: 'new' } } });
+    const response = await request(socket, '/v1/generate', 'POST', { generation_id: G1, conversation_id: C1, agent_id: A1, messages: [], params: { cc_session: { mode: 'new' } } });
     expect(response.body).toContain('event: error');
     expect(response.body).not.toContain('event: done');
     expect(response.body).not.toContain('event: message.completed');
+  });
+
+  it('returns 413 for an oversized request before spawning', async () => {
+    const adapter = { run: vi.fn() };
+    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true, maxRequestBytes: 32 });
+    servers.push(server);
+    const socket = localSocket(`yanlan-size-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const response = await request(socket, '/v1/generate', 'POST', { generation_id: G1, conversation_id: C1, agent_id: A1, padding: 'x'.repeat(100) });
+    expect(response.status).toBe(413);
+    expect(response.body).toContain('payload_too_large');
+    expect(adapter.run).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates repeated protocol UUIDs and never doubles text.delta', async () => {
+    const repeated = { type: 'stream_event', uuid: 'event-1', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'once' } } };
+    const adapter = new FakeCcRuntimeAdapter([
+      { type: 'event', value: { type: 'system', subtype: 'init', session_id: 'session-dedupe' } },
+      { type: 'event', value: repeated }, { type: 'event', value: repeated },
+      { type: 'event', value: { type: 'result', subtype: 'success', result: 'once' } }, { type: 'exit', code: 0 },
+    ]);
+    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true });
+    servers.push(server);
+    const socket = localSocket(`yanlan-dedupe-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const response = await request(socket, '/v1/generate', 'POST', { generation_id: G1, conversation_id: C1, agent_id: A1, messages: [], params: { cc_session: { mode: 'new' } } });
+    expect(response.status).toBe(200);
+    expect(response.body.match(/event: text\.delta/gu)).toHaveLength(1);
+    expect(response.body.match(/event: message\.completed/gu)).toHaveLength(1);
+  });
+
+  it('does not abort the CC process when the Backend HTTP/SSE consumer disconnects', async () => {
+    let releaseEvents!: () => void;
+    let resolveCompletion!: (value: { state: 'completed'; sessionId: string }) => void;
+    const eventGate = new Promise<void>((resolve) => { releaseEvents = resolve; });
+    const completion = new Promise<{ state: 'completed'; sessionId: string }>((resolve) => { resolveCompletion = resolve; });
+    const abort = vi.fn();
+    const adapter = { run: vi.fn(() => ({
+      events: { async *[Symbol.asyncIterator]() {
+        yield { type: 'protocol' as const, event: { kind: 'known' as const, type: 'system' as const, name: 'system.init' as const, raw: { type: 'system', subtype: 'init', session_id: 'session-disconnect' } } };
+        await eventGate;
+      } }, completion, abort,
+    })) };
+    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true });
+    servers.push(server);
+    const socket = localSocket(`yanlan-disconnect-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const payload = JSON.stringify({ generation_id: G1, conversation_id: C1, agent_id: A1, messages: [], params: { cc_session: { mode: 'new' } } });
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request({ socketPath: socket, path: '/v1/generate', method: 'POST', headers: { Authorization: 'Bearer local-service-token-123', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } }, (res) => {
+        res.once('data', () => { res.destroy(); resolve(); });
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(abort).not.toHaveBeenCalled();
+    releaseEvents();
+    resolveCompletion({ state: 'completed', sessionId: 'session-disconnect' });
+    await vi.waitFor(() => expect((server as unknown as { active: Map<string, unknown> }).active.size).toBe(0));
   });
 });

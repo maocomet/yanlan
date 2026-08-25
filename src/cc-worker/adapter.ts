@@ -4,11 +4,14 @@ import type { WorkerTerminalState } from './state-machine.js';
 
 export interface CcRunRequest {
   generationId: string;
+  agentId: string;
   prompt: string;
   systemPrompt?: string;
   model?: string;
   session: CcSessionDirective;
   timeoutMs?: number;
+  firstByteTimeoutMs?: number;
+  idleTimeoutMs?: number;
 }
 
 export type CcWorkerEvent =

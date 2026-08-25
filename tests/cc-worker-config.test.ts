@@ -21,6 +21,8 @@ function stubValidConfig(): string {
   vi.stubEnv('CC_SERVICE_TOKEN', 'fake-service-token-123');
   vi.stubEnv('CLAUDE_CODE_VERSION', '2.1.231');
   vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'fake-oauth-token-never-print');
+  vi.stubEnv('YANLAN_TOOL_RUNTIME_TOKEN', 'fake-tool-runtime-token');
+  vi.stubEnv('YANLAN_TOOL_RUNTIME_SOCKET', join(root, 'tool-runtime.sock'));
   vi.stubEnv('ANTHROPIC_API_KEY', '');
   return root;
 }

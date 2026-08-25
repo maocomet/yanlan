@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node
 import { delimiter, isAbsolute } from 'node:path';
 import { ClaudeCliAdapter } from './cli-adapter.js';
 import { CcWorkerServer } from './server.js';
+import { QuotaRefreshCoordinator, StreamQuotaTracker } from './quota.js';
 
 export interface WorkerConfig {
   socketPath: string;
@@ -11,6 +12,7 @@ export interface WorkerConfig {
   mcpConfigPath: string;
   privateTempDir: string;
   claudeConfigDir: string;
+  toolRuntimeSocket: string;
   serviceToken: string;
   expectedClaudeVersion: string;
   workerVersion: string;
@@ -46,6 +48,9 @@ export function loadWorkerConfig(): WorkerConfig {
     throw new Error('ANTHROPIC_API_KEY conflicts with subscription OAuth identity');
   }
   cliEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
+  cliEnv.YANLAN_TOOL_RUNTIME_TOKEN = required('YANLAN_TOOL_RUNTIME_TOKEN');
+  const toolRuntimeSocket = absolute('YANLAN_TOOL_RUNTIME_SOCKET');
+  cliEnv.YANLAN_TOOL_RUNTIME_SOCKET = toolRuntimeSocket;
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const) {
     const value = process.env[name];
     if (value !== undefined && value !== '') cliEnv[name] = value;
@@ -57,6 +62,7 @@ export function loadWorkerConfig(): WorkerConfig {
     mcpConfigPath: absolute('YANLAN_MCP_CONFIG'),
     privateTempDir: absolute('CC_PRIVATE_TEMP_DIR'),
     claudeConfigDir,
+    toolRuntimeSocket,
     serviceToken: required('CC_SERVICE_TOKEN'),
     expectedClaudeVersion: required('CLAUDE_CODE_VERSION'),
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
@@ -65,7 +71,7 @@ export function loadWorkerConfig(): WorkerConfig {
 }
 
 function verifyLocalDependencies(config: WorkerConfig): void {
-  for (const path of [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir]) {
+  for (const path of [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir, config.toolRuntimeSocket]) {
     if (!existsSync(path)) throw new Error(`required local dependency missing: ${path}`);
   }
   validateStrictMcpConfig(config.mcpConfigPath);
@@ -116,12 +122,18 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     privateTempDir: config.privateTempDir,
     env: config.cliEnv,
   });
+  const quota = new StreamQuotaTracker();
+  const quotaRefresh = new QuotaRefreshCoordinator(async () => quota.snapshot(), { ttlMs: 600_000, maxStaleMs: 24 * 60 * 60 * 1_000 });
   const server = new CcWorkerServer({
     adapter,
     serviceToken: config.serviceToken,
     version: config.workerVersion,
-    dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir].every(existsSync),
+    dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir, config.toolRuntimeSocket].every(existsSync),
     chmodSocket: (path, mode) => chmodSync(path, mode),
+    quota: async () => quota.snapshot(),
+    onQuotaPayload: (payload) => { quota.observe(payload); },
+    onGenerationFinished: async () => { await quotaRefresh.refresh(); },
+    onSchemaDrift: (summary) => { process.stderr.write(`${JSON.stringify({ event: 'cc_schema_drift', ...summary })}\n`); },
   });
   await server.listen(config.socketPath);
   return server;

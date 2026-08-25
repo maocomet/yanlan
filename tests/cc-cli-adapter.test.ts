@@ -50,7 +50,7 @@ describe('Claude CLI runtime adapter', () => {
       privateTempDir: join(root, 'private'), env: { PATH: root }, spawnImpl,
     });
 
-    const handle = adapter.run({ generationId: '../outside', prompt: 'hello', systemPrompt: 'private persona', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: '../outside', agentId: 'agent', prompt: 'hello', systemPrompt: 'private persona', session: { mode: 'new' } });
     const promptFlag = capturedArgv.indexOf('--system-prompt-file');
     expect(promptFlag).toBeGreaterThan(-1);
     const promptPath = capturedArgv[promptFlag + 1]!;
@@ -74,7 +74,7 @@ describe('Claude CLI runtime adapter', () => {
       binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
       env: { PATH: root }, terminateGraceMs: 10, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
     });
-    const handle = adapter.run({ generationId: 'g', prompt: 'x', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
     let settled = false;
     void handle.completion.then(() => { settled = true; });
     child.stdout.write('not-json\n');
@@ -93,7 +93,7 @@ describe('Claude CLI runtime adapter', () => {
       binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
       env: { PATH: root }, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
     });
-    const handle = adapter.run({ generationId: 'g', prompt: 'x', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
     child.stdout.write('{bad residual');
     child.emit('close', 0, null);
     await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0 });
@@ -111,7 +111,7 @@ describe('Claude CLI runtime adapter', () => {
       binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
       env: { PATH: root }, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
     });
-    const handle = adapter.run({ generationId: 'g', prompt: 'x', session });
+    const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session });
     if (captured !== undefined) child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: captured })}\n`);
     child.emit('close', 0, null);
     await expect(handle.completion).resolves.toMatchObject({ state: 'error' });
@@ -127,7 +127,7 @@ describe('Claude CLI runtime adapter', () => {
       binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
       env: { PATH: root }, terminateGraceMs: 10, spawnImpl: (() => children.shift()!) as unknown as typeof import('node:child_process').spawn,
     });
-    const aborted = adapter.run({ generationId: 'g1', prompt: 'x', session: { mode: 'new' } });
+    const aborted = adapter.run({ generationId: 'g1', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
     aborted.abort();
     let abortSettled = false;
     void aborted.completion.then(() => { abortSettled = true; });
@@ -136,7 +136,7 @@ describe('Claude CLI runtime adapter', () => {
     abortChild.emit('close', null, 'SIGINT');
     await expect(aborted.completion).resolves.toMatchObject({ state: 'aborted' });
 
-    const timed = adapter.run({ generationId: 'g2', prompt: 'x', session: { mode: 'new' }, timeoutMs: 5 });
+    const timed = adapter.run({ generationId: 'g2', agentId: 'agent', prompt: 'x', session: { mode: 'new' }, timeoutMs: 5 });
     let timeoutSettled = false;
     void timed.completion.then(() => { timeoutSettled = true; });
     await new Promise((resolve) => setTimeout(resolve, 8));
@@ -144,5 +144,46 @@ describe('Claude CLI runtime adapter', () => {
     expect(timeoutChild.kill).toHaveBeenCalledWith('SIGINT');
     timeoutChild.emit('close', null, 'SIGTERM');
     await expect(timed.completion).resolves.toMatchObject({ state: 'timed_out' });
+  });
+
+  it.each(['first-byte', 'idle'] as const)('enforces %s timeout and still waits for close', async (kind) => {
+    const root = mkdtempSync(join(tmpdir(), `yanlan-cc-${kind}-`));
+    tempDirs.push(root);
+    const child = fakeChild();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, terminateGraceMs: 10, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
+    });
+    const handle = adapter.run({
+      generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' },
+      ...(kind === 'first-byte' ? { firstByteTimeoutMs: 5 } : { idleTimeoutMs: 5 }),
+    });
+    if (kind === 'idle') child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 9));
+    expect(child.kill).toHaveBeenCalledWith('SIGINT');
+    let settled = false;
+    void handle.completion.then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    child.emit('close', null, 'SIGTERM');
+    await expect(handle.completion).resolves.toMatchObject({ state: 'timed_out' });
+  });
+
+  it('enforces prompt and private temporary directory budgets before spawning', () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-budget-'));
+    tempDirs.push(root);
+    const privateDir = join(root, 'private');
+    const spawnImpl = vi.fn();
+    const promptLimited = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: privateDir,
+      env: { PATH: root }, maxPromptBytes: 3, spawnImpl: spawnImpl as unknown as typeof import('node:child_process').spawn,
+    });
+    expect(() => promptLimited.run({ generationId: 'g', agentId: 'agent', prompt: 'four', session: { mode: 'new' } })).toThrow('prompt exceeds');
+    const fileLimited = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: privateDir,
+      env: { PATH: root }, maxTempFiles: 0, spawnImpl: spawnImpl as unknown as typeof import('node:child_process').spawn,
+    });
+    expect(() => fileLimited.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' } })).toThrow('temp file limit');
+    expect(spawnImpl).not.toHaveBeenCalled();
   });
 });

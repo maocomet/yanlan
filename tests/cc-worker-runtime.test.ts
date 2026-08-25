@@ -71,7 +71,7 @@ describe('fake CC adapter/process', () => {
       { type: 'stderr', value: 'token=supersecret' },
       { type: 'exit', code: 0 },
     ]);
-    const handle = adapter.run({ generationId: 'g1', prompt: 'hello', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: 'g1', agentId: 'agent', prompt: 'hello', session: { mode: 'new' } });
     const events = [];
     for await (const event of handle.events) events.push(event);
     expect(events).toHaveLength(4);
@@ -88,7 +88,7 @@ describe('fake CC adapter/process', () => {
       { type: 'delay', ms: 10_000 },
       { type: 'event', value: { type: 'assistant' } },
     ]);
-    const handle = adapter.run({ generationId: 'g2', prompt: 'hello', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: 'g2', agentId: 'agent', prompt: 'hello', session: { mode: 'new' } });
     const collected = (async () => {
       const events = [];
       for await (const event of handle.events) events.push(event);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseQuota, QuotaLastGoodCache, QuotaRefreshCoordinator } from '../src/cc-worker/index.js';
+import { parseQuota, QuotaEndpointClient, QuotaLastGoodCache, QuotaRefreshCoordinator, StreamQuotaTracker } from '../src/cc-worker/index.js';
 describe('CC quota windows', () => {
   it('parses generic windows without assuming 5h/7d buckets', () => {
     const snapshot = parseQuota({
@@ -38,6 +38,10 @@ describe('CC quota windows', () => {
     expect(parseQuota({ remaining: 5 })).toMatchObject({
       supported: false, reason: 'windows_unavailable', windows: [],
     });
+    expect(parseQuota(null)).toMatchObject({ supported: false, reason: 'invalid_payload' });
+    expect(parseQuota({ windows: [null, { kind: 'future', new_field: true }] })).toMatchObject({
+      supported: true, windows: [{ kind: 'future', new_field: true }],
+    });
   });
 
   it('returns a bounded stale last-good snapshot on later failure', () => {
@@ -75,5 +79,33 @@ describe('CC quota windows', () => {
     await expect(failing.refresh(new Date('2026-08-25T00:00:10Z'))).resolves.toMatchObject({ supported: false, reason: 'backoff' });
     await expect(failing.refresh(new Date('2026-08-25T00:00:31Z'))).resolves.toMatchObject({ supported: false, reason: 'request_failed' });
     await expect(failing.refresh(new Date('2026-08-25T00:00:32Z'))).resolves.toMatchObject({ supported: false, reason: 'backoff' });
+  });
+
+  it('passively tracks official stream fields and reports not-observed without inventing utilization', () => {
+    const tracker = new StreamQuotaTracker();
+    expect(tracker.snapshot()).toMatchObject({ supported: false, available: false, reason: 'not_observed', windows: [] });
+    tracker.observe({ windows: [{ kind: 'monthly_agent_sdk', used_percentage: 42 }] }, new Date('2026-08-25T00:00:00Z'));
+    expect(tracker.snapshot()).toMatchObject({ supported: true, available: true, windows: [{ kind: 'monthly_agent_sdk', usedPercentage: 42 }] });
+  });
+
+  it('keeps the undocumented endpoint off by default and distinguishes 401/403 from chat availability', async () => {
+    const disabledFetch = vi.fn();
+    await expect(new QuotaEndpointClient({ enabled: false, fetchImpl: disabledFetch }).load()).resolves.toMatchObject({ reason: 'endpoint_disabled' });
+    expect(disabledFetch).not.toHaveBeenCalled();
+    for (const status of [401, 403]) {
+      const client = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', fetchImpl: vi.fn(async () => new Response('', { status })) });
+      await expect(client.load()).resolves.toMatchObject({ supported: false, available: false, reason: 'usage_unauthorized' });
+    }
+  });
+
+  it('normalizes endpoint success and handles 429/500/timeout without exposing authorization', async () => {
+    const success = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', fetchImpl: vi.fn(async () => new Response(JSON.stringify({ limits: [{ type: 'future_window', used_percentage: 7 }] }), { status: 200 })) });
+    await expect(success.load(new Date('2026-08-25T00:00:00Z'))).resolves.toMatchObject({ supported: true, windows: [{ kind: 'future_window', usedPercentage: 7 }] });
+    const limited = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', fetchImpl: vi.fn(async () => new Response('', { status: 429, headers: { 'Retry-After': '12' } })) });
+    await expect(limited.load(new Date('2026-08-25T00:00:00Z'))).rejects.toMatchObject({ retryAfterMs: 12_000 });
+    const failed = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', fetchImpl: vi.fn(async () => new Response('', { status: 500 })) });
+    await expect(failed.load()).rejects.toThrow('quota endpoint failed');
+    const timeout = new QuotaEndpointClient({ enabled: true, endpoint: 'https://fixture.invalid/usage', authorization: 'fake-oauth-not-real', timeoutMs: 5, fetchImpl: vi.fn(async (_url, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))) as typeof fetch });
+    await expect(timeout.load()).rejects.toThrow('aborted');
   });
 });

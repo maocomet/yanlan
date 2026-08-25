@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { CcProcessHandle, CcRunRequest, CcRuntimeAdapter } from './adapter.js';
-import type { CcProtocolEvent } from './events.js';
+import { safeCcEventSummary, type CcProtocolEvent, type SafeCcEventSummary } from './events.js';
 import type { QuotaSnapshot } from './quota.js';
 import type { CcSessionDirective } from './session.js';
 
@@ -14,6 +14,12 @@ export interface CcWorkerServerOptions {
   maxActiveProcesses?: number;
   maxRequestBytes?: number;
   chmodSocket?: (path: string, mode: number) => void;
+  onSchemaDrift?: (summary: SafeCcEventSummary) => void;
+  onQuotaPayload?: (payload: unknown) => void;
+  onGenerationFinished?: () => Promise<void> | void;
+  roundTimeoutMs?: number;
+  firstByteTimeoutMs?: number;
+  idleTimeoutMs?: number;
 }
 
 interface ActiveRun { conversationId: string; handle: CcProcessHandle }
@@ -49,9 +55,11 @@ export class CcWorkerServer {
     });
   }
 
-  close(): Promise<void> {
-    for (const run of this.active.values()) run.handle.abort();
-    return new Promise((resolve, reject) => this.server.close((err) => err === undefined ? resolve() : reject(err)));
+  async close(): Promise<void> {
+    const handles = [...this.active.values()].map((run) => run.handle);
+    for (const handle of handles) handle.abort();
+    await Promise.allSettled(handles.map((handle) => handle.completion));
+    await new Promise<void>((resolve, reject) => this.server.close((err) => err === undefined ? resolve() : reject(err)));
   }
 
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -77,8 +85,9 @@ export class CcWorkerServer {
       if (req.method === 'POST' && url.pathname === '/v1/abort') return await this.abort(req, res);
       if (req.method === 'POST' && url.pathname === '/v1/generate') return await this.generate(req, res);
       this.json(res, 404, { error: { code: 'not_found', message: 'not found' } });
-    } catch {
-      if (!res.headersSent) this.json(res, 500, { error: { code: 'external_runtime_error', message: 'worker request failed' } });
+    } catch (error) {
+      if (!res.headersSent && error instanceof WorkerRequestError) this.json(res, error.status, { error: { code: error.code, message: error.message } });
+      else if (!res.headersSent) this.json(res, 500, { error: { code: 'external_runtime_error', message: 'worker request failed' } });
       else res.end();
     }
   }
@@ -87,8 +96,9 @@ export class CcWorkerServer {
     const body = await this.readJson(req) as Record<string, unknown>;
     const generationId = workerId(body.generation_id);
     const conversationId = workerId(body.conversation_id);
+    const agentId = workerId(body.agent_id);
     const params = object(body.params);
-    if (generationId === undefined || conversationId === undefined) return this.json(res, 400, { error: { code: 'validation_error', message: 'invalid ids' } });
+    if (generationId === undefined || conversationId === undefined || agentId === undefined) return this.json(res, 400, { error: { code: 'validation_error', message: 'invalid ids' } });
     if (this.active.size >= this.maxActive) return this.json(res, 503, { error: { code: 'provider_overloaded', message: 'worker process limit reached' } });
     if (this.conversations.has(conversationId)) return this.json(res, 409, { error: { code: 'external_runtime_error', message: 'conversation already active' } });
     const session = parseSession(object(params?.cc_session));
@@ -97,11 +107,14 @@ export class CcWorkerServer {
     const prompt = serializeCcContext(selectCcPromptMessages(messages, session));
     const runRequest: CcRunRequest = {
       generationId,
+      agentId,
       prompt,
       systemPrompt: string(body.system_prompt),
       model: string(body.model),
       session,
-      timeoutMs: finite(params?.timeout_ms),
+      timeoutMs: finite(params?.timeout_ms) ?? this.options.roundTimeoutMs ?? 30 * 60_000,
+      firstByteTimeoutMs: finite(params?.first_byte_timeout_ms) ?? this.options.firstByteTimeoutMs ?? 30_000,
+      idleTimeoutMs: finite(params?.idle_timeout_ms) ?? this.options.idleTimeoutMs ?? 120_000,
     };
     const handle = this.options.adapter.run(runRequest);
     this.active.set(generationId, { conversationId, handle });
@@ -111,10 +124,22 @@ export class CcWorkerServer {
     let messageStarted = false;
     let text = '';
     let finalResult = '';
+    let protocolError = false;
+    const seenProtocolEvents = new Set<string>();
     const externalMessageId = `cc:${generationId}`;
     try {
       for await (const workerEvent of handle.events) {
         if (workerEvent.type !== 'protocol') continue;
+        const identity = protocolEventIdentity(workerEvent.event);
+        if (identity !== undefined) {
+          if (seenProtocolEvents.has(identity)) continue;
+          seenProtocolEvents.add(identity);
+        }
+        const quotaPayload = extractQuotaPayload(workerEvent.event);
+        if (quotaPayload !== undefined) this.options.onQuotaPayload?.(quotaPayload);
+        if (workerEvent.event.kind === 'unknown' || workerEvent.event.name === 'stream.other' || workerEvent.event.name === 'system.other') {
+          this.options.onSchemaDrift?.(safeCcEventSummary(workerEvent.event));
+        }
         for (const mapped of mapCcProtocolEvent(workerEvent.event)) {
           if (mapped.type === 'started') {
             if (started) continue;
@@ -129,11 +154,13 @@ export class CcWorkerServer {
             this.sse(res, 'text.delta', { generation_id: generationId, external_message_id: externalMessageId, delta: mapped.delta });
           } else if (mapped.type === 'result') {
             finalResult = mapped.content;
+          } else if (mapped.type === 'runtime.error') {
+            protocolError = true;
           }
         }
       }
       const completion = await handle.completion;
-      if (completion.state === 'completed' && validCompletionSession(session, completion.sessionId)) {
+      if (completion.state === 'completed' && !protocolError && validCompletionSession(session, completion.sessionId)) {
         if (text.length === 0) text = finalResult;
         if (!started) this.sse(res, 'started', { generation_id: generationId, provider: 'claude-code', cc_session_id: completion.sessionId });
         if (!messageStarted) this.sse(res, 'message.started', { generation_id: generationId, external_message_id: externalMessageId, seq_in_generation: 1 });
@@ -144,6 +171,7 @@ export class CcWorkerServer {
       } else {
         this.sse(res, 'error', { generation_id: generationId, status: 'failed', error: { code: completion.state === 'timed_out' ? 'timeout' : 'external_runtime_error', message: 'Claude Code worker failed' } });
       }
+      void Promise.resolve(this.options.onGenerationFinished?.()).catch(() => undefined);
     } finally {
       this.active.delete(generationId);
       if (this.conversations.get(conversationId) === generationId) this.conversations.delete(conversationId);
@@ -173,10 +201,11 @@ export class CcWorkerServer {
     for await (const chunk of req) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += bytes.length;
-      if (size > this.maxRequestBytes) throw new Error('request too large');
+      if (size > this.maxRequestBytes) throw new WorkerRequestError(413, 'payload_too_large', 'request too large');
       chunks.push(bytes);
     }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; }
+    catch { throw new WorkerRequestError(400, 'validation_error', 'invalid JSON'); }
   }
 
   private sse(res: ServerResponse, event: string, data: unknown): void { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
@@ -186,10 +215,20 @@ export class CcWorkerServer {
   }
 }
 
+function protocolEventIdentity(event: CcProtocolEvent): string | undefined {
+  if (event.kind !== 'known') return undefined;
+  return typeof event.raw.uuid === 'string' && event.raw.uuid !== '' ? `${event.type}:${event.raw.uuid}` : undefined;
+}
+
+class WorkerRequestError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
 export type MappedCcEvent =
   | { type: 'started'; data: Record<string, unknown> }
   | { type: 'text.delta'; delta: string }
-  | { type: 'result'; content: string };
+  | { type: 'result'; content: string }
+  | { type: 'runtime.error' };
 
 /** Maps only public-safe output; thinking and unknown events never become Yanlan text.delta. */
 export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
@@ -201,8 +240,9 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
       ...(typeof raw.claude_code_version === 'string' ? { cc_version: raw.claude_code_version } : {}),
     } }];
   }
-  if (event.type === 'result' && typeof raw.result === 'string') {
-    return [{ type: 'result', content: raw.result }];
+  if (event.type === 'result') {
+    if (raw.is_error === true || raw.subtype === 'error' || raw.subtype === 'failed') return [{ type: 'runtime.error' }];
+    if (typeof raw.result === 'string') return [{ type: 'result', content: raw.result }];
   }
   if (event.type !== 'stream_event') return [];
   const inner = object(raw.event);
@@ -211,6 +251,32 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
     return [{ type: 'text.delta', delta: delta.text }];
   }
   return [];
+}
+
+/** Official fields are observed opportunistically; absent/unknown shapes remain unavailable rather than fabricated. */
+export function extractQuotaPayload(event: CcProtocolEvent): unknown {
+  if (event.kind !== 'known') return undefined;
+  const raw = event.raw;
+  if (event.type === 'rate_limit_event') {
+    const info = object(raw.rate_limit_info);
+    if (info === undefined) return undefined;
+    const utilization = typeof info.utilization === 'number' && Number.isFinite(info.utilization)
+      ? (info.utilization <= 1 ? info.utilization * 100 : info.utilization)
+      : info.utilization;
+    const reset = typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1_000).toISOString()
+      : typeof info.resets_at === 'number' ? new Date(info.resets_at * 1_000).toISOString() : undefined;
+    return { source: 'claude_stream_json', windows: [{
+      kind: typeof info.rate_limit_type === 'string' ? info.rate_limit_type : 'unknown',
+      used_percentage: utilization,
+      ...(reset === undefined ? {} : { reset_at: reset }),
+      ...(typeof info.status === 'string' ? { status: info.status } : {}),
+    }] };
+  }
+  if (raw.rate_limits !== undefined) return raw.rate_limits;
+  if (raw.rate_limit !== undefined) return raw.rate_limit;
+  const inner = object(raw.event);
+  const message = object(inner?.message);
+  return message?.rate_limits ?? message?.rate_limit;
 }
 
 function parseSession(value: Record<string, unknown> | undefined): CcSessionDirective | undefined {

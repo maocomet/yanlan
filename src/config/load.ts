@@ -157,5 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authRateLimitPerMinute: parseNonNegativeInt(env.AUTH_RATE_LIMIT_PER_MINUTE, DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE),
     // Gate 6 §8.3 P0-1：首次 setup 的独立 bootstrap 凭证（缺省 undefined → 仅 AUTH_TOKEN 可 bootstrap）。
     bootstrapSecret: nonEmpty(env.BOOTSTRAP_SECRET),
+    toolRuntimeSocket: nonEmpty(env.YANLAN_TOOL_RUNTIME_SOCKET),
+    toolRuntimeToken: nonEmpty(env.YANLAN_TOOL_RUNTIME_TOKEN),
   };
 }

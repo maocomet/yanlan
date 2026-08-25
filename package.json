@@ -16,6 +16,7 @@
     "test:watch": "vitest",
     "start": "node dist/server/index.js",
     "start:cc-worker": "node dist/cc-worker/main.js",
+    "start:mcp-bridge": "node dist/mcp-bridge/main.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "npm run build:scripts && node dist/scripts/migrate.js",
     "verify:migrations": "npm run build:scripts && node dist/scripts/verify-migrations.js"
