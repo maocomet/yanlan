@@ -23,4 +23,3 @@ export class CcGenerationRunRepository extends BaseRepository {
     return row;
   }
 }
-

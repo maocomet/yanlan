@@ -38,4 +38,3 @@ export class CcSessionBindingRepository extends BaseRepository {
     return row;
   }
 }
-
