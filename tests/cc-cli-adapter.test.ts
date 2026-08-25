@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCliAdapter } from '../src/cc-worker/index.js';
@@ -11,6 +11,17 @@ const tempDirs: string[] = [];
 afterEach(() => {
   for (const path of tempDirs.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+function fakeChild() {
+  const child = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn>;
+  };
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = vi.fn(() => true);
+  return child;
+}
 
 describe('Claude CLI runtime adapter', () => {
   it('accepts only one absolute stdio Yanlan MCP bridge', () => {
@@ -26,13 +37,7 @@ describe('Claude CLI runtime adapter', () => {
   it('spawns directly, keeps the system prompt in a private file, and removes it at terminal', async () => {
     const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-adapter-'));
     tempDirs.push(root);
-    const child = new EventEmitter() as EventEmitter & {
-      stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn>;
-    };
-    child.stdin = new PassThrough();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
-    child.kill = vi.fn(() => true);
+    const child = fakeChild();
     let capturedArgv: string[] = [];
     let capturedOptions: Record<string, unknown> = {};
     const spawnImpl = ((_binary: string, argv: string[], options: Record<string, unknown>) => {
@@ -45,10 +50,11 @@ describe('Claude CLI runtime adapter', () => {
       privateTempDir: join(root, 'private'), env: { PATH: root }, spawnImpl,
     });
 
-    const handle = adapter.run({ generationId: 'gen-1', prompt: 'hello', systemPrompt: 'private persona', session: { mode: 'new' } });
+    const handle = adapter.run({ generationId: '../outside', prompt: 'hello', systemPrompt: 'private persona', session: { mode: 'new' } });
     const promptFlag = capturedArgv.indexOf('--system-prompt-file');
     expect(promptFlag).toBeGreaterThan(-1);
     const promptPath = capturedArgv[promptFlag + 1]!;
+    expect(dirname(promptPath)).toBe(join(root, 'private'));
     expect(readFileSync(promptPath, 'utf8')).toBe('private persona');
     expect(capturedArgv.join(' ')).not.toContain('private persona');
     expect(capturedOptions).toMatchObject({ shell: false, windowsHide: true });
@@ -58,5 +64,85 @@ describe('Claude CLI runtime adapter', () => {
     child.emit('close', 0, null);
     await expect(handle.completion).resolves.toMatchObject({ state: 'completed', sessionId: 'session-1' });
     expect(existsSync(promptPath)).toBe(false);
+  });
+
+  it('waits for close after parser push failure and then returns error', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-parser-'));
+    tempDirs.push(root);
+    const child = fakeChild();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, terminateGraceMs: 10, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
+    });
+    const handle = adapter.run({ generationId: 'g', prompt: 'x', session: { mode: 'new' } });
+    let settled = false;
+    void handle.completion.then(() => { settled = true; });
+    child.stdout.write('not-json\n');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    expect(child.kill).toHaveBeenCalledWith('SIGINT');
+    child.emit('close', 0, null);
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0 });
+  });
+
+  it('treats parser.finish residual failure and exit 0 as error', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-residual-'));
+    tempDirs.push(root);
+    const child = fakeChild();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
+    });
+    const handle = adapter.run({ generationId: 'g', prompt: 'x', session: { mode: 'new' } });
+    child.stdout.write('{bad residual');
+    child.emit('close', 0, null);
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0 });
+  });
+
+  it.each([
+    [{ mode: 'new' } as const, undefined],
+    [{ mode: 'resume', sessionId: 'expected' } as const, 'different'],
+    [{ mode: 'fork', sessionId: 'source' } as const, 'source'],
+  ])('rejects missing or invalid init session lineage for %o', async (session, captured) => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-session-'));
+    tempDirs.push(root);
+    const child = fakeChild();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
+    });
+    const handle = adapter.run({ generationId: 'g', prompt: 'x', session });
+    if (captured !== undefined) child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: captured })}\n`);
+    child.emit('close', 0, null);
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error' });
+  });
+
+  it('abort and timeout remain pending until child close', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-terminal-'));
+    tempDirs.push(root);
+    const abortChild = fakeChild();
+    const timeoutChild = fakeChild();
+    const children = [abortChild, timeoutChild];
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, terminateGraceMs: 10, spawnImpl: (() => children.shift()!) as unknown as typeof import('node:child_process').spawn,
+    });
+    const aborted = adapter.run({ generationId: 'g1', prompt: 'x', session: { mode: 'new' } });
+    aborted.abort();
+    let abortSettled = false;
+    void aborted.completion.then(() => { abortSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(abortSettled).toBe(false);
+    abortChild.emit('close', null, 'SIGINT');
+    await expect(aborted.completion).resolves.toMatchObject({ state: 'aborted' });
+
+    const timed = adapter.run({ generationId: 'g2', prompt: 'x', session: { mode: 'new' }, timeoutMs: 5 });
+    let timeoutSettled = false;
+    void timed.completion.then(() => { timeoutSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    expect(timeoutSettled).toBe(false);
+    expect(timeoutChild.kill).toHaveBeenCalledWith('SIGINT');
+    timeoutChild.emit('close', null, 'SIGTERM');
+    await expect(timed.completion).resolves.toMatchObject({ state: 'timed_out' });
   });
 });

@@ -8,14 +8,15 @@ Type=simple
 User=claude
 Group=yanlan
 WorkingDirectory=/opt/yanlan/current
-ExecStart=/usr/bin/node /opt/yanlan/current/dist/cc-worker/main.js
+ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/yanlan-cc/workspace /var/lib/yanlan-cc/private /var/lib/yanlan-cc/.claude
+ExecStart=/opt/yanlan/runtime/node/bin/node /opt/yanlan/current/dist/cc-worker/main.js
 Restart=on-failure
 RestartSec=3
 UMask=0077
 
 # Local-only IPC. The Backend encodes this absolute path in its http+unix External Runtime URL.
 Environment=CC_WORKER_SOCKET=/run/yanlan/cc-worker.sock
-Environment=CLAUDE_BINARY=/usr/local/bin/claude
+Environment=CLAUDE_BINARY=/home/claude/.local/bin/claude
 Environment=CC_WORKDIR=/var/lib/yanlan-cc/workspace
 Environment=YANLAN_MCP_CONFIG=/etc/yanlan/claude-mcp.strict.json
 Environment=CC_PRIVATE_TEMP_DIR=/var/lib/yanlan-cc/private
@@ -24,15 +25,21 @@ Environment=CC_WORKER_VERSION=0.2-gate7
 Environment=DISABLE_AUTOUPDATER=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/yanlan-cc
+Environment=CLAUDE_CONFIG_DIR=/var/lib/yanlan-cc/.claude
 Environment=HTTP_PROXY=http://127.0.0.1:7890
 Environment=HTTPS_PROXY=http://127.0.0.1:7890
 Environment=NO_PROXY=localhost,127.0.0.1
 EnvironmentFile=/etc/yanlan/cc-worker.secret.env
+# secret.env is root:claude 0640 and contains CC_SERVICE_TOKEN + CLAUDE_CODE_OAUTH_TOKEN only.
+RuntimeDirectory=yanlan
+RuntimeDirectoryMode=0770
+StateDirectory=yanlan-cc
+StateDirectoryMode=0700
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+ProtectHome=read-only
 ReadWritePaths=/run/yanlan /var/lib/yanlan-cc
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 

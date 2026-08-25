@@ -2,7 +2,7 @@ import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import { renderUntrustedMemoryReference, type MemoryRecallService } from '../memory-recall/index.js';
-import { computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
+import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
 import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   CcGenerationRunRepository,
@@ -286,7 +286,7 @@ export class GenerationCreateService {
           });
           await bindingRepo.upsert({
             conversationId: input.conversationId,
-            ccSessionId: ccBinding?.ccSessionId ?? null,
+            ccSessionId: activeSessionForPlan(ccPlan, ccBinding?.ccSessionId),
             processId: null,
             configHash: ccPlan.configHash,
             status: 'new',

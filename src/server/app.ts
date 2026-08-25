@@ -61,7 +61,6 @@ import {
   RuntimeConfigRepository,
   SearchProviderConfigRepository,
   SettingsRepository,
-  SyncTombstoneRepository,
   ToolCallRepository,
   UserAccountRepository,
   UserPreferencesRepository,
@@ -409,8 +408,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const settingsRepo = new SettingsRepository(opts.db);
     const generationRepo = new GenerationRepository(opts.db);
     const ccSessionBindingRepo = new CcSessionBindingRepository(opts.db);
-    const ccGenerationRunRepo = new CcGenerationRunRepository(opts.db);
-    const ccSessionCoordinator = new CcSessionCoordinator(ccSessionBindingRepo, ccGenerationRunRepo);
+    const ccSessionCoordinator = new CcSessionCoordinator(tx);
     const linkRepo = new GenerationMessageLinkRepository(opts.db);
     const usageRepo = new GenerationUsageRepository(opts.db);
     const eventRepo = new GenerationEventRepository(opts.db);

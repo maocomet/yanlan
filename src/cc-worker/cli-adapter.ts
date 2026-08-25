@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import type { CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
 import { classifyCcEvent } from './events.js';
 import { IncrementalNdjsonParser } from './ndjson.js';
@@ -30,9 +30,16 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
 
   run(request: CcRunRequest): CcProcessHandle {
     mkdirSync(this.options.privateTempDir, { recursive: true, mode: 0o700 });
-    const systemPromptPath = join(this.options.privateTempDir, `system-${request.generationId}-${randomUUID()}.txt`);
+    const systemPromptPath = resolve(this.options.privateTempDir, `system-${randomUUID()}.txt`);
+    const rel = relative(resolve(this.options.privateTempDir), systemPromptPath);
+    if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('system prompt path escaped private temp directory');
     writeFileSync(systemPromptPath, request.systemPrompt ?? '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    const cleanup = (): void => { try { rmSync(systemPromptPath, { force: true }); } catch { /* best-effort private file cleanup */ } };
+    let cleaned = false;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      try { rmSync(systemPromptPath, { force: true }); } catch { /* best-effort private file cleanup */ }
+    };
     try {
       const argv = buildClaudeStreamArgv({ session: request.session, model: request.model, mcpConfigPath: this.options.mcpConfigPath, systemPromptPath });
       const child = (this.options.spawnImpl ?? spawn)(this.options.binaryPath, argv, {
@@ -83,12 +90,15 @@ class ClaudeCliProcess implements CcProcessHandle {
   private terminal = false;
   private closed = false;
   private requestedTerminal: 'aborted' | 'timed_out' | undefined;
+  private protocolFailure = false;
+  private processFailure = false;
+  private terminating = false;
   private timeout: NodeJS.Timeout | undefined;
   private resolveCompletion!: (value: CcRunCompletion) => void;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
-    request: CcRunRequest,
+    private readonly request: CcRunRequest,
     maxLineBytes = 1024 * 1024,
     private readonly terminateGraceMs = 2_000,
     private readonly cleanup: () => void = () => undefined,
@@ -98,12 +108,21 @@ class ClaudeCliProcess implements CcProcessHandle {
     this.completion = new Promise((resolve) => { this.resolveCompletion = resolve; });
     child.stdout.on('data', (chunk: Buffer) => this.onStdout(chunk));
     child.stderr.on('data', (chunk: Buffer) => this.queue.push({ type: 'stderr', text: sanitizeStderr(chunk.toString('utf8')) }));
-    child.once('error', () => this.finish({ state: 'error' }));
+    child.once('error', () => {
+      this.processFailure = true;
+      this.clearRunTimeout();
+      this.terminate();
+    });
     child.once('close', (code, signal) => {
       this.closed = true;
-      try { for (const raw of this.parser.finish()) this.emitProtocol(raw); } catch { /* close as error below */ }
+      if (!this.protocolFailure) {
+        try { for (const raw of this.parser.finish()) this.emitProtocol(raw); } catch { this.protocolFailure = true; }
+      }
       this.queue.push({ type: 'exit', code, signal });
-      this.finish({ state: this.requestedTerminal ?? (code === 0 ? 'completed' : 'error'), sessionId: this.sessionId, exitCode: code });
+      const validSession = this.hasValidCompletedSession();
+      const state = this.requestedTerminal
+        ?? (this.protocolFailure || this.processFailure || code !== 0 || !validSession ? 'error' : 'completed');
+      this.finish({ state, sessionId: this.sessionId, exitCode: code });
     });
     if (request.timeoutMs !== undefined) {
       this.timeout = setTimeout(() => {
@@ -131,31 +150,62 @@ class ClaudeCliProcess implements CcProcessHandle {
     try {
       for (const raw of this.parser.push(chunk)) this.emitProtocol(raw);
     } catch {
-      this.child.kill('SIGINT');
-      this.finish({ state: 'error', sessionId: this.sessionId });
+      this.protocolFailure = true;
+      this.clearRunTimeout();
+      this.terminate();
     }
   }
 
   private emitProtocol(raw: unknown): void {
-    if (typeof raw === 'object' && raw !== null) this.sessionId ??= captureSessionId(raw as Record<string, unknown>);
+    if (typeof raw === 'object' && raw !== null) {
+      const record = raw as Record<string, unknown>;
+      if (record.type === 'system' && record.subtype === 'init') {
+        const captured = captureSessionId(record);
+        if (captured === undefined ||
+          (this.request.session.mode === 'resume' && captured !== this.request.session.sessionId) ||
+          (this.request.session.mode === 'fork' && captured === this.request.session.sessionId)) {
+          this.protocolFailure = true;
+          this.clearRunTimeout();
+          this.terminate();
+          return;
+        }
+        this.sessionId = captured;
+      }
+    }
     this.queue.push({ type: 'protocol', event: classifyCcEvent(raw) });
   }
 
   private finish(value: CcRunCompletion): void {
     if (this.terminal) return;
     this.terminal = true;
-    if (this.timeout !== undefined) clearTimeout(this.timeout);
+    this.clearRunTimeout();
     this.cleanup();
     this.queue.end();
     this.resolveCompletion(value);
   }
 
   private terminate(): void {
+    if (this.closed || this.terminating) return;
+    this.terminating = true;
     this.child.kill('SIGINT');
     setTimeout(() => {
       if (this.closed) return;
       this.child.kill('SIGTERM');
       setTimeout(() => { if (!this.closed) this.child.kill('SIGKILL'); }, this.terminateGraceMs).unref();
     }, this.terminateGraceMs).unref();
+  }
+
+  private hasValidCompletedSession(): boolean {
+    if (this.sessionId === undefined) return false;
+    if (this.request.session.mode === 'resume') return this.sessionId === this.request.session.sessionId;
+    if (this.request.session.mode === 'fork') return this.sessionId !== this.request.session.sessionId;
+    return true;
+  }
+
+  private clearRunTimeout(): void {
+    if (this.timeout !== undefined) {
+      clearTimeout(this.timeout);
+      this.timeout = undefined;
+    }
   }
 }

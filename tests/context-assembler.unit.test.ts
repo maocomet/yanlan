@@ -461,7 +461,7 @@ describe('ContextAssembler · protected context 超预算 propagate（5.2 Review
 });
 
 describe('ContextAssembler · Gate 7 untrusted memory reference', () => {
-  it('fits memory after protected system/trigger and freezes only the exact fitted reference', () => {
+  it('keeps recent real history before fitting/truncating the lower-priority memory reference', () => {
     const db: FakeDb = { profiles: new Map(), messages: [], generations: [], links: [] };
     const assembler = makeAssembler(db);
     const assembled = {
@@ -473,7 +473,7 @@ describe('ContextAssembler · Gate 7 untrusted memory reference', () => {
       triggerMessageIds: ['trigger'], truncatedCount: 0,
     };
     const out = assembler.includeMemoryReference(assembled, 'untrusted memory data'.repeat(20), 18);
-    expect(out.messages.map((message) => message.messageId)).toEqual(['trigger']);
+    expect(out.messages.map((message) => message.messageId)).toEqual(['old', 'trigger']);
     expect(out.memoryReference).toBeDefined();
     expect(estimateTokens(out.systemPrompt) + out.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0) + estimateTokens(out.memoryReference!)).toBeLessThanOrEqual(18);
     expect(out.memoryContextTruncated).toBe(true);

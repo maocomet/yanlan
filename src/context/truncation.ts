@@ -101,23 +101,9 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
     });
   }
 
-  let budget = input.tokenBudget - spCost - triggerCost;
+  const budget = input.tokenBudget - spCost - triggerCost;
   let reference: NormalizedInputMessage | undefined;
   let referenceTruncated = false;
-  if (input.reference !== undefined && budget > 0) {
-    const cost = estimateMessageTokens(input.reference);
-    if (cost <= budget) {
-      reference = input.reference;
-      budget -= cost;
-    } else {
-      const content = truncateTextToTokenBudget(input.reference.content, budget);
-      if (content !== '') reference = { ...input.reference, content };
-      referenceTruncated = true;
-      budget = 0;
-    }
-  } else if (input.reference !== undefined) {
-    referenceTruncated = true;
-  }
 
   // 从最新轮往前，整轮保留。
   const keptRounds: NormalizedInputMessage[][] = [];
@@ -149,6 +135,7 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
       }
       dropped = totalHistory - suffix.length;
       keptRounds.push(suffix);
+      used = s;
     } else {
       // 第 i 轮（放不下）及更早轮全部丢弃。
       dropped = countAll(input.historyRounds.slice(0, i + 1));
@@ -156,6 +143,21 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
   }
 
   keptRounds.reverse(); // 回到旧 → 新
+  // Gate 7 R1: real conversation history wins over untrusted memory. Reference receives only
+  // the budget left after the newest causal history has been selected.
+  const referenceBudget = Math.max(0, budget - used);
+  if (input.reference !== undefined && referenceBudget > 0) {
+    const cost = estimateMessageTokens(input.reference);
+    if (cost <= referenceBudget) {
+      reference = input.reference;
+    } else {
+      const content = truncateTextToTokenBudget(input.reference.content, referenceBudget);
+      if (content !== '') reference = { ...input.reference, content };
+      referenceTruncated = true;
+    }
+  } else if (input.reference !== undefined) {
+    referenceTruncated = true;
+  }
   return {
     messages: [...keptRounds.flat(), ...(reference === undefined ? [] : [reference]), ...input.triggers],
     droppedHistoryCount: dropped,

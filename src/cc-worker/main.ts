@@ -1,15 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { delimiter, isAbsolute } from 'node:path';
 import { ClaudeCliAdapter } from './cli-adapter.js';
 import { CcWorkerServer } from './server.js';
 
-interface WorkerConfig {
+export interface WorkerConfig {
   socketPath: string;
   binaryPath: string;
   cwd: string;
   mcpConfigPath: string;
   privateTempDir: string;
+  claudeConfigDir: string;
   serviceToken: string;
   expectedClaudeVersion: string;
   workerVersion: string;
@@ -33,11 +34,18 @@ export function loadWorkerConfig(): WorkerConfig {
   if (pathValue.split(delimiter).some((part) => part === '' || !isAbsolute(part))) {
     throw new Error('PATH must contain absolute entries only');
   }
+  const claudeConfigDir = absolute('CLAUDE_CONFIG_DIR');
   const cliEnv: NodeJS.ProcessEnv = {
     PATH: pathValue,
     HOME: absolute('HOME'),
+    CLAUDE_CONFIG_DIR: claudeConfigDir,
     DISABLE_AUTOUPDATER: '1',
   };
+  const oauthToken = required('CLAUDE_CODE_OAUTH_TOKEN');
+  if ((process.env.ANTHROPIC_API_KEY ?? '') !== '') {
+    throw new Error('ANTHROPIC_API_KEY conflicts with subscription OAuth identity');
+  }
+  cliEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const) {
     const value = process.env[name];
     if (value !== undefined && value !== '') cliEnv[name] = value;
@@ -48,6 +56,7 @@ export function loadWorkerConfig(): WorkerConfig {
     cwd: absolute('CC_WORKDIR'),
     mcpConfigPath: absolute('YANLAN_MCP_CONFIG'),
     privateTempDir: absolute('CC_PRIVATE_TEMP_DIR'),
+    claudeConfigDir,
     serviceToken: required('CC_SERVICE_TOKEN'),
     expectedClaudeVersion: required('CLAUDE_CODE_VERSION'),
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
@@ -56,7 +65,7 @@ export function loadWorkerConfig(): WorkerConfig {
 }
 
 function verifyLocalDependencies(config: WorkerConfig): void {
-  for (const path of [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir]) {
+  for (const path of [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir]) {
     if (!existsSync(path)) throw new Error(`required local dependency missing: ${path}`);
   }
   validateStrictMcpConfig(config.mcpConfigPath);
@@ -111,7 +120,8 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     adapter,
     serviceToken: config.serviceToken,
     version: config.workerVersion,
-    dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir].every(existsSync),
+    dependencyReady: async () => [config.binaryPath, config.cwd, config.mcpConfigPath, config.privateTempDir, config.claudeConfigDir].every(existsSync),
+    chmodSocket: (path, mode) => chmodSync(path, mode),
   });
   await server.listen(config.socketPath);
   return server;
