@@ -22,6 +22,41 @@
 
 同时完整阅读本分支任务书、Gate 5/Gate 6 报告、External Runtime/API/SSE/DB 生命周期相关文档。早期方案里的 tmux、ping/hello 健康检查、浏览器 WebSocket、CC/浏览器直连 OB、`chat_history.json`、额外 Haiku 召回等内容均未采用。
 
+## R1 原 Codex 复审修复（2026-08-25）
+
+R1 基线为 `6139d9a54f54e334538c04863434c65d6da6768e`；开始前再次核验 worktree、分支、HEAD、祖先关系和洁净状态。只完成以下本地返修，未读取真实 OAuth/Secret，未访问 VPS/OB/MCP/quota 外部服务。
+
+- R1 本地实现提交：`740a074 fix(gate7): address local R1 review findings`
+- R1 未新增 migration，也未修改既有 `0011_wild_slyde.sql`；HTTP/SSE 事件名称和浏览器契约不变，仅收紧 Worker 私有 API 的 ID/session 成功条件与进程终态。
+
+1. **P0-1 systemd/OAuth/socket**：模板改用 `/opt/yanlan/runtime/node/bin/node` 与 `/home/claude/.local/bin/claude`；`StateDirectory`/`RuntimeDirectory` 明确 `/var/lib/yanlan-cc` 和 `/run/yanlan` 的 owner/group/mode，启动前创建 workspace/private/`.claude`。Worker 必须接收 `CLAUDE_CODE_OAUTH_TOKEN` 并只传给子进程；若同时存在 `ANTHROPIC_API_KEY` 则 fail-closed。listen 后显式 chmod socket `0660`，仍只使用 Unix socket。配置测试只用 fake token，断言输出/异常不含 token 原文。
+2. **P0-2 配置轮换**：`FrozenCcSessionPlan.clearActiveSession` 明确区分 config rotation；创建 Generation 的同一事务把 active binding 的旧 `cc_session_id` 清为 NULL。若新进程捕获失败，下一轮仍为 new，不能在新 config hash 下 resume 旧 session。
+3. **P1-1 child close/并发槽**：child error、parser push/finish 失败只记录内部 failure 并启动有限 `SIGINT → SIGTERM → SIGKILL`，不提前 resolve completion；只有 close 后清理一次并释放 Worker active slot。损坏 residual 即使 exit 0 也为 error；abort/timeout 同样等待 close。
+4. **P1-2 上下文边界**：new session 使用确定性 `YANLAN_CONTEXT_SEQUENCE_V1` 序列化；每条 JSON line 冻结 ordinal、role、untrusted 标记和 content。resume/fork 只选择本轮 trigger/reference，再用同一格式序列化。Markdown、伪造标签和提示注入文本都只是 JSON 数据，不提升为 system 指令。
+5. **P1-3 原子 session 更新**：capture/finish 经 `TransactionManager` 在同一事务内更新 `cc_generation_run` 与 `cc_session_binding`；binding 使用 `active_generation_id` 条件 UPDATE/CAS，旧 Generation 不能覆盖新 active 状态。fake transaction 覆盖 binding 失败时 run 更新整体回滚；真实 PostgreSQL E2E 未执行。
+6. **P1-4 init/session_id**：成功必须从合法 `system/init` 捕获 session id；resume 必须等于 requested id，fork 必须不同。缺失/非法 lineage 即 protocol error，Worker 不发 `message.completed/done`。
+7. **P1-5 ID/临时路径**：Worker API 边界严格接受 26 字符 Crockford ULID；`/`、`\\`、`..`、NUL、控制字符和超长 ID 返回 400。临时文件名不再包含 generation id，并用 resolved-relative containment 防止逃出 `CC_PRIVATE_TEMP_DIR`。
+8. **P1-6 memory 优先级**：预算顺序调整为 system+trigger → 最近真实历史 → 不可信 memory reference；新增测试证明 memory 不会挤掉原本可保留的最近历史。
+
+R1 测试证据：
+
+| 命令 | exit | 结果 |
+|---|---:|---|
+| 首次 `npm run typecheck/build/build:scripts` | 1 / 1 / 1 | worktree 依赖不完整，`node_modules/.bin/tsc` 缺失；已如实保留首次失败 |
+| `npm ci` | 0 | 按锁文件恢复 242 packages；未改依赖版本，`node_modules` 未提交 |
+| 再次 `npm run typecheck` | 0 | 通过 |
+| `npm run build` | 0 | 通过 |
+| `npm run build:scripts` | 0 | 通过 |
+| 首次以 PowerShell literal glob 运行 `tests/cc-*.test.ts` | 0 | glob 未展开，仅 3 files / 34 tests；不作为完整 CC 证据 |
+| 最终聚焦套件首次在受限沙箱内运行 | 1 | esbuild 读取 `vitest.config.ts` 被宿主权限拒绝；未进入测试收集 |
+| 显式全部 `cc-*.test.ts` + memory/context/schema | 0 | 10 files / 72 tests passed |
+| `SKIP_DB_TESTS=1 npx vitest run` | 0 | 52 files passed、40 skipped；474 passed、466 skipped（92 files / 940 tests） |
+| `npm run lint` | 1 | 依赖已恢复并真实执行；仓库全量现有 723 errors（主要为 vendored/minified UI 与既有 unused），不得写成通过 |
+| R1 变更文件 targeted ESLint | 0 | 通过 |
+| `git diff --check` | 0 | 通过，仅 CRLF warning |
+
+R1 仍未执行：Linux/systemd 真实启动与 socket owner/group、真实 OAuth Claude 请求、真实 PostgreSQL transaction E2E、真实 Claude stream-json、OB tools/list/breath_search、quota、MCP Bridge、VPS smoke。生产 MemoryRecallService 继续默认 unsupported/fail-closed；本节没有把真实 OB recall 勾为完成。
+
 ## 2. 本地实现结果
 
 ### 2.1 独立 CC Worker 与可替换 Runtime Adapter
