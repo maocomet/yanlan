@@ -173,3 +173,81 @@ R1 仍未执行：Linux/systemd 真实启动与 socket owner/group、真实 OAut
 - 文档：本报告与 `reports/v0.2开发/檐岚-v0.2-开发任务书.md` Gate 7 复选框。
 
 因此本提交是 **Gate 7 可独立复审的本地阶段**，不是 Gate 7 全部上线验收完成。真实协议/DB/VPS 项必须由原 Codex 在授权环境复审并另行决定。
+
+## 7. R2 剩余本地实现（2026-08-25）
+
+### 7.1 范围、基线与提交
+
+- 独立 worktree：`C:\Users\hp\.codex\worktrees\938a\yannan`；分支：`codex/v0.2-gate7-local`。
+- R2 开始前 HEAD：`24d25e807a385543bd2d09c5044f9e447e87b650`，祖先链与工作区洁净已核验。
+- 代码提交：`677e1fe`（`feat(gate7): complete R2 local worker bridge`）。文档在独立后续提交中交付。
+- 未新增或修改 migration；未连接 PostgreSQL、VPS、Cloudflare、OAuth、真实 Claude/MCP/OB 服务；未进入 Gate 8。
+
+### 7.2 R2-1：stream-json 安全映射
+
+- 解析器覆盖分片 NDJSON、残行、多字节、stderr、非零退出与损坏尾行。语义 mapper 识别 `system/init`、`system/api_retry`、`system/compact`、assistant `tool_use`、user `tool_result`、stream message/content block/delta/stop、`result` 成功/失败和 `rate_limit_event`。
+- 只把普通文本 delta 映射为既有公开 `text.delta`；thinking、`input_json`、工具原始参数、未知 payload 和内部 quota 事件不进入公开 SSE。未知 schema 只记录 type/name/字段名摘要，stderr 也经过脱敏。
+- 相同 message/content UUID 去重；已有 delta 时不重复发送 final result，只有无 delta 的成功 result 才作文本 fallback；error result 不会先发 completed。
+- fixture 分级：stream/message/result/rate-limit 的字段骨架依官方文档；compact、schema drift、破损 NDJSON、重复事件、stderr/exit/timeout 等是 synthetic/fake 故障注入。锁定 CLI 2.1.231 的真实输出尚未 smoke，不能据此宣称所有供应商字段已验证。
+
+### 7.3 R2-2/3：MCP Bridge 与 Generation/工具生命周期
+
+数据路径固定为：
+
+`Claude Code → stdio yanlan-mcp-bridge → authenticated Unix socket → active Generation registry → UnifiedToolExecutor → GenerationLifecycleSink/Audit`
+
+- `src/mcp-bridge/stdio.ts` 实现 MCP JSON-RPC `initialize`、`notifications/initialized`、`notifications/cancelled`、`tools/list`、`tools/call`；并发 dispatch 允许取消正在执行的 call。stdout 仅承载协议，诊断只写脱敏 stderr。
+- `src/mcp-bridge/private-client.ts` 与 `private-server.ts` 只使用 Unix socket，bearer token 仅在 header，设请求/响应 cap、timeout、严格 ID/tool 名校验、constant-time token hash 比较和 `0660` chmod；未添加 Fastify 公共路由或 TCP listener。
+- `GenerationBridgeRegistry` 只在 Generation active 期间注册冻结 agent/tool context。`tools/list` 返回 snapshot 中无冲突的只读工具；unbound/deleted/disabled/conflict/越权均 fail-closed。第一版没有审批 UI，写工具或未声明 `read_only_hint` 的工具返回 `approval_required`，绝不自动执行。
+- `tools/call` 复用当前 Generation 已有 executor、sink 和 AbortSignal；相同 external call id 使用 Promise single-flight，因而只有一次副作用和一组既有 `tool.started/tool.completed`。请求取消、客户端断连或 Generation abort 会向下传播。
+- `src/server/start.ts` 仅在 socket 与 token 成对配置时启动私有 Tool Runtime；审计复用 `AuditLogRepository`。Worker 通过子进程 env 只获得 agent/generation/conversation 与私有 socket 配置，浏览器和 CC 均不能直连 OB 或任意用户 MCP。
+
+私有协议（不属于公共 API）：
+
+- `POST /v1/tools/list`：`{generationId, agentId}` → `{tools:[{name,description,inputSchema,annotations}]}`。
+- `POST /v1/tools/call`：`{generationId,agentId,toolName,arguments,externalToolCallId}` → `{content,isError}`；失败统一为 `{error:{code,message,retryable}}`，不返回 token、Secret 或底层 stack。
+- 认证：`Authorization: Bearer <local token>`；只存在于 Worker/后端服务环境，报告、fixture 和 stdout 均不包含真实值。
+
+### 7.4 R2-4：quota
+
+- `StreamQuotaTracker` 被动吸收 `rate_limit_event`，归一化为通用 `windows[]`；没有写死 5h/7d，也不会因为未知 kind/字段使聊天失败。
+- `QuotaEndpointClient` 是默认关闭的兼容层：401/403 视为 unsupported；429 使用 Retry-After；timeout、5xx 和 schema drift 保留 last-good/stale 并进入既有 TTL/single-flight/backoff。Generation 完成后只触发低频刷新，不轮询、不发送 Claude ping/hello。
+- 当前没有真实 OAuth token、内部 endpoint 或 2026-06-15 后 Agent SDK credit smoke。`resetsAt` 单位与供应商扩展字段仍须用锁定版本真实事件复核。
+
+### 7.5 R2-5：恢复与资源边界
+
+- CLI adapter 对 first-byte、idle 与 round timeout 分别计时；abort/timeout 使用 SIGTERM 后有界升级 SIGKILL，并等待 child close 后才释放全局进程槽。
+- prompt 只写受控私有目录且有字符/字节上限；Worker HTTP body、Bridge request/response、NDJSON line 都有硬上限；关闭 Worker/Bridge 时等待子进程与 socket server 收口。
+- readyz 只核验本地二进制、目录、配置与 Tool Runtime socket，不发模型请求。systemd 模板固定 Claude 版本、禁用自动更新、使用绝对 PATH/本地 proxy/Unix socket，并声明 `LimitNOFILE=256`、`MemoryMax=1G`、`CPUQuota=200%`、`TasksMax=64`。
+- Linux owner/mode、systemd restart 与 cgroup 行为未执行，不能用 Windows fake 测试替代。
+
+### 7.6 R2 测试证据
+
+| 命令 | exit | 结果 |
+|---|---:|---|
+| `npm run typecheck` | 0 | 主源码类型检查通过 |
+| `npm run build` | 0 | 主源码构建通过 |
+| `npm run build:scripts` | 0 | scripts 构建通过 |
+| `npx eslint <R2 修改/新增源码与测试>` | 0 | R2 定向 lint 通过；全仓 lint 本轮未重跑 |
+| `npx vitest run tests/cc-worker-protocol.test.ts tests/cc-worker-quota.test.ts tests/cc-cli-adapter.test.ts tests/cc-worker-server.test.ts tests/mcp-bridge-service.test.ts tests/mcp-bridge-stdio.test.ts tests/mcp-bridge-private.test.ts tests/cc-bridge-fullchain.test.ts` | 0 | 8 files / 54 tests passed |
+| `npx vitest run tests/cc-cli-adapter.test.ts tests/cc-session-coordinator.test.ts tests/cc-worker-config.test.ts tests/cc-worker-protocol.test.ts tests/cc-worker-quota.test.ts tests/cc-worker-runtime.test.ts tests/cc-worker-server.test.ts tests/memory-recall.unit.test.ts tests/context-assembler.unit.test.ts tests/schema.test.ts` | 0 | 10 files / 83 tests passed |
+| `npx vitest run tests/external-runtime.test.ts tests/external-sse-parser.test.ts tests/external-adapter-runtime-config.test.ts tests/cc-worker-server.test.ts` | 0 | 4 files / 32 tests passed |
+| `SKIP_DB_TESTS=1 npx vitest run tests/tool-loop.test.ts tests/tool-executor.test.ts tests/tool-call-idempotency.test.ts tests/cc-bridge-fullchain.test.ts tests/generation-lifecycle.test.ts tests/generation-abort.test.ts tests/generation-abort-race.test.ts` | 0 | 4 files passed / 3 DB files skipped；35 passed / 28 skipped |
+| `SKIP_DB_TESTS=1 npx vitest run` | 0 | 最终代码：56 files passed / 40 skipped；503 passed / 466 skipped（96 files / 969 tests） |
+| `git diff --check` | 0 | 代码提交前无 whitespace error；仅 CRLF warning |
+
+最终全量命令首次在 Codex filesystem sandbox 内因 esbuild 无权读取 worktree 上层目录而启动失败（exit 1，未进入测试）；随后同一命令在获准环境运行并得到上表 exit 0。两次结果未混写。
+
+### 7.7 改动文件与明确未完成项
+
+- Bridge：新增 `src/mcp-bridge/{generation-registry,index,main,private-client,private-server,service,stdio}.ts`。
+- Worker：修改 `src/cc-worker/{adapter,cli-adapter,events,main,quota,server}.ts` 与相关 fixture 处理。
+- Backend：修改 `src/chat/lifecycle.ts`、`src/server/{app,start}.ts`、`src/config/{load,types}.ts`。
+- 配置/模板：修改 `package.json`、`deploy/claude-code/mcp.strict.example.json`、`deploy/systemd/yanlan-cc-worker.service.example`。
+- 测试：新增 `tests/{mcp-bridge-private,mcp-bridge-service,mcp-bridge-stdio,cc-bridge-fullchain}.test.ts`，扩展 CC protocol/quota/CLI/server/config/runtime 测试与 fixture。
+- migration：无。
+- 公共 API/SSE：无新增事件名、无浏览器直连路径；Bridge 两个 HTTP path 是 Unix socket 私有协议。
+
+明确未执行：真实 Claude Code 2.1.231 stream-json、OAuth/Agent SDK credit、PostgreSQL lifecycle/audit/补播、真实 MCP/OB、Linux Unix socket/systemd/cgroup、VPS、Cloudflare、浏览器真机、部署、push、tag/release。OB 第一版仍只读且生产默认 off/unsupported；没有 `chat_history.json`、没有额外 Haiku、没有记忆写改删，也没有 `--dangerously-skip-permissions`。
+
+R2 本地实现到此停止，等待原 Codex 复审；本报告不构成 Gate 7 线上验收或 Gate 8 授权。
