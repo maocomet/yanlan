@@ -172,23 +172,6 @@ export class QuotaRefreshCoordinator {
   }
 }
 
-/** Passive official stream-json observer. It never polls or sends a model request. */
-export class StreamQuotaTracker {
-  private snapshotValue: QuotaSnapshot | undefined;
-
-  observe(payload: unknown, now = new Date()): QuotaSnapshot {
-    const parsed = parseQuota(payload, now);
-    this.snapshotValue = parsed;
-    return structuredClone(parsed);
-  }
-
-  snapshot(now = new Date()): QuotaSnapshot {
-    return this.snapshotValue === undefined
-      ? { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'not_observed' }
-      : structuredClone(this.snapshotValue);
-  }
-}
-
 export interface QuotaEndpointClientOptions {
   enabled: boolean;
   endpoint?: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseQuota, QuotaEndpointClient, QuotaLastGoodCache, QuotaRefreshCoordinator, StreamQuotaTracker } from '../src/cc-worker/index.js';
+import { parseQuota, QuotaEndpointClient, QuotaLastGoodCache, QuotaRefreshCoordinator } from '../src/cc-worker/index.js';
 describe('CC quota windows', () => {
   it('parses generic windows without assuming 5h/7d buckets', () => {
     const snapshot = parseQuota({
@@ -82,11 +82,11 @@ describe('CC quota windows', () => {
     await expect(failing.refresh(new Date('2026-08-25T00:00:32Z'))).resolves.toMatchObject({ supported: false, reason: 'backoff' });
   });
 
-  it('passively tracks official stream fields and reports not-observed without inventing utilization', () => {
-    const tracker = new StreamQuotaTracker();
-    expect(tracker.snapshot()).toMatchObject({ supported: false, available: false, reason: 'not_observed', windows: [] });
-    tracker.observe({ windows: [{ kind: 'monthly_agent_sdk', used_percentage: 42 }] }, new Date('2026-08-25T00:00:00Z'));
-    expect(tracker.snapshot()).toMatchObject({ supported: true, available: true, windows: [{ kind: 'monthly_agent_sdk', usedPercentage: 42 }] });
+  it('passively records stream fields in the shared coordinator without inventing utilization', () => {
+    const quota = new QuotaRefreshCoordinator(async () => parseQuota({ supported: false }), { ttlMs: 600_000, maxStaleMs: 3_600_000 });
+    expect(quota.snapshot()).toMatchObject({ supported: false, available: false, reason: 'not_observed', windows: [] });
+    quota.observe({ windows: [{ kind: 'monthly_agent_sdk', used_percentage: 42 }] }, new Date('2026-08-25T00:00:00Z'));
+    expect(quota.snapshot(new Date('2026-08-25T00:01:00Z'))).toMatchObject({ supported: true, available: true, windows: [{ kind: 'monthly_agent_sdk', usedPercentage: 42 }] });
   });
 
   it('keeps the undocumented endpoint off by default and distinguishes 401/403 from chat availability', async () => {
