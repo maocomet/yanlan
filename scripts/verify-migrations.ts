@@ -318,7 +318,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
 
 export interface ExternalDatabasePreflight {
   currentDatabase: string;
-  publicUserTableCount: number;
+  publicUserRelationCount: number;
   migrationJournalExists: boolean;
 }
 
@@ -331,22 +331,24 @@ export interface ExternalVerificationOps {
   dropDatabase: (databaseUrl: string, name: string) => Promise<void>;
 }
 
-async function inspectExternalDatabase(databaseUrl: string): Promise<ExternalDatabasePreflight> {
-  const rows = await query(
-    databaseUrl,
-    `SELECT current_database() AS current_database,
+export const EXTERNAL_DATABASE_PREFLIGHT_SQL = `SELECT current_database() AS current_database,
             (SELECT count(*)::int
                FROM pg_class c
                JOIN pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')) AS public_user_table_count,
+              WHERE n.nspname = 'public') AS public_user_relation_count,
             (to_regclass('drizzle.__drizzle_migrations') IS NOT NULL
-              OR to_regclass('public.__drizzle_migrations') IS NOT NULL) AS migration_journal_exists`,
+              OR to_regclass('public.__drizzle_migrations') IS NOT NULL) AS migration_journal_exists`;
+
+async function inspectExternalDatabase(databaseUrl: string): Promise<ExternalDatabasePreflight> {
+  const rows = await query(
+    databaseUrl,
+    EXTERNAL_DATABASE_PREFLIGHT_SQL,
   );
   const row = rows[0];
   if (row === undefined) throw new Error('database preflight returned no row');
   return {
     currentDatabase: String(row.current_database),
-    publicUserTableCount: Number(row.public_user_table_count),
+    publicUserRelationCount: Number(row.public_user_relation_count),
     migrationJournalExists: row.migration_journal_exists === true,
   };
 }
@@ -373,15 +375,19 @@ export async function verifyExternallyManagedDatabases(
   assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
   if (verifyDb === upgradeDb) throw new Error('空库与升级验证必须使用两个不同的 _test 数据库');
 
-  for (const [label, name] of [['空库验证目标', verifyDb], ['0010 升级验证目标', upgradeDb]] as const) {
-    let state: ExternalDatabasePreflight;
+  const targets = [['空库验证目标', verifyDb], ['0010 升级验证目标', upgradeDb]] as const;
+  const preflights = await Promise.all(targets.map(async ([label, name]) => {
     try {
-      state = await ops.inspectDatabase(dbUrl(databaseUrl, name));
+      return { label, name, state: await ops.inspectDatabase(dbUrl(databaseUrl, name)) };
     } catch {
-      throw new Error(`${label} ${name} 无法完成只读空库检查`);
+      return { label, name, state: undefined };
     }
+  }));
+
+  for (const { label, name, state } of preflights) {
+    if (state === undefined) throw new Error(`${label} ${name} 无法完成只读空库检查`);
     if (state.currentDatabase !== name) throw new Error(`${label} 数据库名不匹配（期望 ${name}）`);
-    if (state.publicUserTableCount !== 0 || state.migrationJournalExists) {
+    if (state.publicUserRelationCount !== 0 || state.migrationJournalExists) {
       throw new Error(`${label} ${name} 非空`);
     }
   }

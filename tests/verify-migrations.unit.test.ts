@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  EXTERNAL_DATABASE_PREFLIGHT_SQL,
   verifyExternallyManagedDatabases,
   type ExternalDatabasePreflight,
   type ExternalVerificationOps,
@@ -14,7 +15,7 @@ function databaseName(url: string): string {
 }
 
 function emptyState(name: string): ExternalDatabasePreflight {
-  return { currentDatabase: name, publicUserTableCount: 0, migrationJournalExists: false };
+  return { currentDatabase: name, publicUserRelationCount: 0, migrationJournalExists: false };
 }
 
 function ops(inspectDatabase: ExternalVerificationOps['inspectDatabase']): ExternalVerificationOps {
@@ -40,19 +41,35 @@ describe('externally-managed migration verifier preflight', () => {
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
 
-  it('rejects a nonempty empty target before the first migration and never drops it', async () => {
-    const dependencies = ops(async (url) => ({ ...emptyState(databaseName(url)), publicUserTableCount: 1 }));
+  it.each([
+    ['ordinary table', 'r'],
+    ['partitioned table', 'p'],
+    ['view', 'v'],
+    ['materialized view', 'm'],
+    ['sequence', 'S'],
+    ['foreign table', 'f'],
+    ['index', 'i'],
+    ['partitioned index', 'I'],
+    ['composite relation', 'c'],
+  ])('rejects a public %s (%s) before migration and never drops either target', async () => {
+    const dependencies = ops(async (url) => ({ ...emptyState(databaseName(url)), publicUserRelationCount: 1 }));
     await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, dependencies))
       .rejects.toThrow(`空库验证目标 ${EMPTY_DB} 非空`);
-    expect(dependencies.inspectDatabase).toHaveBeenCalledOnce();
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(2);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
+  });
+
+  it('counts every pg_class relation in public instead of filtering selected relkinds', () => {
+    expect(EXTERNAL_DATABASE_PREFLIGHT_SQL).toContain("n.nspname = 'public'");
+    expect(EXTERNAL_DATABASE_PREFLIGHT_SQL).toContain('AS public_user_relation_count');
+    expect(EXTERNAL_DATABASE_PREFLIGHT_SQL).not.toMatch(/relkind\s+(?:IN|=)/iu);
   });
 
   it('rejects a nonempty upgrade target after both read-only checks but before migration', async () => {
     const dependencies = ops(async (url) => {
       const name = databaseName(url);
-      return { ...emptyState(name), publicUserTableCount: name === UPGRADE_DB ? 1 : 0 };
+      return { ...emptyState(name), publicUserRelationCount: name === UPGRADE_DB ? 1 : 0 };
     });
     await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, dependencies))
       .rejects.toThrow(`0010 升级验证目标 ${UPGRADE_DB} 非空`);
@@ -92,6 +109,19 @@ describe('externally-managed migration verifier preflight', () => {
     const dependencies = ops(async () => emptyState('different_test'));
     await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, dependencies))
       .rejects.toThrow(`数据库名不匹配（期望 ${EMPTY_DB}）`);
+    expect(dependencies.runMigrations).not.toHaveBeenCalled();
+    expect(dependencies.dropDatabase).not.toHaveBeenCalled();
+  });
+
+  it('finishes both read-only inspections when either inspection fails', async () => {
+    const dependencies = ops(async (url) => {
+      const name = databaseName(url);
+      if (name === EMPTY_DB) throw new Error('synthetic inspection failure');
+      return emptyState(name);
+    });
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, dependencies))
+      .rejects.toThrow(`空库验证目标 ${EMPTY_DB} 无法完成只读空库检查`);
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(2);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
