@@ -340,3 +340,9 @@ R3 在独立 worktree `D:\yannan.worktrees\gate7-r3-real-validation`、分支 `c
 - Phase D 暂停：VPS 没有 PostgreSQL，真实 private Tool Runtime/backend staging 需要本地 DB。安装 Ubuntu PostgreSQL 会持久修改系统，审批要求用户明确授权；安装命令未执行，staging release/unit/socket/Secret 均未创建。未进入 OAuth、真实 stream-json、MCP/OB/quota smoke 或 Gate 8。
 
 完整命令、exit code、数量、脱敏范围和未执行项见 `Gate7-R3-真实环境验收报告-2026-08-25.md`。Gate 7 总状态仍未完成。
+
+## 10. R3 首次真实 stream-json 反馈与本地返修（2026-08-25）
+
+锁定 Claude Code 2.1.231 的首次唯一真实 new-session 请求完成了 started/session_id、4 个 partial delta、assistant/result/done、stderr 空和子进程/active_runs 收口；真实 argv 同时确认 `--tools ""`、空 settings sources、slash commands disabled、strict 唯一 MCP config。模型却拒绝执行最小 READY 请求，因为 V1 serializer 把当前 Trigger 与历史/记忆全部标成 untrusted conversation data。
+
+提交 `37a3c65` 将 serializer 改为 V2：历史和 `memory-reference:*` 继续是不可执行参考，当前 `is_trigger=true` user 消息单独成为 actionable user request；旧直接客户端缺标记时只把最后一条非记忆 user 消息作为请求。system/persona 仍走独立 system prompt file。typecheck、targeted ESLint、build 均 exit 0；3 files/29 tests 与 R2.1 七文件 53/53 通过。修复尚未部署或真实复验，resume/fork/cancel 未执行，Gate 7 仍未完成。
