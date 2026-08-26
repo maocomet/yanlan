@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { runMigrations } from './migrate.js';
 
@@ -315,8 +316,89 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
   }
 }
 
+export interface ExternalDatabasePreflight {
+  currentDatabase: string;
+  publicUserTableCount: number;
+  migrationJournalExists: boolean;
+}
+
+export interface ExternalVerificationOps {
+  inspectDatabase: (databaseUrl: string) => Promise<ExternalDatabasePreflight>;
+  runMigrations: typeof runMigrations;
+  assertFullSchema: (databaseUrl: string, label: string) => Promise<void>;
+  verify0010Upgrade: (databaseUrl: string, upgradeDb: string) => Promise<void>;
+  /** Present so tests can prove the externally-managed path never drops its targets. */
+  dropDatabase: (databaseUrl: string, name: string) => Promise<void>;
+}
+
+async function inspectExternalDatabase(databaseUrl: string): Promise<ExternalDatabasePreflight> {
+  const rows = await query(
+    databaseUrl,
+    `SELECT current_database() AS current_database,
+            (SELECT count(*)::int
+               FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')) AS public_user_table_count,
+            (to_regclass('drizzle.__drizzle_migrations') IS NOT NULL
+              OR to_regclass('public.__drizzle_migrations') IS NOT NULL) AS migration_journal_exists`,
+  );
+  const row = rows[0];
+  if (row === undefined) throw new Error('database preflight returned no row');
+  return {
+    currentDatabase: String(row.current_database),
+    publicUserTableCount: Number(row.public_user_table_count),
+    migrationJournalExists: row.migration_journal_exists === true,
+  };
+}
+
+const REAL_EXTERNAL_OPS: ExternalVerificationOps = {
+  inspectDatabase: inspectExternalDatabase,
+  runMigrations,
+  assertFullSchema,
+  verify0010Upgrade,
+  dropDatabase,
+};
+
+/**
+ * Externally-created databases are never cleaned or repaired by this verifier. Both targets must
+ * pass their read-only empty-database preflight before the first migration is allowed to run.
+ */
+export async function verifyExternallyManagedDatabases(
+  databaseUrl: string,
+  verifyDb: string,
+  upgradeDb: string,
+  ops: ExternalVerificationOps = REAL_EXTERNAL_OPS,
+): Promise<void> {
+  assertTestDatabaseName(verifyDb, '空库验证目标');
+  assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
+  if (verifyDb === upgradeDb) throw new Error('空库与升级验证必须使用两个不同的 _test 数据库');
+
+  for (const [label, name] of [['空库验证目标', verifyDb], ['0010 升级验证目标', upgradeDb]] as const) {
+    let state: ExternalDatabasePreflight;
+    try {
+      state = await ops.inspectDatabase(dbUrl(databaseUrl, name));
+    } catch {
+      throw new Error(`${label} ${name} 无法完成只读空库检查`);
+    }
+    if (state.currentDatabase !== name) throw new Error(`${label} 数据库名不匹配（期望 ${name}）`);
+    if (state.publicUserTableCount !== 0 || state.migrationJournalExists) {
+      throw new Error(`${label} ${name} 非空`);
+    }
+  }
+
+  console.log(`[targets] empty=${verifyDb} upgrade=${upgradeDb} environment=test externally_managed=true`);
+  const verifyUrl = dbUrl(databaseUrl, verifyDb);
+  await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
+  console.log('[verify] 空库全量 migrate（0000~0011）完成');
+  await ops.assertFullSchema(verifyUrl, 'verify');
+  await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
+  console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
+  await ops.assertFullSchema(verifyUrl, 'verify-recheck');
+  await ops.verify0010Upgrade(databaseUrl, upgradeDb);
+}
+
 // ── 主流程 ───────────────────────────────────────────────────────────────────────────────
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   assertJournalThrough0011();
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
@@ -337,19 +419,23 @@ async function main(): Promise<void> {
   assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
   if (verifyDb === upgradeDb) throw new Error('空库与升级验证必须使用两个不同的 _test 数据库');
 
-  if (!externallyManaged) {
-    const probe = new pg.Client({ connectionString: adminUrl(databaseUrl) });
-    let probed = false;
-    try {
-      await probe.connect();
-      probed = true;
-      await probe.query('SELECT 1');
-    } catch (err) {
-      console.error(`[verify-migrations] 无法连接管理库 ${ADMIN_DB}：${describe(err)}`);
-      process.exit(1);
-    } finally {
-      if (probed) await probe.end().catch(() => undefined);
-    }
+  if (externallyManaged) {
+    await verifyExternallyManagedDatabases(databaseUrl, verifyDb, upgradeDb);
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0011 + 空库全量/幂等 + 0010→0011/数据保留/幂等');
+    return;
+  }
+
+  const probe = new pg.Client({ connectionString: adminUrl(databaseUrl) });
+  let probed = false;
+  try {
+    await probe.connect();
+    probed = true;
+    await probe.query('SELECT 1');
+  } catch (err) {
+    console.error(`[verify-migrations] 无法连接管理库 ${ADMIN_DB}：${describe(err)}`);
+    process.exit(1);
+  } finally {
+    if (probed) await probe.end().catch(() => undefined);
   }
 
   console.log(`[targets] empty=${verifyDb} upgrade=${upgradeDb} environment=test externally_managed=${externallyManaged}`);
@@ -359,10 +445,8 @@ async function main(): Promise<void> {
   try {
     // ── ① 空库全量执行 ─────────────────────────────────────────────────────────────────
     console.log(`[verify] 创建临时空库 ${verifyDb}`);
-    if (!externallyManaged) {
-      await createDatabase(databaseUrl, verifyDb);
-      verifyCreated = true;
-    }
+    await createDatabase(databaseUrl, verifyDb);
+    verifyCreated = true;
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
@@ -376,10 +460,8 @@ async function main(): Promise<void> {
 
     // ── ② 0010 → 0011 升级 ──────────────────────────────────────────────────────────────
     console.log(`[upgrade0010] 使用临时测试库 ${upgradeDb}`);
-    if (!externallyManaged) {
-      await createDatabase(databaseUrl, upgradeDb);
-      upgradeCreated = true;
-    }
+    await createDatabase(databaseUrl, upgradeDb);
+    upgradeCreated = true;
     await verify0010Upgrade(databaseUrl, upgradeDb);
 
     console.log('\n[verify-migrations] 全部通过：journal 0000~0011 + 空库全量/幂等 + 0010→0011/数据保留/幂等');
@@ -395,7 +477,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  console.error('[verify-migrations] 失败:', err);
-  process.exit(1);
-});
+const isMain = process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (isMain) {
+  main().catch((err: unknown) => {
+    console.error('[verify-migrations] 失败:', err);
+    process.exit(1);
+  });
+}

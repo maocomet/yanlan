@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const backend = readFileSync('deploy/systemd/yanlan-gate7-staging.service.example', 'utf8');
 const worker = readFileSync('deploy/systemd/yanlan-cc-worker-gate7-staging.service.example', 'utf8');
+const tmpfiles = readFileSync('deploy/tmpfiles.d/yanlan-gate7-staging.conf', 'utf8');
 const mcp = JSON.parse(readFileSync('deploy/claude-code/mcp.gate7-staging.example.json', 'utf8')) as {
   mcpServers: Record<string, { command: string; args: string[] }>;
 };
@@ -22,6 +23,20 @@ describe('Gate 7 staging deployment templates', () => {
     expect(worker).toContain('Environment=HTTP_PROXY=http://127.0.0.1:7890');
     expect(worker).toContain('Environment=CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
     expect(worker).not.toContain('--dangerously-skip-permissions');
+  });
+
+  it('uses a stable non-world-writable shared runtime directory with real lifecycle coupling', () => {
+    expect(tmpfiles).toContain('d /run/yanlan-gate7 0770 yanlan yanlan -');
+    expect(tmpfiles).not.toMatch(/\s077[1-7]\s/u);
+    expect(backend).not.toContain('RuntimeDirectory=yanlan-gate7');
+    expect(worker).not.toContain('RuntimeDirectory=yanlan-gate7');
+    expect(backend).toContain('After=network-online.target postgresql.service systemd-tmpfiles-setup.service');
+    expect(worker).toContain('BindsTo=yanlan-gate7-staging.service');
+    expect(worker).toContain('PartOf=yanlan-gate7-staging.service');
+    expect(worker).toContain('After=network-online.target yanlan-gate7-staging.service systemd-tmpfiles-setup.service');
+    expect(backend).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
+    expect(worker).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
+    expect(worker).toContain('CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
   });
 
   it('exposes exactly the Yanlan MCP Bridge in strict staging config', () => {

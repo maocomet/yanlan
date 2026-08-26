@@ -1,7 +1,8 @@
 [Unit]
 Description=Yanlan Claude Code Worker (Gate 7 staging)
-After=network-online.target yanlan-gate7-staging.service
-Wants=network-online.target yanlan-gate7-staging.service
+After=network-online.target yanlan-gate7-staging.service systemd-tmpfiles-setup.service
+BindsTo=yanlan-gate7-staging.service
+PartOf=yanlan-gate7-staging.service
 
 [Service]
 Type=simple

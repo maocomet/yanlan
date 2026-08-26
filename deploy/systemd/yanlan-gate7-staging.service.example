@@ -1,6 +1,6 @@
 [Unit]
 Description=Yanlan Gate 7 staging backend and private Tool Runtime
-After=network-online.target postgresql.service
+After=network-online.target postgresql.service systemd-tmpfiles-setup.service
 Wants=network-online.target postgresql.service
 
 [Service]
@@ -24,8 +24,6 @@ Environment=AVATAR_DATA_DIR=/var/lib/yanlan-gate7/avatars
 Environment=COOKIE_SECURE=false
 Environment=PATH=/opt/yanlan/runtime/node/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/yanlan/gate7-staging.secret.env
-RuntimeDirectory=yanlan-gate7
-RuntimeDirectoryMode=0770
 StateDirectory=yanlan-gate7
 StateDirectoryMode=0700
 
