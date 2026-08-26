@@ -1,0 +1,44 @@
+[Unit]
+Description=Yanlan Gate 7 staging backend and private Tool Runtime
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=yanlan
+Group=yanlan
+WorkingDirectory=/opt/yanlan/releases/gate7-r3-staging
+ExecStart=/opt/yanlan/runtime/node/bin/node /opt/yanlan/releases/gate7-r3-staging/dist/server/index.js
+Restart=on-failure
+RestartSec=3
+UMask=0007
+
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=4400
+Environment=LOG_REDACT=true
+Environment=DATABASE_URL=postgresql:///yanlan_gate7_staging_test?host=/var/run/postgresql
+Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock
+Environment=YANLAN_ATTACHMENT_DIR=/var/lib/yanlan-gate7/attachments
+Environment=AVATAR_DATA_DIR=/var/lib/yanlan-gate7/avatars
+Environment=COOKIE_SECURE=false
+Environment=PATH=/opt/yanlan/runtime/node/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/yanlan/gate7-staging.secret.env
+RuntimeDirectory=yanlan-gate7
+RuntimeDirectoryMode=0770
+StateDirectory=yanlan-gate7
+StateDirectoryMode=0700
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/yanlan-gate7 /var/lib/yanlan-gate7
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=512
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

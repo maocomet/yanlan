@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "yanlan-mcp-bridge": {
+      "command": "/opt/yanlan/runtime/node/bin/node",
+      "args": [
+        "/opt/yanlan/releases/gate7-r3-staging/dist/mcp-bridge/main.js",
+        "--socket",
+        "/run/yanlan-gate7/tool-runtime.sock"
+      ]
+    }
+  }
+}

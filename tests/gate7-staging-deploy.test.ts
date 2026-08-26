@@ -1,0 +1,43 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const backend = readFileSync('deploy/systemd/yanlan-gate7-staging.service.example', 'utf8');
+const worker = readFileSync('deploy/systemd/yanlan-cc-worker-gate7-staging.service.example', 'utf8');
+const mcp = JSON.parse(readFileSync('deploy/claude-code/mcp.gate7-staging.example.json', 'utf8')) as {
+  mcpServers: Record<string, { command: string; args: string[] }>;
+};
+const oauth = readFileSync('deploy/claude-code/configure-gate7-staging-oauth.sh', 'utf8');
+
+describe('Gate 7 staging deployment templates', () => {
+  it('binds the backend only to loopback and a peer-auth _test database', () => {
+    expect(backend).toContain('Environment=HOST=127.0.0.1');
+    expect(backend).toContain('postgresql:///yanlan_gate7_staging_test?host=/var/run/postgresql');
+    expect(backend).not.toContain('0.0.0.0');
+    expect(backend).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
+  });
+
+  it('pins worker safety, quota-off, proxy and local Unix sockets', () => {
+    expect(worker).toContain('Environment=CLAUDE_CODE_VERSION=2.1.231');
+    expect(worker).toContain('Environment=CC_QUOTA_ENDPOINT_ENABLED=0');
+    expect(worker).toContain('Environment=HTTP_PROXY=http://127.0.0.1:7890');
+    expect(worker).toContain('Environment=CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
+    expect(worker).not.toContain('--dangerously-skip-permissions');
+  });
+
+  it('exposes exactly the Yanlan MCP Bridge in strict staging config', () => {
+    expect(Object.keys(mcp.mcpServers)).toEqual(['yanlan-mcp-bridge']);
+    expect(mcp.mcpServers['yanlan-mcp-bridge']?.args).toEqual([
+      '/opt/yanlan/releases/gate7-r3-staging/dist/mcp-bridge/main.js',
+      '--socket',
+      '/run/yanlan-gate7/tool-runtime.sock',
+    ]);
+  });
+
+  it('uses hidden interactive OAuth input and never prints the value', () => {
+    expect(oauth).toContain('IFS= read -r oauth_token');
+    expect(oauth).toContain('stty -echo');
+    expect(oauth).not.toMatch(/echo\s+["']?\$oauth_token/);
+    expect(oauth).not.toContain('set -x');
+    expect(oauth).toContain('chmod 0640');
+  });
+});
