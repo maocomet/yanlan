@@ -346,3 +346,5 @@ R3 在独立 worktree `D:\yannan.worktrees\gate7-r3-real-validation`、分支 `c
 锁定 Claude Code 2.1.231 的首次唯一真实 new-session 请求完成了 started/session_id、4 个 partial delta、assistant/result/done、stderr 空和子进程/active_runs 收口；真实 argv 同时确认 `--tools ""`、空 settings sources、slash commands disabled、strict 唯一 MCP config。模型却拒绝执行最小 READY 请求，因为 V1 serializer 把当前 Trigger 与历史/记忆全部标成 untrusted conversation data。
 
 提交 `37a3c65` 将 serializer 改为 V2：历史和 `memory-reference:*` 继续是不可执行参考，当前 `is_trigger=true` user 消息单独成为 actionable user request；旧直接客户端缺标记时只把最后一条非记忆 user 消息作为请求。system/persona 仍走独立 system prompt file。typecheck、targeted ESLint、build 均 exit 0；3 files/29 tests 与 R2.1 七文件 53/53 通过。修复尚未部署或真实复验，resume/fork/cancel 未执行，Gate 7 仍未完成。
+
+用户随后只授权部署该修复并执行一次 new-session READY re-smoke。staging 原子替换 Worker runtime 后 restart/ready/cmp 通过；唯一请求收到两个 delta `READ`+`Y`，最终 content 精确为 `READY`、done completed、stderr 空，请求后 Claude 子进程 0/active_runs 0。临时文件与旧 runtime 备份已清理。resume/fork/cancel、MCP/OB/quota 均未执行，Gate 7 仍未完成。
