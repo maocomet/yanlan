@@ -173,6 +173,8 @@ export interface ExternalErrorEvent {
   generation_id: string;
   status: 'failed';
   error: { code?: string; message?: string };
+  /** Service-internal allowlisted diagnostics; never forwarded to browser events. */
+  diagnostic?: { failure_code?: string; exit_code?: number | null; signal?: string; result_subtype?: string };
 }
 
 export interface ExternalAbortedEvent {

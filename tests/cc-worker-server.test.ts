@@ -186,6 +186,30 @@ describe('CC Worker local IPC server', () => {
     expect(response.body).not.toContain('event: message.completed');
   });
 
+  it('emits only allowlisted internal failure diagnostics and keeps raw failure text absent', async () => {
+    const adapter = { run: vi.fn(() => ({
+      events: { async *[Symbol.asyncIterator]() { yield { type: 'exit' as const, code: 1, signal: 'SIGTERM' }; } },
+      completion: Promise.resolve({
+        state: 'error' as const, sessionId: 'session-failed', exitCode: 1 as const,
+        failureCode: 'authentication' as const, signal: 'SIGTERM' as const, resultSubtype: 'error_during_execution' as const,
+      }),
+      abort: vi.fn(),
+    })) };
+    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true });
+    servers.push(server);
+    const socket = localSocket(`yanlan-diagnostic-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const response = await request(socket, '/v1/generate', 'POST', {
+      generation_id: G1, conversation_id: C1, agent_id: A1, messages: [], params: { cc_session: { mode: 'new' } },
+    });
+    expect(response.body).toContain('"code":"external_runtime_error"');
+    expect(response.body).toContain('"failure_code":"authentication"');
+    expect(response.body).toContain('"signal":"SIGTERM"');
+    expect(response.body).not.toContain('Bearer');
+    expect(response.body).not.toContain('OAuth');
+    expect(response.body).not.toContain('API_KEY');
+  });
+
   it('returns 413 for an oversized request before spawning', async () => {
     const adapter = { run: vi.fn() };
     const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true, maxRequestBytes: 32 });

@@ -1,14 +1,14 @@
-import type { CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
+import type { CcAllowedSignal, CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
 import { classifyCcEvent } from './events.js';
 import { captureSessionId } from './session.js';
-import { sanitizeStderr } from './stderr.js';
+import { StderrFailureClassifier } from './stderr.js';
 import { WorkerRunStateMachine } from './state-machine.js';
 
 export type FakeStep =
   | { type: 'event'; value: unknown }
   | { type: 'stderr'; value: string }
   | { type: 'delay'; ms: number }
-  | { type: 'exit'; code: number | null; signal?: string | null };
+  | { type: 'exit'; code: number | null; signal?: CcAllowedSignal | null };
 
 export class FakeCcRuntimeAdapter implements CcRuntimeAdapter {
   readonly requests: CcRunRequest[] = [];
@@ -52,7 +52,9 @@ class FakeCcProcess implements CcProcessHandle {
         continue;
       }
       if (step.type === 'stderr') {
-        yield { type: 'stderr', text: sanitizeStderr(step.value) };
+        const classifier = new StderrFailureClassifier();
+        classifier.push(step.value);
+        yield { type: 'diagnostic', failureCode: classifier.result() ?? 'unknown' };
         continue;
       }
       if (step.type === 'event') {

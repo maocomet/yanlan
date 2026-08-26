@@ -4,6 +4,7 @@ import {
   IncrementalNdjsonParser,
   NdjsonProtocolError,
   sanitizeStderr,
+  StderrFailureClassifier,
   safeCcEventSummary,
   mapCcProtocolEvent,
   extractQuotaPayload,
@@ -111,5 +112,38 @@ describe('CC Worker stderr boundary', () => {
     expect(value).toContain('[REDACTED]');
 
     expect(sanitizeStderr('x'.repeat(20), { maxChars: 5 })).toBe('xxxxx…[truncated]');
+  });
+
+  it('classifies only allowlisted categories across chunks and stops at its byte budget', () => {
+    const split = new StderrFailureClassifier({ maxChars: 256, overlapChars: 32 });
+    split.push('upstream ra');
+    split.push('te limit; Bearer secret-value; https://user:pass@example.invalid');
+    expect(split.result()).toBe('rate_limit');
+    expect(JSON.stringify(split)).not.toContain('secret-value');
+    expect(JSON.stringify(split)).not.toContain('user:pass');
+
+    const capped = new StderrFailureClassifier({ maxChars: 8, overlapChars: 4 });
+    capped.push('12345678');
+    capped.push(' authentication OAuth API_KEY=secret');
+    expect(capped.result()).toBeUndefined();
+    expect(JSON.stringify(capped)).not.toContain('secret');
+
+    const unknown = new StderrFailureClassifier();
+    unknown.push('arbitrary diagnostic with sk-ant-private and Authorization: Bearer hidden');
+    expect(unknown.result()).toBeUndefined();
+    expect(JSON.stringify(unknown)).not.toContain('sk-ant-private');
+    expect(JSON.stringify(unknown)).not.toContain('hidden');
+  });
+
+  it.each([
+    ['authentication', 'authentication failed'],
+    ['upstream_unavailable', 'service unavailable 503'],
+    ['mcp_initialization', 'MCP initialization failed'],
+    ['cli_configuration', 'invalid CLI configuration'],
+  ] as const)('classifies %s without retaining the source text', (expected, message) => {
+    const classifier = new StderrFailureClassifier();
+    classifier.push(message);
+    expect(classifier.result()).toBe(expected);
+    expect(JSON.stringify(classifier)).not.toContain(message);
   });
 });

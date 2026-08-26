@@ -2,11 +2,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
-import type { CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
+import type { CcAllowedResultSubtype, CcAllowedSignal, CcFailureCode, CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
 import { classifyCcEvent } from './events.js';
 import { IncrementalNdjsonParser } from './ndjson.js';
 import { buildClaudeStreamArgv, captureSessionId } from './session.js';
-import { sanitizeStderr } from './stderr.js';
+import { StderrFailureClassifier } from './stderr.js';
 
 export interface ClaudeCliAdapterOptions {
   binaryPath: string;
@@ -110,8 +110,14 @@ class ClaudeCliProcess implements CcProcessHandle {
   private terminal = false;
   private closed = false;
   private requestedTerminal: 'aborted' | 'timed_out' | undefined;
+  private requestedFailureCode: CcFailureCode | undefined;
   private protocolFailure = false;
-  private processFailure = false;
+  private invalidSessionFailure = false;
+  private spawnFailure = false;
+  private resultFailure = false;
+  private completedResultSeen = false;
+  private resultSubtype: CcAllowedResultSubtype | undefined;
+  private readonly stderrClassifier = new StderrFailureClassifier();
   private terminating = false;
   private timeout: NodeJS.Timeout | undefined;
   private firstByteTimeout: NodeJS.Timeout | undefined;
@@ -131,10 +137,10 @@ class ClaudeCliProcess implements CcProcessHandle {
     child.stdout.on('data', (chunk: Buffer) => this.onStdout(chunk));
     child.stderr.on('data', (chunk: Buffer) => {
       this.resetIdleTimeout();
-      this.queue.push({ type: 'stderr', text: sanitizeStderr(chunk.toString('utf8')) });
+      this.stderrClassifier.push(chunk.toString('utf8'));
     });
     child.once('error', () => {
-      this.processFailure = true;
+      this.spawnFailure = true;
       this.clearRunTimeout();
       this.terminate();
     });
@@ -143,17 +149,24 @@ class ClaudeCliProcess implements CcProcessHandle {
       if (!this.protocolFailure) {
         try { for (const raw of this.parser.finish()) this.emitProtocol(raw); } catch { this.protocolFailure = true; }
       }
-      this.queue.push({ type: 'exit', code, signal });
+      this.queue.push({ type: 'exit', code: safeExitCode(code), signal: allowedSignal(signal) ?? null });
       const validSession = this.hasValidCompletedSession();
+      const failureCode = this.failureCode(code, validSession);
       const state = this.requestedTerminal
-        ?? (this.protocolFailure || this.processFailure || code !== 0 || !validSession ? 'error' : 'completed');
-      this.finish({ state, sessionId: this.sessionId, exitCode: code });
+        ?? (failureCode === undefined ? 'completed' : 'error');
+      const allowedProcessSignal = allowedSignal(signal);
+      this.finish({
+        state, sessionId: this.sessionId, exitCode: safeExitCode(code),
+        ...(failureCode === undefined ? {} : { failureCode }),
+        ...(allowedProcessSignal === undefined ? {} : { signal: allowedProcessSignal }),
+        ...(this.resultSubtype === undefined ? {} : { resultSubtype: this.resultSubtype }),
+      });
     });
     if (request.timeoutMs !== undefined) {
-      this.timeout = setTimeout(() => this.requestTimeout(), request.timeoutMs);
+      this.timeout = setTimeout(() => this.requestTimeout('run_timeout'), request.timeoutMs);
     }
     if (request.firstByteTimeoutMs !== undefined) {
-      this.firstByteTimeout = setTimeout(() => this.requestTimeout(), request.firstByteTimeoutMs);
+      this.firstByteTimeout = setTimeout(() => this.requestTimeout('first_byte_timeout'), request.firstByteTimeoutMs);
     }
     this.resetIdleTimeout();
     const input = {
@@ -168,6 +181,7 @@ class ClaudeCliProcess implements CcProcessHandle {
   abort(): void {
     if (this.terminal || this.requestedTerminal !== undefined) return;
     this.requestedTerminal = 'aborted';
+    this.requestedFailureCode = 'aborted';
     this.terminate();
   }
 
@@ -192,12 +206,26 @@ class ClaudeCliProcess implements CcProcessHandle {
         if (captured === undefined ||
           (this.request.session.mode === 'resume' && captured !== this.request.session.sessionId) ||
           (this.request.session.mode === 'fork' && captured === this.request.session.sessionId)) {
-          this.protocolFailure = true;
+          this.invalidSessionFailure = true;
           this.clearRunTimeout();
           this.terminate();
           return;
         }
         this.sessionId = captured;
+      }
+      if (record.type === 'result') {
+        if (record.is_error === true || record.subtype === 'error' || record.subtype === 'failed' ||
+          (typeof record.subtype === 'string' && record.subtype.startsWith('error_'))) {
+          this.resultFailure = true;
+          this.resultSubtype = allowedResultSubtype(record.subtype);
+          this.queue.push({
+            type: 'protocol',
+            event: classifyCcEvent({ type: 'result', subtype: this.resultSubtype ?? 'error', is_error: true }),
+          });
+          return;
+        } else if (record.is_error === false || record.subtype === 'success') {
+          this.completedResultSeen = true;
+        }
       }
     }
     this.queue.push({ type: 'protocol', event: classifyCcEvent(raw) });
@@ -242,14 +270,39 @@ class ClaudeCliProcess implements CcProcessHandle {
   private resetIdleTimeout(): void {
     if (this.idleTimeout !== undefined) clearTimeout(this.idleTimeout);
     if (this.request.idleTimeoutMs !== undefined) {
-      this.idleTimeout = setTimeout(() => this.requestTimeout(), this.request.idleTimeoutMs);
+      this.idleTimeout = setTimeout(() => this.requestTimeout('idle_timeout'), this.request.idleTimeoutMs);
     }
   }
 
-  private requestTimeout(): void {
+  private requestTimeout(code: 'first_byte_timeout' | 'idle_timeout' | 'run_timeout'): void {
     if (this.closed || this.terminal || this.requestedTerminal !== undefined) return;
     this.requestedTerminal = 'timed_out';
+    this.requestedFailureCode = code;
     this.clearRunTimeout();
     this.terminate();
   }
+
+  private failureCode(code: number | null, validSession: boolean): CcFailureCode | undefined {
+    if (this.requestedFailureCode !== undefined) return this.requestedFailureCode;
+    if (this.spawnFailure) return 'spawn_error';
+    if (this.protocolFailure) return 'protocol_parse_error';
+    if (this.invalidSessionFailure) return 'invalid_completed_session';
+    if (this.resultFailure) return this.stderrClassifier.result() ?? 'result_error';
+    if (code !== 0) return this.stderrClassifier.result() ?? 'process_exit_nonzero';
+    if (!validSession || !this.completedResultSeen) return 'invalid_completed_session';
+    return undefined;
+  }
+}
+
+function safeExitCode(value: number | null): number | null {
+  return value === null || (Number.isSafeInteger(value) && value >= 0 && value <= 255) ? value : null;
+}
+
+function allowedSignal(value: string | null): CcAllowedSignal | undefined {
+  return value === 'SIGINT' || value === 'SIGTERM' || value === 'SIGKILL' || value === 'SIGHUP' ? value : undefined;
+}
+
+function allowedResultSubtype(value: unknown): CcAllowedResultSubtype | undefined {
+  return value === 'error' || value === 'failed' || value === 'error_during_execution' || value === 'error_max_turns' ||
+    value === 'error_max_budget_usd' || value === 'error_max_structured_output_retries' ? value : undefined;
 }

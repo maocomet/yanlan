@@ -614,7 +614,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             if (event.type === 'session.captured') {
               await ccSessionCoordinator.capture(event.generationId, event.sessionId, event.processId);
             } else {
-              await ccSessionCoordinator.finish(event.generationId, event.status, event.errorCode);
+              await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }
           },
         });

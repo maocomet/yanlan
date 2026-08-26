@@ -61,6 +61,7 @@ describe('Claude CLI runtime adapter', () => {
     expect((capturedOptions.env as NodeJS.ProcessEnv).DISABLE_AUTOUPDATER).toBe('1');
 
     child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'session-1' })}\n`);
+    child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`);
     child.emit('close', 0, null);
     await expect(handle.completion).resolves.toMatchObject({ state: 'completed', sessionId: 'session-1' });
     expect(existsSync(promptPath)).toBe(false);
@@ -82,7 +83,7 @@ describe('Claude CLI runtime adapter', () => {
     expect(settled).toBe(false);
     expect(child.kill).toHaveBeenCalledWith('SIGINT');
     child.emit('close', 0, null);
-    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0 });
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0, failureCode: 'protocol_parse_error' });
   });
 
   it('treats parser.finish residual failure and exit 0 as error', async () => {
@@ -96,7 +97,60 @@ describe('Claude CLI runtime adapter', () => {
     const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
     child.stdout.write('{bad residual');
     child.emit('close', 0, null);
-    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0 });
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0, failureCode: 'protocol_parse_error' });
+  });
+
+  it('classifies result errors, allowlisted subtype, and cross-chunk stderr without exposing stderr', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-result-error-'));
+    tempDirs.push(root);
+    const child = fakeChild();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, spawnImpl: (() => child) as unknown as typeof import('node:child_process').spawn,
+    });
+    const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
+    const events = (async () => { const seen = []; for await (const event of handle.events) seen.push(event); return seen; })();
+    child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' })}\n`);
+    child.stderr.write('Bearer secret-value rate li');
+    child.stderr.write('mit API_KEY=super-secret');
+    child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'private body' })}\n`);
+    child.emit('close', 1, 'SIGTERM');
+    await expect(handle.completion).resolves.toMatchObject({
+      state: 'error', failureCode: 'rate_limit', exitCode: 1, signal: 'SIGTERM', resultSubtype: 'error_during_execution',
+    });
+    expect(JSON.stringify(await events)).not.toContain('secret-value');
+    expect(JSON.stringify(await events)).not.toContain('super-secret');
+    expect(JSON.stringify(await events)).not.toContain('private body');
+  });
+
+  it('classifies spawn errors, nonzero exits, and captured sessions without a completed result', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-terminal-class-'));
+    tempDirs.push(root);
+    const spawnChild = fakeChild();
+    const exitChild = fakeChild();
+    const incompleteChild = fakeChild();
+    const children = [spawnChild, exitChild, incompleteChild];
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: join(root, 'private'),
+      env: { PATH: root }, spawnImpl: (() => children.shift()!) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const spawned = adapter.run({ generationId: 'spawn', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
+    spawnChild.emit('error', new Error('OAuth secret must not escape'));
+    spawnChild.emit('close', null, null);
+    await expect(spawned.completion).resolves.toMatchObject({ state: 'error', failureCode: 'spawn_error', exitCode: null });
+
+    const exited = adapter.run({ generationId: 'exit', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
+    exitChild.stderr.write('unrecognized private diagnostic');
+    exitChild.emit('close', 23, 'SIGTERM');
+    await expect(exited.completion).resolves.toMatchObject({
+      state: 'error', failureCode: 'process_exit_nonzero', exitCode: 23, signal: 'SIGTERM',
+    });
+
+    const incomplete = adapter.run({ generationId: 'incomplete', agentId: 'agent', prompt: 'x', session: { mode: 'new' } });
+    incompleteChild.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'captured' })}\n`);
+    incompleteChild.emit('close', 0, null);
+    await expect(incomplete.completion).resolves.toMatchObject({ state: 'error', failureCode: 'invalid_completed_session' });
   });
 
   it.each([
@@ -114,7 +168,7 @@ describe('Claude CLI runtime adapter', () => {
     const handle = adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'x', session });
     if (captured !== undefined) child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: captured })}\n`);
     child.emit('close', 0, null);
-    await expect(handle.completion).resolves.toMatchObject({ state: 'error' });
+    await expect(handle.completion).resolves.toMatchObject({ state: 'error', failureCode: 'invalid_completed_session' });
   });
 
   it('abort and timeout remain pending until child close', async () => {
@@ -134,7 +188,7 @@ describe('Claude CLI runtime adapter', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(abortSettled).toBe(false);
     abortChild.emit('close', null, 'SIGINT');
-    await expect(aborted.completion).resolves.toMatchObject({ state: 'aborted' });
+    await expect(aborted.completion).resolves.toMatchObject({ state: 'aborted', failureCode: 'aborted' });
 
     const timed = adapter.run({ generationId: 'g2', agentId: 'agent', prompt: 'x', session: { mode: 'new' }, timeoutMs: 5 });
     let timeoutSettled = false;
@@ -143,7 +197,7 @@ describe('Claude CLI runtime adapter', () => {
     expect(timeoutSettled).toBe(false);
     expect(timeoutChild.kill).toHaveBeenCalledWith('SIGINT');
     timeoutChild.emit('close', null, 'SIGTERM');
-    await expect(timed.completion).resolves.toMatchObject({ state: 'timed_out' });
+    await expect(timed.completion).resolves.toMatchObject({ state: 'timed_out', failureCode: 'run_timeout', signal: 'SIGTERM' });
   });
 
   it.each(['first-byte', 'idle'] as const)('enforces %s timeout and still waits for close', async (kind) => {
@@ -166,7 +220,9 @@ describe('Claude CLI runtime adapter', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(settled).toBe(false);
     child.emit('close', null, 'SIGTERM');
-    await expect(handle.completion).resolves.toMatchObject({ state: 'timed_out' });
+    await expect(handle.completion).resolves.toMatchObject({
+      state: 'timed_out', failureCode: kind === 'first-byte' ? 'first_byte_timeout' : 'idle_timeout',
+    });
   });
 
   it('enforces prompt and private temporary directory budgets before spawning', () => {

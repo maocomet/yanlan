@@ -169,7 +169,18 @@ export class CcWorkerServer {
       } else if (completion.state === 'aborted') {
         this.sse(res, 'aborted', { generation_id: generationId, status: 'aborted' });
       } else {
-        this.sse(res, 'error', { generation_id: generationId, status: 'failed', error: { code: completion.state === 'timed_out' ? 'timeout' : 'external_runtime_error', message: 'Claude Code worker failed' } });
+        const failureCode = completion.failureCode ?? (protocolError ? 'result_error' : 'unknown');
+        this.sse(res, 'error', {
+          generation_id: generationId,
+          status: 'failed',
+          error: { code: completion.state === 'timed_out' ? 'timeout' : 'external_runtime_error', message: 'Claude Code worker failed' },
+          diagnostic: {
+            failure_code: failureCode,
+            ...(completion.exitCode === undefined ? {} : { exit_code: completion.exitCode }),
+            ...(completion.signal === undefined ? {} : { signal: completion.signal }),
+            ...(completion.resultSubtype === undefined ? {} : { result_subtype: completion.resultSubtype }),
+          },
+        });
       }
       void Promise.resolve(this.options.onGenerationFinished?.()).catch(() => undefined);
     } finally {

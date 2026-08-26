@@ -79,4 +79,13 @@ describe('CC session coordinator transaction/CAS', () => {
     expect(h.getState().run).toMatchObject({ status: 'failed', errorCode: 'stream_interrupted' });
     expect(h.getState().binding).toMatchObject({ activeGenerationId: 'g2', status: 'new' });
   });
+
+  it('persists a safe Worker failure enum and interrupts only the active binding', async () => {
+    const h = harness();
+    await h.coordinator.finish('g1', 'failed', 'authentication');
+    expect(h.getState().run).toMatchObject({ status: 'failed', errorCode: 'authentication', processId: null });
+    expect(h.getState().binding).toMatchObject({ status: 'interrupted', activeGenerationId: null });
+    expect(JSON.stringify(h.getState())).not.toContain('Bearer');
+    expect(JSON.stringify(h.getState())).not.toContain('OAuth');
+  });
 });

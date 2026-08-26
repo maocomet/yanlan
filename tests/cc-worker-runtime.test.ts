@@ -69,7 +69,7 @@ describe('CC Worker run state machine', () => {
 });
 
 describe('fake CC adapter/process', () => {
-  it('captures a session, preserves unknown events, sanitizes stderr, and exits', async () => {
+  it('captures a session, preserves unknown events, classifies stderr without text, and exits', async () => {
     const adapter = new FakeCcRuntimeAdapter([
       { type: 'event', value: { type: 'system', session_id: 'session-42' } },
       { type: 'event', value: { type: 'new_event' } },
@@ -81,7 +81,8 @@ describe('fake CC adapter/process', () => {
     for await (const event of handle.events) events.push(event);
     expect(events).toHaveLength(4);
     expect(events[1]).toMatchObject({ type: 'protocol', event: { kind: 'unknown', type: 'new_event' } });
-    expect(events[2]).toEqual({ type: 'stderr', text: 'token=[REDACTED]' });
+    expect(events[2]).toEqual({ type: 'diagnostic', failureCode: 'unknown' });
+    expect(JSON.stringify(events)).not.toContain('supersecret');
     await expect(handle.completion).resolves.toEqual({
       state: 'completed', sessionId: 'session-42', exitCode: 0,
     });

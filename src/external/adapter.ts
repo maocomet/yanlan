@@ -66,7 +66,7 @@ export interface ExternalRuntimeAdapterOptions {
 
 export type ExternalRuntimeControlEvent =
   | { type: 'session.captured'; generationId: string; sessionId: string; processId?: string }
-  | { type: 'terminal'; generationId: string; status: 'completed' | 'failed' | 'aborted'; errorCode?: string };
+  | { type: 'terminal'; generationId: string; status: 'completed' | 'failed' | 'aborted'; errorCode?: string; internalErrorCode?: string };
 
 /** 流上下文（一次 stream() 调用的可变状态；abort() 经 activeCtx 标记）。 */
 interface StreamContext {
@@ -81,6 +81,7 @@ interface StreamContext {
   messageIds: string[];
   usage: NormalizedUsage | null;
   error: { code: string; message: string } | null;
+  internalErrorCode?: string;
   terminal: 'completed' | 'aborted' | 'error' | null;
   startedEmitted: boolean;
   abortRequested: boolean;
@@ -549,6 +550,7 @@ export class ExternalRuntimeAdapter {
       type: 'terminal', generationId,
       status: terminalStatus === 'error' ? 'failed' : terminalStatus,
       ...(terminalStatus === 'error' && ctx.error?.code !== undefined ? { errorCode: ctx.error.code } : {}),
+      ...(terminalStatus === 'error' && ctx.internalErrorCode !== undefined ? { internalErrorCode: ctx.internalErrorCode } : {}),
     });
     return { status: terminalStatus, messageIds: [...ctx.messageIds], usage: ctx.usage, error: ctx.error };
   }
@@ -678,6 +680,7 @@ export class ExternalRuntimeAdapter {
         const d = data as Partial<ExternalErrorEvent>;
         const code = normalizeRuntimeCode(d.error?.code);
         const message = this.sanitize(d.error?.message ?? 'external runtime error');
+        ctx.internalErrorCode = normalizeInternalFailureCode(d.diagnostic?.failure_code);
         await this.emitGenerationError(ctx, code, message);
         break;
       }
@@ -767,4 +770,15 @@ export class ExternalRuntimeAdapter {
       .join('\n');
     return out;
   }
+}
+
+const INTERNAL_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'result_error', 'process_exit_nonzero', 'spawn_error', 'protocol_parse_error',
+  'invalid_completed_session', 'first_byte_timeout', 'idle_timeout', 'run_timeout',
+  'aborted', 'authentication', 'rate_limit', 'upstream_unavailable',
+  'mcp_initialization', 'cli_configuration', 'unknown',
+]);
+
+function normalizeInternalFailureCode(code: string | undefined): string | undefined {
+  return code !== undefined && INTERNAL_FAILURE_CODES.has(code) ? code : undefined;
 }
