@@ -7,11 +7,11 @@ import {
 
 describe('CC session argv contract', () => {
   it('uses stream-json without a shell or unsafe permission flags', () => {
-    expect(buildClaudeStreamArgv({ session: { mode: 'new' }, model: 'claude-sonnet' })).toEqual([
+    expect(buildClaudeStreamArgv({ session: { mode: 'new' }, model: 'sonnet' })).toEqual([
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
       '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
-      '--model', 'claude-sonnet',
+      '--model', 'sonnet',
     ]);
     const resume = buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'session-1' } });
     const fork = buildClaudeStreamArgv({ session: { mode: 'fork', sessionId: 'session-1' } });
@@ -28,6 +28,15 @@ describe('CC session argv contract', () => {
   it('rejects option injection in model and malformed session ids', () => {
     expect(() => buildClaudeStreamArgv({ session: { mode: 'new' }, model: '--evil' })).toThrow('invalid model');
     expect(() => buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'x y' } })).toThrow('invalid session id');
+  });
+
+  it.each(['claude-code-2.1.231', 'Claude Code 2.1.231', '2.1.231 (Claude Code)'])('rejects CLI version label %s as a model', (model) => {
+    let message = '';
+    try { buildClaudeStreamArgv({ session: { mode: 'new' }, model }); } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toBe('invalid Claude model configuration');
+    expect(message).not.toContain(model);
   });
 
   it('passes MCP and system prompt files as separate validated argv values', () => {

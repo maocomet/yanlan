@@ -36,6 +36,9 @@ describe('CC worker secure config', () => {
       CLAUDE_CODE_OAUTH_TOKEN: expect.any(String), DISABLE_AUTOUPDATER: '1',
     });
     expect(config).toMatchObject({ quotaEndpointEnabled: false });
+    expect(config.expectedClaudeVersion).toBe('2.1.231');
+    expect(config).not.toHaveProperty('model');
+    expect(config.cliEnv).not.toHaveProperty('model');
     expect(config.quotaAuthorization).toBeUndefined();
     expect(JSON.stringify({ ...config, cliEnv: { ...config.cliEnv, CLAUDE_CODE_OAUTH_TOKEN: '[REDACTED]' } })).not.toContain('fake-oauth-token-never-print');
   });

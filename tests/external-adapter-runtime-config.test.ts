@@ -28,13 +28,13 @@ describe('7.3 · createExternalRuntimeChatRuntimeFromConfig resolveTokenByRef �
 
   const noopSink: AdapterEventSink = async () => {};
 
-  function makeRequest(generationId: string) {
+  function makeRequest(generationId: string, model = 'xiaoke-v1') {
     return {
       requestId: `req_${generationId}`,
       generationId,
       conversationId: 'conv_01J',
       agentId: 'agent_01J',
-      model: 'xiaoke-v1',
+      model,
       systemPrompt: '你是檐岚，一个友好的 AI 助手。',
       messages: [{ messageId: 'msg_01J_input', role: 'user', content: '你好', isTrigger: true }],
       params: {},
@@ -59,6 +59,20 @@ describe('7.3 · createExternalRuntimeChatRuntimeFromConfig resolveTokenByRef �
     expect(result.messageIds).toHaveLength(1);
     // Mock 收到正确 Bearer token（服务间鉴权通过）
     expect(mock.runs.has('gen_1')).toBe(true);
+  });
+
+  it('通用 External Runtime 保持 model 透明传递，不应用 Claude 专属版本门禁', async () => {
+    mock = createMockExternalRuntime({ serviceToken: TOKEN, defaultScenario: 'normal' });
+    await mock.start();
+    const runtime = await createExternalRuntimeChatRuntimeFromConfig(
+      { baseUrl: mock.baseUrl, authTokenRef: 'external:sk_generic', name: 'generic-ext' },
+      new InMemorySecretStore(KEY_B64),
+      {},
+      async () => TOKEN,
+    );
+    const result = await runtime.stream(makeRequest('gen_generic', 'claude-code-2.1.231'), { sink: noopSink });
+    expect(result.status).toBe('completed');
+    expect(mock.runs.has('gen_generic')).toBe(true);
   });
 
   it('传 resolveTokenByRef：返回 undefined → runtime_unavailable（fail-closed，零 outbound）', async () => {

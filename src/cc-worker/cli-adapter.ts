@@ -5,7 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import type { CcAllowedResultSubtype, CcAllowedSignal, CcFailureCode, CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
 import { classifyCcEvent } from './events.js';
 import { IncrementalNdjsonParser } from './ndjson.js';
-import { buildClaudeStreamArgv, captureSessionId } from './session.js';
+import { assertClaudeModel, buildClaudeStreamArgv, captureSessionId } from './session.js';
 import { StderrFailureClassifier } from './stderr.js';
 
 export interface ClaudeCliAdapterOptions {
@@ -32,6 +32,8 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
   }
 
   run(request: CcRunRequest): CcProcessHandle {
+    // Reject CLI version labels before creating a prompt file or spawning Claude.
+    assertClaudeModel(request.model);
     mkdirSync(this.options.privateTempDir, { recursive: true, mode: 0o700 });
     const systemPrompt = request.systemPrompt ?? '';
     const promptBytes = Buffer.byteLength(request.prompt) + Buffer.byteLength(systemPrompt);

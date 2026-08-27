@@ -186,6 +186,27 @@ describe('CC Worker local IPC server', () => {
     expect(response.body).not.toContain('event: message.completed');
   });
 
+  it('fails a CLI version model as cli_configuration before invoking the adapter', async () => {
+    const adapter = { run: vi.fn() };
+    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true });
+    servers.push(server);
+    const socket = localSocket(`yanlan-cli-version-model-${process.pid}-${Date.now()}`);
+    await server.listen(socket);
+    const response = await request(socket, '/v1/generate', 'POST', {
+      generation_id: G1, conversation_id: C1, agent_id: A1, model: 'claude-code-2.1.231',
+      system_prompt: 'Bearer private-body', messages: [{ role: 'user', content: 'API_KEY=private' }],
+      params: { cc_session: { mode: 'new' } }, stream: true,
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toContain('event: error');
+    expect(response.body).toContain('"failure_code":"cli_configuration"');
+    expect(response.body).toContain('"code":"external_runtime_error"');
+    expect(response.body).not.toContain('claude-code-2.1.231');
+    expect(response.body).not.toContain('Bearer');
+    expect(response.body).not.toContain('API_KEY');
+    expect(adapter.run).not.toHaveBeenCalled();
+  });
+
   it('emits only allowlisted internal failure diagnostics and keeps raw failure text absent', async () => {
     const adapter = { run: vi.fn(() => ({
       events: { async *[Symbol.asyncIterator]() { yield { type: 'exit' as const, code: 1, signal: 'SIGTERM' }; } },

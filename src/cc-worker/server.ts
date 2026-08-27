@@ -3,7 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { CcProcessHandle, CcRunRequest, CcRuntimeAdapter } from './adapter.js';
 import { safeCcEventSummary, type CcProtocolEvent, type SafeCcEventSummary } from './events.js';
 import type { QuotaSnapshot } from './quota.js';
-import type { CcSessionDirective } from './session.js';
+import { isClaudeCliVersionModel, type CcSessionDirective } from './session.js';
 
 export interface CcWorkerServerOptions {
   adapter: CcRuntimeAdapter;
@@ -99,6 +99,18 @@ export class CcWorkerServer {
     const agentId = workerId(body.agent_id);
     const params = object(body.params);
     if (generationId === undefined || conversationId === undefined || agentId === undefined) return this.json(res, 400, { error: { code: 'validation_error', message: 'invalid ids' } });
+    const model = string(body.model);
+    if (model !== undefined && isClaudeCliVersionModel(model)) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      this.sse(res, 'error', {
+        generation_id: generationId,
+        status: 'failed',
+        error: { code: 'external_runtime_error', message: 'Claude Code worker failed' },
+        diagnostic: { failure_code: 'cli_configuration' },
+      });
+      res.end();
+      return;
+    }
     if (this.active.size >= this.maxActive) return this.json(res, 503, { error: { code: 'provider_overloaded', message: 'worker process limit reached' } });
     if (this.conversations.has(conversationId)) return this.json(res, 409, { error: { code: 'external_runtime_error', message: 'conversation already active' } });
     const session = parseSession(object(params?.cc_session));
@@ -110,7 +122,7 @@ export class CcWorkerServer {
       agentId,
       prompt,
       systemPrompt: string(body.system_prompt),
-      model: string(body.model),
+      model,
       session,
       timeoutMs: finite(params?.timeout_ms) ?? this.options.roundTimeoutMs ?? 30 * 60_000,
       firstByteTimeoutMs: finite(params?.first_byte_timeout_ms) ?? this.options.firstByteTimeoutMs ?? 30_000,

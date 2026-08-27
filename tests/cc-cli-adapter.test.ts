@@ -100,6 +100,30 @@ describe('Claude CLI runtime adapter', () => {
     await expect(handle.completion).resolves.toMatchObject({ state: 'error', exitCode: 0, failureCode: 'protocol_parse_error' });
   });
 
+  it('rejects a CLI version label before prompt-file creation or process spawn', () => {
+    const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-invalid-model-'));
+    tempDirs.push(root);
+    const privateDir = join(root, 'private');
+    const spawnImpl = vi.fn();
+    const adapter = new ClaudeCliAdapter({
+      binaryPath: join(root, 'claude'), cwd: root, mcpConfigPath: join(root, 'mcp.json'), privateTempDir: privateDir,
+      env: { PATH: root, CLAUDE_CODE_OAUTH_TOKEN: 'fake-oauth-never-print' },
+      spawnImpl: spawnImpl as unknown as typeof import('node:child_process').spawn,
+    });
+    let message = '';
+    try {
+      adapter.run({ generationId: 'g', agentId: 'agent', prompt: 'Bearer private-body', model: 'claude-code-2.1.231', session: { mode: 'new' } });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toBe('invalid Claude model configuration');
+    expect(message).not.toContain('2.1.231');
+    expect(message).not.toContain('Bearer');
+    expect(message).not.toContain('fake-oauth-never-print');
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(existsSync(privateDir)).toBe(false);
+  });
+
   it('classifies result errors, allowlisted subtype, and cross-chunk stderr without exposing stderr', async () => {
     const root = mkdtempSync(join(tmpdir(), 'yanlan-cc-result-error-'));
     tempDirs.push(root);
