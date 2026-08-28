@@ -59,6 +59,15 @@ describe('Claude CLI runtime adapter', () => {
     expect(capturedArgv.join(' ')).not.toContain('private persona');
     expect(capturedOptions).toMatchObject({ shell: false, windowsHide: true });
     expect((capturedOptions.env as NodeJS.ProcessEnv).DISABLE_AUTOUPDATER).toBe('1');
+    expect(capturedArgv).toEqual(expect.arrayContaining([
+      '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
+      '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
+    ]));
+    expect(capturedArgv.filter((value) => value.startsWith('mcp__'))).toEqual(['mcp__yanlan-mcp-bridge__*']);
+    expect(capturedArgv).not.toEqual(expect.arrayContaining([
+      '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', 'bypassPermissions',
+      'Read', 'Write', 'Edit', 'Bash', 'WebFetch', 'WebSearch',
+    ]));
 
     child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'session-1' })}\n`);
     child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`);

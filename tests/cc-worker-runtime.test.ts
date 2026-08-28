@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildYanlanMcpAllowedTool,
   buildClaudeStreamArgv,
   FakeCcRuntimeAdapter,
+  YANLAN_MCP_SERVER_NAME,
   WorkerRunStateMachine,
 } from '../src/cc-worker/index.js';
 
@@ -10,6 +12,7 @@ describe('CC session argv contract', () => {
     expect(buildClaudeStreamArgv({ session: { mode: 'new' }, model: 'sonnet' })).toEqual([
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
+      '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
       '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
       '--model', 'sonnet',
     ]);
@@ -18,6 +21,7 @@ describe('CC session argv contract', () => {
     expect(resume).toEqual([
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
+      '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
       '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',
       '--resume', 'session-1',
     ]);
@@ -46,8 +50,27 @@ describe('CC session argv contract', () => {
     expect(argv).toContain('--strict-mcp-config');
     expect(argv).toEqual(expect.arrayContaining(['--mcp-config', '/run/yanlan/mcp.json', '--system-prompt-file', '/run/yanlan/private/system.txt']));
     expect(argv.slice(argv.indexOf('--tools'), argv.indexOf('--tools') + 2)).toEqual(['--tools', '']);
+    expect(argv.slice(argv.indexOf('--allowedTools'), argv.indexOf('--allowedTools') + 2)).toEqual([
+      '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
+    ]);
     expect(argv.slice(argv.indexOf('--setting-sources'), argv.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', '']);
     expect(argv).not.toEqual(expect.arrayContaining(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']));
+    expect(argv).not.toContain('bypassPermissions');
+    expect(argv).not.toEqual(expect.arrayContaining(['Read', 'Write', 'Edit', 'Bash', 'WebFetch', 'WebSearch']));
+    expect(argv.filter((value) => value.startsWith('mcp__'))).toEqual(['mcp__yanlan-mcp-bridge__*']);
+  });
+
+  it('constructs only the strict Yanlan MCP namespace and rejects injection-shaped components', () => {
+    expect(buildYanlanMcpAllowedTool(YANLAN_MCP_SERVER_NAME)).toBe('mcp__yanlan-mcp-bridge__*');
+    expect(buildYanlanMcpAllowedTool(YANLAN_MCP_SERVER_NAME, 'yanlan_test_echo')).toBe(
+      'mcp__yanlan-mcp-bridge__yanlan_test_echo',
+    );
+    for (const serverName of ['', ' ', '--evil', 'other-server', 'yanlan-mcp-bridge__other']) {
+      expect(() => buildYanlanMcpAllowedTool(serverName)).toThrow('invalid Yanlan MCP server name');
+    }
+    for (const toolName of ['', ' ', '--evil', '*__other', 'tool name', 'tool\n--permission-mode']) {
+      expect(() => buildYanlanMcpAllowedTool(YANLAN_MCP_SERVER_NAME, toolName)).toThrow('invalid Yanlan MCP tool name');
+    }
   });
 });
 

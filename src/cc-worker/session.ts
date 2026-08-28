@@ -12,6 +12,15 @@ export interface ClaudeStreamArgvInput {
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const CLAUDE_CLI_VERSION_AS_MODEL = /^(?:claude[-_ ]?code[-_ ]?v?\d+\.\d+\.\d+|v?\d+\.\d+\.\d+\s*\(\s*claude code\s*\))$/iu;
+const MCP_TOOL_COMPONENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const YANLAN_MCP_SERVER_NAME = 'yanlan-mcp-bridge';
+
+/** Build the sole Claude MCP permission rule without accepting a second server namespace. */
+export function buildYanlanMcpAllowedTool(serverName: string, toolName: string = '*'): string {
+  if (serverName !== YANLAN_MCP_SERVER_NAME) throw new Error('invalid Yanlan MCP server name');
+  if (toolName !== '*' && !MCP_TOOL_COMPONENT.test(toolName)) throw new Error('invalid Yanlan MCP tool name');
+  return `mcp__${serverName}__${toolName}`;
+}
 
 /** Claude-only guard: a CLI build/version label is never a model selector. */
 export function isClaudeCliVersionModel(model: string): boolean {
@@ -35,6 +44,8 @@ export function buildClaudeStreamArgv(input: ClaudeStreamArgvInput): string[] {
     '--include-partial-messages', '--permission-mode', 'dontAsk',
     // CLI contract: --tools restricts only the built-in set; the empty value disables all of it.
     '--tools', '',
+    // dontAsk denies unmatched tools; pre-approve only the sole strict Yanlan Bridge namespace.
+    '--allowedTools', buildYanlanMcpAllowedTool(YANLAN_MCP_SERVER_NAME),
     // Do not inherit user/project/local settings, hooks, plugins, skills, or auto-discovered MCP.
     '--setting-sources', '', '--disable-slash-commands',
     // The sole Yanlan stdio bridge is supplied explicitly below.
