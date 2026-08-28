@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { CcProcessHandle, CcRunRequest, CcRuntimeAdapter } from './adapter.js';
-import { safeCcEventSummary, type CcProtocolEvent, type SafeCcEventSummary } from './events.js';
+import { safeCcEventSummary, safeMcpInitDiagnostic, type CcProtocolEvent, type SafeCcEventSummary, type SafeMcpInitDiagnostic } from './events.js';
 import type { QuotaSnapshot } from './quota.js';
 import { isClaudeCliVersionModel, type CcSessionDirective } from './session.js';
 
@@ -15,6 +15,7 @@ export interface CcWorkerServerOptions {
   maxRequestBytes?: number;
   chmodSocket?: (path: string, mode: number) => void;
   onSchemaDrift?: (summary: SafeCcEventSummary) => void;
+  onMcpInitDiagnostic?: (diagnostic: SafeMcpInitDiagnostic) => void;
   onQuotaPayload?: (payload: unknown) => void;
   onGenerationFinished?: () => Promise<void> | void;
   roundTimeoutMs?: number;
@@ -149,6 +150,8 @@ export class CcWorkerServer {
         }
         const quotaPayload = extractQuotaPayload(workerEvent.event);
         if (quotaPayload !== undefined) this.options.onQuotaPayload?.(quotaPayload);
+        const mcpDiagnostic = safeMcpInitDiagnostic(workerEvent.event);
+        if (mcpDiagnostic !== undefined) this.options.onMcpInitDiagnostic?.(mcpDiagnostic);
         if (workerEvent.event.kind === 'unknown' || workerEvent.event.name === 'stream.other' || workerEvent.event.name === 'system.other') {
           this.options.onSchemaDrift?.(safeCcEventSummary(workerEvent.event));
         }

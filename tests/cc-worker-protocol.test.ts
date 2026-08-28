@@ -8,6 +8,7 @@ import {
   safeCcEventSummary,
   mapCcProtocolEvent,
   extractQuotaPayload,
+  safeMcpInitDiagnostic,
 } from '../src/cc-worker/index.js';
 
 describe('CC Worker NDJSON protocol', () => {
@@ -145,5 +146,44 @@ describe('CC Worker stderr boundary', () => {
     classifier.push(message);
     expect(classifier.result()).toBe(expected);
     expect(JSON.stringify(classifier)).not.toContain(message);
+  });
+});
+
+describe('safe MCP init diagnostics', () => {
+  const init = (extra: Record<string, unknown>) => classifyCcEvent({ type: 'system', subtype: 'init', session_id: 'secret-session', ...extra });
+
+  it('reports only the expected connected bridge and tool', () => {
+    expect(safeMcpInitDiagnostic(init({ mcp_servers: [{ name: 'yanlan-mcp-bridge', status: 'connected' }], tools: ['mcp__yanlan-mcp-bridge__yanlan_test_echo'], mcp_server_errors: [], permission_denials: [] }))).toEqual({
+      expected_bridge_present: true, expected_bridge_status: 'connected', mcp_server_count: 1, mcp_server_error_count: 0,
+      expected_tool_present: true, mcp_tool_count: 1, builtin_tool_count: 0, other_mcp_tool_count: 0,
+      permission_denial_count: 0, expected_tool_denied: false, error_categories: [], schema_known: true,
+    });
+  });
+
+  it.each([
+    [[{ name: 'private-server-name', status: 'connected' }], 'missing'],
+    [[{ name: 'yanlan-mcp-bridge', status: 'pending' }], 'pending'],
+    [[{ name: 'yanlan-mcp-bridge', status: 'error' }], 'error'],
+  ] as const)('handles bridge state without exposing names', (mcp_servers, status) => {
+    const diagnostic = safeMcpInitDiagnostic(init({ mcp_servers, tools: [] }));
+    expect(diagnostic?.expected_bridge_status).toBe(status);
+    expect(JSON.stringify(diagnostic)).not.toContain('private-server-name');
+  });
+
+  it('counts builtins and other MCP tools without exposing names or error text', () => {
+    const diagnostic = safeMcpInitDiagnostic(init({
+      mcp_servers: [], tools: ['Read', 'mcp__secret-server__secret-tool'],
+      mcp_server_errors: [{ code: 'authentication_error', message: 'Bearer SECRET at /private https://u:p@example.test' }],
+      permission_denials: [{ tool_name: 'mcp__yanlan-mcp-bridge__yanlan_test_echo', reason: 'API_KEY=SECRET' }],
+    }));
+    expect(diagnostic).toMatchObject({ builtin_tool_count: 1, other_mcp_tool_count: 1, mcp_server_error_count: 1, permission_denial_count: 1, expected_tool_denied: true, error_categories: ['authentication'] });
+    const encoded = JSON.stringify(diagnostic);
+    for (const secret of ['Read', 'secret-server', 'secret-tool', 'Bearer', 'SECRET', '/private', 'example.test', 'API_KEY']) expect(encoded).not.toContain(secret);
+  });
+
+  it('degrades missing, malformed and future shapes without throwing or leaking', () => {
+    expect(safeMcpInitDiagnostic(init({ mcp_servers: 'future', tools: { value: 'secret-tool' }, mcp_server_errors: { message: 'TOKEN' } }))).toMatchObject({
+      expected_bridge_status: 'unknown', schema_known: false, mcp_server_count: 0, mcp_tool_count: 0, expected_tool_denied: 'unknown', error_categories: [],
+    });
   });
 });

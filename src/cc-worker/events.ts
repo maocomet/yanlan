@@ -30,6 +30,76 @@ export interface SafeCcEventSummary {
   nestedFields?: string[];
 }
 
+export type ExpectedMcpBridgeStatus = 'connected' | 'pending' | 'error' | 'missing' | 'unknown';
+export type SafeMcpErrorCategory = 'startup_error' | 'initialize_error' | 'tools_list_error' | 'authentication' | 'timeout' | 'protocol_error' | 'unknown';
+
+export interface SafeMcpInitDiagnostic {
+  expected_bridge_present: boolean;
+  expected_bridge_status: ExpectedMcpBridgeStatus;
+  mcp_server_count: number;
+  mcp_server_error_count: number;
+  expected_tool_present: boolean;
+  mcp_tool_count: number;
+  builtin_tool_count: number;
+  other_mcp_tool_count: number;
+  permission_denial_count: number;
+  expected_tool_denied: boolean | 'unknown';
+  error_categories: SafeMcpErrorCategory[];
+  schema_known: boolean;
+}
+
+const EXPECTED_MCP_SERVER = 'yanlan-mcp-bridge';
+const EXPECTED_MCP_TOOL = 'mcp__yanlan-mcp-bridge__yanlan_test_echo';
+
+/** Extracts only bounded counts, booleans and allowlisted enums; names and error text never escape. */
+export function safeMcpInitDiagnostic(event: CcProtocolEvent): SafeMcpInitDiagnostic | undefined {
+  if (event.kind !== 'known' || event.name !== 'system.init') return undefined;
+  const raw = event.raw;
+  const servers = Array.isArray(raw.mcp_servers) ? raw.mcp_servers : undefined;
+  const tools = Array.isArray(raw.tools) ? raw.tools : undefined;
+  const errors = Array.isArray(raw.mcp_server_errors) ? raw.mcp_server_errors : undefined;
+  const serverRows = servers?.map(object).filter((row): row is Record<string, unknown> => row !== undefined) ?? [];
+  const expected = serverRows.find((row) => row.name === EXPECTED_MCP_SERVER);
+  const toolNames = tools?.filter((tool): tool is string => typeof tool === 'string') ?? [];
+  const mcpTools = toolNames.filter((tool) => tool.startsWith('mcp__'));
+  const denialRows = Array.isArray(raw.permission_denials) ? raw.permission_denials : undefined;
+  const deniedNames = denialRows?.flatMap((row) => {
+    if (typeof row === 'string') return [row];
+    const record = object(row);
+    return typeof record?.tool_name === 'string' ? [record.tool_name] : [];
+  }) ?? [];
+  const categories = new Set<SafeMcpErrorCategory>();
+  for (const error of errors ?? []) categories.add(classifySafeMcpError(error));
+  return {
+    expected_bridge_present: expected !== undefined,
+    expected_bridge_status: expected === undefined ? (servers === undefined ? 'unknown' : 'missing') : safeMcpStatus(expected.status),
+    mcp_server_count: boundedCount(servers),
+    mcp_server_error_count: boundedCount(errors),
+    expected_tool_present: mcpTools.includes(EXPECTED_MCP_TOOL),
+    mcp_tool_count: boundedCount(mcpTools),
+    builtin_tool_count: boundedCount(toolNames.filter((tool) => !tool.startsWith('mcp__'))),
+    other_mcp_tool_count: boundedCount(mcpTools.filter((tool) => tool !== EXPECTED_MCP_TOOL)),
+    permission_denial_count: boundedCount(denialRows),
+    expected_tool_denied: denialRows === undefined ? 'unknown' : deniedNames.includes(EXPECTED_MCP_TOOL),
+    error_categories: [...categories].sort(),
+    schema_known: servers !== undefined && tools !== undefined,
+  };
+}
+
+function safeMcpStatus(value: unknown): ExpectedMcpBridgeStatus {
+  return value === 'connected' || value === 'pending' || value === 'error' ? value : 'unknown';
+}
+
+function classifySafeMcpError(value: unknown): SafeMcpErrorCategory {
+  const record = object(value);
+  const safeCode = typeof record?.code === 'string' ? record.code.toLowerCase() : '';
+  if (safeCode === 'startup_error' || safeCode === 'initialize_error' || safeCode === 'tools_list_error' || safeCode === 'timeout' || safeCode === 'protocol_error') return safeCode;
+  if (safeCode === 'authentication' || safeCode === 'authentication_error') return 'authentication';
+  return 'unknown';
+}
+
+function boundedCount(value: unknown[] | undefined): number { return Math.min(value?.length ?? 0, 10_000); }
+
 const knownTypes = new Set<string>(KNOWN_CC_EVENT_TYPES);
 
 /** Unknown/forward-compatible events are observable, but never treated as trusted commands. */
