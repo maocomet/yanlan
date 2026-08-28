@@ -144,6 +144,9 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     onQuotaPayload: (payload) => { quota.observe(payload); },
     onGenerationFinished: async () => { await quota.refresh(); },
     onSchemaDrift: (summary) => { process.stderr.write(`${JSON.stringify({ event: 'cc_schema_drift', ...summary })}\n`); },
+    onMcpInitDiagnostic: (diagnostic) => {
+      process.stderr.write(`${JSON.stringify({ event: 'cc_mcp_init_diagnostic', ...diagnostic })}\n`);
+    },
   });
   await server.listen(config.socketPath);
   return server;
