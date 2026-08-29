@@ -39,6 +39,8 @@ export interface SafeMcpInitDiagnostic {
   mcp_server_count: number;
   mcp_server_error_count: number;
   expected_tool_present: boolean;
+  list_avatar_gallery_present: boolean;
+  set_my_avatar_present: boolean;
   mcp_tool_count: number;
   builtin_tool_count: number;
   other_mcp_tool_count: number;
@@ -50,6 +52,8 @@ export interface SafeMcpInitDiagnostic {
 
 const EXPECTED_MCP_SERVER = 'yanlan-mcp-bridge';
 const EXPECTED_MCP_TOOL = 'mcp__yanlan-mcp-bridge__yanlan_test_echo';
+const AVATAR_GALLERY_TOOL = 'mcp__yanlan-mcp-bridge__list_avatar_gallery';
+const SET_AVATAR_TOOL = 'mcp__yanlan-mcp-bridge__set_my_avatar';
 
 /** Extracts only bounded counts, booleans and allowlisted enums; names and error text never escape. */
 export function safeMcpInitDiagnostic(event: CcProtocolEvent): SafeMcpInitDiagnostic | undefined {
@@ -76,9 +80,11 @@ export function safeMcpInitDiagnostic(event: CcProtocolEvent): SafeMcpInitDiagno
     mcp_server_count: boundedCount(servers),
     mcp_server_error_count: boundedCount(errors),
     expected_tool_present: mcpTools.includes(EXPECTED_MCP_TOOL),
+    list_avatar_gallery_present: mcpTools.includes(AVATAR_GALLERY_TOOL),
+    set_my_avatar_present: mcpTools.includes(SET_AVATAR_TOOL),
     mcp_tool_count: boundedCount(mcpTools),
     builtin_tool_count: boundedCount(toolNames.filter((tool) => !tool.startsWith('mcp__'))),
-    other_mcp_tool_count: boundedCount(mcpTools.filter((tool) => tool !== EXPECTED_MCP_TOOL)),
+    other_mcp_tool_count: boundedCount(mcpTools.filter((tool) => ![EXPECTED_MCP_TOOL, AVATAR_GALLERY_TOOL, SET_AVATAR_TOOL].includes(tool))),
     permission_denial_count: boundedCount(denialRows),
     expected_tool_denied: denialRows === undefined ? 'unknown' : deniedNames.includes(EXPECTED_MCP_TOOL),
     error_categories: [...categories].sort(),

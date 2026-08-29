@@ -155,9 +155,18 @@ describe('safe MCP init diagnostics', () => {
   it('reports only the expected connected bridge and tool', () => {
     expect(safeMcpInitDiagnostic(init({ mcp_servers: [{ name: 'yanlan-mcp-bridge', status: 'connected' }], tools: ['mcp__yanlan-mcp-bridge__yanlan_test_echo'], mcp_server_errors: [], permission_denials: [] }))).toEqual({
       expected_bridge_present: true, expected_bridge_status: 'connected', mcp_server_count: 1, mcp_server_error_count: 0,
-      expected_tool_present: true, mcp_tool_count: 1, builtin_tool_count: 0, other_mcp_tool_count: 0,
+      expected_tool_present: true, list_avatar_gallery_present: false, set_my_avatar_present: false,
+      mcp_tool_count: 1, builtin_tool_count: 0, other_mcp_tool_count: 0,
       permission_denial_count: 0, expected_tool_denied: false, error_categories: [], schema_known: true,
     });
+  });
+
+  it('recognizes the two fixed avatar tools without treating them as unknown names', () => {
+    expect(safeMcpInitDiagnostic(init({ mcp_servers: [], tools: [
+      'mcp__yanlan-mcp-bridge__yanlan_test_echo',
+      'mcp__yanlan-mcp-bridge__list_avatar_gallery',
+      'mcp__yanlan-mcp-bridge__set_my_avatar',
+    ] }))).toMatchObject({ list_avatar_gallery_present: true, set_my_avatar_present: true, mcp_tool_count: 3, other_mcp_tool_count: 0 });
   });
 
   it.each([
