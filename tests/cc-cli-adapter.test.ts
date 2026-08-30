@@ -59,6 +59,7 @@ describe('Claude CLI runtime adapter', () => {
     expect(capturedArgv.join(' ')).not.toContain('private persona');
     expect(capturedOptions).toMatchObject({ shell: false, windowsHide: true });
     expect((capturedOptions.env as NodeJS.ProcessEnv).DISABLE_AUTOUPDATER).toBe('1');
+    expect((capturedOptions.env as NodeJS.ProcessEnv).DISABLE_UPDATES).toBe('1');
     expect(capturedArgv).toEqual(expect.arrayContaining([
       '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
       '--setting-sources', '', '--disable-slash-commands', '--strict-mcp-config',

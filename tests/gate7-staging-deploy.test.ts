@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const backend = readFileSync('deploy/systemd/yanlan-gate7-staging.service.example', 'utf8');
 const worker = readFileSync('deploy/systemd/yanlan-cc-worker-gate7-staging.service.example', 'utf8');
+const productionWorker = readFileSync('deploy/systemd/yanlan-cc-worker.service.example', 'utf8');
 const tmpfiles = readFileSync('deploy/tmpfiles.d/yanlan-gate7-staging.conf', 'utf8');
 const mcp = JSON.parse(readFileSync('deploy/claude-code/mcp.gate7-staging.example.json', 'utf8')) as {
   mcpServers: Record<string, { command: string; args: string[] }>;
@@ -18,11 +19,20 @@ describe('Gate 7 staging deployment templates', () => {
   });
 
   it('pins worker safety, quota-off, proxy and local Unix sockets', () => {
-    expect(worker).toContain('Environment=CLAUDE_CODE_VERSION=2.1.231');
+    expect(worker).toContain('Environment=CLAUDE_CODE_VERSION=2.1.236');
+    expect(worker).toContain('Environment=CLAUDE_BINARY=/opt/yanlan/runtime/claude/2.1.236/claude');
+    expect(worker).toContain('Environment=DISABLE_AUTOUPDATER=1');
+    expect(worker).toContain('Environment=DISABLE_UPDATES=1');
     expect(worker).toContain('Environment=CC_QUOTA_ENDPOINT_ENABLED=0');
     expect(worker).toContain('Environment=HTTP_PROXY=http://127.0.0.1:7890');
     expect(worker).toContain('Environment=CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
     expect(worker).not.toContain('--dangerously-skip-permissions');
+    for (const unit of [worker, productionWorker]) {
+      expect(unit).toContain('Environment=CLAUDE_CODE_VERSION=2.1.236');
+      expect(unit).toContain('Environment=CLAUDE_BINARY=/opt/yanlan/runtime/claude/2.1.236/claude');
+      expect(unit).toContain('Environment=DISABLE_AUTOUPDATER=1');
+      expect(unit).toContain('Environment=DISABLE_UPDATES=1');
+    }
   });
 
   it('uses a stable non-world-writable shared runtime directory with real lifecycle coupling', () => {

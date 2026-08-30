@@ -19,7 +19,7 @@ function stubValidConfig(): string {
   vi.stubEnv('YANLAN_MCP_CONFIG', join(root, 'mcp.json'));
   vi.stubEnv('CC_PRIVATE_TEMP_DIR', join(root, 'private'));
   vi.stubEnv('CC_SERVICE_TOKEN', 'fake-service-token-123');
-  vi.stubEnv('CLAUDE_CODE_VERSION', '2.1.231');
+  vi.stubEnv('CLAUDE_CODE_VERSION', '2.1.236');
   vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'fake-oauth-token-never-print');
   vi.stubEnv('YANLAN_TOOL_RUNTIME_TOKEN', 'fake-tool-runtime-token');
   vi.stubEnv('YANLAN_TOOL_RUNTIME_SOCKET', join(root, 'tool-runtime.sock'));
@@ -33,10 +33,10 @@ describe('CC worker secure config', () => {
     const config = loadWorkerConfig();
     expect(config.cliEnv).toMatchObject({
       HOME: expect.stringContaining('home'), CLAUDE_CONFIG_DIR: expect.stringContaining('.claude'),
-      CLAUDE_CODE_OAUTH_TOKEN: expect.any(String), DISABLE_AUTOUPDATER: '1',
+      CLAUDE_CODE_OAUTH_TOKEN: expect.any(String), DISABLE_AUTOUPDATER: '1', DISABLE_UPDATES: '1',
     });
     expect(config).toMatchObject({ quotaEndpointEnabled: false });
-    expect(config.expectedClaudeVersion).toBe('2.1.231');
+    expect(config.expectedClaudeVersion).toBe('2.1.236');
     expect(config).not.toHaveProperty('model');
     expect(config.cliEnv).not.toHaveProperty('model');
     expect(config.quotaAuthorization).toBeUndefined();

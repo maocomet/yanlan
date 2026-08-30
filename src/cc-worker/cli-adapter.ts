@@ -57,6 +57,7 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
         env: {
           ...this.options.env,
           DISABLE_AUTOUPDATER: '1',
+          DISABLE_UPDATES: '1',
           YANLAN_GENERATION_ID: request.generationId,
           YANLAN_AGENT_ID: request.agentId,
         },

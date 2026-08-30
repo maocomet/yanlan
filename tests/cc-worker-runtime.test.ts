@@ -34,7 +34,10 @@ describe('CC session argv contract', () => {
     expect(() => buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'x y' } })).toThrow('invalid session id');
   });
 
-  it.each(['claude-code-2.1.231', 'Claude Code 2.1.231', '2.1.231 (Claude Code)'])('rejects CLI version label %s as a model', (model) => {
+  it.each([
+    'claude-code-2.1.231', 'Claude Code 2.1.231', '2.1.231 (Claude Code)',
+    'claude-code-2.1.236', 'Claude Code 2.1.236', '2.1.236 (Claude Code)',
+  ])('rejects CLI version label %s as a model', (model) => {
     let message = '';
     try { buildClaudeStreamArgv({ session: { mode: 'new' }, model }); } catch (error) {
       message = error instanceof Error ? error.message : String(error);

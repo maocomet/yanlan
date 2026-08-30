@@ -17,14 +17,15 @@ UMask=0077
 # Local-only IPC. The Backend encodes this absolute path in its http+unix External Runtime URL.
 Environment=CC_WORKER_SOCKET=/run/yanlan/cc-worker.sock
 Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan/tool-runtime.sock
-Environment=CLAUDE_BINARY=/home/claude/.local/bin/claude
+Environment=CLAUDE_BINARY=/opt/yanlan/runtime/claude/2.1.236/claude
 Environment=CC_WORKDIR=/var/lib/yanlan-cc/workspace
 Environment=YANLAN_MCP_CONFIG=/etc/yanlan/claude-mcp.strict.json
 Environment=CC_PRIVATE_TEMP_DIR=/var/lib/yanlan-cc/private
-Environment=CLAUDE_CODE_VERSION=2.1.231
+Environment=CLAUDE_CODE_VERSION=2.1.236
 Environment=CC_WORKER_VERSION=0.2-gate7
 Environment=CC_QUOTA_ENDPOINT_ENABLED=0
 Environment=DISABLE_AUTOUPDATER=1
+Environment=DISABLE_UPDATES=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/yanlan-cc
 Environment=CLAUDE_CONFIG_DIR=/var/lib/yanlan-cc/.claude

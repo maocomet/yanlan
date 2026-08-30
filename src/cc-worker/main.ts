@@ -45,6 +45,7 @@ export function loadWorkerConfig(): WorkerConfig {
     HOME: absolute('HOME'),
     CLAUDE_CONFIG_DIR: claudeConfigDir,
     DISABLE_AUTOUPDATER: '1',
+    DISABLE_UPDATES: '1',
   };
   const oauthToken = required('CLAUDE_CODE_OAUTH_TOKEN');
   if ((process.env.ANTHROPIC_API_KEY ?? '') !== '') {
