@@ -1,4 +1,5 @@
 import type { RuntimeToolDeclaration } from '../src/runtime/types.js';
+import { isDeepStrictEqual } from 'node:util';
 
 export const GATE7_E_ECHO_TOOL = 'yanlan_test_echo';
 export const GATE7_E_AVATAR_TOOLS = ['list_avatar_gallery', 'set_my_avatar'] as const;
@@ -47,7 +48,7 @@ const ECHO_SCHEMA = {
 };
 
 function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return isDeepStrictEqual(left, right);
 }
 
 /**
@@ -104,4 +105,3 @@ export function validateGate7EPreflight(input: Gate7EPreflightInput): Gate7EPref
     unknown,
   };
 }
-

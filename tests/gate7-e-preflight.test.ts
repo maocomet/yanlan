@@ -48,6 +48,19 @@ describe('Gate 7 formal-E zero-model preflight', () => {
     });
   });
 
+  it('treats JSON object key order as irrelevant while keeping arrays strict', () => {
+    const input = validInput();
+    const reordered = {
+      additionalProperties: false,
+      required: ['text'],
+      properties: { text: { const: 'MCP_PROBE', type: 'string' } },
+      type: 'object',
+    };
+    input.fixture.tools[0]!.inputSchema = reordered;
+    input.resolvedTools[2]!.parameters = reordered;
+    expect(validateGate7EPreflight(input)).toMatchObject({ ok: true, fixtureExact: true, resolverExact: true });
+  });
+
   it('fails closed when refresh metadata is incomplete', () => {
     const input = validInput();
     input.refresh.refresh.version = '';
