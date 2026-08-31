@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+
+import { validateGate7EPreflight } from '../scripts/gate7-e-preflight.js';
+
+const schema = {
+  type: 'object',
+  properties: { text: { type: 'string', const: 'MCP_PROBE' } },
+  required: ['text'],
+  additionalProperties: false,
+};
+
+function validInput() {
+  return {
+    fixture: {
+      initializeCount: 1,
+      toolsListCount: 1,
+      tools: [{ name: 'yanlan_test_echo', inputSchema: schema, annotations: { readOnlyHint: true } }],
+    },
+    refresh: {
+      // Public DTO intentionally has no cached_tools. Only the documented refresh contract is consumed.
+      refresh: { status: 'connected', tool_count: 1, fetched_at: '2026-08-30T00:00:00.000Z', version: 'v1' },
+    },
+    expectedServerId: 'server-safe-id',
+    resolvedTools: [
+      { name: 'list_avatar_gallery' },
+      { name: 'set_my_avatar' },
+      {
+        name: 'yanlan_test_echo',
+        parameters: schema,
+        read_only_hint: true,
+        tool_kind: 'mcp' as const,
+        mcp_server_id: 'server-safe-id',
+      },
+    ],
+  };
+}
+
+describe('Gate 7 formal-E zero-model preflight', () => {
+  it('passes from fixture, refresh contract, and production resolver without cached_tools DTO access', () => {
+    expect(validateGate7EPreflight(validInput())).toEqual({
+      ok: true,
+      fixtureExact: true,
+      refreshExact: true,
+      resolverExact: true,
+      tools: 3,
+      echo: 1,
+      unknown: 0,
+    });
+  });
+
+  it('fails closed when refresh metadata is incomplete', () => {
+    const input = validInput();
+    input.refresh.refresh.version = '';
+    expect(validateGate7EPreflight(input)).toMatchObject({ ok: false, refreshExact: false });
+  });
+
+  it('fails closed for a duplicate/conflicted echo or wrong server ownership', () => {
+    const duplicate = validInput();
+    duplicate.resolvedTools.push({ ...duplicate.resolvedTools[2]! });
+    expect(validateGate7EPreflight(duplicate)).toMatchObject({ ok: false, resolverExact: false, echo: 2 });
+
+    const wrongOwner = validInput();
+    wrongOwner.resolvedTools[2]!.mcp_server_id = 'other-server';
+    expect(validateGate7EPreflight(wrongOwner)).toMatchObject({ ok: false, resolverExact: false });
+  });
+
+  it('fails closed for schema, read-only, or unknown-tool drift', () => {
+    const fixtureDrift = validInput();
+    fixtureDrift.fixture.tools[0]!.annotations.readOnlyHint = false;
+    expect(validateGate7EPreflight(fixtureDrift)).toMatchObject({ ok: false, fixtureExact: false });
+
+    const resolverDrift = validInput();
+    resolverDrift.resolvedTools[2]!.parameters = { type: 'object' };
+    expect(validateGate7EPreflight(resolverDrift)).toMatchObject({ ok: false, resolverExact: false });
+
+    const unknown = validInput();
+    unknown.resolvedTools.push({ name: 'unknown_tool' });
+    expect(validateGate7EPreflight(unknown)).toMatchObject({ ok: false, resolverExact: false, unknown: 1 });
+  });
+});
