@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateGate7EPreflight } from '../scripts/gate7-e-preflight.js';
+import { buildGate7ERuntimeToolsPut, validateGate7EPreflight } from '../scripts/gate7-e-preflight.js';
 
 const schema = {
   type: 'object',
@@ -21,6 +21,15 @@ function validInput() {
       refresh: { status: 'connected', tool_count: 1, fetched_at: '2026-08-30T00:00:00.000Z', version: 'v1' },
     },
     expectedServerId: 'server-safe-id',
+    expectedExternalRuntimeId: 'external-safe-id',
+    runtime: {
+      runtime_type: 'external',
+      provider_connection_id: null,
+      external_runtime_config_id: 'external-safe-id',
+      model: 'sonnet',
+      params: { adapter: 'claude-code', memory_recall: { mode: 'off' } },
+      capabilities: { tools: true, streaming: true },
+    },
     resolvedTools: [
       { name: 'list_avatar_gallery' },
       { name: 'set_my_avatar' },
@@ -42,10 +51,32 @@ describe('Gate 7 formal-E zero-model preflight', () => {
       fixtureExact: true,
       refreshExact: true,
       resolverExact: true,
+      runtimeExact: true,
       tools: 3,
       echo: 1,
       unknown: 0,
     });
+  });
+
+  it('builds a full tools-only PUT without dropping adapter, memory recall, or other capabilities', () => {
+    const original = validInput().runtime;
+    const updated = buildGate7ERuntimeToolsPut(original, false);
+    expect(updated).toEqual({
+      runtime_type: original.runtime_type,
+      external_runtime_config_id: original.external_runtime_config_id,
+      model: original.model,
+      params: original.params,
+      capabilities: { tools: false, streaming: true },
+    });
+    expect(updated.params).not.toBe(original.params);
+    expect(updated.capabilities).not.toBe(original.capabilities);
+  });
+
+  it('fails closed before PUT for generic, malformed, or wrong-model runtimes', () => {
+    const input = validInput();
+    expect(() => buildGate7ERuntimeToolsPut({ ...input.runtime, params: {} }, true)).toThrow('invalid Gate 7 E runtime');
+    expect(() => buildGate7ERuntimeToolsPut({ ...input.runtime, model: 'haiku' }, true)).toThrow('invalid Gate 7 E runtime');
+    expect(() => buildGate7ERuntimeToolsPut({ ...input.runtime, external_runtime_config_id: null }, true)).toThrow('invalid Gate 7 E runtime');
   });
 
   it('treats JSON object key order as irrelevant while keeping arrays strict', () => {
@@ -89,5 +120,19 @@ describe('Gate 7 formal-E zero-model preflight', () => {
     const unknown = validInput();
     unknown.resolvedTools.push({ name: 'unknown_tool' });
     expect(validateGate7EPreflight(unknown)).toMatchObject({ ok: false, resolverExact: false, unknown: 1 });
+  });
+
+  it('fails closed when the runtime is not the same Claude Code runtime', () => {
+    const generic = validInput();
+    generic.runtime.params = {};
+    expect(validateGate7EPreflight(generic)).toMatchObject({ ok: false, runtimeExact: false });
+
+    const wrongExternal = validInput();
+    wrongExternal.runtime.external_runtime_config_id = 'other';
+    expect(validateGate7EPreflight(wrongExternal)).toMatchObject({ ok: false, runtimeExact: false });
+
+    const toolsOff = validInput();
+    toolsOff.runtime.capabilities.tools = false;
+    expect(validateGate7EPreflight(toolsOff)).toMatchObject({ ok: false, runtimeExact: false });
   });
 });

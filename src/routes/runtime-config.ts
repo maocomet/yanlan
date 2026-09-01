@@ -93,6 +93,18 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
       if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
         throw new AppError('validation_error', { message: 'capabilities 必须是对象' });
       }
+      // External Runtime remains generic when adapter is omitted. When explicitly present, only the
+      // audited Claude Code adapter is accepted; typos must not silently skip cc_generation_run planning.
+      if (
+        runtimeType === 'external' &&
+        Object.hasOwn(params, 'adapter') &&
+        params.adapter !== 'claude-code'
+      ) {
+        throw new AppError('validation_error', {
+          message: 'external runtime params.adapter 仅允许 claude-code 或省略',
+          userMessage: 'External Runtime adapter 配置无效',
+        });
+      }
 
       // 绑定校验：provider-based（openrouter/glm/deepseek）↔ external 互斥。
       let providerConnectionId: string | null = null;

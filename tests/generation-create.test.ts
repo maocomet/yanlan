@@ -5,6 +5,8 @@ import {
   AgentMCPLinkRepository,
   AgentProfileRepository,
   ConversationRepository,
+  CcGenerationRunRepository,
+  CcSessionBindingRepository,
   ExternalRuntimeConfigRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
@@ -642,6 +644,82 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(res.statusCode).toBe(202);
     expect(await countRows(t.pool, 'generation')).toBe(1);
     await app.close();
+  });
+
+  it('Gate 7 external + adapter=claude-code：同事务创建 planned run 与 active binding', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedExternalRuntime(agent.id, { model: 'sonnet', params: { adapter: 'claude-code', memory_recall: { mode: 'off' } } });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const generationId = (res.json() as GenerationCreated).generation.generation_id;
+    expect(await new CcGenerationRunRepository(t.db).findByGeneration(generationId)).toMatchObject({
+      conversationId: conv.id,
+      sessionMode: 'new',
+      status: 'planned',
+    });
+    expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toMatchObject({
+      status: 'new',
+      activeGenerationId: generationId,
+    });
+    await app.close();
+  });
+
+  it('Gate 7 generic external without adapter：不错误创建 CC run/binding', async () => {
+    const app = await makeApp();
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedExternalRuntime(agent.id, { model: 'generic-model', params: { vendor_option: true } });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(202);
+    const generationId = (res.json() as GenerationCreated).generation.generation_id;
+    expect(await new CcGenerationRunRepository(t.db).findByGeneration(generationId)).toBeUndefined();
+    expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toBeUndefined();
+    await app.close();
+  });
+
+  it('Gate 7 CC binding 写入失败：Generation/run/binding 同事务原子回滚', async () => {
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedExternalRuntime(agent.id, { model: 'sonnet', params: { adapter: 'claude-code' } });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+    const assembler = new ContextAssembler({
+      agentProfile: new AgentProfileRepository(t.db),
+      triggerSelector: new TriggerSelector({ messages: new MessageRepository(t.db) }),
+      historyBuilder: new HistoryBuilder({
+        generations: new GenerationRepository(t.db),
+        links: new GenerationMessageLinkRepository(t.db),
+      }),
+    });
+    const service = new GenerationCreateService({
+      tx: new TransactionManager(t.db),
+      conversationRepo: new ConversationRepository(t.db),
+      generationRepo: new GenerationRepository(t.db),
+      runtimeConfigRepo: new RuntimeConfigRepository(t.db),
+      providerConnectionRepo: new ProviderConnectionRepository(t.db),
+      externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(t.db),
+      messageRepo: new MessageRepository(t.db),
+      assembler,
+      ccSessionBindingRepo: new CcSessionBindingRepository(t.db),
+      ccSessionBindingRepoFactory: () => ({
+        upsert: async () => {
+          throw new Error('binding write failed (test injection)');
+        },
+      }) as never,
+    });
+
+    await expect(service.create({ conversationId: conv.id })).rejects.toThrow('binding write failed');
+    expect(await countRows(t.pool, 'generation')).toBe(0);
+    expect(await countRows(t.pool, 'cc_generation_run')).toBe(0);
+    expect(await countRows(t.pool, 'cc_session_binding')).toBe(0);
   });
 
   it('事务回滚：link 写入失败 → generation 不回写（无脏数据）', async () => {

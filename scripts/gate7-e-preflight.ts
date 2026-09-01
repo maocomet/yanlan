@@ -28,6 +28,8 @@ export interface Gate7EPreflightInput {
   refresh: Gate7ERefreshResponse;
   resolvedTools: RuntimeToolDeclaration[];
   expectedServerId: string;
+  runtime: Gate7ERuntimeDto;
+  expectedExternalRuntimeId: string;
 }
 
 export interface Gate7EPreflightResult {
@@ -35,9 +37,42 @@ export interface Gate7EPreflightResult {
   fixtureExact: boolean;
   refreshExact: boolean;
   resolverExact: boolean;
+  runtimeExact: boolean;
   tools: number;
   echo: number;
   unknown: number;
+}
+
+export interface Gate7ERuntimeDto {
+  runtime_type: string;
+  provider_connection_id?: string | null;
+  external_runtime_config_id?: string | null;
+  model: string;
+  params: Record<string, unknown>;
+  capabilities: Record<string, unknown>;
+}
+
+/** Build the full PUT body while changing only capabilities.tools. */
+export function buildGate7ERuntimeToolsPut(
+  runtime: Gate7ERuntimeDto,
+  tools: boolean,
+): Omit<Gate7ERuntimeDto, 'provider_connection_id'> {
+  if (
+    runtime.runtime_type !== 'external' ||
+    runtime.params?.adapter !== 'claude-code' ||
+    typeof runtime.external_runtime_config_id !== 'string' ||
+    runtime.external_runtime_config_id === '' ||
+    runtime.model !== 'sonnet'
+  ) {
+    throw new Error('invalid Gate 7 E runtime');
+  }
+  return {
+    runtime_type: runtime.runtime_type,
+    external_runtime_config_id: runtime.external_runtime_config_id,
+    model: runtime.model,
+    params: structuredClone(runtime.params),
+    capabilities: { ...structuredClone(runtime.capabilities), tools },
+  };
 }
 
 const ECHO_SCHEMA = {
@@ -94,12 +129,19 @@ export function validateGate7EPreflight(input: Gate7EPreflightInput): Gate7EPref
     resolvedEcho.mcp_server_id === input.expectedServerId &&
     resolvedEcho.read_only_hint === true &&
     sameJson(resolvedEcho.parameters, ECHO_SCHEMA);
+  const runtimeExact =
+    input.runtime.runtime_type === 'external' &&
+    input.runtime.params?.adapter === 'claude-code' &&
+    input.runtime.external_runtime_config_id === input.expectedExternalRuntimeId &&
+    input.runtime.model === 'sonnet' &&
+    input.runtime.capabilities?.tools === true;
 
   return {
-    ok: fixtureExact && refreshExact && resolverExact,
+    ok: fixtureExact && refreshExact && resolverExact && runtimeExact,
     fixtureExact,
     refreshExact,
     resolverExact,
+    runtimeExact,
     tools: input.resolvedTools.length,
     echo,
     unknown,

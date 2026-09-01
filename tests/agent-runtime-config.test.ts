@@ -9,6 +9,7 @@ import {
   ProviderModelRepository,
 } from '../src/repository/index.js';
 import { buildApp } from '../src/server/app.js';
+import { buildGate7ERuntimeToolsPut } from '../scripts/gate7-e-preflight.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
 const url = resolveTestDatabaseUrl();
@@ -436,6 +437,57 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(rc.runtime_type).toBe('external');
       expect(rc.external_runtime_config_id).toBe(extId);
       expect(rc.provider_connection_id).toBeNull();
+      await app.close();
+    });
+
+    it('Gate 7 tools-only PUT：GET 完整 DTO 后保留 adapter/memory_recall/其余字段', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const extId = await seedExternalRuntimeConfig();
+      const initial = await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: {
+          runtime_type: 'external', external_runtime_config_id: extId, model: 'sonnet',
+          params: { adapter: 'claude-code', memory_recall: { mode: 'off' }, keep: 1 },
+          capabilities: { tools: false, streaming: true },
+        },
+      });
+      expect(initial.statusCode).toBe(200);
+      const before = (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH })).json().runtime_config;
+      const payload = buildGate7ERuntimeToolsPut(before, true);
+      const updated = await app.inject({ method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH, payload });
+      expect(updated.statusCode).toBe(200);
+      const after = updated.json().runtime_config;
+      expect(after).toMatchObject({
+        runtime_type: 'external', external_runtime_config_id: extId, model: 'sonnet',
+        params: before.params, capabilities: { tools: true, streaming: true },
+      });
+      expect(after.params).toEqual(before.params);
+      await app.close();
+    });
+
+    it('external adapter：省略保持 generic；仅显式 claude-code 合法，其他值 fail-closed', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const extId = await seedExternalRuntimeConfig();
+      const generic = await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: { runtime_type: 'external', external_runtime_config_id: extId, model: 'generic', params: { vendor: true } },
+      });
+      expect(generic.statusCode).toBe(200);
+      const cc = await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: { runtime_type: 'external', external_runtime_config_id: extId, model: 'sonnet', params: { adapter: 'claude-code' } },
+      });
+      expect(cc.statusCode).toBe(200);
+      for (const adapter of ['claude-cdoe', 'other', 1, null]) {
+        const bad = await app.inject({
+          method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+          payload: { runtime_type: 'external', external_runtime_config_id: extId, model: 'sonnet', params: { adapter } },
+        });
+        expect(bad.statusCode).toBe(400);
+        expect(bad.json().error.code).toBe('validation_error');
+      }
       await app.close();
     });
 
