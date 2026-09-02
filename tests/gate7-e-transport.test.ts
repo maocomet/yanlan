@@ -66,6 +66,13 @@ describe('Gate 7 E atomic receipt transport', () => {
     expect(source).not.toMatch(/prompt.*process\.argv/iu);
   });
 
+  it('accepts the bounded crash summary without accepting extra top-level fields', () => {
+    const crash = JSON.stringify({ phase:'A',ok:true,model_invocations:0,crash:{scenario:'worker',pidChanged:true,serviceReady:true} });
+    expect(validateGate7EReceiptLines([header,crash,cleanup,footer],{nonce,mode:'dry-run',exitCode:0}).summaries[0]).toHaveProperty('crash');
+    const unsafe = JSON.stringify({ phase:'A',ok:true,model_invocations:0,crash:{scenario:'worker'},secret:'forbidden' });
+    expect(() => validateGate7EReceiptLines([header,unsafe,cleanup,footer],{nonce,mode:'dry-run',exitCode:0})).toThrow('invalid_summary_schema');
+  });
+
   it('keeps the independent reader constrained to the fixed receipt directory', () => {
     const source=readFileSync(new URL('../scripts/gate7-e-receipt-reader.mjs',import.meta.url),'utf8');
     expect(source).toContain('/tmp/gate7-e-receipts/');

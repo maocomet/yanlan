@@ -7,7 +7,7 @@ import { readGate7ERecord } from './gate7-e-input.mjs';
 const MAX_RECEIPT_BYTES = 16 * 1024;
 const RECEIPT_VERSION = 1;
 const NONCE = /^[a-f0-9]{32}$/u;
-const PHASE_A_KEYS = new Set(['phase','ok','model_invocations','services','health','ready','workerIdle','version','dbIdle','testConnected','promptContract','fixtureExact','refreshExact','resolverExact','runtimeExact','tools','echo','unknown','failure']);
+const PHASE_A_KEYS = new Set(['phase','ok','model_invocations','services','health','ready','workerIdle','version','dbIdle','testConnected','promptContract','fixtureExact','refreshExact','resolverExact','runtimeExact','tools','echo','unknown','crash','failure']);
 const PHASE_B_KEYS = new Set(['phase','ok','model_invocations','success','status','output','fixtureCalls','run','bindingIdle','tool','started','completed','terminal','other','failure']);
 const CLEANUP_KEYS = new Set(['phase','done','model_invocations']);
 
