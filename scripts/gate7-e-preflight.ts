@@ -52,6 +52,61 @@ export interface Gate7ERuntimeDto {
   capabilities: Record<string, unknown>;
 }
 
+export interface Gate7EArgvResult {
+  ok: boolean;
+  permissionExact: boolean;
+  toolsExact: boolean;
+  allowedToolsExact: boolean;
+  settingsExact: boolean;
+  strictMcpExact: boolean;
+  safe: boolean;
+}
+
+const EXPECTED_ALLOWED_TOOL = 'mcp__yanlan-mcp-bridge__*';
+const BUILTIN_TOOL_NAMES = new Set(['Read', 'Write', 'Edit', 'Bash', 'WebFetch', 'WebSearch']);
+
+function optionValues(argv: readonly string[], option: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === option) values.push(argv[index + 1] ?? '__missing__');
+  }
+  return values;
+}
+
+/** Validate the actual argv array produced by the deployed production builder; never inspect source text. */
+export function validateGate7EClaudeArgv(argv: readonly string[], expectedMcpConfigPath: string): Gate7EArgvResult {
+  const permissions = optionValues(argv, '--permission-mode');
+  const tools = optionValues(argv, '--tools');
+  const allowedTools = optionValues(argv, '--allowedTools');
+  const settings = optionValues(argv, '--setting-sources');
+  const mcpConfigs = optionValues(argv, '--mcp-config');
+  const dangerous = argv.some((value) =>
+    value.includes('dangerously-skip') || value === 'bypassPermissions' || BUILTIN_TOOL_NAMES.has(value),
+  );
+  const unexpectedNamespace = argv.some(
+    (value) => value.startsWith('mcp__') && value !== EXPECTED_ALLOWED_TOOL,
+  );
+  const permissionExact = permissions.length === 1 && permissions[0] === 'dontAsk';
+  const toolsExact = tools.length === 1 && tools[0] === '';
+  const allowedToolsExact = allowedTools.length === 1 && allowedTools[0] === EXPECTED_ALLOWED_TOOL;
+  const settingsExact = settings.length === 1 && settings[0] === '';
+  const strictMcpExact =
+    argv.filter((value) => value === '--strict-mcp-config').length === 1 &&
+    argv.filter((value) => value === '--disable-slash-commands').length === 1 &&
+    mcpConfigs.length === 1 &&
+    mcpConfigs[0] === expectedMcpConfigPath;
+  const safe = !dangerous && !unexpectedNamespace;
+  return {
+    ok: permissionExact && toolsExact && allowedToolsExact && settingsExact && strictMcpExact && safe,
+    permissionExact,
+    toolsExact,
+    allowedToolsExact,
+    settingsExact,
+    strictMcpExact,
+    safe,
+  };
+}
+
 /** Build the full PUT body while changing only capabilities.tools. */
 export function buildGate7ERuntimeToolsPut(
   runtime: Gate7ERuntimeDto,

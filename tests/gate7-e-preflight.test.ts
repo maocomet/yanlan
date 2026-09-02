@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildGate7ERuntimeToolsPut, validateGate7EPreflight } from '../scripts/gate7-e-preflight.js';
+import { buildGate7ERuntimeToolsPut, validateGate7EClaudeArgv, validateGate7EPreflight } from '../scripts/gate7-e-preflight.js';
 
 const schema = {
   type: 'object',
@@ -45,6 +45,33 @@ function validInput() {
 }
 
 describe('Gate 7 formal-E zero-model preflight', () => {
+  const mcpPath = '/run/yanlan-gate7/mcp.json';
+  const argv = [
+    '--print', '--permission-mode', 'dontAsk', '--tools', '',
+    '--allowedTools', 'mcp__yanlan-mcp-bridge__*', '--setting-sources', '',
+    '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', mcpPath,
+    '--model', 'sonnet',
+  ];
+
+  it('validates the final generated argv even when the namespace is assembled from constants', () => {
+    const server = 'yanlan-mcp-bridge';
+    const generated = argv.map((value) => value === 'mcp__yanlan-mcp-bridge__*' ? `mcp__${server}__*` : value);
+    expect(validateGate7EClaudeArgv(generated, mcpPath)).toEqual({
+      ok: true, permissionExact: true, toolsExact: true, allowedToolsExact: true,
+      settingsExact: true, strictMcpExact: true, safe: true,
+    });
+  });
+
+  it.each([
+    [argv.filter((value) => value !== 'mcp__yanlan-mcp-bridge__*')],
+    [argv.map((value) => value === 'mcp__yanlan-mcp-bridge__*' ? 'mcp__other__*' : value)],
+    [[...argv, '--dangerously-skip-permissions']],
+    [[...argv, 'Bash']],
+    [[...argv, '--allowedTools', 'mcp__yanlan-mcp-bridge__*']],
+  ])('fails closed for missing, foreign, dangerous, built-in, or duplicate permissions', (unsafeArgv) => {
+    expect(validateGate7EClaudeArgv(unsafeArgv, mcpPath).ok).toBe(false);
+  });
+
   it('passes from fixture, refresh contract, and production resolver without cached_tools DTO access', () => {
     expect(validateGate7EPreflight(validInput())).toEqual({
       ok: true,
