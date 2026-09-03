@@ -191,7 +191,7 @@ export function toProviderConnectionDto(row: ProviderConnectionRow) {
 }
 
 /**
- * MCPServer DTO（6.4；**永不包含 auth_token / auth_token_ciphertext**，auth_token_ref 仅为脱敏日志用引用）。
+ * MCPServer DTO（6.4；**永不包含 auth_token / auth_token_ref / auth_token_ciphertext**）。
  */
 export function toMcpServerDto(row: MCPServerRow) {
   return {
@@ -201,7 +201,8 @@ export function toMcpServerDto(row: MCPServerRow) {
     url: row.url,
     transport: row.transport,
     auth_type: row.authType,
-    auth_token_ref: row.authTokenRef,
+    needs_authorization: row.authType === 'oauth' && row.authTokenRef === null,
+    credential_available: row.authType === 'none' || row.authTokenRef !== null,
     status: row.status,
     enabled: row.enabled,
     created_at: row.createdAt.toISOString(),

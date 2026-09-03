@@ -1,0 +1,54 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe,expect,it,vi } from 'vitest';
+import { McpOAuthService } from '../src/mcp/oauth.js';
+import { InMemorySecretStore } from '../src/secret/SecretStore.js';
+import { toMcpServerDto } from '../src/routes/dto.js';
+
+const key=Buffer.alloc(32,7).toString('base64');
+function harness(){
+ const row:any={id:'s1',name:'ombre-brain',description:null,url:'https://brain.example/mcp',transport:'streamable-http',authType:'oauth',authTokenRef:null,authTokenCiphertext:null,status:'disconnected',enabled:0,createdAt:new Date(0),updatedAt:new Date(0)};
+ const repo={findById:vi.fn(async()=>row),update:vi.fn(async(_id:string,p:any)=>Object.assign(row,p))};
+ const requests:{url:string;body:string}[]=[];
+ const fetchImpl=vi.fn(async(input:any,init:any={})=>{const url=String(input);requests.push({url,body:String(init.body??'')});if(url.includes('oauth-protected-resource'))return new Response(JSON.stringify({resource:row.url,authorization_servers:['https://brain.example']}),{status:200});if(url.endsWith('oauth-authorization-server'))return new Response(JSON.stringify({issuer:'https://brain.example',authorization_endpoint:'https://brain.example/authorize',token_endpoint:'https://brain.example/token',registration_endpoint:'https://brain.example/register',code_challenge_methods_supported:['S256']}),{status:200});if(url.endsWith('/register'))return new Response(JSON.stringify({client_id:'public-client'}),{status:201});if(url.endsWith('/token'))return new Response(JSON.stringify({access_token:'secret-access',refresh_token:'secret-refresh',token_type:'Bearer',expires_in:3600}),{status:200});throw new Error('unexpected');}) as any;
+ return{row,repo,requests,service:new McpOAuthService(repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],fetchImpl)};
+}
+
+describe('MCP OAuth service',()=>{
+ it('rejects resource origins not explicitly allowed before network access',async()=>{
+  const h=harness(),fetchImpl=vi.fn();
+  const service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',[],fetchImpl as any);
+  await expect(service.start('s1','u1')).rejects.toThrow(/allowlist/u);
+  expect(fetchImpl).not.toHaveBeenCalled();
+ });
+ it('uses PKCE S256, resource binding and one-time state without leaking verifier',async()=>{const h=harness(),start=await h.service.start('s1','u1');const u=new URL(start.authorizationUrl);expect(u.searchParams.get('code_challenge_method')).toBe('S256');expect(u.searchParams.get('resource')).toBe(h.row.url);expect(u.searchParams.get('code_verifier')).toBeNull();const state=u.searchParams.get('state')!;await h.service.callback({state,code:'one-time-code'});await expect(h.service.callback({state,code:'again'})).rejects.toThrow(/state/u);expect(JSON.stringify(await h.service.status(h.row))).not.toContain('secret-access');});
+ it('rejects cross-origin authorization servers',async()=>{const h=harness();h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(JSON.stringify({resource:h.row.url,authorization_servers:['https://evil.example']}),{status:200})) as any);await expect(h.service.start('s1','u1')).rejects.toThrow(/origin authorization/u);});
+ it('rejects expired and wrong state before token exchange',async()=>{
+  const h=harness();let now=0;h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],(h.service as any).fetchImpl,()=>now);
+  const start=await h.service.start('s1','u1'),state=new URL(start.authorizationUrl).searchParams.get('state')!;
+  await expect(h.service.callback({state:'wrong',code:'c'})).rejects.toThrow(/state/u);
+  now=10*60_000+1;
+  await expect(h.service.callback({state,code:'c'})).rejects.toThrow(/state/u);
+ });
+ it('fails closed when a metadata response exceeds the body limit',async()=>{
+  const h=harness();
+  h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(`{"padding":"${'x'.repeat(70_000)}"}`,{status:200})) as any);
+  await expect(h.service.start('s1','u1')).rejects.toThrow(/OAuth endpoint/u);
+ });
+ it('single-flights refresh and rotates encrypted bundle',async()=>{const h=harness(),start=await h.service.start('s1','u1'),state=new URL(start.authorizationUrl).searchParams.get('state')!;await h.service.callback({state,code:'c'});const ciphertext=h.row.authTokenCiphertext.toString('utf8');const bundle=JSON.parse(await new InMemorySecretStore(key).decrypt(ciphertext));bundle.expires_at=0;h.row.authTokenCiphertext=Buffer.from(await new InMemorySecretStore(key).encrypt(JSON.stringify(bundle)));const before=h.requests.filter(x=>x.url.endsWith('/token')).length;const [a,b]=await Promise.all([h.service.accessToken(h.row),h.service.accessToken(h.row)]);expect(a).toBe('secret-access');expect(b).toBe('secret-access');expect(h.requests.filter(x=>x.url.endsWith('/token')).length-before).toBe(1);});
+ it('revoke removes only encrypted credential state',async()=>{const h=harness();await h.service.revoke('s1');expect(h.row).toMatchObject({authTokenRef:null,authTokenCiphertext:null,status:'disconnected'});});
+ it('invalid_grant clears unusable credentials without exposing the provider body',async()=>{
+  const h=harness(),start=await h.service.start('s1','u1'),state=new URL(start.authorizationUrl).searchParams.get('state')!;
+  await h.service.callback({state,code:'c'});
+  const store=new InMemorySecretStore(key),bundle=JSON.parse(await store.decrypt(h.row.authTokenCiphertext.toString('utf8')));bundle.expires_at=0;h.row.authTokenCiphertext=Buffer.from(await store.encrypt(JSON.stringify(bundle)));
+  h.service=new McpOAuthService(h.repo as any,store,'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(JSON.stringify({error:'invalid_grant',error_description:'Bearer private-secret'}),{status:400})) as any);
+  const error=await h.service.accessToken(h.row).catch((caught:unknown)=>caught);
+  expect(String(error)).not.toContain('private-secret');
+  expect(h.row).toMatchObject({authTokenRef:null,authTokenCiphertext:null,status:'error'});
+ });
+ it('MCP DTO never exposes token references or ciphertext',()=>{
+  const h=harness();h.row.authTokenRef='mcp:sk_s1';h.row.authTokenCiphertext=Buffer.from('private-secret');
+  const dto=toMcpServerDto(h.row);
+  expect(dto).toMatchObject({needs_authorization:false,credential_available:true});
+  expect(JSON.stringify(dto)).not.toMatch(/auth_token_ref|ciphertext|private-secret/u);
+ });
+});

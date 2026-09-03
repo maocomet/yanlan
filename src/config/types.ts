@@ -91,4 +91,8 @@ export interface AppConfig {
   /** Gate 7 private Backend Tool Runtime. Both values are required together; never exposed as a public route. */
   toolRuntimeSocket?: string;
   toolRuntimeToken?: string;
+  /** 固定 MCP OAuth callback；仅允许 HTTPS 或 loopback HTTP，客户端请求不得覆盖。 */
+  mcpOauthRedirectUri?: string;
+  /** MCP OAuth discovery/token 唯一允许的资源 origin；缺省空数组表示 OAuth start fail-closed。 */
+  mcpOauthAllowedOrigins?: string[];
 }

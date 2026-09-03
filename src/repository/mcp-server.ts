@@ -74,6 +74,7 @@ export class MCPServerRepository extends BaseRepository {
         | 'transport'
         | 'authType'
         | 'authTokenRef'
+        | 'authTokenCiphertext'
         | 'cachedTools'
         | 'status'
         | 'enabled'

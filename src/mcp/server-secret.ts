@@ -4,9 +4,10 @@ import { MCPServerRepository, type MCPServerRow } from '../repository/index.js';
 import { parseKeyRef, SECRET_VERSION_PREFIX, type SecretStore } from '../secret/index.js';
 import { ulid } from '../types/ulid.js';
 import { mcpInitialize, McpError, MCP_INITIALIZE_TIMEOUT_MS } from './client.js';
+import type { McpOAuthService } from './oauth.js';
 
-/** MCP auth_type 白名单（确认 5：仅 none / bearer；oauth → 400，§11）。 */
-export const MCP_AUTH_TYPES = ['none', 'bearer'] as const;
+/** MCP auth_type 白名单；OAuth 凭证只能经 Backend start/callback 流程建立。 */
+export const MCP_AUTH_TYPES = ['none', 'bearer', 'oauth'] as const;
 export type McpAuthType = (typeof MCP_AUTH_TYPES)[number];
 
 /** MCP transport 白名单（确认 5：仅 streamable-http；sse / stdio → 400，§11）。 */
@@ -60,8 +61,7 @@ function isHttpUrl(value: string): boolean {
  *   落库；`auth_token_ref = mcp:sk_<server_id>`（唯一 + 指向本行不可变 Secret version）；`auth_type=none` 时
  *   无 token（ref / ciphertext 为 null）；**auth_token 明文只在请求体内瞬时存在，绝不落库 / 日志 / 返回 / 审计**；
  * - 读取：`auth_token_ciphertext` → `SecretStore.decrypt` 供连接测试 / 6.5 工具调用；
- * - **Secret version 不可变（5.7 Review A）**：ciphertext 创建后禁止覆盖——换 token = 新建 server；本服务
- *   **不提供 updateAuthToken / 不允许 PATCH auth_type**；
+ * - bearer Secret version 不可变；OAuth token bundle 只由 OAuth service 原子轮换，管理 PATCH 不接触凭证；
  * - **enabled=0 = 凭证已撤销（Final Review 授权门禁）**：`resolveAuthTokenByRef` 对 enabled=0 fail-closed，
  *   `resolveAuthTokenByRefOrThrow` 抛 provider_unconfigured；连接测试对 enabled=0 **不发连接**（fail-closed）；
  * - **连接测试**（确认 2）：MCP initialize 握手（只读、无工具调用成本）；fake 端点先行；真实端点人工门禁。
@@ -71,6 +71,7 @@ export class McpServerSecretService {
     private readonly repo: MCPServerRepository,
     private readonly secretStore: SecretStore,
     private readonly clientDeps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+    private readonly oauth?: McpOAuthService,
   ) {}
 
   /** 创建 MCP server：加密落库（status='disconnected'，enabled 默认 1）；返回行（不含明文 token）。 */
@@ -86,7 +87,7 @@ export class McpServerSecretService {
     }
     const authType = input.authType ?? 'none';
     if (!MCP_AUTH_TYPES.includes(authType)) {
-      throw new AppError('validation_error', { message: `auth_type 仅支持 ${MCP_AUTH_TYPES.join(' / ')}（oauth 属后续）` });
+      throw new AppError('validation_error', { message: `auth_type 仅支持 ${MCP_AUTH_TYPES.join(' / ')}` });
     }
     // name 唯一预检 + DB unique 兜底（409 conflict）
     if ((await this.repo.countByName(name)) > 0) {
@@ -102,6 +103,8 @@ export class McpServerSecretService {
       const ciphertext = await this.secretStore.encrypt(authToken);
       authTokenRef = `mcp:${SECRET_VERSION_PREFIX}${serverId}`;
       authTokenCiphertext = Buffer.from(ciphertext, 'utf8');
+    } else if (authType === 'oauth' && input.authToken !== undefined) {
+      throw new AppError('validation_error', { message: 'auth_type=oauth 不接受 auth_token；请使用 OAuth start/callback' });
     }
     try {
       return await this.repo.create({
@@ -175,8 +178,20 @@ export class McpServerSecretService {
 
   /** 解密 auth_token_ciphertext → 明文（仅供连接测试 / 6.5 工具调用内部使用，不透出）；无 token → undefined。 */
   async getDecryptedAuthToken(server: MCPServerRow): Promise<string | undefined> {
+    if (server.authType === 'oauth') {
+      if (this.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+      return this.oauth.accessToken(server);
+    }
     if (server.authTokenCiphertext === null) return undefined;
     return this.secretStore.decrypt(server.authTokenCiphertext.toString('utf8'));
+  }
+  async refreshOAuthAccessToken(server: MCPServerRow): Promise<string> {
+    if (server.authType !== 'oauth' || this.oauth === undefined) {
+      throw new AppError('provider_unconfigured', { message: 'MCP OAuth refresh 不可用' });
+    }
+    const token = await this.oauth.accessToken(server, true);
+    if (token === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth access token 缺失' });
+    return token;
   }
 
   /** 按 secret_ref 解析明文 token（镜像 5.7/6.3）：非法 / 不存在 / enabled=0 → undefined。 */
@@ -238,7 +253,7 @@ export class McpServerSecretService {
     try {
       await mcpInitialize({
         url: server.url,
-        authToken: server.authType === 'bearer' ? authToken : undefined,
+        authToken: server.authType === 'none' ? undefined : authToken,
         timeoutMs: this.clientDeps.timeoutMs ?? MCP_INITIALIZE_TIMEOUT_MS,
         fetchImpl: this.clientDeps.fetchImpl,
       });

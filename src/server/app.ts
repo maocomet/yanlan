@@ -82,7 +82,7 @@ import { SlidingWindowRateLimiter } from '../rate-limit/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
-import { McpClientService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
+import { McpClientService, McpOAuthService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
 import { EXTERNAL_RUNTIME_REF_PREFIX, ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import {
   createListAvatarGalleryHandler,
@@ -562,6 +562,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.4/6.5 MCP Server Secret persistence service + 工具发现服务（6.5 注册 MCP handler + 启动水合）。
     let mcpServerService: McpServerSecretService | undefined;
     let mcpDiscovery: MCPToolDiscoveryService | undefined;
+    let mcpOauth: McpOAuthService | undefined;
     // 7.3 External Runtime Secret persistence service（配置管理 API + external runtime 解析 token）。
     let externalRuntimeService: ExternalRuntimeSecretService | undefined;
     if (opts.secretStore !== undefined) {
@@ -644,10 +645,17 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.4/6.5：MCP Server Secret persistence service（连接测试 + 工具执行 fail-closed 解析 token）+
       // McpClientService（tools/list / tools/call + session）+ MCPToolDiscoveryService（发现 / 缓存 /
       // Registry 映射 / 同名冲突 fail-closed / 启动水合）。
+      mcpOauth = new McpOAuthService(
+        mcpServerRepo,
+        opts.secretStore,
+        config.mcpOauthRedirectUri,
+        config.mcpOauthAllowedOrigins,
+        opts.mcpServerFetch,
+      );
       mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
         fetchImpl: opts.mcpServerFetch,
         timeoutMs: opts.mcpServerTestTimeoutMs,
-      });
+      }, mcpOauth);
       const mcpClientService = new McpClientService({
         fetchImpl: opts.mcpServerFetch,
         timeoutMs: opts.mcpServerTestTimeoutMs,
@@ -807,6 +815,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         auditRepo,
         discovery: mcpDiscovery,
         syncNotifier,
+        oauth: mcpOauth,
         // R3-1：DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
         testHooks: opts.mcpRouteTestHooks,
       });

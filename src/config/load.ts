@@ -159,5 +159,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     bootstrapSecret: nonEmpty(env.BOOTSTRAP_SECRET),
     toolRuntimeSocket: nonEmpty(env.YANLAN_TOOL_RUNTIME_SOCKET),
     toolRuntimeToken: nonEmpty(env.YANLAN_TOOL_RUNTIME_TOKEN),
+    mcpOauthRedirectUri: nonEmpty(env.MCP_OAUTH_REDIRECT_URI),
+    mcpOauthAllowedOrigins: (env.MCP_OAUTH_ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value !== ''),
   };
 }

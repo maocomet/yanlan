@@ -47,7 +47,7 @@ export interface MCPToolDiscoveryDeps {
   /** 仅需 findById / update / listEnabled（Pick 便于单元测试注入 fake）。 */
   serverRepo: Pick<MCPServerRepository, 'findById' | 'update' | 'listEnabled'>;
   /** 仅需 getDecryptedAuthToken（Pick 便于单元测试注入 fake）。 */
-  secretService: Pick<McpServerSecretService, 'getDecryptedAuthToken'>;
+  secretService: Pick<McpServerSecretService, 'getDecryptedAuthToken' | 'refreshOAuthAccessToken'>;
   registry: ToolRegistry;
   client: McpClientService;
   log?: McpDiscoveryLogger;
@@ -85,7 +85,7 @@ export class MCPToolDiscoveryService {
       });
     }
     let authToken: string | undefined;
-    if (server.authType === 'bearer') {
+    if (server.authType !== 'none') {
       try {
         authToken = await this.deps.secretService.getDecryptedAuthToken(server);
       } catch {
@@ -95,7 +95,17 @@ export class MCPToolDiscoveryService {
     const endpoint = { id: serverId, url: server.url };
     this.deps.client.clearSession(serverId);
     try {
-      const tools = await this.deps.client.listTools(endpoint, authToken);
+      let tools: McpToolDefinition[];
+      try {
+        tools = await this.deps.client.listTools(endpoint, authToken);
+      } catch (error) {
+        if (server.authType !== 'oauth' || !(error instanceof McpError) || ![401, 403].includes(error.status ?? 0)) {
+          throw error;
+        }
+        this.deps.client.clearSession(serverId);
+        authToken = await this.deps.secretService.refreshOAuthAccessToken(server);
+        tools = await this.deps.client.listTools(endpoint, authToken);
+      }
       const plain = tools.map((t) => this.toPlainDeclaration(t));
       const withMeta = plain.map((d) => ({ ...d, tool_kind: 'mcp' as const, mcp_server_id: serverId }));
       const fetchedAt = new Date().toISOString();
@@ -276,7 +286,7 @@ export class MCPToolDiscoveryService {
         return { status: 'failed', error: { code: 'mcp_error', message: 'MCP server 已禁用（fail-closed）' } };
       }
       let authToken: string | undefined;
-      if (server.authType === 'bearer') {
+      if (server.authType !== 'none') {
         try {
           authToken = await this.deps.secretService.getDecryptedAuthToken(server);
         } catch {
@@ -285,7 +295,17 @@ export class MCPToolDiscoveryService {
       }
       const endpoint = { id: serverId, url: server.url };
       try {
-        const result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        let result: McpCallResult;
+        try {
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        } catch (error) {
+          if (server.authType !== 'oauth' || !(error instanceof McpError) || ![401, 403].includes(error.status ?? 0)) {
+            throw error;
+          }
+          this.deps.client.clearSession(serverId);
+          authToken = await this.deps.secretService.refreshOAuthAccessToken(server);
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        }
         if (result.isError === true) {
           const content = this.extractTextContent(result);
           return {

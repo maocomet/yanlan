@@ -16,6 +16,8 @@ describe('Gate 7 staging deployment templates', () => {
     expect(backend).toContain('postgresql:///yanlan_gate7_staging_test?host=/var/run/postgresql');
     expect(backend).not.toContain('0.0.0.0');
     expect(backend).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
+    expect(backend).toContain('MCP_OAUTH_REDIRECT_URI=http://127.0.0.1:4400/api/v1/mcp-oauth/callback');
+    expect(backend).toContain('MCP_OAUTH_ALLOWED_ORIGINS=https://brain.maomao.im');
   });
 
   it('pins worker safety, quota-off, proxy and local Unix sockets', () => {
