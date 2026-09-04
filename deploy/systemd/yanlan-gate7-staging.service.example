@@ -24,6 +24,8 @@ Environment=AVATAR_DATA_DIR=/var/lib/yanlan-gate7/avatars
 Environment=COOKIE_SECURE=false
 Environment=MCP_OAUTH_REDIRECT_URI=http://127.0.0.1:4400/api/v1/mcp-oauth/callback
 Environment=MCP_OAUTH_ALLOWED_ORIGINS=https://brain.maomao.im
+Environment=MEMORY_RECALL_MCP_SERVER_NAME=ombre-brain
+Environment=MEMORY_RECALL_MCP_ORIGIN=https://brain.maomao.im
 Environment=PATH=/opt/yanlan/runtime/node/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/yanlan/gate7-staging.secret.env
 StateDirectory=yanlan-gate7

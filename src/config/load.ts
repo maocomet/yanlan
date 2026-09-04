@@ -164,5 +164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       .split(',')
       .map((value) => value.trim())
       .filter((value) => value !== ''),
+    memoryRecallMcpServerName: nonEmpty(env.MEMORY_RECALL_MCP_SERVER_NAME),
+    memoryRecallMcpOrigin: nonEmpty(env.MEMORY_RECALL_MCP_ORIGIN),
   };
 }

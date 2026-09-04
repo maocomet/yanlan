@@ -666,6 +666,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         registry: toolRegistry,
         client: mcpClientService,
         log: app.log,
+        ...(config.memoryRecallMcpServerName !== undefined && config.memoryRecallMcpOrigin !== undefined
+          ? { memoryRecallPolicy: { serverName: config.memoryRecallMcpServerName, origin: config.memoryRecallMcpOrigin } }
+          : {}),
       });
       // 6.5（点 8）：启动水合 handle——从 enabled server cached_tools 恢复 MCP handler（无真实出站）。
       (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] = () => mcpDiscovery!.hydrateFromCache();

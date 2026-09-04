@@ -28,6 +28,7 @@ export interface MemoryRecallSnapshot {
   mode: MemoryRecallMode;
   query: string | null;
   normalizedQuery: string | null;
+  queryHash: string | null;
   toolName: 'breath_search';
   toolVersion: string;
   bridgeVersion: string;
@@ -53,5 +54,6 @@ export interface MemoryRecallRequest {
     tool_kind?: 'builtin' | 'mcp';
     mcp_server_id?: string;
     read_only_hint?: boolean;
+    parameters?: unknown;
   }>;
 }

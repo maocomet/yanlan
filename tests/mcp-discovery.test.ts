@@ -178,6 +178,49 @@ describe('6.5 · MCPToolDiscoveryService', () => {
     expect(decls.find((d) => d.name === 'write_tool')?.read_only_hint).toBe(false);
   });
 
+  it('OB policy keeps only schema-verified breath_search and marks it read-only', async () => {
+    const schema = {
+      type: 'object',
+      properties: { query: { type: 'string' }, max_results: { anyOf: [{ type: 'integer' }, { type: 'null' }] } },
+      required: ['query'],
+    };
+    const m = await startMock({ toolsPages: [{ tools: [
+      { name: 'breath_search', inputSchema: schema },
+      { name: 'memory_write', inputSchema: { type: 'object' } },
+    ] }] });
+    const repo = new FakeServerRepo();
+    repo.seed(makeServer({ id: 'ob', name: 'ombre-brain', url: m.baseUrl, authType: 'oauth' }));
+    const registry = new ToolRegistry();
+    const discovery = new MCPToolDiscoveryService({
+      serverRepo: repo,
+      secretService: { getDecryptedAuthToken: async () => 'oauth-token', refreshOAuthAccessToken: async () => 'oauth-token' },
+      registry,
+      client: new McpClientService(),
+      memoryRecallPolicy: { serverName: 'ombre-brain', origin: new URL(m.baseUrl).origin },
+    });
+    expect(await discovery.discoverAndCache('ob')).toMatchObject({ status: 'connected', toolCount: 1 });
+    const cached = (await repo.findById('ob'))?.cachedTools as { tools: RuntimeToolDeclaration[] };
+    expect(cached.tools).toEqual([expect.objectContaining({ name: 'breath_search', parameters: schema, read_only_hint: true })]);
+    expect(registry.resolve('breath_search')).toBeDefined();
+    expect(registry.resolve('memory_write')).toBeUndefined();
+  });
+
+  it('OB policy rejects schema drift without replacing the previous cache', async () => {
+    const m = await startMock({ toolsPages: [{ tools: [{ name: 'breath_search', inputSchema: { type: 'object' } }] }] });
+    const oldCache = { tools: [{ name: 'breath_search', read_only_hint: true }], fetched_at: 'old', version: 'old' };
+    const repo = new FakeServerRepo();
+    repo.seed(makeServer({ id: 'ob', name: 'ombre-brain', url: m.baseUrl, authType: 'oauth', cachedTools: oldCache }));
+    const discovery = new MCPToolDiscoveryService({
+      serverRepo: repo,
+      secretService: { getDecryptedAuthToken: async () => 'oauth-token', refreshOAuthAccessToken: async () => 'oauth-token' },
+      registry: new ToolRegistry(),
+      client: new McpClientService(),
+      memoryRecallPolicy: { serverName: 'ombre-brain', origin: new URL(m.baseUrl).origin },
+    });
+    expect(await discovery.discoverAndCache('ob')).toMatchObject({ status: 'error', toolCount: -1 });
+    expect((await repo.findById('ob'))?.cachedTools).toEqual(oldCache);
+  });
+
   it('enabled=0 → fail-closed 抛 invalid_state（不发起点发现，出站 0）', async () => {
     const m = await startMock();
     const repo = new FakeServerRepo();

@@ -107,6 +107,7 @@ function publicBase(config: MemoryRecallConfig, query: string | null, now: strin
     mode: config.mode,
     query,
     normalizedQuery: query,
+    queryHash: query === null ? null : sha256(query),
     toolName: 'breath_search',
     toolVersion: config.toolVersion,
     bridgeVersion: 'yanlan-tool-runtime-v1',
@@ -143,16 +144,40 @@ export class MemoryRecallService {
     const started = this.now().toISOString();
     const base = publicBase(config, query === '' ? null : rawQuery.slice(0, MAX_QUERY_CHARS), started);
     base.normalizedQuery = query === '' ? null : query;
+    base.queryHash = query === '' ? null : sha256(query);
     if (config.mode === 'off') return base;
     if (query === '') return { ...base, status: 'failed', failureCode: 'empty_query' };
 
     const decl = req.toolDeclarations.find((d) => d.name === 'breath_search');
-    // Unknown real schema/annotation stays fail-closed until tools/list is verified.
+    const schema = typeof decl?.parameters === 'object' && decl.parameters !== null && !Array.isArray(decl.parameters)
+      ? decl.parameters as Record<string, unknown>
+      : undefined;
+    const properties = typeof schema?.properties === 'object' && schema.properties !== null && !Array.isArray(schema.properties)
+      ? schema.properties as Record<string, unknown>
+      : undefined;
+    const required = Array.isArray(schema?.required) ? schema.required : [];
+    const querySchema = typeof properties?.query === 'object' && properties.query !== null
+      ? properties.query as Record<string, unknown>
+      : undefined;
+    const maxResultsSchema = typeof properties?.max_results === 'object' && properties.max_results !== null
+      ? properties.max_results as Record<string, unknown>
+      : undefined;
+    const maxResultsTypes = Array.isArray(maxResultsSchema?.anyOf)
+      ? maxResultsSchema.anyOf.map((candidate) => typeof candidate === 'object' && candidate !== null
+        ? (candidate as Record<string, unknown>).type
+        : undefined)
+      : [maxResultsSchema?.type];
+    const schemaVerified = schema?.type === 'object' &&
+      required.length === 1 && required[0] === 'query' &&
+      querySchema?.type === 'string' &&
+      maxResultsTypes.includes('integer');
+    // 只有 discovery 按 server/origin 策略标记只读且真实 schema 匹配时才允许生产调用。
+    // fake fixture 可显式绕过 schema，但仍不能绕过 MCP ownership/read-only 门禁。
     if (
       decl?.tool_kind !== 'mcp' ||
       decl.mcp_server_id === undefined ||
       decl.read_only_hint !== true ||
-      !this.options.allowUnverifiedFakeFixture
+      (!schemaVerified && !this.options.allowUnverifiedFakeFixture)
     ) {
       return { ...base, status: 'unsupported', failureCode: 'read_only_tool_unverified' };
     }
@@ -185,7 +210,7 @@ export class MemoryRecallService {
       toolName: 'breath_search',
       toolKind: 'mcp',
       mcpServerId,
-      arguments: { query, top_k: config.topK },
+      arguments: { query, max_results: config.topK },
     };
     try {
       const execution = Promise.resolve(this.executor.execute(call, { agentId, signal: controller.signal }));

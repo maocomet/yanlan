@@ -95,4 +95,7 @@ export interface AppConfig {
   mcpOauthRedirectUri?: string;
   /** MCP OAuth discovery/token 唯一允许的资源 origin；缺省空数组表示 OAuth start fail-closed。 */
   mcpOauthAllowedOrigins?: string[];
+  /** 经真实 tools/list 验证的只读记忆 MCP；两者同时配置才启用 breath_search 专属过滤。 */
+  memoryRecallMcpServerName?: string;
+  memoryRecallMcpOrigin?: string;
 }

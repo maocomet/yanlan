@@ -8,6 +8,14 @@ const declaration = {
   mcp_server_id: 'mcp_ob',
   read_only_hint: true,
 };
+const verifiedDeclaration = {
+  ...declaration,
+  parameters: {
+    type: 'object',
+    properties: { query: { type: 'string' }, max_results: { anyOf: [{ type: 'integer' }, { type: 'null' }] } },
+    required: ['query'],
+  },
+};
 
 describe('Gate 7 backend-only read-only memory recall (fake fixture)', () => {
   it('keeps production outbound disabled until real OB tools/list and schema verification', async () => {
@@ -43,6 +51,20 @@ describe('Gate 7 backend-only read-only memory recall (fake fixture)', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('uses the verified real schema and freezes the normalized query hash', async () => {
+    const execute = vi.fn(async () => ({ status: 'completed' as const, result: { results: [{ content: 'safe' }] } }));
+    const snapshot = await new MemoryRecallService({ execute }).recall({
+      agentId: 'a1', modeConfig: { mode: 'auto', top_k: 1 }, triggerText: '  fixed   query ',
+      toolDeclarations: [verifiedDeclaration],
+    });
+    expect(snapshot).toMatchObject({ status: 'completed', normalizedQuery: 'fixed query' });
+    expect(snapshot.queryHash).toMatch(/^[a-f0-9]{64}$/u);
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ arguments: { query: 'fixed query', max_results: 1 } }),
+      expect.anything(),
+    );
+  });
+
   it('freezes ids, hashes and strict budgets, and renders an untrusted user reference', async () => {
     const execute = vi.fn(async () => ({
       status: 'completed' as const,
@@ -65,7 +87,7 @@ describe('Gate 7 backend-only read-only memory recall (fake fixture)', () => {
     expect(snapshot.items[0]!.contentHash).toMatch(/^[a-f0-9]{64}$/);
     expect(snapshot.truncated).toBe(true);
     expect(execute).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: 'breath_search', toolKind: 'mcp', mcpServerId: 'mcp_ob', arguments: { query: '猫猫 今天', top_k: 2 } }),
+      expect.objectContaining({ toolName: 'breath_search', toolKind: 'mcp', mcpServerId: 'mcp_ob', arguments: { query: '猫猫 今天', max_results: 2 } }),
       expect.objectContaining({ agentId: 'a1' }),
     );
     const reference = renderUntrustedMemoryReference(snapshot)!;
