@@ -28,6 +28,7 @@ import {
 } from '../config/index.js';
 import { type Database, TransactionManager } from '../db/db.js';
 import { checkDatabase, createDbPool } from '../db/client.js';
+import { AppError } from '../errors/AppError.js';
 import { registerHealthRoutes } from '../health/routes.js';
 import { applyIdempotency, IdempotencyService } from '../idempotency/index.js';
 import { loggerOptions } from '../log/logger.js';
@@ -331,6 +332,8 @@ export interface BuildAppOptions {
    * 生产不提供。
    */
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
+  /** Gate 7 R4：OAuth 本地事务 commit 前失败注入，仅供隔离 DB 路由测试。 */
+  mcpOauthTestHooks?: { beforeCommit?: (event: 'authorized' | 'revoked' | 'invalid_grant') => Promise<void> };
 }
 
 /**
@@ -651,6 +654,56 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         config.mcpOauthRedirectUri,
         config.mcpOauthAllowedOrigins,
         opts.mcpServerFetch,
+        Date.now,
+        {
+          authorized: async (serverId, patch, context) => {
+            await tx.tx(async (client) => {
+              const repo = new MCPServerRepository(client);
+              const current = await repo.findById(serverId);
+              if (current === undefined || current.authType !== 'oauth' || current.enabled !== 1) {
+                throw new AppError('forbidden', { message: 'OAuth server 已删除、停用或改变认证类型' });
+              }
+              await repo.update(serverId, patch);
+              await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.authorized', targetType: 'mcp_server', targetId: serverId, after: { status: 'connected' }, requestId: context.requestId, ip: context.ip });
+              await opts.mcpOauthTestHooks?.beforeCommit?.('authorized');
+            });
+            syncNotifier.bump();
+          },
+          rotated: async (serverId, patch) => {
+            await tx.tx(async (client) => {
+              const repo = new MCPServerRepository(client);
+              const current = await repo.findById(serverId);
+              if (current === undefined || current.authType !== 'oauth' || current.enabled !== 1) {
+                throw new AppError('forbidden', { message: 'OAuth server 已删除、停用或改变认证类型' });
+              }
+              await repo.update(serverId, patch);
+            });
+          },
+          revoked: async (serverId, context) => {
+            await tx.tx(async (client) => {
+              const repo = new MCPServerRepository(client);
+              const current = await repo.findById(serverId);
+              if (current === undefined || current.authType !== 'oauth') throw new AppError('invalid_state', { message: 'MCP server 不是 oauth 类型' });
+              await repo.update(serverId, { authTokenRef: null, authTokenCiphertext: null, status: 'disconnected' });
+              await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.revoke', targetType: 'mcp_server', targetId: serverId, after: { status: 'needs_authorization' }, requestId: context.requestId, ip: context.ip });
+              await opts.mcpOauthTestHooks?.beforeCommit?.('revoked');
+            });
+            syncNotifier.bump();
+          },
+          invalidGrant: async (serverId) => {
+            let changed = false;
+            await tx.tx(async (client) => {
+              const repo = new MCPServerRepository(client);
+              const current = await repo.findById(serverId);
+              if (current === undefined || current.authType !== 'oauth' || current.authTokenRef === null) return;
+              await repo.update(serverId, { authTokenRef: null, authTokenCiphertext: null, status: 'error' });
+              await new AuditLogRepository(client).create({ actor: 'system', action: 'mcp_oauth.invalid_grant', targetType: 'mcp_server', targetId: serverId, after: { status: 'needs_authorization', error_category: 'invalid_grant' } });
+              await opts.mcpOauthTestHooks?.beforeCommit?.('invalid_grant');
+              changed = true;
+            });
+            if (changed) syncNotifier.bump();
+          },
+        },
       );
       mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
         fetchImpl: opts.mcpServerFetch,

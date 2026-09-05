@@ -14,6 +14,7 @@ const DEFAULT_BUDGET: MemoryRecallBudget = {
   maxTotalChars: 6_000,
   maxEstimatedTokens: 1_500,
   timeoutMs: 2_000,
+  maxConcurrent: 1,
 };
 const MAX_QUERY_CHARS = 2_000;
 
@@ -35,6 +36,7 @@ export function parseMemoryRecallConfig(raw: unknown): MemoryRecallConfig {
     maxTotalChars: integer(o.max_total_chars, DEFAULT_BUDGET.maxTotalChars, 256, 20_000),
     maxEstimatedTokens: integer(o.max_estimated_tokens, DEFAULT_BUDGET.maxEstimatedTokens, 64, 5_000),
     timeoutMs: integer(o.timeout_ms, DEFAULT_BUDGET.timeoutMs, 100, 10_000),
+    maxConcurrent: integer(o.max_concurrent, DEFAULT_BUDGET.maxConcurrent, 1, 4),
   };
 }
 
@@ -120,6 +122,7 @@ function publicBase(config: MemoryRecallConfig, query: string | null, now: strin
       maxTotalChars: config.maxTotalChars,
       maxEstimatedTokens: config.maxEstimatedTokens,
       timeoutMs: config.timeoutMs,
+      maxConcurrent: config.maxConcurrent,
     },
     items: [],
     truncated: false,
@@ -130,6 +133,7 @@ function publicBase(config: MemoryRecallConfig, query: string | null, now: strin
 /** Backend-only, read-only pre-generation recall. All failures degrade to an auditable snapshot. */
 export class MemoryRecallService {
   private readonly inflight = new Map<string, Promise<MemoryRecallSnapshot>>();
+  private readonly activeByConversation = new Map<string, number>();
 
   constructor(
     private readonly executor: ToolExecutor,
@@ -182,15 +186,23 @@ export class MemoryRecallService {
       return { ...base, status: 'unsupported', failureCode: 'read_only_tool_unverified' };
     }
 
-    const key = JSON.stringify([req.agentId, query, decl.mcp_server_id, config.toolVersion, base.budget]);
+    const key = JSON.stringify([req.conversationId, req.agentId, query, decl.mcp_server_id, config.toolVersion, base.budget]);
     const existing = this.inflight.get(key);
     if (existing !== undefined) return structuredClone(await existing);
+    const active = this.activeByConversation.get(req.conversationId) ?? 0;
+    if (active >= config.maxConcurrent) {
+      return { ...base, status: 'failed', failureCode: 'overloaded' };
+    }
+    this.activeByConversation.set(req.conversationId, active + 1);
     const pending = this.invoke(req.agentId, query, decl.mcp_server_id, config, base);
     this.inflight.set(key, pending);
     try {
       return structuredClone(await pending);
     } finally {
       if (this.inflight.get(key) === pending) this.inflight.delete(key);
+      const remaining = (this.activeByConversation.get(req.conversationId) ?? 1) - 1;
+      if (remaining <= 0) this.activeByConversation.delete(req.conversationId);
+      else this.activeByConversation.set(req.conversationId, remaining);
     }
   }
 

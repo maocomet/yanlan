@@ -205,6 +205,7 @@ export class GenerationCreateService {
       ? undefined
       : await this.deps.memoryRecall.recall({
           agentId: conv.agentId,
+          conversationId: input.conversationId,
           modeConfig: ((runtimeConfig.params ?? {}) as Record<string, unknown>).memory_recall,
           triggerText,
           manualQuery: input.manualMemoryQuery,

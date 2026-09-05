@@ -66,8 +66,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
     if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
     const query = req.query as { state?: string; code?: string; error?: string };
     if (typeof query.state !== 'string' || query.state === '') throw new AppError('forbidden', { message: 'OAuth state 缺失' });
-    const result = await deps.oauth.callback({ state: query.state, code: query.code, error: query.error });
-    await deps.auditRepo.create({ actor: 'user', action: 'mcp_oauth.authorized', targetType: 'mcp_server', targetId: result.serverId, after: { status: 'connected' }, requestId: req.id, ip: req.ip });
+    await deps.oauth.callback({ state: query.state, code: query.code, error: query.error }, { requestId: req.id, ip: req.ip });
     reply.header('cache-control', 'no-store');
     return { authorization: { status: 'connected' } };
   });
@@ -89,8 +88,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
   app.post('/api/v1/mcp-servers/:id/oauth/revoke', async (req) => {
     if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
     const { id } = req.params as { id: string };
-    await deps.oauth.revoke(id);
-    await deps.auditRepo.create({ actor: 'user', action: 'mcp_oauth.revoke', targetType: 'mcp_server', targetId: id, after: { status: 'needs_authorization' }, requestId: req.id, ip: req.ip });
+    await deps.oauth.revoke(id, { requestId: req.id, ip: req.ip });
     return { authorization: { status: 'needs_authorization' } };
   });
   app.post(
@@ -201,6 +199,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       }
       const enabled =
         typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1;
+      if (enabled === false) deps.oauth?.invalidateServer(id);
       const row = await deps.service.update(id, {
         name: body.name,
         description: body.description,
@@ -245,6 +244,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
   // discovery.unregister + syncNotifier.bump + 204。tombstone 用 tx client 构造（必写，非可选）。
   app.delete('/api/v1/mcp-servers/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
+    deps.oauth?.invalidateServer(id);
     await deps.tx.tx(async (client) => {
       const mcpRepo = new MCPServerRepository(client);
       const existing = await mcpRepo.findById(id);

@@ -6,6 +6,7 @@ export interface MemoryRecallBudget {
   maxTotalChars: number;
   maxEstimatedTokens: number;
   timeoutMs: number;
+  maxConcurrent: number;
 }
 
 export interface MemoryRecallConfig extends MemoryRecallBudget {
@@ -46,6 +47,7 @@ export interface MemoryRecallSnapshot {
 
 export interface MemoryRecallRequest {
   agentId: string;
+  conversationId: string;
   modeConfig: unknown;
   triggerText: string;
   manualQuery?: string;

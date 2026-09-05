@@ -10,6 +10,14 @@ const REFRESH_EARLY_MS = 60_000;
 
 type TokenBundle = { access_token: string; refresh_token?: string; token_type: 'Bearer'; expires_at?: number; client_id: string; token_endpoint: string; issuer: string; scope?: string };
 type PendingAuthorization = { serverId: string; userKey: string; redirectUri: string; verifier: string; clientId: string; tokenEndpoint: string; issuer: string; resource: string; createdAt: number };
+export type OAuthMutationContext = { requestId?: string; ip?: string };
+export type OAuthCredentialPatch = { authTokenRef: string | null; authTokenCiphertext: Buffer | null; status: 'connected' | 'disconnected' | 'error' };
+export type McpOAuthPersister = {
+  authorized: (serverId: string, patch: OAuthCredentialPatch, context: OAuthMutationContext) => Promise<void>;
+  rotated: (serverId: string, patch: OAuthCredentialPatch) => Promise<void>;
+  revoked: (serverId: string, context: OAuthMutationContext) => Promise<void>;
+  invalidGrant: (serverId: string) => Promise<void>;
+};
 export type OAuthStatus = { needsAuthorization: boolean; connected: boolean; expiryAvailable: boolean; errorCategory?: 'authorization_failed' };
 type SafeHttpError = 'invalid_grant' | 'unauthorized_client' | 'temporarily_unavailable' | 'unknown';
 
@@ -75,6 +83,7 @@ export class McpOAuthService {
     private readonly allowedOrigins: readonly string[] = [],
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
+    private readonly persister?: McpOAuthPersister,
   ) {}
 
   async start(serverId: string, userKey: string): Promise<{ authorizationUrl: string; expiresAt: Date }> {
@@ -97,7 +106,7 @@ export class McpOAuthService {
     const registered = await this.requestJson(registrationEndpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Yanlan Backend', redirect_uris: [callback], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
     if (typeof registered.client_id !== 'string' || registered.client_id === '') throw new AppError('provider_unconfigured', { message: '动态客户端注册未返回 client_id' });
     if (typeof registered.client_secret === 'string') throw new AppError('provider_unconfigured', { message: '服务端返回未预期 client_secret，需独立机密客户端设计' });
-    for (const [state, pending] of this.pending) if (pending.serverId === serverId && pending.userKey === userKey) this.pending.delete(state);
+    this.invalidateServer(serverId);
     const state = base64Url(randomBytes(32));
     const verifier = base64Url(randomBytes(32));
     const challenge = base64Url(createHash('sha256').update(verifier).digest());
@@ -107,13 +116,20 @@ export class McpOAuthService {
     return { authorizationUrl: authorizationUrl.href, expiresAt: new Date(this.now() + STATE_TTL_MS) };
   }
 
-  async callback(input: { state: string; code?: string; error?: string }): Promise<{ serverId: string }> {
+  async callback(input: { state: string; code?: string; error?: string }, context: OAuthMutationContext = {}): Promise<{ serverId: string }> {
     const pending = this.pending.get(input.state);
     this.pending.delete(input.state);
     if (pending === undefined || this.now() - pending.createdAt > STATE_TTL_MS) throw new AppError('forbidden', { message: 'OAuth state 无效、已使用或已过期' });
     if (input.error !== undefined || input.code === undefined || input.code === '') throw new AppError('provider_unconfigured', { message: 'OAuth authorization_failed' });
+    const current = await this.repo.findById(pending.serverId);
+    let currentResource: string | undefined;
+    try { currentResource = current === undefined ? undefined : strictHttpsUrl(current.url).href; }
+    catch { currentResource = undefined; }
+    if (current === undefined || current.authType !== 'oauth' || current.enabled !== 1 || currentResource !== pending.resource) {
+      throw new AppError('forbidden', { message: 'OAuth state 对应的 server 已删除、变更或停用' });
+    }
     const raw = await this.requestJson(new URL(pending.tokenEndpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'authorization_code', code: input.code, client_id: pending.clientId, redirect_uri: pending.redirectUri, code_verifier: pending.verifier, resource: pending.resource }) });
-    await this.persist(pending.serverId, this.tokenBundle(raw, pending));
+    await this.persist(pending.serverId, this.tokenBundle(raw, pending), context);
     return { serverId: pending.serverId };
   }
 
@@ -136,9 +152,15 @@ export class McpOAuthService {
     return refresh;
   }
 
-  async revoke(serverId: string): Promise<void> {
+  async revoke(serverId: string, context: OAuthMutationContext = {}): Promise<void> {
+    this.invalidateServer(serverId);
     const server = await this.oauthServer(serverId);
-    await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'disconnected' });
+    if (this.persister !== undefined) await this.persister.revoked(server.id, context);
+    else await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'disconnected' });
+  }
+
+  invalidateServer(serverId: string): void {
+    for (const [state, pending] of this.pending) if (pending.serverId === serverId) this.pending.delete(state);
   }
 
   private async requestJson(url: URL, init?: RequestInit): Promise<Record<string, unknown>> {
@@ -150,10 +172,14 @@ export class McpOAuthService {
     try {
       const raw = await fetchJson(this.fetchImpl, new URL(bundle.token_endpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'refresh_token', refresh_token: bundle.refresh_token!, client_id: bundle.client_id, resource: server.url }) });
       const next = this.tokenBundle(raw, { clientId: bundle.client_id, tokenEndpoint: bundle.token_endpoint, issuer: bundle.issuer }, bundle.refresh_token);
-      await this.persist(server.id, next);
+      await this.persist(server.id, next, {}, 'rotated');
       return next.access_token;
     } catch (error) {
-      if (error instanceof OAuthHttpError && error.category === 'invalid_grant') await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'error' });
+      if (error instanceof OAuthHttpError && error.category === 'invalid_grant') {
+        this.invalidateServer(server.id);
+        if (this.persister !== undefined) await this.persister.invalidGrant(server.id);
+        else await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'error' });
+      }
       throw new AppError('provider_unconfigured', { message: 'OAuth refresh_failed' });
     }
   }
@@ -162,9 +188,14 @@ export class McpOAuthService {
     if (typeof raw.access_token !== 'string' || raw.access_token === '' || (raw.token_type !== undefined && String(raw.token_type).toLowerCase() !== 'bearer')) throw new AppError('provider_unconfigured', { message: 'OAuth token response 非法' });
     return { access_token: raw.access_token, token_type: 'Bearer', client_id: source.clientId, token_endpoint: source.tokenEndpoint, issuer: source.issuer, ...(typeof raw.refresh_token === 'string' ? { refresh_token: raw.refresh_token } : fallbackRefreshToken !== undefined ? { refresh_token: fallbackRefreshToken } : {}), ...(typeof raw.expires_in === 'number' && raw.expires_in > 0 ? { expires_at: this.now() + raw.expires_in * 1000 } : {}), ...(typeof raw.scope === 'string' ? { scope: raw.scope } : {}) };
   }
-  private async persist(id: string, bundle: TokenBundle): Promise<void> {
+  private async persist(id: string, bundle: TokenBundle, context: OAuthMutationContext, kind: 'authorized' | 'rotated' = 'authorized'): Promise<void> {
     const ciphertext = await this.secrets.encrypt(JSON.stringify(bundle));
-    await this.repo.update(id, { authTokenRef: `mcp:sk_${id}`, authTokenCiphertext: Buffer.from(ciphertext), status: 'connected' });
+    const patch: OAuthCredentialPatch = { authTokenRef: `mcp:sk_${id}`, authTokenCiphertext: Buffer.from(ciphertext), status: 'connected' };
+    if (this.persister !== undefined) {
+      if (kind === 'rotated') await this.persister.rotated(id, patch);
+      else await this.persister.authorized(id, patch, context);
+    }
+    else await this.repo.update(id, patch);
   }
   private async read(server: MCPServerRow): Promise<TokenBundle> {
     const plaintext = await this.secrets.decrypt(server.authTokenCiphertext!.toString('utf8'));
