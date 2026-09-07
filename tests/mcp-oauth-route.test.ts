@@ -8,7 +8,7 @@ import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/tes
 
 const url = resolveTestDatabaseUrl();
 const runIfDb = url === undefined ? describe.skip : describe;
-const AUTH = { authorization: 'Bearer test-token', origin: 'http://127.0.0.1:4400' };
+const AUTH = { authorization: 'Bearer test-token', origin: 'http://127.0.0.1:4400', host: '127.0.0.1:4400' };
 const KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
 function config(): AppConfig {
@@ -114,8 +114,12 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
       instance.inject({ method: 'POST', url: `/api/v1/mcp-servers/${id}/tools/refresh`, headers: AUTH }),
       instance.inject({ method: 'POST', url: `/api/v1/mcp-servers/${id}/tools/refresh`, headers: AUTH }),
     ]);
-    expect(attempts.every((response) => response.statusCode >= 400)).toBe(true);
-    expect(seq(instance)).toBe(before + 1);
+    const summaries = attempts
+      .map((response) => ({ code: response.statusCode, status: response.json().refresh?.status ?? null }))
+      .sort((a, b) => a.code - b.code);
+    expect(summaries).toEqual([{ code: 200, status: 'error' }, { code: 500, status: null }]);
+    // 成功返回的 refresh route 按既有 Gate 6 契约 bump；invalid_grant 状态转换只额外 bump 一次。
+    expect(seq(instance)).toBe(before + summaries.filter((item) => item.code === 200).length + 1);
     expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({ authTokenRef: null, authTokenCiphertext: null, status: 'error' });
     const audit = await new AuditLogRepository(t.db).listByTarget('mcp_server', id);
     expect(audit.filter((entry) => entry.action === 'mcp_oauth.invalid_grant')).toHaveLength(1);
