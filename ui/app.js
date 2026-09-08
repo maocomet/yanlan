@@ -341,7 +341,7 @@
 
   function syncHasChanges(sync) {
     return ['agents', 'conversations', 'providers', 'mcps', 'deleted'].some((key) => Array.isArray(sync?.[key]) && sync[key].length > 0)
-      || sync?.preferences != null;
+      || sync?.preferences != null || sync?.user_avatar != null;
   }
 
   async function pullSync(full = false) {
@@ -360,6 +360,7 @@
         if (Array.isArray(sync.providers) && sync.providers.length) await loadProviderUi();
         state.syncCursor = sync.next_since || sync.wall || state.syncCursor;
         if (sync.preferences) applyPreferencesRecord(sync.preferences);
+        if (sync.user_avatar) await global.YanlanGate75?.refreshMyAvatar(sync.user_avatar);
         setSyncStatus('ok', '已同步'); state.syncRetry = 0;
       } catch (error) { setSyncStatus('error', error.code === 'offline' ? '离线' : '同步失败，点此重试'); throw error; }
       finally { state.syncPromise = null; }
@@ -862,6 +863,7 @@
     revokeAttachmentBlobs();
     if (global.AVATAR_URLS instanceof Map) { global.AVATAR_URLS.forEach((url) => URL.revokeObjectURL(url)); global.AVATAR_URLS.clear(); }
     if (Array.isArray(global.GALLERY_URLS)) { global.GALLERY_URLS.forEach((url) => URL.revokeObjectURL(url)); global.GALLERY_URLS.length = 0; }
+    global.YanlanGate75?.clearPrivateState();
     original.disposeMessageElements?.();
     document.getElementById('msgList')?.replaceChildren();
     state.activeGenerations.clear(); state.generationStreams.forEach((entry) => entry.controller.abort()); state.generationStreams.clear(); global.activeGeneration = null; global.showGenerationUi?.(false);

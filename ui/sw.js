@@ -1,11 +1,12 @@
 'use strict';
 
-const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-4';
+const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-5';
 const CACHE_PREFIX = 'yanlan-app-shell-';
-const VERSION = '0.2.0-4';
+const VERSION = '0.2.0-5';
 const APP_SHELL = [
   `/app/?v=${VERSION}`,
   `/app/app.js?v=${VERSION}`,
+  `/app/gate75.js?v=${VERSION}`,
   `/app/richtext.js?v=${VERSION}`,
   `/app/vendor/lucide/lucide.min.js?v=${VERSION}`,
   `/app/vendor/markdown-it/markdown-it.min.js?v=${VERSION}`,

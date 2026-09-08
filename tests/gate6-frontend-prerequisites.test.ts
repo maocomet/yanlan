@@ -35,6 +35,7 @@ async function uiFixture(): Promise<string> {
   await Promise.all([
     writeFile(join(root, 'v6.html'), '<!doctype html><title>檐岚</title>'),
     writeFile(join(root, 'richtext.js'), 'window.rich = true;'),
+    writeFile(join(root, 'gate75.js'), 'window.gate75 = true;'),
     writeFile(join(root, 'sw.js'), 'self.addEventListener("fetch", () => {});'),
     writeFile(join(root, 'manifest.webmanifest'), '{"name":"檐岚"}'),
     writeFile(join(root, 'vendor', 'theme.css'), ':root{color-scheme:light}'),
@@ -111,6 +112,7 @@ describe('Gate 6 frontend prerequisites: Fastify /app/', () => {
 
     const cases = [
       ['/app/richtext.js', 'text/javascript', 'public, max-age=0, must-revalidate'],
+      ['/app/gate75.js', 'text/javascript', 'public, max-age=0, must-revalidate'],
       ['/app/vendor/theme.css', 'text/css', 'public, max-age=0, must-revalidate'],
       ['/app/manifest.webmanifest', 'application/manifest+json', 'no-store'],
       ['/app/icons/app.png', 'image/png', 'public, max-age=0, must-revalidate'],

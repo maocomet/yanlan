@@ -21,6 +21,7 @@ const TOP_LEVEL_FILES = new Set([
   'v6.html',
   'richtext.js',
   'app.js',
+  'gate75.js',
   'manifest.webmanifest',
   'sw.js',
 ]);

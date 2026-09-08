@@ -710,6 +710,7 @@ let ALL_MCPS = [];
 let MCP_SERVERS = [];
 let PROVIDER_CONNECTIONS = [];
 const AVATAR_URLS = new Map();
+let MY_AVATAR_URL = null;
 const FONTS=[
   {id:'system',name:'系统',value:'-apple-system,"PingFang SC","Microsoft YaHei",sans-serif'},
   {id:'rounded',name:'圆体',value:'"SF Pro Rounded","Arial Rounded MT Bold","Microsoft YaHei",sans-serif'},
@@ -843,6 +844,11 @@ function agentGradient(index){const values=['linear-gradient(135deg,#e9c4d2,#c99
 function avatarHtml(agent,size='av-md'){
   const image=agent.avatarUrl?`<img src="${escapeHtml(agent.avatarUrl)}" alt="">`:escapeHtml(agent.emoji||agent.name?.slice(0,1)||'AI');
   return `<div class="av ${size}${agent.avatarLoading?' avatar-loading':''}" style="background:${agent.grad}">${image}</div>`;
+}
+function setMyAvatarUrl(url){
+  if(MY_AVATAR_URL&&MY_AVATAR_URL!==url)URL.revokeObjectURL(MY_AVATAR_URL);MY_AVATAR_URL=url||null;
+  document.querySelectorAll('.av-tb,.panel-av').forEach(el=>{el.replaceChildren();if(MY_AVATAR_URL){const img=document.createElement('img');img.src=MY_AVATAR_URL;img.alt='我的头像';el.appendChild(img);}else el.textContent='猫';});
+  document.querySelectorAll('.msg.user .av').forEach(el=>{el.replaceChildren();if(MY_AVATAR_URL){const img=document.createElement('img');img.src=MY_AVATAR_URL;img.alt='';el.appendChild(img);}else el.textContent='猫';});
 }
 function showSessionScreen(message){
   const screen=document.getElementById('sessionScreen');document.getElementById('sessionHelp').textContent=message||'输入后端访问凭证。凭证只会发给同源后端，并换成安全 Cookie，不保存在浏览器里。';screen.classList.add('visible');
@@ -1101,7 +1107,7 @@ document.querySelectorAll('.tab-item').forEach(item=>{
 // ── CHAT LIST ──
 function renderChatList(){
   const list=document.getElementById('chatList');list.innerHTML='';
-  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>还没有联系人</b>可以从联系人页新增助手</div>';return;}
+  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>还没有联系人</b><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
   AGENTS.forEach(a=>{
     const item=document.createElement('div');item.className='chat-item';
     item.innerHTML=`${avatarHtml(a)}<div class="chat-info"><div class="chat-row1"><span class="chat-name">${escapeHtml(a.name)}</span><span class="chat-time">${escapeHtml(a.time)}</span></div><div class="chat-preview">${escapeHtml(a.preview)}</div></div>`;
@@ -1113,7 +1119,7 @@ function renderChatList(){
 // ── CONTACTS (compact card with inline model + MCP accordion) ──
 function renderContacts(){
   const list=document.getElementById('contactsList');list.innerHTML='';
-  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>联系人还是空的</b>点右上角的 ＋ 新增助手</div>';return;}
+  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>联系人还是空的</b><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
   AGENTS.forEach(a=>{
     const card=document.createElement('div');card.className='agent-card';
     const mcpLabel=a.mcps.length?a.mcps.join(' · '):'无';
@@ -1142,6 +1148,7 @@ function renderContacts(){
           </div>
         </div>
         <button class="ac-chat-btn" data-hist="${a.id}" aria-label="查看历史会话" title="历史会话"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></button>
+        <button class="ac-chat-btn" data-edit="${a.id}" aria-label="编辑助手" title="编辑助手"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
       </div>
       <!-- model accordion -->
       <div class="ac-model-panel" id="am-${a.id}">
@@ -1207,6 +1214,7 @@ function renderContacts(){
       this.addEventListener('animationend',()=>this.classList.remove('bouncing'),{once:true});
       setTimeout(()=>openAgentHistory(a),180);
     });
+    card.querySelector('[data-edit]')?.addEventListener('click',()=>window.YanlanGate75?.openEdit(a.id));
   });
   if(window.lucide) lucide.createIcons({nodes:[list]});
 }
@@ -1316,7 +1324,7 @@ function createMessageElement(message,streaming=false){
   const article=document.createElement('article');const user=message.role==='user'||message.author_kind==='user';article.className='msg'+(user?' user':'');article.dataset.messageId=message.id||'';
   const stack=document.createElement('div');stack.className='msg-stack';const bubble=document.createElement('div');bubble.className='bubble';stack.appendChild(bubble);
   const meta=document.createElement('div');meta.className='msg-meta';meta.textContent=streaming?'正在回复…':formatTime(message.created_at);stack.appendChild(meta);
-  const avatar=document.createElement('div');avatar.className='av av-sm';if(user){avatar.style.background='linear-gradient(135deg,#efd6dc,#cfa5af)';avatar.textContent='猫';article.append(stack,avatar);}else{avatar.style.background=curAgent?.grad||'var(--a)';if(curAgent?.avatarUrl){const img=document.createElement('img');img.src=curAgent.avatarUrl;avatar.appendChild(img);}else avatar.textContent=curAgent?.emoji||'AI';article.append(avatar,stack);}
+  const avatar=document.createElement('div');avatar.className='av av-sm';if(user){avatar.style.background='linear-gradient(135deg,#efd6dc,#cfa5af)';if(MY_AVATAR_URL){const img=document.createElement('img');img.src=MY_AVATAR_URL;img.alt='';avatar.appendChild(img);}else avatar.textContent='猫';article.append(stack,avatar);}else{avatar.style.background=curAgent?.grad||'var(--a)';if(curAgent?.avatarUrl){const img=document.createElement('img');img.src=curAgent.avatarUrl;avatar.appendChild(img);}else avatar.textContent=curAgent?.emoji||'AI';article.append(avatar,stack);}
   const target={article,stack,bubble,meta,rawContent:String(message.content??''),lastRenderAt:0,renderTimer:0,renderRaf:0,streaming:Boolean(streaming),deleted:Boolean(message.deleted_at)};article.__messageTarget=target;
   if(message.id)messageElements.set(message.id,target);renderMessageTarget(target);return article;
 }
@@ -1420,7 +1428,7 @@ document.getElementById('saveMcpBtn')?.addEventListener('click',async()=>{
 });
 
 document.getElementById('btnAddAgent')?.addEventListener('click',function(){
-  this.classList.remove('bouncing');void this.offsetWidth;this.classList.add('bouncing');this.addEventListener('animationend',()=>this.classList.remove('bouncing'),{once:true});showToast('新增助手界面待接入');
+  this.classList.remove('bouncing');void this.offsetWidth;this.classList.add('bouncing');this.addEventListener('animationend',()=>this.classList.remove('bouncing'),{once:true});window.YanlanGate75?.openCreate();
 });
 
 // ── AVATAR GALLERY（前端只能维护图库，不能替 AI 直接设置头像） ──
@@ -1448,7 +1456,14 @@ document.getElementById('galleryUpload')?.addEventListener('change',async functi
   renderContacts();
   if(window.lucide) lucide.createIcons();
 })();
+window.YanlanGate75Host=Object.freeze({
+  reload:()=>bootstrapBackend(true),
+  openAgentById:async(id,conversationId)=>{await bootstrapBackend(true);const agent=AGENTS.find(item=>item.id===id);if(!agent)throw new Error('新助手同步后仍不可见');const conversation=(CONVS[id]||[]).find(item=>item.id===conversationId)||null;return openChat(agent,conversation);},
+  setMyAvatarUrl,
+  clearMyAvatar:()=>setMyAvatarUrl(null),
+});
 </script>
-<script src="app.js?v=0.2.0-4"></script>
+<script src="app.js?v=0.2.0-5"></script>
+<script src="gate75.js?v=0.2.0-5"></script>
 </body>
 </html>
