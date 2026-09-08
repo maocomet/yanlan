@@ -33,6 +33,9 @@
   }
 
   async function loadOptions(form) {
+    form._optionsReady = false; form._runtimeChoices = []; form._mcpChoices = [];
+    form.runtime.innerHTML = '<option value="">正在加载 Runtime…</option>'; form.model.innerHTML = '<option value="">正在加载模型…</option>';
+    form.querySelector('[data-mcps]').innerHTML = '<span class="g75-help">正在加载 MCP…</span>';
     const [providers, external, mcps] = await Promise.all([api('/provider-connections'), api('/external-runtimes'), api('/mcp-servers')]);
     const choices = [];
     for (const p of providers.provider_connections || []) if (p.enabled && p.status === 'ok') choices.push({ value: `provider:${p.id}`, label: `${p.provider} · ${p.name}`, type: p.provider, id: p.id, models: null });
@@ -46,9 +49,11 @@
     form.querySelector('[data-mcps]').innerHTML = form._mcpChoices
       .map((m) => `<label><input type="checkbox" name="mcp" value="${esc(m.id)}"> ${esc(m.name)}</label>`).join('') || '<span class="g75-help">没有可绑定的只读 MCP</span>';
     await fillModels(form);
+    form._optionsReady = true;
   }
 
   async function fillModels(form, selected) {
+    form._optionsReady = false; form.model.innerHTML = '<option value="">正在加载模型…</option>';
     const choice = form._runtimeChoices?.find((c) => c.value === form.runtime.value);
     let models = choice?.models || [];
     if (choice && choice.type !== 'external') {
@@ -58,6 +63,7 @@
     if (selected && !models.includes(selected)) models.push(selected);
     form.model.innerHTML = models.length ? models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('') : '<option value="">后端未提供可用模型</option>';
     if (selected) form.model.value = selected;
+    form._optionsReady = true;
   }
 
   async function openCreate() {
@@ -65,17 +71,22 @@
     document.getElementById('g75Title').textContent = '创建助手'; form.memory.value = 'off'; form.querySelector('.g75-error').textContent = '正在加载后端能力…';
     document.getElementById('gate75AgentScreen').classList.add('open'); form.name.focus();
     try { await loadOptions(form); form.querySelector('.g75-error').textContent = ''; }
-    catch { form.querySelector('.g75-error').textContent = 'Runtime、模型或 MCP 加载失败，请关闭后重试'; }
+    catch { form._optionsReady = false; form.querySelector('.g75-error').textContent = 'Runtime、模型或 MCP 加载失败，请关闭后重试'; }
   }
 
   async function openEdit(agentId) {
-    const form = document.getElementById('g75Form'); const [detail, links] = await Promise.all([api(`/agents/${encodeURIComponent(agentId)}`), api(`/agents/${encodeURIComponent(agentId)}/mcp-links`)]);
-    state.agentId = agentId; state.createKey = null; document.getElementById('g75Title').textContent = '编辑助手'; document.getElementById('gate75AgentScreen').classList.add('open');
-    try { await loadOptions(form); } catch { form.querySelector('.g75-error').textContent = 'Runtime、模型或 MCP 加载失败，请关闭后重试'; return; }
+    const form = document.getElementById('g75Form'); form.reset(); form._optionsReady = false;
+    state.agentId = agentId; state.createKey = null; document.getElementById('g75Title').textContent = '继续配置助手'; document.getElementById('gate75AgentScreen').classList.add('open'); form.querySelector('.g75-error').textContent = '正在读取助手配置…';
+    let detail, links;
+    try { [detail, links] = await Promise.all([api(`/agents/${encodeURIComponent(agentId)}`), api(`/agents/${encodeURIComponent(agentId)}/mcp-links`)]); await loadOptions(form); }
+    catch { form._optionsReady = false; form.querySelector('.g75-error').textContent = '助手配置、Runtime、模型或 MCP 加载失败，请关闭后重试'; return; }
     const a = detail.agent; const p = detail.profile || {}; const r = detail.runtime_config || {};
     form.name.value = a.name; form.slug.value = a.slug; form.slug.dataset.manual = '1'; form.tagline.value = p.tagline || ''; form.about.value = p.about || ''; form.system_prompt.value = p.system_prompt || '';
-    form.runtime.value = r.runtime_type === 'external' ? `external:${r.external_runtime_config_id}` : `provider:${r.provider_connection_id}`; await fillModels(form, r.model); form.memory.value = r.params?.memory_recall?.mode || 'off';
+    if (r.runtime_type) { form.runtime.value = r.runtime_type === 'external' ? `external:${r.external_runtime_config_id}` : `provider:${r.provider_connection_id}`; await fillModels(form, r.model); }
+    else await fillModels(form);
+    form.memory.value = r.params?.memory_recall?.mode || 'off';
     const active = new Set((links.mcp_links || []).filter((l) => l.enabled).map((l) => l.mcp_server_id)); form.querySelectorAll('[name=mcp]').forEach((x) => { x.checked = active.has(x.value); });
+    form.querySelector('.g75-error').textContent = '';
     document.getElementById('gate75AgentScreen').classList.add('open');
   }
 
@@ -86,6 +97,7 @@
     if (submit.disabled) return; submit.disabled = true; error.textContent = '';
     try {
       const creating = !state.agentId;
+      if (!form._optionsReady) throw new Error('后端配置尚未完整加载，请关闭后重试');
       const basic = { name: form.name.value.trim(), slug: slugify(form.slug.value), tagline: form.tagline.value.trim() || null, about: form.about.value.trim() || null, system_prompt: form.system_prompt.value };
       if (!basic.name || !basic.slug) throw new Error('请填写名称和有效的 slug');
       if (!state.agentId) {
@@ -100,7 +112,7 @@
       if (choice.type === 'external') { runtime.external_runtime_config_id = choice.id; if (choice.adapter) runtime.params.adapter = choice.adapter; } else runtime.provider_connection_id = choice.id;
       await api(`/agents/${encodeURIComponent(state.agentId)}/runtime`, { method: 'PUT', body: runtime });
       for (const server of form._mcpChoices) await api(`/agents/${encodeURIComponent(state.agentId)}/mcp-links/${encodeURIComponent(server.id)}`, { method: 'PUT', body: { enabled: selected.includes(server.id) } });
-      await api(`/agents/${encodeURIComponent(state.agentId)}/profile`, { method: 'PATCH', body: { user_managed: { configuration_state: 'ready' } } });
+      await api(`/agents/${encodeURIComponent(state.agentId)}/configuration/complete`, { method: 'POST', body: {} });
       const conversation = creating
         ? await api('/conversations', { method: 'POST', headers: { 'Idempotency-Key': key('first-conversation') }, body: { agent_id: state.agentId, title: '新会话' } })
         : null;

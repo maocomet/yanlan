@@ -20,7 +20,7 @@ import {
   AuditLogRepository,
   UserAccountRepository,
 } from '../src/repository/index.js';
-import { AvatarService, AvatarStorage } from '../src/avatar/index.js';
+import { AvatarService, AvatarStorage, type AvatarMutationTestHooks } from '../src/avatar/index.js';
 import { TransactionManager } from '../src/db/db.js';
 import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
@@ -78,12 +78,13 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     await t?.pool.end();
   });
 
-  async function makeApp(maxBytes?: number) {
+  async function makeApp(maxBytes?: number, avatarMutationTestHooks?: AvatarMutationTestHooks) {
     return buildApp({
       config: testConfig({ avatarDataDir: tempDir }),
       db: t.db,
       logger: false,
       avatarMaxUploadBytes: maxBytes,
+      avatarMutationTestHooks,
     });
   }
 
@@ -464,6 +465,96 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     expect(failed.statusCode).toBe(500);
     expect((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId).toBeNull();
     expect(notifier.currentSeq()).toBe(beforeFailure);
+    await app.close();
+  });
+
+  it('Gate 7.5 R1：本人 PUT 与 DELETE 由 avatar_asset 行锁确定性串行，提交后不产生 deleted 引用', async () => {
+    let releaseSet!: () => void;
+    let reportSetLocked!: () => void;
+    const setMayCommit = new Promise<void>((resolve) => { releaseSet = resolve; });
+    const setLocked = new Promise<void>((resolve) => { reportSetLocked = resolve; });
+    let reportDeleteAttempted!: () => void;
+    const deleteAttempted = new Promise<void>((resolve) => { reportDeleteAttempted = resolve; });
+    let deleteLockReached = false;
+    const app = await makeApp(undefined, {
+      beforeAssetLock: async (operation) => { if (operation === 'soft_delete') reportDeleteAttempted(); },
+      afterAssetLock: async (operation) => {
+        if (operation === 'user_set') { reportSetLocked(); await setMayCommit; }
+        if (operation === 'soft_delete') deleteLockReached = true;
+      },
+    });
+    await seedAccount();
+    const assetId = (await upload(app)).json().avatar_asset.id as string;
+    const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+    const before = notifier.currentSeq();
+    const setting = app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: assetId } });
+    await setLocked;
+    const deleting = app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${assetId}`, headers: AUTH });
+    await deleteAttempted;
+    expect(deleteLockReached).toBe(false);
+    releaseSet();
+    const [put, del] = await Promise.all([setting, deleting]);
+    expect(put.statusCode).toBe(200);
+    expect(del.statusCode).toBe(409);
+    expect(del.json().error.code).toBe('avatar_in_use');
+    expect((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId).toBe(assetId);
+    expect((await new AvatarAssetRepository(t.db).findById(assetId))?.status).toBe('active');
+    expect(notifier.currentSeq()).toBe(before + 1);
+    await app.close();
+  });
+
+  it('Gate 7.5 R1：助手 set 与 DELETE 由同一资源锁串行；state/history 提交后只通知一次', async () => {
+    let releaseSet!: () => void;
+    let reportSetLocked!: () => void;
+    const setMayCommit = new Promise<void>((resolve) => { releaseSet = resolve; });
+    const setLocked = new Promise<void>((resolve) => { reportSetLocked = resolve; });
+    let reportDeleteAttempted!: () => void;
+    const deleteAttempted = new Promise<void>((resolve) => { reportDeleteAttempted = resolve; });
+    let deleteLockReached = false;
+    const notifier = { bump: vi.fn() };
+    const service = new AvatarService({
+      tx: new TransactionManager(t.db),
+      assetRepo: new AvatarAssetRepository(t.db),
+      stateRepo: new AgentAvatarStateRepository(t.db),
+      historyRepo: new AgentAvatarHistoryRepository(t.db),
+      userAccountRepo: new UserAccountRepository(t.db),
+      storage: new AvatarStorage(tempDir),
+      syncNotifier: notifier as never,
+      testHooks: {
+        beforeAssetLock: async (operation) => { if (operation === 'soft_delete') reportDeleteAttempted(); },
+        afterAssetLock: async (operation) => {
+          if (operation === 'agent_set') { reportSetLocked(); await setMayCommit; }
+          if (operation === 'soft_delete') deleteLockReached = true;
+        },
+      },
+    });
+    const asset = await new AvatarAssetRepository(t.db).create({ storageKey: 'race.png', originalName: 'race.png', mimeType: 'image/png', sizeBytes: 1, checksumSha256: 'b'.repeat(64), status: 'active' });
+    const actor = await new ActorRepository(t.db).create({ slug: `race-${ulid().slice(0, 8)}`, name: 'Race' });
+    const setting = service.setCurrentAvatar({ agentId: actor.id, avatarAssetId: asset.id, changedBy: 'ai', reason: 'set_my_avatar' });
+    await setLocked;
+    const deleting = service.softDelete(asset.id);
+    await deleteAttempted;
+    expect(deleteLockReached).toBe(false);
+    releaseSet();
+    const [, result] = await Promise.all([setting, deleting]);
+    expect(result.status).toBe('in_use');
+    expect((await new AgentAvatarStateRepository(t.db).getByAgent(actor.id))?.avatarAssetId).toBe(asset.id);
+    expect(await new AgentAvatarHistoryRepository(t.db).listByAgent(actor.id)).toHaveLength(1);
+    expect((await new AvatarAssetRepository(t.db).findById(asset.id))?.status).toBe('active');
+    expect(notifier.bump).toHaveBeenCalledTimes(1);
+  });
+
+  it('Gate 7.5 R1：软删除审计失败回滚资源状态且不发送 sync.updated', async () => {
+    const app = await makeApp();
+    const assetId = (await upload(app)).json().avatar_asset.id as string;
+    const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+    const before = notifier.currentSeq();
+    const auditFailure = vi.spyOn(AuditLogRepository.prototype, 'create').mockRejectedValueOnce(new Error('injected delete audit failure'));
+    const failed = await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${assetId}`, headers: AUTH });
+    auditFailure.mockRestore();
+    expect(failed.statusCode).toBe(500);
+    expect((await new AvatarAssetRepository(t.db).findById(assetId))?.status).toBe('active');
+    expect(notifier.currentSeq()).toBe(before);
     await app.close();
   });
 });

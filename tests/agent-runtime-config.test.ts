@@ -8,7 +8,7 @@ import {
   ProviderConnectionRepository,
   ProviderModelRepository,
 } from '../src/repository/index.js';
-import { buildApp } from '../src/server/app.js';
+import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { buildGate7ERuntimeToolsPut } from '../scripts/gate7-e-preflight.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -34,6 +34,7 @@ interface AgentLike {
   id: string;
   slug: string;
   name: string;
+  configuration_state: 'pending' | 'ready';
 }
 interface ProfileLike {
   agent_id: string;
@@ -128,6 +129,7 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(profile!.systemPrompt).toBe('');
       expect(profile!.lastEditedBy).toBe('user');
       expect(profile!.userManaged).toMatchObject({ configuration_state: 'pending' });
+      expect(agent.configuration_state).toBe('pending');
       await app.close();
     });
 
@@ -163,12 +165,14 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       const list = await app.inject({ method: 'GET', url: '/api/v1/agents', headers: AUTH });
       expect(list.statusCode).toBe(200);
       expect((list.json() as { agents: AgentLike[] }).agents).toHaveLength(1);
+      expect((list.json() as { agents: AgentLike[] }).agents[0]?.configuration_state).toBe('pending');
 
       const one = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
       expect(one.statusCode).toBe(200);
       const body = one.json() as { agent: AgentLike; profile: ProfileLike; runtime_config: unknown };
       expect(body.profile.system_prompt).toBe('');
       expect(body.runtime_config).toBeNull();
+      expect(body.agent.configuration_state).toBe('pending');
 
       const nf = await app.inject({ method: 'GET', url: '/api/v1/agents/no-such', headers: AUTH });
       expect(nf.statusCode).toBe(404);
@@ -312,6 +316,76 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
 
       const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
       expect(stored!.userManaged).toEqual({ configuration_state: 'pending', a: 1, b: 3, c: 4 });
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：配置状态不能经任意 user_managed 旁路写入', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const res = await app.inject({
+        method: 'PATCH', url: `/api/v1/agents/${agent.id}/profile`, headers: AUTH,
+        payload: { user_managed: { configuration_state: 'ready' } },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('validation_error');
+      expect((await new AgentProfileRepository(t.db).getByAgent(agent.id))?.userManaged).toEqual({ configuration_state: 'pending' });
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：pending 禁止会话；完成接口验证 Runtime、幂等置 ready 并推进 sync', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const pendingConversation = await app.inject({
+        method: 'POST', url: '/api/v1/conversations', headers: { ...AUTH, 'idempotency-key': 'pending-conversation' },
+        payload: { agent_id: agent.id, title: '不可创建' },
+      });
+      expect(pendingConversation.statusCode).toBe(409);
+      expect(pendingConversation.json().error.code).toBe('invalid_state');
+      const before = (await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: AUTH })).json().sync;
+      expect(before.agents.find((item: AgentLike) => item.id === agent.id).configuration_state).toBe('pending');
+      const incomplete = await app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
+      expect(incomplete.statusCode).toBe(409);
+
+      const connId = await seedProviderConnection('openrouter');
+      expect((await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'openai/gpt-4o-mini' },
+      })).statusCode).toBe(200);
+      const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+      const beforeComplete = notifier.currentSeq();
+      const complete = await app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
+      expect(complete.statusCode).toBe(200);
+      expect(complete.json().agent.configuration_state).toBe('ready');
+      expect(notifier.currentSeq()).toBe(beforeComplete + 1);
+      const replay = await app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
+      expect(replay.statusCode).toBe(200);
+      expect(notifier.currentSeq()).toBe(beforeComplete + 1);
+      expect((await new AuditLogRepository(t.db).listByTarget('agent_profile', agent.id)).filter((row) => row.action === 'agent.configuration_complete')).toHaveLength(1);
+
+      const changes = (await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(before.wall)}`, headers: AUTH })).json().sync;
+      expect(changes.agents.find((item: AgentLike) => item.id === agent.id).configuration_state).toBe('ready');
+      expect(Date.parse(changes.next_since)).toBeGreaterThan(Date.parse(before.wall));
+      const readyConversation = await app.inject({
+        method: 'POST', url: '/api/v1/conversations', headers: { ...AUTH, 'idempotency-key': 'ready-conversation' },
+        payload: { agent_id: agent.id, title: '可以创建' },
+      });
+      expect(readyConversation.statusCode).toBe(201);
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：数据库未知状态在列表、详情、sync 与会话入口均 fail-closed', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const profile = await new AgentProfileRepository(t.db).getByAgent(agent.id);
+      await new AgentProfileRepository(t.db).upsert({ ...profile!, userManaged: { configuration_state: 'future-state' }, updatedAt: new Date() });
+      const list = (await app.inject({ method: 'GET', url: '/api/v1/agents', headers: AUTH })).json();
+      expect(list.agents[0].configuration_state).toBe('pending');
+      const detail = (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH })).json();
+      expect(detail.agent.configuration_state).toBe('pending');
+      const sync = (await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: AUTH })).json().sync;
+      expect(sync.agents[0].configuration_state).toBe('pending');
+      const conversation = await app.inject({ method: 'POST', url: '/api/v1/conversations', headers: AUTH, payload: { agent_id: agent.id } });
+      expect(conversation.statusCode).toBe(409);
       await app.close();
     });
 

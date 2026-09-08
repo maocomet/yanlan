@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import { readAgentConfigurationState } from '../agent/configuration-state.js';
 import { AppError } from '../errors/AppError.js';
 import {
   ActorRepository,
+  AgentProfileRepository,
   AttachmentAssetRepository,
   ConversationRepository,
   MessageAttachmentRepository,
@@ -18,6 +20,7 @@ export interface ConversationRouteDeps {
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   actorRepo: ActorRepository;
+  profileRepo: AgentProfileRepository;
   /** v0.2 Gate 3b：会话详情 recent_messages 的 attachments 元数据装载。 */
   messageAttachmentRepo: MessageAttachmentRepository;
   assetRepo: AttachmentAssetRepository;
@@ -56,6 +59,13 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       const agent = await deps.actorRepo.findById(body.agent_id);
       if (agent === undefined) {
         throw new AppError('not_found', { message: `agent not found: ${body.agent_id}` });
+      }
+      const profile = await deps.profileRepo.getByAgent(body.agent_id);
+      if (readAgentConfigurationState(profile?.userManaged) !== 'ready') {
+        throw new AppError('invalid_state', {
+          message: `agent configuration is pending: ${body.agent_id}`,
+          userMessage: '请先完成助手配置，再开始聊天',
+        });
       }
       const now = new Date();
       const id = ulid();

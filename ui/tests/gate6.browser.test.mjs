@@ -24,7 +24,7 @@ const server = createServer(async (request, response) => {
     const headers = { 'content-type': mime.get(extname(file)) || 'application/octet-stream', 'x-content-type-options': 'nosniff' };
     if (relative === 'sw.js') { headers['cache-control'] = 'no-cache'; headers['service-worker-allowed'] = '/app/'; }
     response.writeHead(200, headers); response.end(body);
-  } catch (_) { response.writeHead(404); response.end('not found'); }
+  } catch { response.writeHead(404); response.end('not found'); }
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -59,7 +59,7 @@ try {
     holdGenerationStreams: false, generationStreamEvent: 'generation.completed', streamResolvers: [],
     syncEventStatus: 200, syncEventCalls: 0, uploadStatus: 201, holdUpload: false, uploadResolvers: [],
     attachmentByteStatus: { thumbnail: 404, content: 200 }, attachmentByteCalls: { thumbnail: 0, content: 0 },
-    agents: [], agentCreateCalls: 0, agentUpdateCalls: 0, agentCreateKeys: [], runtimePuts: [], profilePatches: [], conversations: [], avatarId: null, firstMessageCalls: 0,
+    agents: [], agentCreateCalls: 0, agentUpdateCalls: 0, agentCreateKeys: [], runtimePuts: [], runtimePutFailures: 0, profilePatches: [], configurationCompletes: 0, conversations: [], avatarId: null, firstMessageCalls: 0,
     avatarAssets: [{ id: 'avatar1', original_name: 'me.png', mime_type: 'image/png', status: 'active' }],
   };
 
@@ -86,12 +86,13 @@ try {
     if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [{ id: 'deepseek-chat', model: 'deepseek-chat', available: true }], fetched_at: new Date().toISOString(), stale: false, next_cursor: null });
     if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [{ id: 'mcp-ro', name: '只读记忆', enabled: true, status: 'connected', read_only: true }] });
-    if (path === '/agents' && method === 'POST') { mock.agentCreateCalls += 1; mock.agentCreateKeys.push(request.headers()['idempotency-key']); const body = request.postDataJSON(); const agent = { id: `a${mock.agents.length + 1}`, slug: body.slug, name: body.name, kind: 'ai', status: 'active' }; mock.agents.push(agent); return json(route, 201, { agent, profile: { agent_id: agent.id, tagline: body.tagline, about: body.about, system_prompt: body.system_prompt, user_managed: { configuration_state: 'pending' } }, configuration: { state: 'pending' } }); }
+    if (path === '/agents' && method === 'POST') { mock.agentCreateCalls += 1; mock.agentCreateKeys.push(request.headers()['idempotency-key']); const body = request.postDataJSON(); const agent = { id: `a${mock.agents.length + 1}`, slug: body.slug, name: body.name, kind: 'ai', status: 'active', configuration_state: 'pending' }; mock.agents.push(agent); return json(route, 201, { agent, profile: { agent_id: agent.id, tagline: body.tagline, about: body.about, system_prompt: body.system_prompt, user_managed: { configuration_state: 'pending' } }, configuration: { state: 'pending' } }); }
     if (path === '/agents') return json(route, 200, { agents: mock.agents, next_cursor: null });
     if (/^\/agents\/a\d+$/.test(path) && method === 'PATCH') { mock.agentUpdateCalls += 1; const body = request.postDataJSON(); const agent = mock.agents.find((a) => path.endsWith(a.id)); Object.assign(agent, body); return json(route, 200, { agent }); }
-    if (/^\/agents\/a\d+$/.test(path) && method === 'GET') { const agent = mock.agents.find((a) => path.endsWith(a.id)); return json(route, 200, { agent, profile: { tagline: '温柔', about: '测试助手', system_prompt: '安全回复', user_managed: { configuration_state: 'ready' } }, runtime_config: mock.runtimePuts.at(-1)?.body || null }); }
-    if (/^\/agents\/a\d+\/runtime$/.test(path) && method === 'PUT') { const body = request.postDataJSON(); mock.runtimePuts.push({ path, body }); return json(route, 200, { runtime_config: { id: 'r1', agent_id: path.split('/')[2], ...body } }); }
+    if (/^\/agents\/a\d+$/.test(path) && method === 'GET') { const agent = mock.agents.find((a) => path.endsWith(a.id)); return json(route, 200, { agent, profile: { tagline: '温柔', about: '测试助手', system_prompt: '安全回复', user_managed: { configuration_state: agent.configuration_state } }, runtime_config: mock.runtimePuts.at(-1)?.body || null }); }
+    if (/^\/agents\/a\d+\/runtime$/.test(path) && method === 'PUT') { if (mock.runtimePutFailures-- > 0) return json(route, 503, { error: { code: 'provider_error', user_message: 'Runtime 保存失败' } }); const body = request.postDataJSON(); mock.runtimePuts.push({ path, body }); return json(route, 200, { runtime_config: { id: 'r1', agent_id: path.split('/')[2], ...body } }); }
     if (/^\/agents\/a\d+\/profile$/.test(path) && method === 'PATCH') { mock.profilePatches.push(request.postDataJSON()); return json(route, 200, { profile: { agent_id: path.split('/')[2], ...request.postDataJSON() } }); }
+    if (/^\/agents\/a\d+\/configuration\/complete$/.test(path) && method === 'POST') { mock.configurationCompletes += 1; const agent = mock.agents.find((a) => path.includes(`/${a.id}/`)); agent.configuration_state = 'ready'; return json(route, 200, { agent, configuration: { state: 'ready' } }); }
     if (/^\/agents\/a\d+\/mcp-links$/.test(path)) return json(route, 200, { mcp_links: [] });
     if (/^\/agents\/a\d+\/mcp-links\/mcp-ro$/.test(path) && method === 'PUT') return json(route, 200, { mcp_link: { agent_id: path.split('/')[2], mcp_server_id: 'mcp-ro', enabled: request.postDataJSON().enabled } });
     if (path === '/conversations' && method === 'POST') { const body = request.postDataJSON(); const conversation = { id: `first-${mock.conversations.length + 1}`, agent_id: body.agent_id, title: body.title, status: 'active' }; mock.conversations.push(conversation); return json(route, 201, { conversation }); }
@@ -167,8 +168,9 @@ try {
   mock.connections[0].status = 'ok'; await page.evaluate(() => bootstrapBackend(true));
   mock.connectionLoadFailures = 1; await page.evaluate(() => document.querySelector('[data-create-agent]').click());
   await page.waitForFunction(() => document.querySelector('#g75Form .g75-error')?.textContent.includes('加载失败'));
+  await page.fill('#g75Form [name=name]', '陈旧选项不得提交'); await page.click('#g75Form [type=submit]');
   assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]');
-  passed('assistant wizard reports backend capability loading failure without creating a partial agent');
+  passed('assistant wizard clears stale options and refuses submit after backend capability loading failure');
   await page.waitForSelector('[data-create-agent]', { state: 'attached' }); await page.evaluate(() => document.querySelector('[data-create-agent]').click()); await page.waitForSelector('#gate75AgentScreen.open');
   await page.fill('#g75Form [name=name]', '小岚');
   assert.match(await page.inputValue('#g75Form [name=slug]'), /^[a-z0-9-]+$/);
@@ -177,20 +179,29 @@ try {
   await page.fill('#g75Form [name=system_prompt]', '只做安全回复');
   await page.selectOption('#g75Form [name=memory]', 'off');
   await page.check('#g75Form [name=mcp][value="mcp-ro"]');
+  mock.runtimePutFailures = 1;
   await page.evaluate(() => { const button = document.querySelector('#g75Form [type=submit]'); button.click(); button.click(); });
   await waitFor(() => mock.agentCreateCalls === 1, 'agent create');
+  await page.waitForFunction(() => document.querySelector('#g75Form .g75-error')?.textContent.includes('Runtime 保存失败'));
+  assert.equal(mock.conversations.length, 0); assert.equal(mock.agents[0].configuration_state, 'pending');
+  await page.click('#gate75AgentScreen [data-close]'); await page.evaluate(() => bootstrapBackend(true));
+  await page.waitForFunction(() => document.querySelector('.chat-item.pending')?.textContent.includes('待配置'));
+  await page.evaluate(() => document.querySelector('.chat-item.pending').click()); await page.waitForFunction(() => document.querySelector('#gate75AgentScreen.open #g75Title')?.textContent.includes('继续配置'));
+  await page.check('#g75Form [name=mcp][value="mcp-ro"]');
+  await page.click('#g75Form [type=submit]');
   await page.waitForFunction(() => window.curConversation?.id?.startsWith('first-') && document.getElementById('scr-chat').classList.contains('open'), null, { timeout: 5000 });
   assert.equal(mock.agentCreateCalls, 1); assert.equal(new Set(mock.agentCreateKeys).size, 1);
   assert.deepEqual(mock.runtimePuts.at(-1).body, { runtime_type: 'deepseek', model: 'deepseek-chat', params: { memory_recall: { mode: 'off' } }, capabilities: { tools: true }, provider_connection_id: mock.connections[0].id });
-  assert.equal(mock.profilePatches.at(-1).user_managed.configuration_state, 'ready');
+  assert.equal(mock.configurationCompletes, 1); assert.equal(mock.agents[0].configuration_state, 'ready');
   await page.fill('#msgInput', '第一条消息'); mock.failFirstMessage = false; await page.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true }))); await waitFor(() => mock.firstMessageCalls === 1, 'first assistant message');
   mock.failFirstMessage = true;
-  passed('empty account creates one recoverable assistant, uses backend runtime/model/read-only MCP and sends first message');
+  passed('mid-wizard failure survives reload, pending resumes without duplicate agent/session, then ready enters chat');
 
   const conversationCountBeforeEdit = mock.conversations.length;
+  const agentUpdatesBeforeEdit = mock.agentUpdateCalls;
   await page.evaluate(() => { openScreen('scr-contacts'); document.querySelector('[data-edit]')?.click(); });
   await page.waitForSelector('#gate75AgentScreen.open'); await page.fill('#g75Form [name=name]', '小岚（已编辑）'); await page.click('#g75Form [type=submit]');
-  await waitFor(() => mock.agentUpdateCalls === 1, 'agent edit');
+  await waitFor(() => mock.agentUpdateCalls === agentUpdatesBeforeEdit + 1, 'agent edit');
   assert.equal(mock.conversations.length, conversationCountBeforeEdit);
   passed('assistant edit reuses the wizard and does not create a duplicate conversation');
 

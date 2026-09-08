@@ -25,6 +25,17 @@ export class UserAccountRepository extends BaseRepository {
     return row;
   }
 
+  /** 头像变更的引用方行锁；调用方必须先锁目标 avatar_asset。 */
+  async getPrimaryForUpdate(): Promise<UserAccountRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(userAccount)
+      .orderBy(userAccount.createdAt)
+      .limit(1)
+      .for('update');
+    return row;
+  }
+
   async findById(id: string): Promise<UserAccountRow | undefined> {
     const [row] = await this.db.select().from(userAccount).where(eq(userAccount.id, id)).limit(1);
     return row;

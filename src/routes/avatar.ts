@@ -1,17 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository, AvatarAssetRepository, UserAccountRepository } from '../repository/index.js';
-import type { TransactionManager } from '../db/db.js';
-import type { GlobalEventBus } from '../sse/global-bus.js';
+import { AuditLogRepository, UserAccountRepository } from '../repository/index.js';
 import { type AvatarService } from '../avatar/index.js';
 import { guardCursor, parseIntQuery, toAvatarAssetDto, toCurrentAvatarDto } from './dto.js';
 
 export interface AvatarRouteDeps {
   service: AvatarService;
   auditRepo: AuditLogRepository;
-  tx: TransactionManager;
   accountRepo: UserAccountRepository;
-  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -20,7 +16,7 @@ export interface AvatarRouteDeps {
  *   8.0（8-1）正式校验：大小上限 413 → 声明白名单 → 魔数与声明一致 → 尺寸解析 → 填充 width/height；
  *   **checksum 去重** → 同 checksum 已有 active → 200 + 既有 id（不重复写盘）；
  * - GET /api/v1/avatar-assets：active 资源游标分页（元数据，不含文件字节）；
- * - DELETE /api/v1/avatar-assets/:id：软删未使用资源（7-5）——active 且未被 agent_avatar_state
+ * - DELETE /api/v1/avatar-assets/:id：软删未使用资源（7-5）——active 且未被 agent_avatar_state/user_account
  *   引用（引用 → 409 avatar_in_use）；已 deleted → 幂等 204（历史保留）；不存在 → 404；
  * - GET /api/v1/agents/:id/avatar：当前头像状态 + 关联资源元数据；无 → null（§16 §12 ⑦，非 404）；
  * - GET /api/v1/avatar-assets/:id/content：从磁盘流式返回（§16 §12 ②：本关提供；active/deleted 均可读）。
@@ -45,39 +41,12 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
       properties: { avatar_asset_id: { type: 'string', minLength: 1, maxLength: 64 } } } },
   }, async (req) => {
     const { avatar_asset_id: avatarAssetId } = req.body as { avatar_asset_id: string };
-    const changed = await deps.tx.tx(async (client) => {
-      const accounts = new UserAccountRepository(client);
-      const assets = new AvatarAssetRepository(client);
-      const audit = new AuditLogRepository(client);
-      const account = await accounts.getPrimary();
-      if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
-      const asset = await assets.findById(avatarAssetId);
-      if (asset === undefined || asset.status !== 'active') {
-        throw new AppError('not_found', { message: 'avatar asset unavailable', userMessage: '所选头像不存在或已停用' });
-      }
-      if (account.avatarAssetId === avatarAssetId) return false;
-      await accounts.setAvatar(account.id, avatarAssetId);
-      await audit.create({ actor: 'user', action: 'user.avatar_set', targetType: 'user_account', targetId: account.id,
-        before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: avatarAssetId }, requestId: req.id, ip: req.ip });
-      return true;
-    });
-    if (changed) deps.syncNotifier?.bump();
+    await deps.service.setUserAvatar(avatarAssetId, { requestId: req.id, ip: req.ip });
     return { avatar: await meAvatarDto() };
   });
 
   app.delete('/api/v1/me/avatar', async (req, reply) => {
-    const changed = await deps.tx.tx(async (client) => {
-      const accounts = new UserAccountRepository(client);
-      const audit = new AuditLogRepository(client);
-      const account = await accounts.getPrimary();
-      if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
-      if (account.avatarAssetId === null) return false;
-      await accounts.setAvatar(account.id, null);
-      await audit.create({ actor: 'user', action: 'user.avatar_remove', targetType: 'user_account', targetId: account.id,
-        before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: null }, requestId: req.id, ip: req.ip });
-      return true;
-    });
-    if (changed) deps.syncNotifier?.bump();
+    await deps.service.clearUserAvatar({ requestId: req.id, ip: req.ip });
     reply.code(204);
     return reply.send();
   });
@@ -133,27 +102,18 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
 
   app.delete('/api/v1/avatar-assets/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const result = await deps.service.softDelete(id);
+    const result = await deps.service.softDelete(id, { requestId: req.id, ip: req.ip });
     switch (result.status) {
       case 'not_found':
         throw new AppError('not_found', { message: `avatar_asset not found: ${id}` });
       case 'in_use':
-        // 7-5：被 agent_avatar_state 引用（FK restrict）→ 409 avatar_in_use（需 AI 先换头像）。
-        throw new AppError('avatar_in_use', { message: `avatar_asset ${id} 已被 agent_avatar_state 引用，不能删除` });
+        // 7-5：被助手或本人头像引用（FK restrict）→ 409 avatar_in_use。
+        throw new AppError('avatar_in_use', { message: `avatar_asset ${id} 正在被头像状态引用，不能删除` });
       case 'already_deleted':
         // 已 deleted → 幂等 204（历史保留；本关选择幂等而非 404，见报告）。
         reply.code(204);
         return reply.send();
       case 'deleted': {
-        await deps.auditRepo.create({
-          actor: 'user',
-          action: 'avatar_asset.delete',
-          targetType: 'avatar_asset',
-          targetId: id,
-          before: toAvatarAssetDto(result.asset),
-          requestId: req.id,
-          ip: req.ip,
-        });
         reply.code(204);
         return reply.send();
       }

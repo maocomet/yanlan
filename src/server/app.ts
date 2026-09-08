@@ -95,7 +95,7 @@ import {
   ToolRegistry,
   UnifiedToolExecutor,
 } from '../tools/index.js';
-import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES } from '../avatar/index.js';
+import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES, type AvatarMutationTestHooks } from '../avatar/index.js';
 import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry.js';
 import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
@@ -316,6 +316,8 @@ export interface BuildAppOptions {
   mcpServerTestTimeoutMs?: number;
   /** 7.1 Avatar 上传解码后字节上限（测试注入小值验证超限拒绝）；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。 */
   avatarMaxUploadBytes?: number;
+  /** Gate 7.5 R1：头像资源行锁/commit 确定性交错测试钩子；生产不注入。 */
+  avatarMutationTestHooks?: AvatarMutationTestHooks;
   /**
    * 8.0（8-2）rate limit：测试显式开启 / 覆盖阈值；缺省按 config（缺省关闭）。
    * 阈值缺省 = §16 确认 §12 ①（全局 300/min、messages 60/min、generations+retry 10/min、上传 10/hour）。
@@ -505,6 +507,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       conversationRepo,
       messageRepo,
       actorRepo,
+      profileRepo: new AgentProfileRepository(opts.db),
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
       syncNotifier,
@@ -901,9 +904,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       historyRepo: avatarHistoryRepo,
       userAccountRepo: new UserAccountRepository(opts.db),
       storage: avatarStorage,
+      syncNotifier,
+      testHooks: opts.avatarMutationTestHooks,
       maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
     });
-    registerAvatarRoutes(app, { service: avatarService, auditRepo, tx, accountRepo: new UserAccountRepository(opts.db), syncNotifier });
+    registerAvatarRoutes(app, { service: avatarService, auditRepo, accountRepo: new UserAccountRepository(opts.db) });
 
     // v0.2 Gate 3b：附件 API（上传 / 元数据 / content+Range / thumbnail / delete）。
     // 上传幂等手工接入 IdempotencyService（multipart 的 req.body 不可哈希，见路由内注释）。

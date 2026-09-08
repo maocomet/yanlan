@@ -869,11 +869,11 @@ async function loadAgent(agent,index){
     api(`/agents/${encodeURIComponent(agent.id)}/mcp-links`).catch(()=>({mcp_links:[]}))
   ]);
   const profile=detail?.profile||{};const runtime=detail?.runtime_config||{};
-  Object.assign(agent,{profile,runtime_config:runtime,runtimeType:runtime.runtime_type,provider_connection_id:runtime.provider_connection_id,model:runtime.model||'未配置模型',emoji:profile.avatar_emoji||agent.name?.slice(0,1)||'AI',grad:agentGradient(index),mcpLinks:links?.mcp_links||[],mcps:[]});
+  Object.assign(agent,{profile,runtime_config:runtime,configuration_state:detail?.agent?.configuration_state||agent.configuration_state||'pending',runtimeType:runtime.runtime_type,provider_connection_id:runtime.provider_connection_id,model:runtime.model||'未配置模型',emoji:profile.avatar_emoji||agent.name?.slice(0,1)||'AI',grad:agentGradient(index),mcpLinks:links?.mcp_links||[],mcps:[]});
   agent.mcps=agent.mcpLinks.filter(link=>link.enabled).map(link=>MCP_SERVERS.find(server=>server.id===link.mcp_server_id)?.name).filter(Boolean);
   const convs=conversations?.conversations||[];CONVS[agent.id]=convs.map(c=>({...c,time:formatTime(c.last_message_at||c.updated_at),preview:'暂无消息',arch:c.status==='archived'}));
   const latest=CONVS[agent.id][0];if(latest){try{const snapshot=await api(`/conversations/${encodeURIComponent(latest.id)}?limit=1`);const message=snapshot?.recent_messages?.at(-1);latest.preview=message?.content||'暂无消息';agent.preview=latest.preview;agent.time=latest.time;}catch(_){}}
-  else{agent.preview='还没有会话';agent.time='';}
+  else{agent.preview=agent.configuration_state==='ready'?'还没有会话':'待配置 · 点击继续';agent.time='';}
   agent.avatarLoading=true;loadAvatar(agent).finally(()=>{agent.avatarLoading=false;renderChatList();renderContacts();});
   return agent;
 }
@@ -1110,8 +1110,9 @@ function renderChatList(){
   if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>还没有联系人</b><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
   AGENTS.forEach(a=>{
     const item=document.createElement('div');item.className='chat-item';
-    item.innerHTML=`${avatarHtml(a)}<div class="chat-info"><div class="chat-row1"><span class="chat-name">${escapeHtml(a.name)}</span><span class="chat-time">${escapeHtml(a.time)}</span></div><div class="chat-preview">${escapeHtml(a.preview)}</div></div>`;
-    item.addEventListener('click',()=>openChat(a));
+    const pending=a.configuration_state!=='ready';item.classList.toggle('pending',pending);
+    item.innerHTML=`${avatarHtml(a)}<div class="chat-info"><div class="chat-row1"><span class="chat-name">${escapeHtml(a.name)}${pending?' · 待配置':''}</span><span class="chat-time">${escapeHtml(a.time)}</span></div><div class="chat-preview">${escapeHtml(pending?'点击继续完成助手配置':a.preview)}</div></div>`;
+    item.addEventListener('click',()=>pending?window.YanlanGate75?.openEdit(a.id):openChat(a));
     list.appendChild(item);
   });
 }
@@ -1142,7 +1143,7 @@ function renderContacts(){
       <div class="ac-head">
         ${avatarHtml(a)}
         <div class="ac-meta">
-          <div class="ac-name">${escapeHtml(a.name)}</div>
+          <div class="ac-name">${escapeHtml(a.name)}${a.configuration_state==='ready'?'':' · 待配置'}</div>
           <div class="ac-model-toggle" data-panel="am-${a.id}">
             <span>${escapeHtml(a.model)}</span><span class="achev">⌄</span>
           </div>
@@ -1167,7 +1168,8 @@ function renderContacts(){
 
     // build model chips
     const mc=card.querySelector('#mc-'+a.id);
-    modelsForAgent(a).forEach(m=>{
+    let agentModels=[];if(a.runtime_config&&a.configuration_state==='ready'){try{agentModels=modelsForAgent(a);}catch{agentModels=[a.model].filter(Boolean);}}
+    agentModels.forEach(m=>{
       const chip=document.createElement('div');chip.className='model-chip'+(m===a.model?' sel':'');chip.textContent=m;
       chip.addEventListener('click',async()=>{
         if(!a.runtime_config){showToast('这个助手还没有配置运行方式');return;}
@@ -1305,6 +1307,7 @@ function isApiBackedAgent(agent){
   return agent.connectionType==='api' || agent.source==='api' || Boolean(providerId) || runtimeType==='openrouter' || runtimeType==='glm';
 }
 async function openChat(agent,conversation=null){
+  if(agent.configuration_state!=='ready'){window.YanlanGate75?.openEdit(agent.id);return;}
   curAgent=agent;
   document.getElementById('chatName').textContent=agent.name;
   const ta=document.getElementById('typingAv');ta.innerHTML=agent.avatarUrl?`<img src="${escapeHtml(agent.avatarUrl)}" alt="">`:escapeHtml(agent.emoji);ta.style.background=agent.grad;

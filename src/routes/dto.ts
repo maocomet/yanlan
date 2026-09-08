@@ -1,4 +1,5 @@
 import { AppError } from '../errors/AppError.js';
+import { readAgentConfigurationState } from '../agent/configuration-state.js';
 import type {
   ActorRow,
   AgentAvatarStateRow,
@@ -127,13 +128,14 @@ export function toRevisionDto(row: MessageRevisionRow) {
 }
 
 /** Agent（ai_actor）DTO（5.7 Agent API 最小集）。 */
-export function toAgentDto(row: ActorRow) {
+export function toAgentDto(row: ActorRow, profile?: AgentProfileRow) {
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
     kind: row.kind,
     status: row.status,
+    configuration_state: readAgentConfigurationState(profile?.userManaged),
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
   };

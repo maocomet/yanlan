@@ -13,6 +13,7 @@ import {
 } from '../db/schema/index.js';
 import type { DbClient } from '../db/db.js';
 import type { UserPreferencesRow } from '../repository/index.js';
+import { readAgentConfigurationState } from '../agent/configuration-state.js';
 
 /**
  * v0.2 Gate 6 §8.4：同步服务——bootstrap 快照 + changes 增量（watermark 游标）。
@@ -36,6 +37,7 @@ export interface SyncAgentDto {
   status: string;
   updated_at: string;
   system_prompt: string;
+  configuration_state: 'pending' | 'ready';
 }
 
 export interface SyncConversationDto {
@@ -210,8 +212,9 @@ export class SyncService {
         slug: a.slug,
         kind: a.kind,
         status: a.status,
-        updated_at: a.updatedAt.toISOString(),
+        updated_at: new Date(Math.max(a.updatedAt.getTime(), p?.updatedAt.getTime() ?? 0)).toISOString(),
         system_prompt: p?.systemPrompt ?? '',
+        configuration_state: readAgentConfigurationState(p?.userManaged),
       };
     });
   }

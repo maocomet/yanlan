@@ -1,5 +1,22 @@
 # Gate 7.5 助手创建与用户头像本地验收报告（2026-09-08）
 
+## Gate 7.5 R1 复审返修状态
+
+- [~] P1-1：待配置助手跨刷新/跨设备恢复与会话创建 fail-closed。
+- [~] P1-2：头像设置/清空与资源软删除竞态。
+
+以上两项仅在代码、聚焦测试、完整非 DB 回归及可安全执行的隔离 PostgreSQL 验证证据齐全后恢复为 `[x]`；Gate 7.5 总项继续保持未完成。
+
+### R1 实现与当前证据（2026-09-08）
+
+- 分支 `codex/v0.2-gate75-r1-p1-fixes`，独立 worktree `C:\Users\hp\.codex\worktrees\a35e\yannan`，精确基线 `ef0a14c12f9843bc2d5f08a546583b5a6ea6212e`；该提交与 `codex/v0.2-gate7-r3-real-validation` 当时 HEAD 一致且祖先核验 exit 0。未修改 `D:\yannan` 主工作区或其他 worktree。
+- P1-1 新增唯一 `pending|ready` 解析/写入契约。缺失、未知字符串、非法类型均 fail-closed 为 `pending`；普通 profile patch 禁止写 `configuration_state`。Agent 列表、详情、sync bootstrap/changes 正式返回配置状态，Agent 的同步 `updated_at` 取 actor/profile 较新值。专用完成接口在事务内锁 profile、确认 Runtime 已落库后才置 ready，审计同事务，重复完成不重复审计或通知。会话创建对非 ready 返回项目既有 `409 invalid_state`。
+- UI 对 pending 明示“待配置”，点击恢复同一助手的向导，不进入聊天或自动建会话；Runtime/模型/MCP 加载开始时先清空旧选项，任一加载失败均禁止提交。创建/续配仍使用同一助手 ID，各写步骤幂等；ready 后才进入或按需创建会话。
+- P1-2 的统一锁序为 `avatar_asset FOR UPDATE` → `user_account` 或 `agent_avatar_state` 引用方行。软删除、本人设置/清空、助手设置/清空均遵守该顺序；资源 active 校验在锁内。软删除数据与 `avatar_asset.delete` 审计同事务；本人变更数据与审计同事务；`sync.updated` 统一只在事务成功返回后触发，幂等无变化、冲突或回滚均不通知。
+- 新增 PostgreSQL barrier hooks：`beforeAssetLock` 与 `afterAssetLock` 精确证明第二个事务阻塞在同一资源行，不使用 sleep；用例覆盖本人 PUT-vs-DELETE、助手 set-vs-DELETE、state/history、审计失败回滚及通知次数。
+- 已通过：`npm run typecheck`、`npm run build`、`npm run build:scripts`、修改范围 targeted ESLint、`node --check`、完整浏览器自动化（9 + 29 checks）、完整非 DB Vitest（66 files passed / 42 skipped；626 passed / 491 skipped）。
+- R1 数据库用例尚未执行：当前主机未设置 `TEST_DATABASE_URL`/`DATABASE_URL`/`TEST_DB_SSH_HOST`，127.0.0.1:5432/5433 均不可达，无 PostgreSQL/psql、Docker 或 Podman。未读取真实 Secret、未复用 staging 隧道；新增 DB tests 在显式 `SKIP_DB_TESTS=1` 运行中为 skipped，绝不记为 passed。因而两个 R1 子项暂保留 `[~]`，等待原 Codex 在安全显式 `_test` 数据库应用 0000–0012 后复审实跑。
+
 ## 1. 范围与结论
 
 - 工作树：`D:\yannan.worktrees\gate7-r3-real-validation`
@@ -26,7 +43,7 @@ Gate 7 报告的过期标题先由独立提交 `e90ff228789b168234e5fa0be6d170f4
 
 1. `PUT /api/v1/agents/:id/runtime`：选择后端返回的 Runtime、Provider connection 与模型，记忆默认 `off`；
 2. `PUT /api/v1/agents/:id/mcp-links/:server_id`：仅展示并绑定后端标记为只读的 MCP；
-3. `PATCH /api/v1/agents/:id/profile`：配置完成后写入 `configuration_state=ready`；
+3. `POST /api/v1/agents/:id/configuration/complete`：后端确认必要 Runtime 已成功落库后，受控写入 `configuration_state=ready`；普通 profile patch 不接受该业务状态；
 4. `POST /api/v1/conversations`：仅新建助手时创建首个会话。
 
 中途失败保留可识别的 pending 助手，重试沿用相同助手而不重复创建。编辑复用同一向导和 `PATCH /api/v1/agents/:id`，不会额外创建会话；前端没有替助手设置头像的入口。

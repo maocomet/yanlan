@@ -1,5 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
+import {
+  hasConfigurationStatePatch,
+  readAgentConfigurationState,
+  setAgentConfigurationState,
+} from '../agent/configuration-state.js';
 import { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
@@ -113,12 +118,12 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
             tagline: body.tagline ?? null,
             about: body.about ?? null,
             systemPrompt: body.system_prompt ?? '',
-            userManaged: { configuration_state: 'pending' },
+            userManaged: setAgentConfigurationState({}, 'pending'),
             lastEditedBy: 'user',
             updatedAt: now,
           });
           const responseBody = {
-            agent: toAgentDto(actor),
+            agent: toAgentDto(actor, profile),
             profile: toAgentProfileDto(profile),
             configuration: { state: 'pending', next_step: 'runtime' },
           };
@@ -152,7 +157,8 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
     const query = req.query as { limit?: string; cursor?: string };
     const limit = parseIntQuery(query.limit, 50);
     const page = await deps.actorRepo.list({ limit, cursor: query.cursor });
-    return { agents: page.items.map(toAgentDto), next_cursor: page.next_cursor };
+    const profiles = await Promise.all(page.items.map((actor) => deps.profileRepo.getByAgent(actor.id)));
+    return { agents: page.items.map((actor, index) => toAgentDto(actor, profiles[index])), next_cursor: page.next_cursor };
   });
 
   app.get('/api/v1/agents/:id', async (req) => {
@@ -164,7 +170,7 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
     const profile = await deps.profileRepo.getByAgent(id);
     const runtime = await deps.runtimeConfigRepo.findByAgent(id);
     return {
-      agent: toAgentDto(actor),
+      agent: toAgentDto(actor, profile),
       profile: profile !== undefined ? toAgentProfileDto(profile) : null,
       runtime_config: runtime !== undefined ? toRuntimeConfigDto(runtime) : null,
     };
@@ -189,9 +195,10 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         const audit = new AuditLogRepository(client);
         const existing = await actors.findById(id);
         if (existing === undefined) throw new AppError('not_found', { message: `agent not found: ${id}` });
+        const profile = await new AgentProfileRepository(client).getByAgent(id);
         const updated = await actors.update(id, { ...(slug !== undefined ? { slug } : {}), ...(name !== undefined ? { name } : {}) });
         await audit.create({ actor: 'user', action: 'agent.update', targetType: 'agent', targetId: id,
-          before: toAgentDto(existing), after: toAgentDto(updated!), requestId: req.id, ip: req.ip });
+          before: toAgentDto(existing, profile), after: toAgentDto(updated!, profile), requestId: req.id, ip: req.ip });
         return updated!;
       });
     } catch (err) {
@@ -201,7 +208,8 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       throw err;
     }
     deps.syncNotifier?.bump();
-    return { agent: toAgentDto(row) };
+    const profile = await deps.profileRepo.getByAgent(id);
+    return { agent: toAgentDto(row, profile) };
   });
 
   app.patch(
@@ -239,6 +247,12 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       if (Object.keys(body).length === 0) {
         throw new AppError('validation_error', { message: '至少提供一项要更新的字段' });
       }
+      if (hasConfigurationStatePatch(body.user_managed)) {
+        throw new AppError('validation_error', {
+          message: 'configuration_state 只能由配置完成接口更新',
+          userMessage: '助手配置状态不能直接修改',
+        });
+      }
       // partial 合并：未提字段保留既有值（upsert 是全行覆盖，先读后并）。
       const existing = await deps.profileRepo.getByAgent(id);
       // 7.0：user_managed 同语义——只更新传入的顶层键，未提顶层键保留（jsonb 部分合并）。
@@ -273,4 +287,51 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       return { profile: toAgentProfileDto(row) };
     },
   );
+
+  app.post('/api/v1/agents/:id/configuration/complete', async (req) => {
+    const { id } = req.params as { id: string };
+    const result = await deps.tx.tx(async (client) => {
+      const actors = new ActorRepository(client);
+      const profiles = new AgentProfileRepository(client);
+      const runtimes = new RuntimeConfigRepository(client);
+      const audit = new AuditLogRepository(client);
+      const actor = await actors.findById(id);
+      if (actor === undefined) throw new AppError('not_found', { message: `agent not found: ${id}` });
+      const profile = await profiles.getByAgentForUpdate(id);
+      if (profile === undefined) throw new AppError('invalid_state', { message: 'agent profile missing' });
+      if (readAgentConfigurationState(profile.userManaged) === 'ready') {
+        return { changed: false as const, actor, profile };
+      }
+      const runtime = await runtimes.findByAgent(id);
+      if (runtime === undefined) {
+        throw new AppError('invalid_state', {
+          message: 'agent runtime is not configured',
+          userMessage: '请先完成 Runtime 与模型配置',
+        });
+      }
+      const updated = await profiles.upsert({
+        ...profile,
+        userManaged: setAgentConfigurationState(profile.userManaged, 'ready'),
+        lastEditedBy: 'user',
+        updatedAt: new Date(),
+      });
+      await audit.create({
+        actor: 'user',
+        action: 'agent.configuration_complete',
+        targetType: 'agent_profile',
+        targetId: id,
+        before: { configuration_state: readAgentConfigurationState(profile.userManaged) },
+        after: { configuration_state: 'ready' },
+        requestId: req.id,
+        ip: req.ip,
+      });
+      return { changed: true as const, actor, profile: updated };
+    });
+    if (result.changed) deps.syncNotifier?.bump();
+    return {
+      agent: toAgentDto(result.actor, result.profile),
+      profile: toAgentProfileDto(result.profile),
+      configuration: { state: 'ready' },
+    };
+  });
 }
