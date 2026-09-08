@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
@@ -9,6 +9,7 @@ import {
   ProviderModelRepository,
 } from '../src/repository/index.js';
 import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
+import type { AgentRouteTestHooks } from '../src/routes/agent.js';
 import { buildGate7ERuntimeToolsPut } from '../scripts/gate7-e-preflight.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -66,8 +67,8 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
     await t?.pool.end();
   });
 
-  async function makeApp(partial: Partial<AppConfig> = {}) {
-    return buildApp({ config: testConfig(partial), db: t.db, logger: false });
+  async function makeApp(partial: Partial<AppConfig> = {}, agentRouteTestHooks?: AgentRouteTestHooks) {
+    return buildApp({ config: testConfig(partial), db: t.db, logger: false, agentRouteTestHooks });
   }
 
   async function createAgent(app: Awaited<ReturnType<typeof makeApp>>, slug = 'test-agent', name = '测试 Agent') {
@@ -386,6 +387,108 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(sync.agents[0].configuration_state).toBe('pending');
       const conversation = await app.inject({ method: 'POST', url: '/api/v1/conversations', headers: AUTH, payload: { agent_id: agent.id } });
       expect(conversation.statusCode).toBe(409);
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：profile PATCH 先锁时 complete 等待同一行锁，最终 ready 且普通字段保留', async () => {
+      let targetId = '';
+      let releasePatch!: () => void;
+      let reportPatchLocked!: () => void;
+      let reportCompleteAttempted!: () => void;
+      const patchMayCommit = new Promise<void>((resolve) => { releasePatch = resolve; });
+      const patchLocked = new Promise<void>((resolve) => { reportPatchLocked = resolve; });
+      const completeAttempted = new Promise<void>((resolve) => { reportCompleteAttempted = resolve; });
+      let completeLockReached = false;
+      const app = await makeApp({}, {
+        beforeProfileLock: async (operation, agentId) => {
+          if (agentId === targetId && operation === 'configuration_complete') reportCompleteAttempted();
+        },
+        afterProfileLock: async (operation, agentId) => {
+          if (agentId !== targetId) return;
+          if (operation === 'profile_update') { reportPatchLocked(); await patchMayCommit; }
+          if (operation === 'configuration_complete') completeLockReached = true;
+        },
+      });
+      const agent = await createAgent(app);
+      targetId = agent.id;
+      const connId = await seedProviderConnection('openrouter');
+      expect((await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'openai/gpt-4o-mini' },
+      })).statusCode).toBe(200);
+      const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+      const before = notifier.currentSeq();
+      const patching = app.inject({ method: 'PATCH', url: `/api/v1/agents/${agent.id}/profile`, headers: AUTH, payload: { tagline: '锁后合并' } });
+      await patchLocked;
+      const completing = app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
+      await completeAttempted;
+      expect(completeLockReached).toBe(false);
+      expect(notifier.currentSeq()).toBe(before);
+      releasePatch();
+      const [patched, completed] = await Promise.all([patching, completing]);
+      expect(patched.statusCode).toBe(200);
+      expect(completed.statusCode).toBe(200);
+      const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
+      expect(stored?.tagline).toBe('锁后合并');
+      expect(stored?.userManaged).toMatchObject({ configuration_state: 'ready' });
+      expect(notifier.currentSeq()).toBe(before + 2);
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：complete 先锁提交时 profile PATCH 等待并基于 ready 最新值合并', async () => {
+      let targetId = '';
+      let releaseComplete!: () => void;
+      let reportCompleteLocked!: () => void;
+      let reportPatchAttempted!: () => void;
+      const completeMayCommit = new Promise<void>((resolve) => { releaseComplete = resolve; });
+      const completeLocked = new Promise<void>((resolve) => { reportCompleteLocked = resolve; });
+      const patchAttempted = new Promise<void>((resolve) => { reportPatchAttempted = resolve; });
+      let patchLockReached = false;
+      const app = await makeApp({}, {
+        beforeProfileLock: async (operation, agentId) => {
+          if (agentId === targetId && operation === 'profile_update') reportPatchAttempted();
+        },
+        afterProfileLock: async (operation, agentId) => {
+          if (agentId !== targetId) return;
+          if (operation === 'configuration_complete') { reportCompleteLocked(); await completeMayCommit; }
+          if (operation === 'profile_update') patchLockReached = true;
+        },
+      });
+      const agent = await createAgent(app);
+      targetId = agent.id;
+      const connId = await seedProviderConnection('openrouter');
+      expect((await app.inject({
+        method: 'PUT', url: `/api/v1/agents/${agent.id}/runtime`, headers: AUTH,
+        payload: { runtime_type: 'openrouter', provider_connection_id: connId, model: 'openai/gpt-4o-mini' },
+      })).statusCode).toBe(200);
+      const completing = app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
+      await completeLocked;
+      const patching = app.inject({ method: 'PATCH', url: `/api/v1/agents/${agent.id}/profile`, headers: AUTH, payload: { about: 'ready 后更新' } });
+      await patchAttempted;
+      expect(patchLockReached).toBe(false);
+      releaseComplete();
+      const [completed, patched] = await Promise.all([completing, patching]);
+      expect(completed.statusCode).toBe(200);
+      expect(patched.statusCode).toBe(200);
+      const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
+      expect(stored?.about).toBe('ready 后更新');
+      expect(stored?.userManaged).toMatchObject({ configuration_state: 'ready' });
+      await app.close();
+    });
+
+    it('Gate 7.5 R1：profile PATCH 审计失败时资料回滚且不发送 sync.updated', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app);
+      const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+      const before = notifier.currentSeq();
+      const auditFailure = vi.spyOn(AuditLogRepository.prototype, 'create').mockRejectedValueOnce(new Error('injected profile audit failure'));
+      const failed = await app.inject({ method: 'PATCH', url: `/api/v1/agents/${agent.id}/profile`, headers: AUTH, payload: { tagline: '不得提交' } });
+      auditFailure.mockRestore();
+      expect(failed.statusCode).toBe(500);
+      const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
+      expect(stored?.tagline).toBeNull();
+      expect(stored?.userManaged).toEqual({ configuration_state: 'pending' });
+      expect(notifier.currentSeq()).toBe(before);
       await app.close();
     });
 

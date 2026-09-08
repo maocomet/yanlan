@@ -32,6 +32,15 @@ export interface AgentRouteDeps {
   externalRuntimeConfigRepo: ExternalRuntimeConfigRepository;
   /** v0.2 Gate 6 §8.4：Agent 摘要变更 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
+  /** Gate 7.5 R1：仅供隔离 PostgreSQL 测试精确控制 profile 行锁交错；生产不注入。 */
+  testHooks?: AgentRouteTestHooks;
+}
+
+export type AgentProfileLockOperation = 'profile_update' | 'configuration_complete';
+
+export interface AgentRouteTestHooks {
+  beforeProfileLock?: (operation: AgentProfileLockOperation, agentId: string) => Promise<void>;
+  afterProfileLock?: (operation: AgentProfileLockOperation, agentId: string) => Promise<void>;
 }
 
 /** `ai_actor.slug` 唯一约束名（4.5 schema）。 */
@@ -240,10 +249,6 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         avatar_emoji?: string | null;
         user_managed?: Record<string, unknown>;
       };
-      const actor = await deps.actorRepo.findById(id);
-      if (actor === undefined) {
-        throw new AppError('not_found', { message: `agent not found: ${id}` });
-      }
       if (Object.keys(body).length === 0) {
         throw new AppError('validation_error', { message: '至少提供一项要更新的字段' });
       }
@@ -253,34 +258,48 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
           userMessage: '助手配置状态不能直接修改',
         });
       }
-      // partial 合并：未提字段保留既有值（upsert 是全行覆盖，先读后并）。
-      const existing = await deps.profileRepo.getByAgent(id);
-      // 7.0：user_managed 同语义——只更新传入的顶层键，未提顶层键保留（jsonb 部分合并）。
-      const existingUserManaged = (existing?.userManaged as Record<string, unknown> | undefined) ?? {};
-      const merged = {
-        agentId: id,
-        tagline: body.tagline !== undefined ? body.tagline : (existing?.tagline ?? null),
-        about: body.about !== undefined ? body.about : (existing?.about ?? null),
-        avatarEmoji: body.avatar_emoji !== undefined ? body.avatar_emoji : (existing?.avatarEmoji ?? null),
-        systemPrompt: body.system_prompt !== undefined ? body.system_prompt : (existing?.systemPrompt ?? ''),
-        userManaged:
-          body.user_managed !== undefined ? { ...existingUserManaged, ...body.user_managed } : existingUserManaged,
-        lastEditedBy: 'user' as const,
-        updatedAt: new Date(),
-      };
-      const row = await deps.profileRepo.upsert(merged);
-      await deps.auditRepo.create({
-        actor: 'user',
-        action: 'agent.profile_update',
-        targetType: 'agent_profile',
-        targetId: id,
-        before:
-          existing !== undefined
-            ? { system_prompt: existing.systemPrompt, user_managed: existing.userManaged }
-            : undefined,
-        after: { system_prompt: row.systemPrompt, user_managed: row.userManaged },
-        requestId: req.id,
-        ip: req.ip,
+      const row = await deps.tx.tx(async (client) => {
+        const actors = new ActorRepository(client);
+        const profiles = new AgentProfileRepository(client);
+        const audit = new AuditLogRepository(client);
+        const actor = await actors.findById(id);
+        if (actor === undefined) throw new AppError('not_found', { message: `agent not found: ${id}` });
+
+        // 所有配置状态相关写路径共用锁序：事务 → agent_profile 行锁 → 合并/写入 → 审计。
+        // 普通 PATCH 必须在锁后读取最新 user_managed，绝不复用事务外快照。
+        await deps.testHooks?.beforeProfileLock?.('profile_update', id);
+        const existing = await profiles.getByAgentForUpdate(id);
+        await deps.testHooks?.afterProfileLock?.('profile_update', id);
+        const existingUserManaged = setAgentConfigurationState(
+          (existing?.userManaged as Record<string, unknown> | undefined) ?? {},
+          readAgentConfigurationState(existing?.userManaged),
+        );
+        const merged = {
+          agentId: id,
+          tagline: body.tagline !== undefined ? body.tagline : (existing?.tagline ?? null),
+          about: body.about !== undefined ? body.about : (existing?.about ?? null),
+          avatarEmoji: body.avatar_emoji !== undefined ? body.avatar_emoji : (existing?.avatarEmoji ?? null),
+          systemPrompt: body.system_prompt !== undefined ? body.system_prompt : (existing?.systemPrompt ?? ''),
+          userManaged:
+            body.user_managed !== undefined ? { ...existingUserManaged, ...body.user_managed } : existingUserManaged,
+          lastEditedBy: 'user' as const,
+          updatedAt: new Date(),
+        };
+        const updated = await profiles.upsert(merged);
+        await audit.create({
+          actor: 'user',
+          action: 'agent.profile_update',
+          targetType: 'agent_profile',
+          targetId: id,
+          before:
+            existing !== undefined
+              ? { system_prompt: existing.systemPrompt, user_managed: existing.userManaged }
+              : undefined,
+          after: { system_prompt: updated.systemPrompt, user_managed: updated.userManaged },
+          requestId: req.id,
+          ip: req.ip,
+        });
+        return updated;
       });
       deps.syncNotifier?.bump();
       reply.code(200);
@@ -297,7 +316,9 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       const audit = new AuditLogRepository(client);
       const actor = await actors.findById(id);
       if (actor === undefined) throw new AppError('not_found', { message: `agent not found: ${id}` });
+      await deps.testHooks?.beforeProfileLock?.('configuration_complete', id);
       const profile = await profiles.getByAgentForUpdate(id);
+      await deps.testHooks?.afterProfileLock?.('configuration_complete', id);
       if (profile === undefined) throw new AppError('invalid_state', { message: 'agent profile missing' });
       if (readAgentConfigurationState(profile.userManaged) === 'ready') {
         return { changed: false as const, actor, profile };

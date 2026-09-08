@@ -100,7 +100,7 @@ import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry
 import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
-import { registerAgentRoutes } from '../routes/agent.js';
+import { registerAgentRoutes, type AgentRouteTestHooks } from '../routes/agent.js';
 import { registerAttachmentRoutes } from '../routes/attachment.js';
 import { registerAuthRoutes } from '../routes/auth.js';
 import { registerAvatarRoutes } from '../routes/avatar.js';
@@ -318,6 +318,8 @@ export interface BuildAppOptions {
   avatarMaxUploadBytes?: number;
   /** Gate 7.5 R1：头像资源行锁/commit 确定性交错测试钩子；生产不注入。 */
   avatarMutationTestHooks?: AvatarMutationTestHooks;
+  /** Gate 7.5 R1：Agent profile/configuration 共同行锁的确定性交错测试钩子；生产不注入。 */
+  agentRouteTestHooks?: AgentRouteTestHooks;
   /**
    * 8.0（8-2）rate limit：测试显式开启 / 覆盖阈值；缺省按 config（缺省关闭）。
    * 阈值缺省 = §16 确认 §12 ①（全局 300/min、messages 60/min、generations+retry 10/min、上传 10/hour）。
@@ -837,6 +839,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       providerConnectionRepo: providerConnRepo,
       externalRuntimeConfigRepo,
       syncNotifier,
+      testHooks: opts.agentRouteTestHooks,
     });
     registerRuntimeConfigRoutes(app, {
       actorRepo,

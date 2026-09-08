@@ -197,13 +197,20 @@ try {
   mock.failFirstMessage = true;
   passed('mid-wizard failure survives reload, pending resumes without duplicate agent/session, then ready enters chat');
 
-  const conversationCountBeforeEdit = mock.conversations.length;
+  mock.conversations.splice(0);
   const agentUpdatesBeforeEdit = mock.agentUpdateCalls;
+  const openScreensBeforeEdit = await page.evaluate(() => [...document.querySelectorAll('.slide-screen.open')].map((node) => node.id));
   await page.evaluate(() => { openScreen('scr-contacts'); document.querySelector('[data-edit]')?.click(); });
-  await page.waitForSelector('#gate75AgentScreen.open'); await page.fill('#g75Form [name=name]', '小岚（已编辑）'); await page.click('#g75Form [type=submit]');
+  await page.waitForSelector('#gate75AgentScreen.open');
+  await page.waitForFunction(() => document.querySelector('#g75Title')?.textContent === '编辑助手');
+  assert.equal(await page.locator('#g75Title').textContent(), '编辑助手');
+  assert.equal(await page.locator('#g75Form [type=submit]').textContent(), '保存');
+  await page.fill('#g75Form [name=name]', '小岚（已编辑）'); await page.click('#g75Form [type=submit]');
   await waitFor(() => mock.agentUpdateCalls === agentUpdatesBeforeEdit + 1, 'agent edit');
-  assert.equal(mock.conversations.length, conversationCountBeforeEdit);
-  passed('assistant edit reuses the wizard and does not create a duplicate conversation');
+  await page.waitForSelector('#gate75AgentScreen', { state: 'hidden' });
+  assert.equal(mock.conversations.length, 0);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.slide-screen.open')].map((node) => node.id)), openScreensBeforeEdit);
+  passed('editing a ready assistant with zero conversations saves in place and creates no conversation');
 
   await page.evaluate(() => openScreen('scr-settings')); await page.waitForSelector('[data-g75-gallery] .g75-avatar');
   await page.click('[data-g75-gallery] .g75-avatar'); await page.click('[data-g75-save]');

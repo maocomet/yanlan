@@ -6,7 +6,7 @@
 
   const api = gate6.api;
   const privateBytes = gate6.fetchPrivateBytes;
-  const state = { agentId: null, createKey: null, selectedAvatarId: null, avatarUrls: new Set(), myAvatarUrl: null };
+  const state = { agentId: null, createKey: null, configurationState: 'pending', selectedAvatarId: null, avatarUrls: new Set(), myAvatarUrl: null };
   const slugify = (value) => String(value || '').trim().toLowerCase().normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
   const key = (prefix) => `${prefix}-${Date.now()}-${global.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
@@ -67,8 +67,8 @@
   }
 
   async function openCreate() {
-    const form = document.getElementById('g75Form'); form.reset(); state.agentId = null; state.createKey = key('agent-create'); delete form.slug.dataset.manual;
-    document.getElementById('g75Title').textContent = '创建助手'; form.memory.value = 'off'; form.querySelector('.g75-error').textContent = '正在加载后端能力…';
+    const form = document.getElementById('g75Form'); form.reset(); state.agentId = null; state.createKey = key('agent-create'); state.configurationState = 'pending'; delete form.slug.dataset.manual;
+    document.getElementById('g75Title').textContent = '创建助手'; form.querySelector('[type=submit]').textContent = '保存并开始聊天'; form.memory.value = 'off'; form.querySelector('.g75-error').textContent = '正在加载后端能力…';
     document.getElementById('gate75AgentScreen').classList.add('open'); form.name.focus();
     try { await loadOptions(form); form.querySelector('.g75-error').textContent = ''; }
     catch { form._optionsReady = false; form.querySelector('.g75-error').textContent = 'Runtime、模型或 MCP 加载失败，请关闭后重试'; }
@@ -80,7 +80,9 @@
     let detail, links;
     try { [detail, links] = await Promise.all([api(`/agents/${encodeURIComponent(agentId)}`), api(`/agents/${encodeURIComponent(agentId)}/mcp-links`)]); await loadOptions(form); }
     catch { form._optionsReady = false; form.querySelector('.g75-error').textContent = '助手配置、Runtime、模型或 MCP 加载失败，请关闭后重试'; return; }
-    const a = detail.agent; const p = detail.profile || {}; const r = detail.runtime_config || {};
+    const a = detail.agent; const p = detail.profile || {}; const r = detail.runtime_config || {}; state.configurationState = a.configuration_state === 'ready' ? 'ready' : 'pending';
+    document.getElementById('g75Title').textContent = state.configurationState === 'ready' ? '编辑助手' : '继续配置助手';
+    form.querySelector('[type=submit]').textContent = state.configurationState === 'ready' ? '保存' : '保存并开始聊天';
     form.name.value = a.name; form.slug.value = a.slug; form.slug.dataset.manual = '1'; form.tagline.value = p.tagline || ''; form.about.value = p.about || ''; form.system_prompt.value = p.system_prompt || '';
     if (r.runtime_type) { form.runtime.value = r.runtime_type === 'external' ? `external:${r.external_runtime_config_id}` : `provider:${r.provider_connection_id}`; await fillModels(form, r.model); }
     else await fillModels(form);
@@ -96,7 +98,7 @@
     event.preventDefault(); const form = event.currentTarget; const submit = form.querySelector('[type=submit]'); const error = form.querySelector('.g75-error');
     if (submit.disabled) return; submit.disabled = true; error.textContent = '';
     try {
-      const creating = !state.agentId;
+      const creating = !state.agentId; const enteringChat = creating || state.configurationState !== 'ready';
       if (!form._optionsReady) throw new Error('后端配置尚未完整加载，请关闭后重试');
       const basic = { name: form.name.value.trim(), slug: slugify(form.slug.value), tagline: form.tagline.value.trim() || null, about: form.about.value.trim() || null, system_prompt: form.system_prompt.value };
       if (!basic.name || !basic.slug) throw new Error('请填写名称和有效的 slug');
@@ -113,10 +115,12 @@
       await api(`/agents/${encodeURIComponent(state.agentId)}/runtime`, { method: 'PUT', body: runtime });
       for (const server of form._mcpChoices) await api(`/agents/${encodeURIComponent(state.agentId)}/mcp-links/${encodeURIComponent(server.id)}`, { method: 'PUT', body: { enabled: selected.includes(server.id) } });
       await api(`/agents/${encodeURIComponent(state.agentId)}/configuration/complete`, { method: 'POST', body: {} });
-      const conversation = creating
-        ? await api('/conversations', { method: 'POST', headers: { 'Idempotency-Key': key('first-conversation') }, body: { agent_id: state.agentId, title: '新会话' } })
+      const conversation = enteringChat
+        ? await api('/conversations', { method: 'POST', headers: { 'Idempotency-Key': `agent-first-conversation-${state.agentId}` }, body: { agent_id: state.agentId, title: '新会话' } })
         : null;
-      const id = state.agentId; close(); await host.reload(); host.openAgentById(id, conversation?.conversation.id); show(creating ? '助手已准备好，可以发第一条消息了' : '助手设置已保存');
+      const id = state.agentId; state.configurationState = 'ready'; close(); await host.reload();
+      if (enteringChat) await host.openAgentById(id, conversation?.conversation.id);
+      show(enteringChat ? '助手已准备好，可以发第一条消息了' : '助手设置已保存');
     } catch (e) { error.textContent = e.message || '保存失败，请重试'; }
     finally { submit.disabled = false; }
   }
