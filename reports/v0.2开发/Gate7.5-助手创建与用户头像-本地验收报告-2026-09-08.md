@@ -61,7 +61,7 @@ Gate 7 报告的过期标题先由独立提交 `e90ff228789b168234e5fa0be6d170f4
 | `SKIP_DB_TESTS=1 npx vitest run` | exit 0，65 files passed / 42 skipped；624 passed / 483 skipped |
 | `git diff --check` | exit 0 |
 
-隔离数据库名为 `gate75_20260907_c0d3_test`。执行前确认名称包含 `_test`、不等于业务/staging/production 库且 public relation 为 0；只在该库应用 migration 0000–0012。迁移后 journal 为 13 条，未向任何业务库应用 migration。
+隔离数据库名为 `gate75_20260907_c0d3_test`。执行前确认名称包含 `_test`、不等于业务/staging/production 库且 public relation 为 0；只在该库应用 migration 0000–0012。迁移后 journal 为 13 条，未向任何业务库应用 migration。收口前确认 active Generation=0、非 idle session=0；首次普通 drop 被 3 个遗留 idle 测试连接拒绝且未删除，随后仅对该已核验测试库使用 PostgreSQL `DROP DATABASE ... WITH (FORCE)`，最终 `remaining=0`，本机 127.0.0.1:5433 专用 listener 也已精确停止。
 
 一次较早的 `agent-runtime-config` 全文件运行得到 20 passed / 4 failed：其中 3 个旧断言未包含新 pending 状态，修正后相关 3 项独立通过；另 1 项为 SSH-stdio 通道超过既有生命周期时间，随后同项独立通过。报告保留这段真实过程，不把通道性能问题写成代码通过或失败。
 
