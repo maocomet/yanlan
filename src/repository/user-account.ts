@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { userAccount } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -36,6 +36,23 @@ export class UserAccountRepository extends BaseRepository {
       .from(userAccount)
       .where(sql`lower(${userAccount.username}) = lower(${username})`)
       .limit(1);
+    return row;
+  }
+
+  async countByAvatarAsset(avatarAssetId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(userAccount)
+      .where(eq(userAccount.avatarAssetId, avatarAssetId));
+    return row?.n ?? 0;
+  }
+
+  async setAvatar(id: string, avatarAssetId: string | null, updatedAt = new Date()): Promise<UserAccountRow | undefined> {
+    const [row] = await this.db
+      .update(userAccount)
+      .set({ avatarAssetId, avatarUpdatedAt: updatedAt, updatedAt })
+      .where(eq(userAccount.id, id))
+      .returning();
     return row;
   }
 

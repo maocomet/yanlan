@@ -77,4 +77,9 @@ describe('MCP OAuth service',()=>{
   expect(dto).toMatchObject({needs_authorization:false,credential_available:true});
   expect(JSON.stringify(dto)).not.toMatch(/auth_token_ref|ciphertext|private-secret/u);
  });
+ it('Gate 7.5 MCP DTO exposes only aggregate read-only eligibility',()=>{
+  const h=harness();h.row.cachedTools={tools:[{name:'private-name',parameters:{type:'object'},read_only_hint:true}]};
+  const dto=toMcpServerDto(h.row);expect(dto.read_only).toBe(true);expect(JSON.stringify(dto)).not.toContain('private-name');
+  h.row.cachedTools={tools:[{name:'write',read_only_hint:false}]};expect(toMcpServerDto(h.row).read_only).toBe(false);
+ });
 });

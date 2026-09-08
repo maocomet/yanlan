@@ -9,6 +9,7 @@ import {
   type AvatarAssetRow,
   type Page,
   type PageOptions,
+  UserAccountRepository,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { detectImageType, isAllowedImageType, parseImageDimensions } from './mime.js';
@@ -29,6 +30,7 @@ export interface AvatarServiceDeps {
   assetRepo: AvatarAssetRepository;
   stateRepo: AgentAvatarStateRepository;
   historyRepo: AgentAvatarHistoryRepository;
+  userAccountRepo?: Pick<UserAccountRepository, 'countByAvatarAsset'>;
   storage: AvatarStorage;
   /** 上传解码后字节上限；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。测试可注入小值。 */
   maxBytes?: number;
@@ -153,7 +155,8 @@ export class AvatarService {
     if (asset === undefined) return { status: 'not_found' };
     if (asset.status === 'deleted') return { status: 'already_deleted' };
     const refs = await this.deps.stateRepo.countByAsset(id);
-    if (refs > 0) return { status: 'in_use' };
+    const userRefs = await this.deps.userAccountRepo?.countByAvatarAsset(id) ?? 0;
+    if (refs > 0 || userRefs > 0) return { status: 'in_use' };
     const updated = await this.deps.assetRepo.softDelete(id);
     if (updated === undefined) return { status: 'already_deleted' }; // 并发已删
     return { status: 'deleted', asset: updated };

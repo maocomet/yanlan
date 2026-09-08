@@ -1,12 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository } from '../repository/index.js';
+import { AuditLogRepository, AvatarAssetRepository, UserAccountRepository } from '../repository/index.js';
+import type { TransactionManager } from '../db/db.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { type AvatarService } from '../avatar/index.js';
 import { guardCursor, parseIntQuery, toAvatarAssetDto, toCurrentAvatarDto } from './dto.js';
 
 export interface AvatarRouteDeps {
   service: AvatarService;
   auditRepo: AuditLogRepository;
+  tx: TransactionManager;
+  accountRepo: UserAccountRepository;
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -22,6 +27,60 @@ export interface AvatarRouteDeps {
  * **7-3：不提供任何「直接指定 AI 当前头像」的端点**（唯一入口 = 7.2 set_my_avatar / system）。
  */
 export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps): void {
+  const meAvatarDto = async () => {
+    const account = await deps.accountRepo.getPrimary();
+    if (account === undefined || account.avatarAssetId === null) return null;
+    const asset = await deps.service.findAssetById(account.avatarAssetId);
+    return {
+      avatar_asset_id: account.avatarAssetId,
+      updated_at: account.avatarUpdatedAt?.toISOString() ?? account.updatedAt.toISOString(),
+      avatar_asset: asset === undefined ? null : toAvatarAssetDto(asset),
+    };
+  };
+
+  app.get('/api/v1/me/avatar', async () => ({ avatar: await meAvatarDto() }));
+
+  app.put('/api/v1/me/avatar', {
+    schema: { body: { type: 'object', required: ['avatar_asset_id'], additionalProperties: false,
+      properties: { avatar_asset_id: { type: 'string', minLength: 1, maxLength: 64 } } } },
+  }, async (req) => {
+    const { avatar_asset_id: avatarAssetId } = req.body as { avatar_asset_id: string };
+    const changed = await deps.tx.tx(async (client) => {
+      const accounts = new UserAccountRepository(client);
+      const assets = new AvatarAssetRepository(client);
+      const audit = new AuditLogRepository(client);
+      const account = await accounts.getPrimary();
+      if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
+      const asset = await assets.findById(avatarAssetId);
+      if (asset === undefined || asset.status !== 'active') {
+        throw new AppError('not_found', { message: 'avatar asset unavailable', userMessage: '所选头像不存在或已停用' });
+      }
+      if (account.avatarAssetId === avatarAssetId) return false;
+      await accounts.setAvatar(account.id, avatarAssetId);
+      await audit.create({ actor: 'user', action: 'user.avatar_set', targetType: 'user_account', targetId: account.id,
+        before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: avatarAssetId }, requestId: req.id, ip: req.ip });
+      return true;
+    });
+    if (changed) deps.syncNotifier?.bump();
+    return { avatar: await meAvatarDto() };
+  });
+
+  app.delete('/api/v1/me/avatar', async (req, reply) => {
+    const changed = await deps.tx.tx(async (client) => {
+      const accounts = new UserAccountRepository(client);
+      const audit = new AuditLogRepository(client);
+      const account = await accounts.getPrimary();
+      if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
+      if (account.avatarAssetId === null) return false;
+      await accounts.setAvatar(account.id, null);
+      await audit.create({ actor: 'user', action: 'user.avatar_remove', targetType: 'user_account', targetId: account.id,
+        before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: null }, requestId: req.id, ip: req.ip });
+      return true;
+    });
+    if (changed) deps.syncNotifier?.bump();
+    reply.code(204);
+    return reply.send();
+  });
   app.post(
     '/api/v1/avatar-assets',
     {
@@ -115,8 +174,8 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
     if (r === 'not_found') {
       throw new AppError('not_found', { message: `avatar_asset not found: ${id}` });
     }
-    // 先设 Content-Type / Cache-Control，再返回流（Fastify 自动 pipe；短缓存 1h）。
-    reply.type(r.asset.mimeType).header('cache-control', 'public, max-age=3600');
+    // 认证头像字节不得进入共享缓存、Service Worker 或跨账号复用缓存。
+    reply.type(r.asset.mimeType).header('cache-control', 'private, no-store');
     return r.stream;
   });
 }

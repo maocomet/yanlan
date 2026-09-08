@@ -899,10 +899,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       assetRepo: avatarAssetRepo,
       stateRepo: avatarStateRepo,
       historyRepo: avatarHistoryRepo,
+      userAccountRepo: new UserAccountRepository(opts.db),
       storage: avatarStorage,
       maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
     });
-    registerAvatarRoutes(app, { service: avatarService, auditRepo });
+    registerAvatarRoutes(app, { service: avatarService, auditRepo, tx, accountRepo: new UserAccountRepository(opts.db), syncNotifier });
 
     // v0.2 Gate 3b：附件 API（上传 / 元数据 / content+Range / thumbnail / delete）。
     // 上传幂等手工接入 IdempotencyService（multipart 的 req.body 不可哈希，见路由内注释）。

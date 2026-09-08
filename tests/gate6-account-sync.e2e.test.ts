@@ -19,6 +19,7 @@ import { AuthService } from '../src/auth/auth-service.js';
 import type { AppConfig } from '../src/config/types.js';
 import { TransactionManager } from '../src/db/db.js';
 import {
+  AvatarAssetRepository,
   DeviceSessionRepository,
   MCPServerRepository,
   SyncTombstoneRepository,
@@ -581,6 +582,28 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       } finally {
         await app.close();
       }
+    });
+
+    it('Gate 7.5 本人头像：bootstrap/changes 跨设备收敛、清空与幂等重放', { timeout: 60_000 }, async () => {
+      const app = makeApp();
+      try {
+        await t.truncateAll(); await setup(app); const cookie = cookieFrom(await login(app));
+        const first = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+        const base = (first.json() as { sync: { wall: string; user_avatar: { avatar_asset_id: string | null } } }).sync;
+        expect(base.user_avatar.avatar_asset_id).toBeNull();
+        const asset = await new AvatarAssetRepository(t.db).create({ storageKey: 'gate75.png', originalName: 'gate75.png', mimeType: 'image/png', sizeBytes: 1, width: 1, height: 1, checksumSha256: 'a'.repeat(64), status: 'active' });
+        const put = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: { cookie }, payload: { avatar_asset_id: asset.id } });
+        expect(put.statusCode).toBe(200);
+        const delta = await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(base.wall)}`, headers: { cookie } });
+        const changed = (delta.json() as { sync: { user_avatar: { avatar_asset_id: string | null; updated_at: string } | null } }).sync.user_avatar;
+        expect(changed?.avatar_asset_id).toBe(asset.id); expect(changed?.updated_at).toBeTruthy();
+        const replay = await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(base.wall)}`, headers: { cookie } });
+        expect((replay.json() as { sync: { user_avatar: { avatar_asset_id: string | null } } }).sync.user_avatar.avatar_asset_id).toBe(asset.id);
+        const wall = (delta.json() as { sync: { next_since: string } }).sync.next_since;
+        const removed = await app.inject({ method: 'DELETE', url: '/api/v1/me/avatar', headers: { cookie } }); expect(removed.statusCode).toBe(204);
+        const clear = await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(wall)}`, headers: { cookie } });
+        expect((clear.json() as { sync: { user_avatar: { avatar_asset_id: string | null } | null } }).sync.user_avatar?.avatar_asset_id).toBeNull();
+      } finally { await app.close(); }
     });
 
     it('MCP needs_authorization 语义：仅「需认证且未配置 token」为 true', { timeout: 60_000 }, async () => {

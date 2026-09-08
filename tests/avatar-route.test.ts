@@ -7,7 +7,7 @@
  * Cache-Control；deleted 可读；文件缺失 404）。
  * 测试用临时目录（AVATAR_DATA_DIR → os.tmpdir 下），beforeEach 清理。
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,10 +17,12 @@ import {
   AgentAvatarHistoryRepository,
   AgentAvatarStateRepository,
   AvatarAssetRepository,
+  AuditLogRepository,
+  UserAccountRepository,
 } from '../src/repository/index.js';
 import { AvatarService, AvatarStorage } from '../src/avatar/index.js';
 import { TransactionManager } from '../src/db/db.js';
-import { buildApp } from '../src/server/app.js';
+import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 import { IMAGE_FIXTURES, MIN_PNG } from './helpers/image-fixtures.js';
@@ -92,6 +94,11 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
       headers: AUTH,
       payload: { data_base64: b64(PNG_BYTES), original_name: 'a.png', mime_type: 'image/png', ...overrides },
     });
+  }
+
+  async function seedAccount(): Promise<string> {
+    const row = await new UserAccountRepository(t.db).create({ username: 'gate75-user', passwordHash: 'test-only-hash' });
+    return row.id;
   }
 
   it('POST 上传 → 201；磁盘文件存在且字节一致 + 元数据行（checksum / status / width·height 由 8.0 填充）；storage_key 不外泄', async () => {
@@ -371,7 +378,7 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     const res = await app.inject({ method: 'GET', url: `/api/v1/avatar-assets/${id}/content`, headers: AUTH });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('image/png');
-    expect(res.headers['cache-control']).toBe('public, max-age=3600');
+    expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.rawPayload).toEqual(PNG_BYTES);
     // 软删后内容仍可读（历史头像可显示）
     await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${id}`, headers: AUTH });
@@ -385,5 +392,78 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     expect(missing.statusCode).toBe(404);
     const nf = await app.inject({ method: 'GET', url: '/api/v1/avatar-assets/nope/content', headers: AUTH });
     expect(nf.statusCode).toBe(404);
+  });
+
+  it('Gate 7.5 本人头像：认证设置/读取/幂等移除、同步通知、审计与删除引用约束', async () => {
+    const app = await makeApp();
+    const accountId = await seedAccount();
+    const up = await upload(app);
+    const assetId = up.json().avatar_asset.id as string;
+    expect((await app.inject({ method: 'GET', url: '/api/v1/me/avatar' })).statusCode).toBe(401);
+    const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+    const before = notifier.currentSeq();
+    const put = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: assetId } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().avatar).toMatchObject({ avatar_asset_id: assetId, avatar_asset: { id: assetId } });
+    expect(put.body).not.toContain('storage_key');
+    expect(notifier.currentSeq()).toBe(before + 1);
+    const repeat = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: assetId } });
+    expect(repeat.statusCode).toBe(200);
+    expect(notifier.currentSeq()).toBe(before + 1);
+    const blocked = await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${assetId}`, headers: AUTH });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().error.code).toBe('avatar_in_use');
+    const audits = await new AuditLogRepository(t.db).listByTarget('user_account', accountId);
+    expect(audits.filter((a) => a.action === 'user.avatar_set')).toHaveLength(1);
+    const remove = await app.inject({ method: 'DELETE', url: '/api/v1/me/avatar', headers: AUTH });
+    expect(remove.statusCode).toBe(204);
+    expect(notifier.currentSeq()).toBe(before + 2);
+    const removeAgain = await app.inject({ method: 'DELETE', url: '/api/v1/me/avatar', headers: AUTH });
+    expect(removeAgain.statusCode).toBe(204);
+    expect(notifier.currentSeq()).toBe(before + 2);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/me/avatar', headers: AUTH })).json().avatar).toBeNull();
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${assetId}`, headers: AUTH })).statusCode).toBe(204);
+    await app.close();
+  });
+
+  it('Gate 7.5 本人头像：不存在/已删除资源拒绝且不改变现值', async () => {
+    const app = await makeApp();
+    await seedAccount();
+    const missing = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: 'missing' } });
+    expect(missing.statusCode).toBe(404);
+    const up = await upload(app);
+    const assetId = up.json().avatar_asset.id as string;
+    await app.inject({ method: 'DELETE', url: `/api/v1/avatar-assets/${assetId}`, headers: AUTH });
+    const inactive = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: assetId } });
+    expect(inactive.statusCode).toBe(404);
+    expect((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId).toBeNull();
+    await app.close();
+  });
+
+  it('Gate 7.5 本人头像：并发更新保持合法引用，审计失败时事务回滚且不通知', async () => {
+    const app = await makeApp();
+    const accountId = await seedAccount();
+    const firstId = (await upload(app, { original_name: 'first.png' })).json().avatar_asset.id as string;
+    const jpeg = IMAGE_FIXTURES.find((fixture) => fixture.mimeType === 'image/jpeg')!;
+    const secondId = (await upload(app, { data_base64: b64(jpeg.bytes), original_name: 'second.jpg', mime_type: jpeg.mimeType })).json().avatar_asset.id as string;
+    const notifier = (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
+    const before = notifier.currentSeq();
+    const results = await Promise.all([firstId, secondId].map((avatar_asset_id) => app.inject({
+      method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id },
+    })));
+    expect(results.every((result) => result.statusCode === 200)).toBe(true);
+    expect([firstId, secondId]).toContain((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId);
+    expect((await new AuditLogRepository(t.db).listByTarget('user_account', accountId)).filter((a) => a.action === 'user.avatar_set')).toHaveLength(2);
+    expect(notifier.currentSeq()).toBe(before + 2);
+
+    await app.inject({ method: 'DELETE', url: '/api/v1/me/avatar', headers: AUTH });
+    const beforeFailure = notifier.currentSeq();
+    const auditFailure = vi.spyOn(AuditLogRepository.prototype, 'create').mockRejectedValueOnce(new Error('injected audit failure'));
+    const failed = await app.inject({ method: 'PUT', url: '/api/v1/me/avatar', headers: AUTH, payload: { avatar_asset_id: firstId } });
+    auditFailure.mockRestore();
+    expect(failed.statusCode).toBe(500);
+    expect((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId).toBeNull();
+    expect(notifier.currentSeq()).toBe(beforeFailure);
+    await app.close();
   });
 });

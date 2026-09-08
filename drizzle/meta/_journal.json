@@ -85,6 +85,13 @@
       "when": 1787638858609,
       "tag": "0011_wild_slyde",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1788767712130,
+      "tag": "0012_sharp_magus",
+      "breakpoints": true
     }
   ]
 }

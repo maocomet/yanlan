@@ -120,13 +120,14 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
   }
 
   describe('Agent API 最小集', () => {
-    it('POST /agents → 201；原子创建 ai_actor + 空 agent_profile', async () => {
+    it('POST /agents → 201；原子创建 ai_actor + 可恢复 pending agent_profile', async () => {
       const app = await makeApp();
       const agent = await createAgent(app);
       const profile = await new AgentProfileRepository(t.db).getByAgent(agent.id);
       expect(profile).toBeDefined();
       expect(profile!.systemPrompt).toBe('');
-      expect(profile!.lastEditedBy).toBe('system');
+      expect(profile!.lastEditedBy).toBe('user');
+      expect(profile!.userManaged).toMatchObject({ configuration_state: 'pending' });
       await app.close();
     });
 
@@ -171,6 +172,26 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
 
       const nf = await app.inject({ method: 'GET', url: '/api/v1/agents/no-such', headers: AUTH });
       expect(nf.statusCode).toBe(404);
+      await app.close();
+    });
+
+    it('PATCH /agents/:id：编辑基础资料且 slug 冲突 fail-closed', async () => {
+      const app = await makeApp();
+      const agent = await createAgent(app, 'editable-agent', '编辑前');
+      await createAgent(app, 'occupied-agent', '占用者');
+      const updated = await app.inject({
+        method: 'PATCH', url: `/api/v1/agents/${agent.id}`, headers: AUTH,
+        payload: { slug: 'edited-agent', name: '编辑后' },
+      });
+      expect(updated.statusCode).toBe(200);
+      expect((updated.json() as { agent: AgentLike }).agent).toMatchObject({ slug: 'edited-agent', name: '编辑后' });
+      const conflict = await app.inject({
+        method: 'PATCH', url: `/api/v1/agents/${agent.id}`, headers: AUTH,
+        payload: { slug: 'occupied-agent' },
+      });
+      expect(conflict.statusCode).toBe(409);
+      const stored = await new ActorRepository(t.db).findById(agent.id);
+      expect(stored).toMatchObject({ slug: 'edited-agent', name: '编辑后' });
       await app.close();
     });
 
@@ -229,11 +250,11 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       const app = await makeApp();
       const agent = await createAgent(app);
 
-      // 初始默认：{} / {}（agent_profile 列 NOT NULL DEFAULT '{}'::jsonb）
+      // Gate 7.5 创建后保留可恢复配置状态；ai_managed 仍为空。
       const init = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
       const initBody = init.json() as { profile: ProfileLike };
       expect(initBody.profile.ai_managed).toEqual({});
-      expect(initBody.profile.user_managed).toEqual({});
+      expect(initBody.profile.user_managed).toEqual({ configuration_state: 'pending' });
 
       // ai_managed 经仓储落库（7.0 只预留/暴露，不开放 AI 写通道；验证 DTO 透传不解释内部结构）
       await new AgentProfileRepository(t.db).upsert({
@@ -258,12 +279,12 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       });
       expect(p1.statusCode).toBe(200);
       const body1 = p1.json() as { profile: ProfileLike };
-      expect(body1.profile.user_managed).toEqual({ nickname: '阿岚', theme: { primary: '#123456' } });
+      expect(body1.profile.user_managed).toEqual({ configuration_state: 'pending', nickname: '阿岚', theme: { primary: '#123456' } });
       expect(body1.profile.last_edited_by).toBe('user');
 
       const one = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH });
       const body = one.json() as { profile: ProfileLike };
-      expect(body.profile.user_managed).toEqual({ nickname: '阿岚', theme: { primary: '#123456' } });
+      expect(body.profile.user_managed).toEqual({ configuration_state: 'pending', nickname: '阿岚', theme: { primary: '#123456' } });
       await app.close();
     });
 
@@ -287,10 +308,10 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       });
       expect(p2.statusCode).toBe(200);
       const body = p2.json() as { profile: ProfileLike };
-      expect(body.profile.user_managed).toEqual({ a: 1, b: 3, c: 4 });
+      expect(body.profile.user_managed).toEqual({ configuration_state: 'pending', a: 1, b: 3, c: 4 });
 
       const stored = await new AgentProfileRepository(t.db).getByAgent(agent.id);
-      expect(stored!.userManaged).toEqual({ a: 1, b: 3, c: 4 });
+      expect(stored!.userManaged).toEqual({ configuration_state: 'pending', a: 1, b: 3, c: 4 });
       await app.close();
     });
 
@@ -437,6 +458,29 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(rc.runtime_type).toBe('external');
       expect(rc.external_runtime_config_id).toBe(extId);
       expect(rc.provider_connection_id).toBeNull();
+      await app.close();
+    });
+
+    it('POST /agents：认证、空白名称、持久幂等重放与冲突均 fail-closed', async () => {
+      const app = await makeApp();
+      const payload = { slug: 'idem-agent', name: '幂等助手', tagline: '简介', system_prompt: '安全提示' };
+      const unauth = await app.inject({ method: 'POST', url: '/api/v1/agents', payload });
+      expect(unauth.statusCode).toBe(401);
+      const blank = await app.inject({ method: 'POST', url: '/api/v1/agents', headers: AUTH, payload: { slug: 'blank', name: '   ' } });
+      expect(blank.statusCode).toBe(400);
+      const headers = { ...AUTH, 'idempotency-key': 'gate75-agent-create' };
+      const [first, replay] = await Promise.all([
+        app.inject({ method: 'POST', url: '/api/v1/agents', headers, payload }),
+        app.inject({ method: 'POST', url: '/api/v1/agents', headers, payload }),
+      ]);
+      expect(first.statusCode).toBe(201);
+      expect(replay.statusCode).toBe(201);
+      expect(replay.json()).toEqual(first.json());
+      expect((await new ActorRepository(t.db).list({ limit: 10 })).items).toHaveLength(1);
+      const agentId = first.json().agent.id as string;
+      expect(await new AuditLogRepository(t.db).listByTarget('agent', agentId)).toHaveLength(1);
+      const conflict = await app.inject({ method: 'POST', url: '/api/v1/agents', headers, payload: { ...payload, name: '不同请求' } });
+      expect(conflict.statusCode).toBe(409);
       await app.close();
     });
 

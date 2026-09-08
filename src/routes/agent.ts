@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
+import { sql } from 'drizzle-orm';
 import { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
+import { hashRequestBody, IdempotencyService } from '../idempotency/index.js';
 import {
   ActorRepository,
   AgentProfileRepository,
@@ -10,6 +12,7 @@ import {
   ExternalRuntimeConfigRepository,
   ProviderConnectionRepository,
   RuntimeConfigRepository,
+  IdempotencyRecordRepository,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { parseIntQuery, toAgentDto, toAgentProfileDto, toRuntimeConfigDto } from './dto.js';
@@ -48,23 +51,53 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
           properties: {
             slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9-]+$' },
             name: { type: 'string', minLength: 1, maxLength: 100 },
+            tagline: { anyOf: [{ type: 'string', maxLength: 200 }, { type: 'null' }] },
+            about: { anyOf: [{ type: 'string', maxLength: 5000 }, { type: 'null' }] },
+            system_prompt: { type: 'string', maxLength: 20000 },
           },
         },
       },
     },
     async (req, reply) => {
-      const body = req.body as { slug: string; name: string };
+      const body = req.body as { slug: string; name: string; tagline?: string | null; about?: string | null; system_prompt?: string };
       const slug = body.slug.trim();
       const name = body.name.trim();
-      if (await deps.actorRepo.existsBySlugOrFuxiaId(slug)) {
-        throw new AppError('conflict', { message: `slug 已存在: ${slug}` });
+      if (name === '') {
+        throw new AppError('validation_error', { message: 'name 不能为空', userMessage: '助手名称不能为空' });
       }
+      const rawKey = req.headers['idempotency-key'];
+      const idemKey = typeof rawKey === 'string' && rawKey.trim() !== '' ? rawKey.trim() : undefined;
+      if (idemKey !== undefined && idemKey.length > 200) {
+        throw new AppError('validation_error', { message: 'Idempotency-Key 过长' });
+      }
+      const scope = 'POST /api/v1/agents';
+      const requestHash = hashRequestBody({ slug, name, tagline: body.tagline ?? null, about: body.about ?? null, system_prompt: body.system_prompt ?? '' });
       const now = new Date();
-      let actorId = '';
+      let result:
+        | { kind: 'created'; body: Record<string, unknown> }
+        | { kind: 'replay'; status: number; body: unknown };
       try {
-        await deps.tx.tx(async (client) => {
+        result = await deps.tx.tx(async (client) => {
           const actorRepo = new ActorRepository(client);
           const profileRepo = new AgentProfileRepository(client);
+          const auditRepo = new AuditLogRepository(client);
+          let idem: IdempotencyService | undefined;
+          if (idemKey !== undefined) {
+            // 同 scope/key 的并发请求在数据库事务内串行；随后读取持久幂等记录，避免双击竞态。
+            await client.execute(sql`select pg_advisory_xact_lock(hashtext(${scope}), hashtext(${idemKey}))`);
+            idem = new IdempotencyService(new IdempotencyRecordRepository(client));
+            const decision = await idem.evaluate(scope, idemKey, requestHash);
+            if (decision.kind === 'replay') return { kind: 'replay' as const, status: decision.status, body: decision.snapshot };
+            if (decision.kind === 'conflict') {
+              throw new AppError('conflict', {
+                message: 'Idempotency-Key 已用于不同的助手创建请求',
+                userMessage: '这次保存与之前的请求不一致，请重新提交',
+              });
+            }
+          }
+          if (await actorRepo.existsBySlugOrFuxiaId(slug)) {
+            throw new AppError('conflict', { message: `slug 已存在: ${slug}`, userMessage: '这个助手标识已经被使用' });
+          }
           const actor = await actorRepo.create({
             id: ulid(),
             slug,
@@ -74,14 +107,29 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
             createdAt: now,
             updatedAt: now,
           });
-          actorId = actor.id;
-          // 建 Agent 即建空 profile（ContextAssembler 读 system_prompt；last_edited_by='system'）。
-          await profileRepo.upsert({
+          // 创建后显式处于 pending；后续 Runtime/MCP 任一步失败均可由同一表单安全续配。
+          const profile = await profileRepo.upsert({
             agentId: actor.id,
-            systemPrompt: '',
-            lastEditedBy: 'system',
+            tagline: body.tagline ?? null,
+            about: body.about ?? null,
+            systemPrompt: body.system_prompt ?? '',
+            userManaged: { configuration_state: 'pending' },
+            lastEditedBy: 'user',
             updatedAt: now,
           });
+          const responseBody = {
+            agent: toAgentDto(actor),
+            profile: toAgentProfileDto(profile),
+            configuration: { state: 'pending', next_step: 'runtime' },
+          };
+          await auditRepo.create({
+            actor: 'user', action: 'agent.create', targetType: 'agent', targetId: actor.id,
+            after: { slug, name, configuration_state: 'pending' }, requestId: req.id, ip: req.ip,
+          });
+          if (idem !== undefined && idemKey !== undefined) {
+            await idem.record({ scope, key: idemKey, requestHash, resourceType: 'agent', resourceId: actor.id, status: 201, snapshot: responseBody });
+          }
+          return { kind: 'created' as const, body: responseBody };
         });
       } catch (err) {
         // 并发兜底：slug 唯一约束冲突（不暴露 PG 原始错误）。
@@ -90,19 +138,13 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
         }
         throw err;
       }
-      const actor = await deps.actorRepo.findById(actorId);
-      await deps.auditRepo.create({
-        actor: 'user',
-        action: 'agent.create',
-        targetType: 'agent',
-        targetId: actorId,
-        after: { slug, name },
-        requestId: req.id,
-        ip: req.ip,
-      });
+      if (result.kind === 'replay') {
+        reply.code(result.status);
+        return result.body;
+      }
       deps.syncNotifier?.bump();
       reply.code(201);
-      return { agent: toAgentDto(actor!) };
+      return result.body;
     },
   );
 
@@ -126,6 +168,40 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       profile: profile !== undefined ? toAgentProfileDto(profile) : null,
       runtime_config: runtime !== undefined ? toRuntimeConfigDto(runtime) : null,
     };
+  });
+
+  app.patch('/api/v1/agents/:id', {
+    schema: { body: { type: 'object', minProperties: 1, additionalProperties: false,
+      properties: {
+        slug: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9-]+$' },
+        name: { type: 'string', minLength: 1, maxLength: 100 },
+      } } },
+  }, async (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as { slug?: string; name?: string };
+    const slug = body.slug?.trim();
+    const name = body.name?.trim();
+    if (name === '') throw new AppError('validation_error', { message: 'name 不能为空', userMessage: '助手名称不能为空' });
+    let row;
+    try {
+      row = await deps.tx.tx(async (client) => {
+        const actors = new ActorRepository(client);
+        const audit = new AuditLogRepository(client);
+        const existing = await actors.findById(id);
+        if (existing === undefined) throw new AppError('not_found', { message: `agent not found: ${id}` });
+        const updated = await actors.update(id, { ...(slug !== undefined ? { slug } : {}), ...(name !== undefined ? { name } : {}) });
+        await audit.create({ actor: 'user', action: 'agent.update', targetType: 'agent', targetId: id,
+          before: toAgentDto(existing), after: toAgentDto(updated!), requestId: req.id, ip: req.ip });
+        return updated!;
+      });
+    } catch (err) {
+      if (isPgUniqueViolation(err, AI_ACTOR_SLUG_UQ)) {
+        throw new AppError('conflict', { message: `slug 已存在: ${slug}`, userMessage: '这个助手标识已经被使用' });
+      }
+      throw err;
+    }
+    deps.syncNotifier?.bump();
+    return { agent: toAgentDto(row) };
   });
 
   app.patch(

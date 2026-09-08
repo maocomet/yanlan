@@ -653,6 +653,9 @@ export const userAccount = pgTable(
     /** 一次性恢复码哈希（SHA-256）；使用后清空 → 不可复用。 */
     recoveryCodeHash: text('recovery_code_hash'),
     recoveryCreatedAt: timestamp('recovery_created_at', { withTimezone: true }),
+    /** Gate 7.5：本人头像仅引用既有 avatar_asset，不复制图片字节。 */
+    avatarAssetId: text('avatar_asset_id').references(() => avatarAsset.id, { onDelete: 'restrict' }),
+    avatarUpdatedAt: timestamp('avatar_updated_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
@@ -661,6 +664,7 @@ export const userAccount = pgTable(
     // 单用户 DB 级 singleton：常量表达式 partial unique index → 最多一行（防公开 setup 并发抢占；
     // 第二行 INSERT 触发 23505，路由映射 409 account_already_exists）。
     uniqueIndex('user_account_singleton_idx').on(sql`(true)`),
+    index('user_account_avatar_asset_id_idx').on(t.avatarAssetId),
   ],
 );
 

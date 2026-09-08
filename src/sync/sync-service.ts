@@ -9,6 +9,7 @@ import {
   providerConnection,
   syncTombstone,
   userPreferences,
+  userAccount,
 } from '../db/schema/index.js';
 import type { DbClient } from '../db/db.js';
 import type { UserPreferencesRow } from '../repository/index.js';
@@ -96,6 +97,12 @@ export interface SyncSnapshot {
   providers: SyncProviderDto[];
   mcps: SyncMcpDto[];
   devices: SyncDeviceDto[];
+  user_avatar: SyncUserAvatarDto;
+}
+
+export interface SyncUserAvatarDto {
+  avatar_asset_id: string | null;
+  updated_at: string | null;
 }
 
 export interface SyncDeletedDto {
@@ -114,6 +121,7 @@ export interface SyncChanges {
   mcps: SyncMcpDto[];
   /** 硬删除实体的 tombstone（P1-2）：客户端据此从本地状态删除对应 ID，replace-by-id + deletion 正确收敛。 */
   deleted: SyncDeletedDto[];
+  user_avatar: SyncUserAvatarDto | null;
 }
 
 export interface SyncServiceDeps {
@@ -149,6 +157,7 @@ export class SyncService {
         coalesce((SELECT max(updated_at) FROM provider_connection), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM mcp_server), 'epoch'::timestamptz),
         coalesce((SELECT max(updated_at) FROM user_preferences), 'epoch'::timestamptz),
+        coalesce((SELECT max(avatar_updated_at) FROM user_account), 'epoch'::timestamptz),
         coalesce((SELECT max(deleted_at) FROM sync_tombstone), 'epoch'::timestamptz)
       ) AS wall
     `);
@@ -253,7 +262,7 @@ export class SyncService {
 
   /** 完整快照（`GET /sync/bootstrap`）。 */
   async bootstrap(currentSessionId: string | undefined): Promise<SyncSnapshot> {
-    const [wall, agents, conversations, prefsRow, providers, mcps, devices] = await Promise.all([
+    const [wall, agents, conversations, prefsRow, providers, mcps, devices, account] = await Promise.all([
       this.wall(),
       this.agents(),
       this.conversations(),
@@ -261,6 +270,7 @@ export class SyncService {
       this.providers(),
       this.mcps(),
       this.devices(currentSessionId),
+      this.db.select().from(userAccount).limit(1).then((r) => r[0]),
     ]);
     return {
       wall: wall.toISOString(),
@@ -270,6 +280,10 @@ export class SyncService {
       providers,
       mcps,
       devices,
+      user_avatar: {
+        avatar_asset_id: account?.avatarAssetId ?? null,
+        updated_at: account?.avatarUpdatedAt?.toISOString() ?? null,
+      },
     };
   }
 
@@ -303,6 +317,7 @@ export class SyncService {
         mcps: snapshot.mcps,
         // reset 后客户端全量重拉，无本地删除需收敛。
         deleted: [],
+        user_avatar: snapshot.user_avatar,
       };
     }
 
@@ -319,6 +334,8 @@ export class SyncService {
     ]);
     const prefsRow = await this.db.select().from(userPreferences).limit(1).then((r) => r[0]);
     const prefsChanged = prefsRow !== undefined && prefsRow.updatedAt > after;
+    const account = await this.db.select().from(userAccount).limit(1).then((r) => r[0]);
+    const avatarChanged = account?.avatarUpdatedAt !== null && account?.avatarUpdatedAt !== undefined && account.avatarUpdatedAt > after;
     // 硬删除 tombstone（P1-2）：`deleted_at > since` 的记录 → deleted IDs。
     const tombstones = await this.db.select().from(syncTombstone).where(sql`${syncTombstone.deletedAt} > ${after}`);
     const changedWalls = [wall];
@@ -340,6 +357,10 @@ export class SyncService {
       providers,
       mcps,
       deleted: tombstones.map((tb) => ({ entity_type: tb.entityType, entity_id: tb.entityId })),
+      user_avatar: avatarChanged ? {
+        avatar_asset_id: account?.avatarAssetId ?? null,
+        updated_at: account?.avatarUpdatedAt?.toISOString() ?? null,
+      } : null,
     };
   }
 }

@@ -194,6 +194,10 @@ export function toProviderConnectionDto(row: ProviderConnectionRow) {
  * MCPServer DTO（6.4；**永不包含 auth_token / auth_token_ref / auth_token_ciphertext**）。
  */
 export function toMcpServerDto(row: MCPServerRow) {
+  const cachedTools = typeof row.cachedTools === 'object' && row.cachedTools !== null && !Array.isArray(row.cachedTools)
+    && Array.isArray((row.cachedTools as { tools?: unknown }).tools)
+    ? (row.cachedTools as { tools: unknown[] }).tools
+    : [];
   return {
     id: row.id,
     name: row.name,
@@ -203,6 +207,11 @@ export function toMcpServerDto(row: MCPServerRow) {
     auth_type: row.authType,
     needs_authorization: row.authType === 'oauth' && row.authTokenRef === null,
     credential_available: row.authType === 'none' || row.authTokenRef !== null,
+    // Gate 7.5 only exposes an aggregate capability. Tool names and cached schemas stay server-side.
+    read_only: cachedTools.length > 0 && cachedTools.every((tool) => {
+      if (typeof tool !== 'object' || tool === null || Array.isArray(tool)) return false;
+      return (tool as { read_only_hint?: unknown }).read_only_hint === true;
+    }),
     status: row.status,
     enabled: row.enabled,
     created_at: row.createdAt.toISOString(),
