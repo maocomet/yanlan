@@ -16,10 +16,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashRecoveryCode } from '../src/auth/password.js';
 import { AuthService } from '../src/auth/auth-service.js';
+import { setAgentConfigurationState } from '../src/agent/configuration-state.js';
 import type { AppConfig } from '../src/config/types.js';
 import { TransactionManager } from '../src/db/db.js';
 import {
   AvatarAssetRepository,
+  AgentProfileRepository,
   DeviceSessionRepository,
   MCPServerRepository,
   SyncTombstoneRepository,
@@ -68,7 +70,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
   });
   afterAll(async () => {
     await t?.pool.end();
-  });
+  }, 120_000);
 
   const fakeSlug = (p: string): string => `${p}-${ulid().toLowerCase()}`;
   const USER = { username: 'owner', password: 'correct-horse-battery-9' };
@@ -439,19 +441,28 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       });
       expect(agentRes.statusCode).toBe(201);
       const agent = (agentRes.json() as { agent: { id: string } }).agent;
+      // 本 describe 验证 sync 内容，不验证配置向导；fixture 必须显式准备 ready 助手，
+      // 不能绕过 Gate 7.5 的 pending 会话创建门禁。
+      await new AgentProfileRepository(t.db).upsert({
+        agentId: agent.id,
+        userManaged: setAgentConfigurationState({}, 'ready'),
+        updatedAt: new Date(),
+      });
       const convRes = await app.inject({
         method: 'POST',
         url: '/api/v1/conversations',
         headers: { cookie },
         payload: { agent_id: agent.id, title: '会话A' },
       });
+      expect(convRes.statusCode).toBe(201);
       const conv = (convRes.json() as { conversation: { id: string } }).conversation;
-      await app.inject({
+      const message = await app.inject({
         method: 'POST',
         url: `/api/v1/conversations/${conv.id}/messages`,
         headers: { cookie },
         payload: { content: '第一条消息' },
       });
+      expect(message.statusCode).toBe(201);
       return { agentId: agent.id, conversationId: conv.id };
     }
 
@@ -559,13 +570,19 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       }
     });
 
-    it('sync/bootstrap 快照：Agent / 会话+消息数 / Provider·MCP 脱敏 / 设备', { timeout: 60_000 }, async () => {
+    it('sync/bootstrap 快照：Agent / 会话+消息数 / Provider·MCP 脱敏 / 设备', { timeout: 120_000 }, async () => {
       const app = makeApp();
       try {
         await t.truncateAll();
         await setup(app);
         const cookie = cookieFrom(await login(app));
         const { agentId, conversationId } = await seedContent(app, cookie);
+
+        // SSH stdio 模式每个 PG connection 都要单独握手；先建立测试池的 5 条连接，
+        // 避免 bootstrap 并发查询把 10s 建连上限误判成业务 500。
+        const clients = [];
+        for (let index = 0; index < 5; index += 1) clients.push(await t.pool.connect());
+        for (const client of clients) client.release();
 
         const res = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
         expect(res.statusCode).toBe(200);
@@ -855,7 +872,7 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
       }
     });
 
-    it('sync/changes：增量 → 幂等重放 → since 过期 reset', { timeout: 60_000 }, async () => {
+    it('sync/changes：增量 → 幂等重放 → since 过期 reset', { timeout: 120_000 }, async () => {
       const app = makeApp({ syncRetentionSeconds: 30 });
       try {
         await t.truncateAll();

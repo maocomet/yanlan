@@ -82,6 +82,26 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
     return res.json().agent as AgentLike;
   }
 
+  async function createDeviceSession(app: Awaited<ReturnType<typeof makeApp>>): Promise<string> {
+    const setup = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/setup',
+      headers: AUTH,
+      payload: { username: 'sync-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(setup.statusCode).toBe(201);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'sync-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(login.statusCode).toBe(200);
+    const raw = login.headers['set-cookie'];
+    const cookie = (Array.isArray(raw) ? raw[0] : raw)?.split(';')[0];
+    expect(cookie).toBeTruthy();
+    return cookie!;
+  }
+
   /**
    * 直接落库一个 provider 连接（密文为占位 Buffer；RuntimeConfig 绑定只需存在 + provider 匹配）。
    * Gate 1 §2.2 起 PUT runtime 校验 model 在该 connection 下存在且 available——缺省给该连接
@@ -342,7 +362,10 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       });
       expect(pendingConversation.statusCode).toBe(409);
       expect(pendingConversation.json().error.code).toBe('invalid_state');
-      const before = (await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: AUTH })).json().sync;
+      const cookie = await createDeviceSession(app);
+      const bootstrap = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+      expect(bootstrap.statusCode).toBe(200);
+      const before = bootstrap.json().sync;
       expect(before.agents.find((item: AgentLike) => item.id === agent.id).configuration_state).toBe('pending');
       const incomplete = await app.inject({ method: 'POST', url: `/api/v1/agents/${agent.id}/configuration/complete`, headers: AUTH, payload: {} });
       expect(incomplete.statusCode).toBe(409);
@@ -363,7 +386,9 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(notifier.currentSeq()).toBe(beforeComplete + 1);
       expect((await new AuditLogRepository(t.db).listByTarget('agent_profile', agent.id)).filter((row) => row.action === 'agent.configuration_complete')).toHaveLength(1);
 
-      const changes = (await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(before.wall)}`, headers: AUTH })).json().sync;
+      const changesResponse = await app.inject({ method: 'GET', url: `/api/v1/sync/changes?since=${encodeURIComponent(before.wall)}`, headers: { cookie } });
+      expect(changesResponse.statusCode).toBe(200);
+      const changes = changesResponse.json().sync;
       expect(changes.agents.find((item: AgentLike) => item.id === agent.id).configuration_state).toBe('ready');
       expect(Date.parse(changes.next_since)).toBeGreaterThan(Date.parse(before.wall));
       const readyConversation = await app.inject({
@@ -383,7 +408,10 @@ runIfDb('5.7 · Agent / RuntimeConfig 配置管理 API（chat_backend_test）', 
       expect(list.agents[0].configuration_state).toBe('pending');
       const detail = (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: AUTH })).json();
       expect(detail.agent.configuration_state).toBe('pending');
-      const sync = (await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: AUTH })).json().sync;
+      const cookie = await createDeviceSession(app);
+      const bootstrap = await app.inject({ method: 'GET', url: '/api/v1/sync/bootstrap', headers: { cookie } });
+      expect(bootstrap.statusCode).toBe(200);
+      const sync = bootstrap.json().sync;
       expect(sync.agents[0].configuration_state).toBe('pending');
       const conversation = await app.inject({ method: 'POST', url: '/api/v1/conversations', headers: AUTH, payload: { agent_id: agent.id } });
       expect(conversation.statusCode).toBe(409);
