@@ -6,6 +6,7 @@
 - [x] P1-2：头像设置/清空与资源软删除竞态；本人/助手双向 barrier、审计回滚与通知次数已在隔离 PostgreSQL 实跑。
 - [x] R1 追加 P1：普通 profile PATCH 与配置完成并发时不得将 `configuration_state` 从 ready 回退为 pending；双方向 barrier 与审计失败回滚已实跑。
 - [x] R1 追加 P2：编辑已 ready 且零会话的助手只保存并刷新原界面，不创建或打开会话。
+- [x] R1 最后返修：标准 migration 构建入口不再依赖 checkout/worktree 目录名；`db:migrate` 与 `verify:migrations` 均映射到稳定真实产物，并有构建后自动门禁。
 
 以上三个 P1 的代码、聚焦测试、完整非 DB 回归及隔离 PostgreSQL 证据现已齐全；Gate 7.5 总项继续保持未完成，等待真实账号桌面与实体手机跨设备闭环。
 
@@ -49,6 +50,15 @@
 - 静态与非 DB 复验：`npm run typecheck`、`npm run build`、`npm run build:scripts`、三个修改测试文件的 targeted ESLint 均 exit 0；完整非 DB Vitest 最终 exit 0，66 files passed / 42 skipped，626 passed / 494 skipped。首次非 DB 命令因受限沙箱无法加载 Vitest 配置而 exit 1、0 项执行，获准后原命令通过；494 skipped 均保持为 skipped，没有冒充 passed。
 - 收口前在目标库确认 active Generation=0、除检查自身外非 idle session=0。停止本机代理后，普通 `dropdb` 因 4 条仅连接该随机测试库的 idle 会话被 PostgreSQL 拒绝且未删除；核验会话全部为该库本地 Unix-socket `postgres` idle 连接后，仅终止这 4 条本任务会话，再普通 `dropdb` exit 0，`remaining=0`。本机 5432/5433 listener=0，本任务代理/SSH/Node/Vitest 进程=0，临时辅助文件已删除；未触碰其他库、进程或文件。
 - 本轮数据库夹具修正独立提交为 `e11b096`；未 amend、push、tag、Release、部署或进入 Gate 8。三个 P1 子项据真实数据库证据恢复为 `[x]`，Gate 7.5 总项仍未完成。
+
+### R1 标准 migration 入口返修（基线 `d4d5a6d`）
+
+- 根因是 `tsconfig.scripts.json` 位于仓库根却配置 `rootDir: ".."`：TypeScript 以 worktree 父目录作为公共源码根，当前 checkout 目录名因而进入相对输出路径，生成不稳定的 `dist/<checkout-name>/scripts/*`。修复为仓库根 `rootDir: "."`、`outDir: "dist"`，产物稳定为 `dist/scripts/*` 与 `dist/src/*`。
+- `package.json` 的两个标准命令继续明确指向 `dist/scripts/migrate.js` 与 `dist/scripts/verify-migrations.js`；`build:scripts` 编译完成后立即运行 `verify-script-entrypoints`，同时核验 tsconfig 根/输出目录、两个 package script 的最终 node 目标和两个真实文件。回归使用动态临时 checkout 名验证，不写死当前 `yannan` 或 worktree 名，并覆盖错误 rootDir、目录名泄漏及缺少任一入口时 fail-closed。
+- 安全入口探测还发现 verifier 只接受 0000–0011，而仓库已有 0012；同步将 journal 契约更新为连续 0000–0012 共 13 项，空库/0010 升级文案与流程更新至 0012，并将 `user_account_avatar_asset_id_idx` 纳入完整 schema 关键索引断言。
+- 验证：`npm run typecheck`、`npm run build`、`npm run build:scripts` 与 targeted ESLint 均 exit 0；聚焦 Vitest 最终 2 files、22 passed、0 skipped、exit 0。首次受限沙箱运行在 Vitest 启动前 exit 1、0 项执行，获准后通过。
+- 两个标准 npm 命令均在明确移除 `DATABASE_URL` 后完成构建、打印双入口 verified，并进入各自稳定 CLI：`npm run db:migrate` 按设计以“DATABASE_URL 未配置”exit 1；`npm run verify:migrations` 先确认 journal 0000–0012，再按设计以“DATABASE_URL 未配置”exit 1。另以无数据库副作用的模块导入探测确认两个编译入口及导出存在，exit 0。这里的两个 exit 1 是安全 fail-closed 证据，不记作 migration 通过；上一节 130 项真实数据库证据仍来自已删除的一次性 `_test` 库。
+- 本返修不改变 migration SQL 或运行时业务代码，因此无需再次连接 VPS；没有创建数据库、隧道或测试进程。修复独立提交为 `0ef7b32`，未 amend、push、部署、tag/Release 或进入 Gate 8。
 
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
