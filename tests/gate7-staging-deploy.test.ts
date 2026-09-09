@@ -92,8 +92,9 @@ describe('Gate 7 staging deployment templates', () => {
     expect(cloudflared).toContain('User=cloudflared-yanlan');
     expect(cloudflared).toContain('Group=cloudflared-yanlan');
     expect(cloudflared).toContain(
-      'ExecStartPre=/usr/bin/test -s /etc/yanlan/cloudflared/yanlan-cc-staging.token',
+      'ExecCondition=/usr/bin/test -s /etc/yanlan/cloudflared/yanlan-cc-staging.token',
     );
+    expect(cloudflared).not.toContain('ExecStartPre=/usr/bin/test -s');
     expect(cloudflared).toContain('http://127.0.0.1:4400/readyz');
     expect(cloudflared).toContain('--metrics 127.0.0.1:20242');
     expect(cloudflared).toContain(
