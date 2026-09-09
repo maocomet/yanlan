@@ -105,3 +105,55 @@ Gate 6 来源分支的已验收报告 `Gate6-单用户账号-设备会话-同步
 - 本次为无冲突 fast-forward，未做数据库相关集成调整，因此不重复连接 VPS。数据库证据引用 source 已完成并收口的一次性隔离 PostgreSQL 终验：schema 7、Agent/Runtime 31、Avatar 22、Gate 6 sync 25、Conversation 20、Generation 25，合计 130 passed、0 skipped；临时库、隧道与进程均已清理。该来源证据不冒充本轮复跑。
 - Gate 7 保持完成。Gate 7.5 的代码、本地浏览器与隔离数据库子项保持完成，但 Gate 7.5 总项仍未完成，等待真实账号桌面 + 实体手机跨设备闭环；本轮未开始真实跨设备验收，也未进入 Gate 8。
 - 未部署、迁移 staging/production、push、tag/Release，未修改 Cloudflare/DNS/GOST/UFW，未访问 Secret/OAuth 或真实模型。
+
+## 8. Gate 7.5 staging + 桌面/实体手机验收清单（待执行）
+
+> 本节只是下一轮的可执行清单，所有项目当前均未执行、不得预先勾选。开始前必须重新取得部署授权；DNS 与真实模型还需要各自独立的明确授权。本清单不是 Gate 8，也不得顺带开始 Gate 8。
+
+### 8.1 部署前门禁、备份与回滚点
+
+- [ ] 再次核验获准部署的 commit、分支、Git 洁净和构建来源；记录 staging 当前 Backend/UI/Worker 版本、systemd 状态、反向代理目标、监听地址/端口、TLS 证书域名与到期时间，以及 health/ready 基线。记录不得包含 Secret、OAuth token、cookie 或数据库连接串。
+- [ ] 在任何文件替换或 migration 前完成 staging 应用、配置元数据和数据库的可恢复备份；记录备份标识、时间、校验和、保留位置和恢复命令，实际恢复目标仍必须经过环境名称复核。
+- [ ] 在干净目录使用锁文件构建 Backend、scripts 与 UI；核对 commit、构建清单、文件校验和及 `dist/scripts/migrate.js`、`dist/scripts/verify-migrations.js`。部署包不得包含 `.env`、Secret、测试数据库 URL 或本机临时文件。
+- [ ] 写下明确回滚点：旧构建路径/校验和、旧服务状态、旧数据库备份和停止条件。任何 preflight、备份、构建物、health/ready 或环境归属不明确时立即停止，不替换文件、不重启服务、不继续 migration。
+- [ ] 仅在获准的 staging 服务完成原子替换与正常重启；验证 Backend/Worker active、UI 静态资源版本、`/healthz` 与 `/readyz`。失败时按已记录回滚点恢复，不触碰 production。
+
+### 8.2 staging 数据库 migration 0012 门禁
+
+- [ ] 在 migration 前由两项独立证据确认目标明确是 staging 数据库：连接目标的受控配置标识，以及只读 `current_database()`/环境标识；名称、主机、用途或权限存在任何 staging/production 歧义时 fail-closed，禁止执行。
+- [ ] 记录 migration 前 journal、schema、数据库备份和 active/non-idle 会话；确认 production/shared 测试库不在目标列表。只允许对已确认的 staging 数据库执行标准 `npm run db:migrate`，不得手工调用不稳定路径。
+- [ ] 确认只新增并应用 0012，journal 连续为 0000–0012；核验 `user_account.avatar_asset_id`、`avatar_updated_at`、FK restrict 与 `user_account_avatar_asset_id_idx`，再验证 migration 幂等。异常立即停止并使用已批准的恢复流程，不自行修改 journal 或旧 migration。
+- [ ] migration 后再次验证 `/healthz`、`/readyz`、active Generation 和非 idle 会话，并记录可脱敏的结果。不得在 production、共享业务库或名称/归属不明的数据库重复执行。
+
+### 8.3 桌面真实账号首次使用闭环
+
+- [ ] 在桌面真实浏览器登录 staging 的同一测试账号，记录时间、浏览器版本和脱敏账号标识；确认长期设备会话创建成功，页面无 Secret、堆栈或跨环境资源。
+- [ ] 从空账号状态创建首个助手，依次完成名称/slug、persona/system prompt、Runtime、Provider/模型、记忆模式和可选只读 MCP 配置；验证中途失败刷新后仍显示“待配置”，重试不重复创建助手或会话。
+- [ ] 完成配置后确认状态从 pending 收敛为 ready，再创建/打开唯一默认会话并发送首条聊天消息；记录会话/消息同步证据。若需要真实模型响应，必须先单独向用户申请“允许的请求次数”和“允许的具体模型”，未获双重明确授权时只验证到请求前，不发送模型请求。
+- [ ] 从认证头像图库选择或上传本人头像并保存，验证刷新后仍显示；确认本人头像接口为认证字节响应、`private, no-store`，页面不暴露静态 URL、存储路径或 Secret。
+
+### 8.4 实体手机跨设备同步
+
+- [ ] 使用一台实体手机登录同一 staging 账号；记录手机型号、OS、浏览器/PWA 版本、网络类型与脱敏设备 ID。不得以桌面移动视口、模拟器或同一浏览器标签页冒充实体手机。
+- [ ] 验证桌面创建的助手及 ready 状态、会话、首条消息和本人头像在手机经 bootstrap/changes/SSE 收敛；再从手机产生一项允许的非模型变更，确认桌面收到且无重复或丢失。
+- [ ] 分别测试刷新、完全关闭后重新打开、短时断网后恢复；pending/ready、消息和头像必须保持一致，失败有稳定错误提示且可重试，不能静默进入不可用聊天。
+
+### 8.5 PWA、离线外壳与私有缓存边界
+
+- [ ] 在实体手机检查 manifest 名称、图标、start_url、scope、display 与安装提示，完成 PWA 安装并从系统入口启动；确认 standalone UI、登录态和安全区域布局。
+- [ ] 检查 Service Worker 注册、版本更新与 app-shell 缓存；断网后只允许离线外壳和本地非私密资源可用，写操作明确禁用或报离线，不伪造成功。
+- [ ] 在 Cache Storage、Service Worker cache 和浏览器持久存储中检查：`/api/`、SSE、认证附件/音频、用户私有头像字节与认证响应不得缓存；退出或设备撤销后内存 Blob URL 与私有 DOM 必须清理。
+
+### 8.6 设备撤销、冲突、错误恢复与长期登录
+
+- [ ] 从桌面撤销手机设备会话，确认手机下一次 API/SSE 请求经过有限刷新后回到登录页且不循环；桌面当前设备保持可用。随后重新登录手机，验证 bootstrap 完整恢复助手、会话、消息和头像。
+- [ ] 制造可控的双设备偏好版本冲突，确认 `If-Match`/同步冲突保留本地提示、显式重试后收敛；测试一次能力加载失败、头像加载失败和同步 reset，均不得提交陈旧选项、重复助手/会话或缓存私有字节。
+- [ ] 长期登录必须记录真实经过时间：起始时间、结束时间、期间系统睡眠/网络变化、session refresh 与最终同步结果。不得在同一现场短时测试中勾选或声称“长期登录通过”；达到事先约定的真实时长后才能补证据。
+
+### 8.7 DNS/子域名独立授权门禁
+
+- [ ] 本轮不修改 Cloudflare/DNS。只有 staging Backend/UI 的反向代理目标、监听端口、TLS 和本机 `/healthz`、`/readyz` 全部确认后，才向用户提交拟新增/切换的确切子域名、记录类型、目标和影响范围并请求明确授权。
+- [ ] 获授权前记录旧 DNS 值、旧 TTL、代理状态、证书与回滚目标，准备验证和回滚步骤；没有旧值或目标环境存在歧义时停止。任何获准变更都只能指向 staging，不得触碰、代理、切换或影响 production 流量。
+- [ ] DNS 变更必须作为独立操作与证据记录，不与部署、migration、真实模型或 Gate 8 捆绑执行；完成后验证解析、TLS、staging health/ready，并保留按旧值/TTL 回滚的能力。
+
+完成上述真实桌面 + 实体手机闭环并取得全部必要证据后，才可将 Gate 7.5 总项从 `[~]` 改为 `[x]`；Gate 6 的真机、长期登录和部署状态也只能按各自真实证据更新。Gate 8 仍需后续单独授权开始。
