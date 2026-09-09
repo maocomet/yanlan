@@ -9,6 +9,8 @@ const mcp = JSON.parse(readFileSync('deploy/claude-code/mcp.gate7-staging.exampl
   mcpServers: Record<string, { command: string; args: string[] }>;
 };
 const oauth = readFileSync('deploy/claude-code/configure-gate7-staging-oauth.sh', 'utf8');
+const cloudflared = readFileSync('deploy/systemd/cloudflared-yanlan-cc-staging.service.example', 'utf8');
+const cloudflaredToken = readFileSync('deploy/cloudflared/configure-yanlan-cc-staging-token.sh', 'utf8');
 
 describe('Gate 7 staging deployment templates', () => {
   it('binds the backend only to loopback and a peer-auth _test database', () => {
@@ -16,7 +18,10 @@ describe('Gate 7 staging deployment templates', () => {
     expect(backend).toContain('postgresql:///yanlan_gate7_staging_test?host=/var/run/postgresql');
     expect(backend).not.toContain('0.0.0.0');
     expect(backend).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
-    expect(backend).toContain('MCP_OAUTH_REDIRECT_URI=http://127.0.0.1:4400/api/v1/mcp-oauth/callback');
+    expect(backend).toContain('Environment=COOKIE_SECURE=true');
+    expect(backend).toContain(
+      'MCP_OAUTH_REDIRECT_URI=https://yanlan-staging.maomao.im/api/v1/mcp-oauth/callback',
+    );
     expect(backend).toContain('MCP_OAUTH_ALLOWED_ORIGINS=https://brain.maomao.im');
     expect(backend).toContain('MEMORY_RECALL_MCP_SERVER_NAME=ombre-brain');
     expect(backend).toContain('MEMORY_RECALL_MCP_ORIGIN=https://brain.maomao.im');
@@ -81,5 +86,30 @@ describe('Gate 7 staging deployment templates', () => {
     expect(oauth).not.toMatch(/echo\s+["']?\$oauth_token/);
     expect(oauth).not.toContain('set -x');
     expect(oauth).toContain('chmod 0640');
+  });
+
+  it('keeps the dedicated staging tunnel fail-closed until an interactive token is installed', () => {
+    expect(cloudflared).toContain('User=cloudflared-yanlan');
+    expect(cloudflared).toContain('Group=cloudflared-yanlan');
+    expect(cloudflared).toContain(
+      'ExecStartPre=/usr/bin/test -s /etc/yanlan/cloudflared/yanlan-cc-staging.token',
+    );
+    expect(cloudflared).toContain('http://127.0.0.1:4400/readyz');
+    expect(cloudflared).toContain('--metrics 127.0.0.1:20242');
+    expect(cloudflared).toContain(
+      '--token-file /etc/yanlan/cloudflared/yanlan-cc-staging.token',
+    );
+    expect(cloudflared).not.toMatch(/--token(?:\s|=)(?!-file)/u);
+    expect(cloudflared).not.toContain('TUNNEL_TOKEN=');
+    expect(cloudflared).not.toContain('0.0.0.0');
+    expect(cloudflared).not.toMatch(/(?:yanlan|brain)\.maomao\.im/u);
+
+    expect(cloudflaredToken).toContain("IFS= read -r -s -p");
+    expect(cloudflaredToken).toContain('chmod 0640');
+    expect(cloudflaredToken).toContain('chown root:"$service_user"');
+    expect(cloudflaredToken).toContain('refusing to overwrite it');
+    expect(cloudflaredToken).toContain('systemctl enable --now "$service_name"');
+    expect(cloudflaredToken).not.toMatch(/echo\s+["']?\$tunnel_token/u);
+    expect(cloudflaredToken).not.toContain('set -x');
   });
 });

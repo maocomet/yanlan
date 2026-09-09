@@ -21,8 +21,8 @@ Environment=DATABASE_URL=postgresql:///yanlan_gate7_staging_test?host=/var/run/p
 Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock
 Environment=YANLAN_ATTACHMENT_DIR=/var/lib/yanlan-gate7/attachments
 Environment=AVATAR_DATA_DIR=/var/lib/yanlan-gate7/avatars
-Environment=COOKIE_SECURE=false
-Environment=MCP_OAUTH_REDIRECT_URI=http://127.0.0.1:4400/api/v1/mcp-oauth/callback
+Environment=COOKIE_SECURE=true
+Environment=MCP_OAUTH_REDIRECT_URI=https://yanlan-staging.maomao.im/api/v1/mcp-oauth/callback
 Environment=MCP_OAUTH_ALLOWED_ORIGINS=https://brain.maomao.im
 Environment=MEMORY_RECALL_MCP_SERVER_NAME=ombre-brain
 Environment=MEMORY_RECALL_MCP_ORIGIN=https://brain.maomao.im
