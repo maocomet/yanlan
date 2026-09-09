@@ -75,6 +75,17 @@
 - 当前 CC 上 80/443 listener=0，nginx/caddy/apache2/cloudflared 均 inactive；仅确认 staging 仍为环回入口，没有可供手机访问的 HTTPS staging 入口。未读取或修改 GOST 配置，未改 DNS、Cloudflare、证书、UFW、反向代理或 production 流量。下一步必须由用户确定精确 staging 子域名，并在反向代理目标、TLS 前置与本机 health/ready 复核后另行授权 DNS/证书操作；不得猜域名。
 - Gate 7.5 继续为 `[~]`：代码、自动化、隔离 PostgreSQL、集成、staging migration 0012 与零模型预验收完成；真实账号桌面 + 实体手机登录、首助手、首次聊天、本人头像、跨设备同步、PWA 安装/离线、设备撤销与长期登录尚未执行。Gate 8 未开始。
 
+### 独立 Cloudflare Tunnel 安全接入准备（2026-09-09）
+
+- 从集成分支洁净 `34ff0a60482f11851e85d27c3baa34a94a649240` 开始，确认 staging-current 仍精确指向 `/opt/yanlan/releases/gate75-staging-7a30fa4`，Backend/Worker active+ready，应用仅监听 `127.0.0.1:4400`，80/443 无 listener。公开只读 DNS 查询显示 `yanlan-staging.maomao.im` 当时不存在记录；未查询或修改 Cloudflare 控制面，未触碰 `yanlan.maomao.im`、`brain.maomao.im` 或其他 hostname/ingress。
+- CC VPS 原先未安装 cloudflared，也不存在其 unit、config 或 token-file。按 Cloudflare 官方签名 apt 仓库安装 `cloudflared 2026.8.3`；包来源为 `https://pkg.cloudflare.com/cloudflared`，key fingerprint=`CC94B39C77AE7342A68B89628A682D308D4E5E73`，二进制 SHA-256=`f29324fe934d1e100617484c78deef803c4dc2cd351d645bbde42e96b4fccc5e`。没有执行 login、tunnel create、route 或 run。
+- 新增独立 `cloudflared-yanlan-cc-staging.service`：专用 `cloudflared-yanlan` nologin 用户，无 capabilities，metrics 仅 `127.0.0.1:20242`，启动前检查 token-file 非空和本机 `/readyz`；远程管理 Token 只允许从 `/etc/yanlan/cloudflared/yanlan-cc-staging.token` 读取，不进入 argv、Git、日志或报告。目录为 `root:cloudflared-yanlan 0750`，unit 为 `root:root 0644`，交互 helper 为 `root:root 0700`；Token 当前不存在，unit 为 disabled/inactive。无 Token 的一次显式 start 按预期失败，随后 reset-failed，未产生 cloudflared 进程或 listener。
+- staging HTTPS origin 配置已改为 `COOKIE_SECURE=true` 与 `MCP_OAUTH_REDIRECT_URI=https://yanlan-staging.maomao.im/api/v1/mcp-oauth/callback`；既有 drop-in 中的旧 loopback callback 也做了唯一精确替换。`MCP_OAUTH_ALLOWED_ORIGINS` 与 `MEMORY_RECALL_MCP_ORIGIN` 继续保持 `https://brain.maomao.im`，没有把 staging hostname误当成上游 MCP origin。模拟新 Host 的同源无会话 POST 到认证层返回 401，伪造跨源返回 403，证明 Origin/CSRF 门禁兼容；manifest、SW scope 与资源 URL 均为 `/app/` 同源相对路径，无需 hostname 特判。
+- 变更前 staging unit 与 OAuth drop-in 的恢复副本位于 `/var/backups/yanlan/cloudflare-prep-20260909T1115Z-727af7b`（`root:root 0700`）。回滚限定为：停止并 disable **仅 exact** `cloudflared-yanlan-cc-staging.service`，从该目录恢复 staging unit/drop-in，daemon-reload 后只重启 staging Backend/Worker；若用户之后已创建 Public Hostname，则仅删除 `yanlan-staging.maomao.im` 对应 route，并保留/另行处理独立 tunnel，不得触碰任何其他 hostname 或旧 Fuxia tunnel。
+- 本地验证：typecheck、build、build:scripts、targeted ESLint 均 exit 0；部署/PWA 聚焦 2 files / 13 tests passed、0 skipped/failed；`build:scripts` 再次确认两个标准 migration 入口。远端 systemd verify exit 0，最终 Backend/Worker active+ready、active Generation=0、Worker active_runs=0、Claude child=0、非 idle DB session=0；80/443/20242 无 listener，4400 仍唯一 loopback listener。所有本轮 `/tmp` helper/stage 已精确清理。
+- 当前明确停在 Cloudflare 人工控制面与 Token 输入前：DNS/TLS/Public Hostname/tunnel connection 均**未完成**。用户需在 Cloudflare 创建独立 remotely-managed tunnel `yanlan-cc-staging`，只添加 `yanlan-staging.maomao.im -> http://127.0.0.1:4400`，再亲自 SSH 到 CC VPS 运行 `/usr/local/sbin/configure-yanlan-cc-staging-tunnel-token` 并隐藏粘贴 Token；Token 不得发送给 Codex。完成后仍需另轮验证 tunnel connected、公开 HTTPS health/ready、证书、Host 转发与真机闭环。
+- Gate 7.5 仍为 `[~]`，Gate 6 真机/PWA/撤销/长期登录项仍未完成，Gate 8 未开始；本轮无模型请求、无 Generation、无用户数据写入、无 DB migration、无 production/DNS/UFW/GOST/证书/旧 tunnel 修改。
+
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
 ## 1. 范围与结论
