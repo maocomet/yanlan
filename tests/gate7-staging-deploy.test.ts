@@ -53,10 +53,19 @@ describe('Gate 7 staging deployment templates', () => {
     expect(worker).toContain('CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
   });
 
+  it('routes every staging process through the atomic release symlink', () => {
+    expect(backend).toContain('WorkingDirectory=/opt/yanlan/staging-current');
+    expect(backend).toContain('/opt/yanlan/staging-current/dist/server/index.js');
+    expect(worker).toContain('WorkingDirectory=/opt/yanlan/staging-current');
+    expect(worker).toContain('/opt/yanlan/staging-current/dist/cc-worker/main.js');
+    expect(backend).not.toContain('/opt/yanlan/releases/');
+    expect(worker).not.toContain('/opt/yanlan/releases/');
+  });
+
   it('exposes exactly the Yanlan MCP Bridge in strict staging config', () => {
     expect(Object.keys(mcp.mcpServers)).toEqual(['yanlan-mcp-bridge']);
     expect(mcp.mcpServers['yanlan-mcp-bridge']?.args).toEqual([
-      '/opt/yanlan/releases/gate7-r3-staging/dist/mcp-bridge/main.js',
+      '/opt/yanlan/staging-current/dist/mcp-bridge/main.js',
       '--socket',
       '/run/yanlan-gate7/tool-runtime.sock',
     ]);
