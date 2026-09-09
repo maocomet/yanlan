@@ -51,6 +51,10 @@ describe('Gate 7 staging deployment templates', () => {
     expect(backend).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
     expect(worker).toContain('YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock');
     expect(worker).toContain('CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock');
+    expect(worker).toContain(
+      'ExecStartPre=/usr/bin/curl --silent --show-error --fail --max-time 2 --unix-socket /run/yanlan-gate7/tool-runtime.sock http://localhost/healthz',
+    );
+    expect(worker).not.toContain('ExecStartPre=/usr/bin/test -S /run/yanlan-gate7/tool-runtime.sock');
   });
 
   it('routes every staging process through the atomic release symlink', () => {
