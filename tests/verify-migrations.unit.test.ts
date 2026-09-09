@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXTERNAL_DATABASE_PREFLIGHT_SQL,
+  assertMigrationJournal,
   verifyExternallyManagedDatabases,
   type ExternalDatabasePreflight,
   type ExternalVerificationOps,
@@ -29,6 +30,12 @@ function ops(inspectDatabase: ExternalVerificationOps['inspectDatabase']): Exter
 }
 
 beforeEach(() => { vi.restoreAllMocks(); });
+
+describe('migration journal contract', () => {
+  it('accepts the repository migration chain through 0012', () => {
+    expect(() => assertMigrationJournal()).not.toThrow();
+  });
+});
 
 describe('externally-managed migration verifier preflight', () => {
   it('allows two distinct empty _test databases before running verification', async () => {

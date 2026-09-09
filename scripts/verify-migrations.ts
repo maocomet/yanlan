@@ -9,11 +9,11 @@ import { runMigrations } from './migrate.js';
  * 9.1 · Migration 空库 / 旧库升级验证脚本（第九关顺序书 §13 ② 决策）。
  *
  * 功能（零 schema / migration 变更）：
- *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0011）
+ *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0012）
  *     → 断言 33 表（以 tests/schema.test.ts 清单为基准）+ 关键索引 + CHECK 约束 → **再执行一次确认幂等**
  *     （重复执行不报重复对象错误）→ 清理临时库。
  *  ② Gate 7 升级：CREATE `chat_backend_test_upgrade0010_<suffix>` → 临时迁移目录只含 0000~0010
- *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011 → 断言 Gate 7
+ *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0012 → 断言 Gate 7/7.5
  *     两表、索引、CHECK、哨兵数据保留与二次 migrate 幂等 → 清理临时库。
  *
  * 受控环境可预先创建两个 `_test` 数据库，再通过 `MIGRATION_VERIFY_EMPTY_DB` 与
@@ -64,6 +64,7 @@ const KEY_INDEXES = [
   // Gate 6：账号 / 设备会话索引抽查
   'user_account_username_uq',
   'user_account_singleton_idx', // DB 级单用户 singleton（partial unique on (true)）
+  'user_account_avatar_asset_id_idx', // Gate 7.5：本人头像资源引用
   'device_session_token_hash_uq',
   'device_session_user_id_idx',
   'sync_tombstone_deleted_at_idx',
@@ -145,9 +146,9 @@ function readJournal(): {
   };
 }
 
-function assertJournalThrough0011(): void {
+export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 12) throw new Error(`migration journal 应有 12 项（0000~0011），实际 ${entries.length}`);
+  if (entries.length !== 13) throw new Error(`migration journal 应有 13 项（0000~0012），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -155,8 +156,8 @@ function assertJournalThrough0011(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[11]?.tag.startsWith('0011_')) throw new Error('migration journal 最后一项必须是 0011');
-  console.log('[journal] 0000~0011 连续，SQL 文件均存在');
+  if (!entries[12]?.tag.startsWith('0012_')) throw new Error('migration journal 最后一项必须是 0012');
+  console.log('[journal] 0000~0012 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
@@ -257,7 +258,7 @@ async function assertFullSchema(databaseUrl: string, label: string): Promise<voi
   );
 }
 
-// ── 0010 → 0011 升级 ────────────────────────────────────────────────────────────────────
+// ── 0010 → 0012 升级 ────────────────────────────────────────────────────────────────────
 /** 构造只含 0000~lastIndex 的临时迁移目录（复制 SQL + 精简 _journal.json）。 */
 function buildMigrationsFolderThrough(lastIndex: number): string {
   const dir = mkdtempSync(join(tmpdir(), `drizzle-through-${lastIndex}-`));
@@ -300,7 +301,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
     );
 
     await runMigrations(url, DRIZZLE_DIR);
-    console.log('[upgrade0010] 0011 应用完成');
+    console.log('[upgrade0010] 0011~0012 应用完成');
     await assertFullSchema(url, 'upgrade0010');
 
     const rows = await query(url, `SELECT value FROM settings WHERE key = 'gate7-migration-sentinel'`);
@@ -310,7 +311,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
 
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade0010-recheck');
-    console.log('[upgrade0010] 0010 → 0011、数据保留与二次 migrate 幂等通过');
+    console.log('[upgrade0010] 0010 → 0012、数据保留与二次 migrate 幂等通过');
   } finally {
     rmSync(through0010Dir, { recursive: true, force: true });
   }
@@ -395,7 +396,7 @@ export async function verifyExternallyManagedDatabases(
   console.log(`[targets] empty=${verifyDb} upgrade=${upgradeDb} environment=test externally_managed=true`);
   const verifyUrl = dbUrl(databaseUrl, verifyDb);
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
-  console.log('[verify] 空库全量 migrate（0000~0011）完成');
+  console.log('[verify] 空库全量 migrate（0000~0012）完成');
   await ops.assertFullSchema(verifyUrl, 'verify');
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
   console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
@@ -405,7 +406,7 @@ export async function verifyExternallyManagedDatabases(
 
 // ── 主流程 ───────────────────────────────────────────────────────────────────────────────
 export async function main(): Promise<void> {
-  assertJournalThrough0011();
+  assertMigrationJournal();
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     console.error('[verify-migrations] DATABASE_URL 未配置（指向可连接的主库；脚本自动建/删临时库）');
@@ -427,7 +428,7 @@ export async function main(): Promise<void> {
 
   if (externallyManaged) {
     await verifyExternallyManagedDatabases(databaseUrl, verifyDb, upgradeDb);
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0011 + 空库全量/幂等 + 0010→0011/数据保留/幂等');
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0012 + 空库全量/幂等 + 0010→0012/数据保留/幂等');
     return;
   }
 
@@ -456,7 +457,7 @@ export async function main(): Promise<void> {
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
-    console.log('[verify] 空库全量 migrate（0000~0011）完成');
+    console.log('[verify] 空库全量 migrate（0000~0012）完成');
     await assertFullSchema(verifyUrl, 'verify');
 
     // 幂等重跑：再次执行不得报重复对象错误
@@ -464,13 +465,13 @@ export async function main(): Promise<void> {
     console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
     await assertFullSchema(verifyUrl, 'verify-recheck');
 
-    // ── ② 0010 → 0011 升级 ──────────────────────────────────────────────────────────────
+    // ── ② 0010 → 0012 升级 ──────────────────────────────────────────────────────────────
     console.log(`[upgrade0010] 使用临时测试库 ${upgradeDb}`);
     await createDatabase(databaseUrl, upgradeDb);
     upgradeCreated = true;
     await verify0010Upgrade(databaseUrl, upgradeDb);
 
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0011 + 空库全量/幂等 + 0010→0011/数据保留/幂等');
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0012 + 空库全量/幂等 + 0010→0012/数据保留/幂等');
   } finally {
     if (verifyCreated) {
       console.log(`[verify] 清理临时库 ${verifyDb}`);
