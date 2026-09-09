@@ -94,3 +94,14 @@ Gate 6 来源分支的已验收报告 `Gate6-单用户账号-设备会话-同步
 - 未修改 Cloudflare、VPS、生产数据库或生产环境。
 - 未读取、索取、记录或输出 Secret、OAuth、API Key、代理凭据或数据库密码。
 - 未修改或清理主工作区用户现有改动，未删除任何现有 worktree。
+
+## 7. Gate 7 + Gate 7.5 集成收口（2026-09-09）
+
+- 目标仍为独立 worktree `D:\yannan.worktrees\v0.2-gate5-gate6` 与分支 `codex/v0.2-gate5-gate6-integration`；未修改 `D:\yannan` 主工作区或其他 worktree。
+- 集成前 target HEAD=`f17a58a70f75e5b80a8fe3295a1d47b1cc8a8a34`，authoritative source 为分支 `codex/v0.2-gate75-r1-p1-fixes`、HEAD=`d289794e19195763299659f6a683e8daab689ebd`。两边均洁净，merge-base 为旧 target HEAD，且旧 target 是 source 祖先。
+- 使用 `git merge --ff-only d289794e19195763299659f6a683e8daab689ebd` 完成纯 fast-forward；无冲突、无 merge commit、无 squash/rebase/amend，也未使用 ours/theirs。旧 target 与 source HEAD 均成为集成 HEAD 的祖先。
+- 内容审计确认 source 完整包含既有 Gate 5/6、已完成 Gate 7 及 Gate 7.5 R1：UI/PWA、Worker、MCP OAuth/OB、ops/deploy 样例、migration 0007–0012、测试与报告均存在；`target..source` 的 tracked deletion 为 0。
+- 集成 worktree 实跑：`npm run typecheck`、`npm run build`、`npm run build:scripts`、五个相关前端/浏览器脚本 `node --check` 均 exit 0；`npm test --prefix ui/tests` exit 0，Gate 5 为 9 checks、Gate 6/7.5 为 29 checks；Gate 7/7.5 聚焦 Vitest exit 0，12 files / 115 tests passed、0 skipped/failed；完整非 DB Vitest exit 0，67 files passed / 42 skipped、631 passed / 494 skipped、0 failed。
+- 本次为无冲突 fast-forward，未做数据库相关集成调整，因此不重复连接 VPS。数据库证据引用 source 已完成并收口的一次性隔离 PostgreSQL 终验：schema 7、Agent/Runtime 31、Avatar 22、Gate 6 sync 25、Conversation 20、Generation 25，合计 130 passed、0 skipped；临时库、隧道与进程均已清理。该来源证据不冒充本轮复跑。
+- Gate 7 保持完成。Gate 7.5 的代码、本地浏览器与隔离数据库子项保持完成，但 Gate 7.5 总项仍未完成，等待真实账号桌面 + 实体手机跨设备闭环；本轮未开始真实跨设备验收，也未进入 Gate 8。
+- 未部署、迁移 staging/production、push、tag/Release，未修改 Cloudflare/DNS/GOST/UFW，未访问 Secret/OAuth 或真实模型。
