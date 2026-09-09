@@ -2,12 +2,12 @@
 
 ## Gate 7.5 R1 复审返修状态
 
-- [~] P1-1：待配置助手跨刷新/跨设备恢复与会话创建 fail-closed。
-- [~] P1-2：头像设置/清空与资源软删除竞态。
-- [~] R1 追加 P1：普通 profile PATCH 与配置完成并发时不得将 `configuration_state` 从 ready 回退为 pending。
+- [x] P1-1：待配置助手跨刷新/跨设备恢复与会话创建 fail-closed；隔离 PostgreSQL 配置、同步、会话门禁及竞态用例已实跑。
+- [x] P1-2：头像设置/清空与资源软删除竞态；本人/助手双向 barrier、审计回滚与通知次数已在隔离 PostgreSQL 实跑。
+- [x] R1 追加 P1：普通 profile PATCH 与配置完成并发时不得将 `configuration_state` 从 ready 回退为 pending；双方向 barrier 与审计失败回滚已实跑。
 - [x] R1 追加 P2：编辑已 ready 且零会话的助手只保存并刷新原界面，不创建或打开会话。
 
-以上三个 P1 仅在代码、聚焦测试、完整非 DB 回归及可安全执行的隔离 PostgreSQL 验证证据齐全后恢复为 `[x]`；Gate 7.5 总项继续保持未完成。
+以上三个 P1 的代码、聚焦测试、完整非 DB 回归及隔离 PostgreSQL 证据现已齐全；Gate 7.5 总项继续保持未完成，等待真实账号桌面与实体手机跨设备闭环。
 
 ### R1 实现与当前证据（2026-09-08）
 
@@ -18,10 +18,10 @@
 - P1-2 的统一锁序为 `avatar_asset FOR UPDATE` → `user_account` 或 `agent_avatar_state` 引用方行。软删除、本人设置/清空、助手设置/清空均遵守该顺序；资源 active 校验在锁内。软删除数据与 `avatar_asset.delete` 审计同事务；本人变更数据与审计同事务；`sync.updated` 统一只在事务成功返回后触发，幂等无变化、冲突或回滚均不通知。
 - 新增 PostgreSQL barrier hooks：`beforeAssetLock` 与 `afterAssetLock` 精确证明第二个事务阻塞在同一资源行，不使用 sleep；用例覆盖本人 PUT-vs-DELETE、助手 set-vs-DELETE、state/history、审计失败回滚及通知次数。
 - 追加 P1 将普通 profile PATCH 的 actor/profile 读取、部分合并、upsert 与 AuditLog 全部收进同一事务，并与配置完成接口统一使用 `agent_profile FOR UPDATE`。明确锁序为“事务 → profile 行锁 → 基于锁后最新值合并/写入 → 审计 → commit”；通知只在事务成功返回后一次触发。生产 `AgentProfile` 写路径复查结果：创建事务只插入初始 pending；普通 profile PATCH 使用上述行锁；配置完成使用同一行锁置 ready；不存在其他用陈旧整份 `user_managed` 覆盖配置状态的生产路径。
-- 新增不依赖 sleep 的 profile barrier 用例覆盖 PATCH 先锁/complete 等待、complete 先锁提交/PATCH 后读取 ready、普通字段保留、最终 ready，以及审计失败时 profile 回滚且不通知。当前主机无安全 `_test` PostgreSQL，31 个所在 DB 文件用例仅记为 skipped，追加 P1 继续保持 `[~]`。
+- 新增不依赖 sleep 的 profile barrier 用例覆盖 PATCH 先锁/complete 等待、complete 先锁提交/PATCH 后读取 ready、普通字段保留、最终 ready，以及审计失败时 profile 回滚且不通知；31 个 Agent/Runtime 配置数据库用例已在本轮一次性隔离 `_test` 库全部实跑通过。
 - 追加 P2 现在仅在“新建助手”或“pending 首次配置完成”时创建并打开默认会话；编辑已 ready 助手只保存、同步刷新并停留原界面。首会话幂等键按 agent ID 稳定生成。浏览器受控 fake API 已验证 ready 助手在保存前后会话数均为 0。
 - 已通过：`npm run typecheck`、`npm run build`、`npm run build:scripts`、修改范围 targeted ESLint、`node --check`、完整浏览器自动化（9 + 29 checks）、完整非 DB Vitest（66 files passed / 42 skipped；626 passed / 494 skipped）。
-- R1 数据库用例尚未执行：当前主机未设置 `TEST_DATABASE_URL`/`DATABASE_URL`/`TEST_DB_SSH_HOST`，127.0.0.1:5432/5433 均不可达，无 PostgreSQL/psql、Docker 或 Podman。未读取真实 Secret、未复用 staging 隧道；新增 DB tests 在显式 `SKIP_DB_TESTS=1` 运行中为 skipped，绝不记为 passed。因而三个 R1 P1 子项暂保留 `[~]`，等待原 Codex 在安全显式 `_test` 数据库应用 0000–0012 后复审实跑。
+- R1 数据库终验已按用户单独授权完成：仅使用 SSH 别名 `cc` 对应主机的本机 Unix-socket PostgreSQL，创建本轮唯一一次性库 `gate75_r1_20260908_dcbef5b2_test`，执行前核验 exact `current_database`、新建标记、public user relation=0，且明确不等于已知业务/staging/shared 库。未读取或记录连接 Secret，未调用真实模型或外部服务。
 
 ### R1 追加复审验证（基线 `de0f126`）
 
@@ -37,6 +37,18 @@
 | 完整非 DB Vitest（显式 `SKIP_DB_TESTS=1`） | exit 0：66 files passed / 42 skipped；626 passed / 494 skipped |
 | 安全 `_test` PostgreSQL 能力探测 | exit 0：三个相关环境变量均未设置，5432/5433 不可达，psql/Docker/Podman 均不存在；未运行 migration/DB tests |
 | `git diff --check` | exit 0 |
+
+### R1 隔离 PostgreSQL 终验（基线 `55de628`）
+
+- 执行前重新核验独立 worktree、分支 `codex/v0.2-gate75-r1-p1-fixes`、洁净 HEAD `55de62825600abaf012f8f96a99cab5f0fb157d7` 与祖先链，均通过。第一次准备的空库 `gate75_r1_20260908_ce225a6a_test` 因用户误发暂停消息而在 migration 前安全删除；恢复后重新创建全新库 `gate75_r1_20260908_dcbef5b2_test`，没有复用前一目标或共享库。
+- `npm run db:migrate` 在数据库连接前 exit 1，原因是该脚本寻找不存在的 `dist/scripts/migrate.js`，而本 worktree 实际脚本输出为 `dist/yannan/scripts/migrate.js`；随后直接执行同一构建产物 `node dist/yannan/scripts/migrate.js` exit 0。migration journal=13，public tables=33，indexes=90，check constraints=48；`tests/schema.test.ts` exit 0，7/7 passed。
+- `tests/agent-runtime-config.test.ts` 最终 exit 0，31/31 passed，覆盖 pending/ready 严格状态、complete、bootstrap/changes、pending 会话门禁、未知状态 fail-closed、profile PATCH↔complete 双方向 barrier、普通字段保留、审计失败回滚与通知次数。首次全文件为 29 passed / 2 failed，定位为 sync 测试错误地使用 legacy Bearer 而非 device session cookie；修正夹具后聚焦 2 passed / 29 skipped，再全文件 31/31 passed。
+- `tests/avatar-route.test.ts` exit 0，22/22 passed，覆盖本人头像与助手头像、PUT/set-vs-soft DELETE barrier、统一锁序、审计失败回滚、历史与 sync 通知次数。
+- `tests/gate6-account-sync.e2e.test.ts` 最终 exit 0，25/25 passed；夹具显式把非向导测试 Agent 准备为 ready，并针对每连接 SSH 握手的高延迟预热测试池、扩大测试/收尾时限。此前失败和超时均保留为诊断过程，未计为通过。
+- `tests/conversation-message.test.ts` 最终 exit 0，20/20 passed；首次修正 pending 夹具后 20 项断言均通过但 afterAll 在 60 秒超时，扩大仅测试收尾时限后命令完整 exit 0。`tests/generation-create.test.ts` 独立 exit 0，25/25 passed。最终数据库验收合计 130 passed、0 skipped（7+31+22+25+20+25）。
+- 静态与非 DB 复验：`npm run typecheck`、`npm run build`、`npm run build:scripts`、三个修改测试文件的 targeted ESLint 均 exit 0；完整非 DB Vitest 最终 exit 0，66 files passed / 42 skipped，626 passed / 494 skipped。首次非 DB 命令因受限沙箱无法加载 Vitest 配置而 exit 1、0 项执行，获准后原命令通过；494 skipped 均保持为 skipped，没有冒充 passed。
+- 收口前在目标库确认 active Generation=0、除检查自身外非 idle session=0。停止本机代理后，普通 `dropdb` 因 4 条仅连接该随机测试库的 idle 会话被 PostgreSQL 拒绝且未删除；核验会话全部为该库本地 Unix-socket `postgres` idle 连接后，仅终止这 4 条本任务会话，再普通 `dropdb` exit 0，`remaining=0`。本机 5432/5433 listener=0，本任务代理/SSH/Node/Vitest 进程=0，临时辅助文件已删除；未触碰其他库、进程或文件。
+- 本轮数据库夹具修正独立提交为 `e11b096`；未 amend、push、tag、Release、部署或进入 Gate 8。三个 P1 子项据真实数据库证据恢复为 `[x]`，Gate 7.5 总项仍未完成。
 
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
