@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadWorkerConfig } from '../src/cc-worker/main.js';
+import { isMainEntrypoint, loadWorkerConfig } from '../src/cc-worker/main.js';
 
 const dirs: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -28,6 +29,14 @@ function stubValidConfig(): string {
 }
 
 describe('CC worker secure config', () => {
+  it('recognizes a symlinked executable path after canonicalization', () => {
+    const releaseEntry = join('opt', 'yanlan', 'releases', 'gate75', 'dist', 'cc-worker', 'main.js');
+    const symlinkEntry = join('opt', 'yanlan', 'staging-current', 'dist', 'cc-worker', 'main.js');
+    const importUrl = pathToFileURL(releaseEntry).href;
+    expect(isMainEntrypoint(importUrl, symlinkEntry, () => releaseEntry)).toBe(true);
+    expect(isMainEntrypoint(importUrl, undefined, () => releaseEntry)).toBe(false);
+  });
+
   it('passes subscription OAuth and explicit config/home to the child environment', () => {
     stubValidConfig();
     const config = loadWorkerConfig();

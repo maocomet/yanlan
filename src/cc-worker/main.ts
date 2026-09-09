@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { delimiter, isAbsolute } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ClaudeCliAdapter } from './cli-adapter.js';
 import { CcWorkerServer } from './server.js';
 import { QuotaEndpointClient, QuotaRefreshCoordinator } from './quota.js';
@@ -153,7 +154,20 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
   return server;
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/gu, '/')}`) {
+export function isMainEntrypoint(
+  importUrl: string,
+  argvEntry: string | undefined,
+  canonicalize: (path: string) => string = realpathSync,
+): boolean {
+  if (argvEntry === undefined) return false;
+  try {
+    return importUrl === pathToFileURL(canonicalize(argvEntry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntrypoint(import.meta.url, process.argv[1])) {
   const server = await startCcWorker();
   const shutdown = (): void => { void server.close().finally(() => process.exit(0)); };
   process.once('SIGINT', shutdown);
