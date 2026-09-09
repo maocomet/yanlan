@@ -58,7 +58,22 @@
 - 安全入口探测还发现 verifier 只接受 0000–0011，而仓库已有 0012；同步将 journal 契约更新为连续 0000–0012 共 13 项，空库/0010 升级文案与流程更新至 0012，并将 `user_account_avatar_asset_id_idx` 纳入完整 schema 关键索引断言。
 - 验证：`npm run typecheck`、`npm run build`、`npm run build:scripts` 与 targeted ESLint 均 exit 0；聚焦 Vitest 最终 2 files、22 passed、0 skipped、exit 0。首次受限沙箱运行在 Vitest 启动前 exit 1、0 项执行，获准后通过。
 - 两个标准 npm 命令均在明确移除 `DATABASE_URL` 后完成构建、打印双入口 verified，并进入各自稳定 CLI：`npm run db:migrate` 按设计以“DATABASE_URL 未配置”exit 1；`npm run verify:migrations` 先确认 journal 0000–0012，再按设计以“DATABASE_URL 未配置”exit 1。另以无数据库副作用的模块导入探测确认两个编译入口及导出存在，exit 0。这里的两个 exit 1 是安全 fail-closed 证据，不记作 migration 通过；上一节 130 项真实数据库证据仍来自已删除的一次性 `_test` 库。
-- 本返修不改变 migration SQL 或运行时业务代码，因此无需再次连接 VPS；没有创建数据库、隧道或测试进程。修复独立提交为 `0ef7b32`，未 amend、push、部署、tag/Release 或进入 Gate 8。
+- 本返修不改变 migration SQL 或运行时业务代码，因此当轮无需再次连接 VPS；没有创建数据库、隧道或测试进程。修复独立提交为 `0ef7b32`，未 amend、push、部署、tag/Release 或进入 Gate 8。其后的 staging 部署证据以紧接的 2026-09-09 小节为准。
+
+### CC VPS staging 部署与零模型预验收（2026-09-09）
+
+- 部署前在集成 worktree `D:\yannan.worktrees\v0.2-gate5-gate6` 核验分支 `codex/v0.2-gate5-gate6-integration`、洁净 HEAD `654bc9e3713e207b02b15674d6c69ed45e4cc4de`，并确认 `d289794e19195763299659f6a683e8daab689ebd`、`d2d36096385fb14af90ef885922fb0c57f0d9414` 均为其祖先。只连接获准 SSH 别名 `cc`；未连接 Fuxia 或其他主机。
+- staging 身份门禁：units 为 `yanlan-gate7-staging.service` 与 `yanlan-cc-worker-gate7-staging.service`，应用只监听 `127.0.0.1:4400`，数据库精确为 `yanlan_gate7_staging_test`。migration 前 journal=12（0000–0011）、0012 schema 对象不存在、active Generation=0、Worker active_runs=0、Claude child=0、非 idle DB session=0。未读取或输出 Secret/OAuth。
+- 为实现版本化 release 与原子切换，Backend、Worker、MCP bridge 统一改走 `/opt/yanlan/staging-current`，提交 `6c68808`；聚焦部署模板 6/6 passed。部署过程中进一步修复 Worker 启动就绪检测（`8f69bb1`、`0142d5a`）和 Node 通过 symlink 启动时主入口误判（`7a30fa4`，Worker 配置与部署模板聚焦 10/10 passed）。全部为独立提交，未 amend。
+- 本地每轮必要修复均执行 `npm run typecheck`、`npm run build`、`npm run build:scripts`，exit 0；`build:scripts` 明确验证 `dist/scripts/migrate.js` 与 `dist/scripts/verify-migrations.js`。最终归档 SHA-256 为 `65cd9f7ad871777c8914c3d447e0bc1f4b6be6b99a262adfed740817fc4a14f4`，远端校验一致；依赖 lock SHA-256 与旧 staging release 一致。
+- 收口回归：修改范围 targeted ESLint exit 0；`npm test --prefix ui/tests` exit 0，Gate 5 为 9 checks、Gate 6/7.5 为 29 checks；显式 `SKIP_DB_TESTS=1` 的完整 Vitest exit 0，67 files passed / 42 skipped，633 passed / 494 skipped、0 failed。skipped 保持为 skipped，未冒充数据库通过。
+- migration 使用版本化 release 中的标准稳定入口 `dist/scripts/migrate.js`，仅对上述 staging 数据库应用 0012；连续 journal 断言从 `dist/scripts/verify-migrations.js` 导入执行。第一次应用与第二次幂等重跑均 exit 0，最终 journal=13；两列、索引与 restrict FK 精确存在。完整 verifier CLI 因会创建额外数据库而超出本轮授权，未执行，不记为通过。
+- 过程保留真实失败：首次部署脚本在停服前因保留计数表名写错而 exit 1，确认无 release/service/DB 变化后删除仅含三份配置副本的本任务 partial backup；随后三次新应用后置门禁分别暴露 Worker 启动排序、私有 Tool Runtime 401 被误判、symlink 主入口判断缺陷，均 exit 1 并自动恢复旧 release 与两个 staging 服务。0012 已成功向前应用后不做逆迁移。根因均修复并补回归，最终部署 exit 0。
+- 最终 release 为 `/opt/yanlan/releases/gate75-staging-7a30fa4`，`/opt/yanlan/staging-current` 精确指向该目录，`DEPLOYED_COMMIT=7a30fa40a11b71155239678f891cae10a7b8eedf`。旧 release `/opt/yanlan/releases/gate7-r3-staging` 保留。migration 前备份位于 `/var/backups/yanlan/gate75-staging-20260909T085057Z-6c68808`，最终切换前的 post-0012 备份位于 `/var/backups/yanlan/gate75-staging-20260909T091933Z-7a30fa4`；均保留 dump SHA-256 文件。
+- 终验：Backend/Worker health 与 ready 通过；Tool Runtime socket=`yanlan:yanlan 0660`，Worker socket=`claude:yanlan 0660`；端口 4400 owner 与 Backend MainPID 一致；active Generation=0、Worker active_runs=0、Claude child=0、非 idle DB session=0。零模型公开 smoke exit 0：`auth/status` 表示空账号待初始化，`/app/`、manifest、Service Worker、Gate 7.5 JS 四项通过；Agents/本人头像/sync bootstrap+changes/Provider/MCP 六个受保护端点无凭据均为 401。
+- 受保护 API 的正向 DTO/sync smoke 未执行：当前 staging 无 user/device session，而消费 `AUTH_TOKEN` 会违反本轮“不得读取 Secret”，创建账号又会违反“不得改用户数据”。该项如实记为 skipped，留待用户真实登录阶段；未调用 Claude/Sonnet、OB、Quota、Provider 或任何外部模型/写操作。
+- 当前 CC 上 80/443 listener=0，nginx/caddy/apache2/cloudflared 均 inactive；仅确认 staging 仍为环回入口，没有可供手机访问的 HTTPS staging 入口。未读取或修改 GOST 配置，未改 DNS、Cloudflare、证书、UFW、反向代理或 production 流量。下一步必须由用户确定精确 staging 子域名，并在反向代理目标、TLS 前置与本机 health/ready 复核后另行授权 DNS/证书操作；不得猜域名。
+- Gate 7.5 继续为 `[~]`：代码、自动化、隔离 PostgreSQL、集成、staging migration 0012 与零模型预验收完成；真实账号桌面 + 实体手机登录、首助手、首次聊天、本人头像、跨设备同步、PWA 安装/离线、设备撤销与长期登录尚未执行。Gate 8 未开始。
 
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 

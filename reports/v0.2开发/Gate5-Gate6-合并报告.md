@@ -106,24 +106,24 @@ Gate 6 来源分支的已验收报告 `Gate6-单用户账号-设备会话-同步
 - Gate 7 保持完成。Gate 7.5 的代码、本地浏览器与隔离数据库子项保持完成，但 Gate 7.5 总项仍未完成，等待真实账号桌面 + 实体手机跨设备闭环；本轮未开始真实跨设备验收，也未进入 Gate 8。
 - 未部署、迁移 staging/production、push、tag/Release，未修改 Cloudflare/DNS/GOST/UFW，未访问 Secret/OAuth 或真实模型。
 
-## 8. Gate 7.5 staging + 桌面/实体手机验收清单（待执行）
+## 8. Gate 7.5 staging + 桌面/实体手机验收清单（staging 已执行，真机待执行）
 
-> 本节只是下一轮的可执行清单，所有项目当前均未执行、不得预先勾选。开始前必须重新取得部署授权；DNS 与真实模型还需要各自独立的明确授权。本清单不是 Gate 8，也不得顺带开始 Gate 8。
+> 2026-09-09 已按单独授权完成 CC VPS staging 部署、migration 0012 与零模型公开面预验收；下列 `[x]` 仅代表本轮真实完成的 staging 项。DNS、证书、真实账号/实体手机与真实模型仍未执行；DNS 与真实模型继续需要各自独立明确授权。本清单不是 Gate 8，也不得顺带开始 Gate 8。
 
 ### 8.1 部署前门禁、备份与回滚点
 
-- [ ] 再次核验获准部署的 commit、分支、Git 洁净和构建来源；记录 staging 当前 Backend/UI/Worker 版本、systemd 状态、反向代理目标、监听地址/端口、TLS 证书域名与到期时间，以及 health/ready 基线。记录不得包含 Secret、OAuth token、cookie 或数据库连接串。
-- [ ] 在任何文件替换或 migration 前完成 staging 应用、配置元数据和数据库的可恢复备份；记录备份标识、时间、校验和、保留位置和恢复命令，实际恢复目标仍必须经过环境名称复核。
-- [ ] 在干净目录使用锁文件构建 Backend、scripts 与 UI；核对 commit、构建清单、文件校验和及 `dist/scripts/migrate.js`、`dist/scripts/verify-migrations.js`。部署包不得包含 `.env`、Secret、测试数据库 URL 或本机临时文件。
-- [ ] 写下明确回滚点：旧构建路径/校验和、旧服务状态、旧数据库备份和停止条件。任何 preflight、备份、构建物、health/ready 或环境归属不明确时立即停止，不替换文件、不重启服务、不继续 migration。
-- [ ] 仅在获准的 staging 服务完成原子替换与正常重启；验证 Backend/Worker active、UI 静态资源版本、`/healthz` 与 `/readyz`。失败时按已记录回滚点恢复，不触碰 production。
+- [x] 已核验获准部署的 commit、分支、Git 洁净和构建来源；已记录 staging Backend/UI/Worker、systemd、仅环回 `127.0.0.1:4400`、health/ready 基线。当前无 80/443 listener，常见反向代理服务均 inactive，因此 TLS/手机 HTTPS 入口仍停在独立授权点；记录未包含 Secret、OAuth token、cookie 或数据库连接串。
+- [x] 已在 migration 前保留旧 release、unit/MCP 配置与 staging 数据库自包含备份，并在最终切换前另留 post-0012 备份；两份 dump 均有 SHA-256 文件，恢复仍须重新核验 staging 身份。
+- [x] 已从洁净构建目录使用相同 lockfile 执行标准 build/build:scripts，确认稳定入口 `dist/scripts/migrate.js`、`dist/scripts/verify-migrations.js`；版本化部署包远端 SHA-256 与本地一致，未包含 `.env` 或 Secret。
+- [x] 已保留旧 release `/opt/yanlan/releases/gate7-r3-staging` 和应用/数据库回滚点；三次启动后置门禁失败均自动回切旧应用且服务恢复，数据库只保留向前的已成功 0012，不做破坏性逆迁移。
+- [x] staging 最终通过 `/opt/yanlan/staging-current` 原子切换到版本化 release `gate75-staging-7a30fa4`；Backend/Worker active，UI/PWA 静态资源与 `/healthz`、`/readyz` 通过。未触碰 production current 或正式流量。
 
 ### 8.2 staging 数据库 migration 0012 门禁
 
-- [ ] 在 migration 前由两项独立证据确认目标明确是 staging 数据库：连接目标的受控配置标识，以及只读 `current_database()`/环境标识；名称、主机、用途或权限存在任何 staging/production 歧义时 fail-closed，禁止执行。
-- [ ] 记录 migration 前 journal、schema、数据库备份和 active/non-idle 会话；确认 production/shared 测试库不在目标列表。只允许对已确认的 staging 数据库执行标准 `npm run db:migrate`，不得手工调用不稳定路径。
-- [ ] 确认只新增并应用 0012，journal 连续为 0000–0012；核验 `user_account.avatar_asset_id`、`avatar_updated_at`、FK restrict 与 `user_account_avatar_asset_id_idx`，再验证 migration 幂等。异常立即停止并使用已批准的恢复流程，不自行修改 journal 或旧 migration。
-- [ ] migration 后再次验证 `/healthz`、`/readyz`、active Generation 和非 idle 会话，并记录可脱敏的结果。不得在 production、共享业务库或名称/归属不明的数据库重复执行。
+- [x] 已由受控 staging unit 配置与只读 `current_database()` 双重确认唯一目标 `yanlan_gate7_staging_test`；名称严格以 `_test` 结尾，且明确不是 production/shared 数据库。
+- [x] migration 前 journal=12（0000–0011）、0012 列/索引/FK 均不存在，active Generation=0、Worker active_runs=0、Claude child=0、非 idle DB session=0；随后备份。只从稳定标准产物 `dist/scripts/migrate.js` 执行，未调用 checkout 名路径。
+- [x] 已只应用 0012；journal=13 且连续 0000–0012，`avatar_asset_id`/`avatar_updated_at` 两列、restrict FK 与索引均各自精确通过；重复运行标准 migrate 入口保持 journal=13。完整 verifier CLI 会额外创建数据库，超出本轮“只操作明确 staging DB”的授权，故只从标准 `dist/scripts/verify-migrations.js` 导入执行零 DB 副作用的 journal 断言。
+- [x] migration 后 Backend/Worker health/ready、active Generation=0、Worker active_runs=0、Claude child=0、非 idle DB session=0；既有 `ai_actor|conversation|message|user_account|avatar_asset` 计数保持 `12|44|43|0|0`。
 
 ### 8.3 桌面真实账号首次使用闭环
 
