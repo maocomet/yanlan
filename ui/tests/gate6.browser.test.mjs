@@ -84,7 +84,7 @@ try {
     if (path === '/provider-connections' && method === 'POST') { const body = request.postDataJSON(); const connection = { id: `pc${mock.connections.length + 1}`, provider: body.provider, name: body.name, status: 'untested', enabled: true }; mock.connections.push(connection); return json(route, 201, { provider_connection: connection }); }
     if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }, { id: 'deepseek-vision', display_name: 'DeepSeek Vision', context_length: null, input_modalities: ['text', 'image'], output_modalities: ['text'], supports_streaming: null, supports_tools: false, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
     if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [{ id: 'deepseek-chat', model: 'deepseek-chat', available: true }], fetched_at: new Date().toISOString(), stale: false, next_cursor: null });
-    if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
+    if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [{ id: 'cc1', name: 'Claude Code', status: 'ok', enabled: true, capabilities: { adapter: 'claude_code', models: ['sonnet'], tools: true } }] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [{ id: 'mcp-ro', name: '只读记忆', enabled: true, status: 'connected', read_only: true }] });
     if (path === '/agents' && method === 'POST') { mock.agentCreateCalls += 1; mock.agentCreateKeys.push(request.headers()['idempotency-key']); const body = request.postDataJSON(); const agent = { id: `a${mock.agents.length + 1}`, slug: body.slug, name: body.name, kind: 'ai', status: 'active', configuration_state: 'pending' }; mock.agents.push(agent); return json(route, 201, { agent, profile: { agent_id: agent.id, tagline: body.tagline, about: body.about, system_prompt: body.system_prompt, user_managed: { configuration_state: 'pending' } }, configuration: { state: 'pending' } }); }
     if (path === '/agents') return json(route, 200, { agents: mock.agents, next_cursor: null });
@@ -172,6 +172,7 @@ try {
   assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]');
   passed('assistant wizard clears stale options and refuses submit after backend capability loading failure');
   await page.waitForSelector('[data-create-agent]', { state: 'attached' }); await page.evaluate(() => document.querySelector('[data-create-agent]').click()); await page.waitForSelector('#gate75AgentScreen.open');
+  await page.waitForFunction(() => document.querySelector('#g75Form [name=runtime]')?.value === 'provider:pc1' && document.querySelector('#g75Form [name=model]')?.value === 'deepseek-chat');
   assert.equal(await page.inputValue('#g75Form [name=runtime]'), 'provider:pc1');
   assert.equal(await page.inputValue('#g75Form [name=model]'), 'deepseek-chat');
   passed('fresh model discovery makes a newly saved untested provider available to the assistant wizard');
@@ -214,6 +215,17 @@ try {
   assert.equal(mock.conversations.length, 0);
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.slide-screen.open')].map((node) => node.id)), openScreensBeforeEdit);
   passed('editing a ready assistant with zero conversations saves in place and creates no conversation');
+
+  await page.evaluate(() => YanlanGate75.openEdit('a1'));
+  await page.waitForFunction(() => document.querySelector('#g75Title')?.textContent === '编辑助手');
+  await page.selectOption('#g75Form [name=runtime]', 'external:cc1');
+  await page.waitForFunction(() => document.querySelector('#g75Form [name=model]')?.value === 'sonnet');
+  await page.uncheck('#g75Form [name=mcp][value="mcp-ro"]');
+  await page.click('#g75Form [type=submit]');
+  await page.waitForSelector('#gate75AgentScreen', { state: 'hidden' });
+  assert.deepEqual(mock.runtimePuts.at(-1).body, { runtime_type: 'external', model: 'sonnet', params: { memory_recall: { mode: 'off' }, adapter: 'claude_code' }, capabilities: { tools: true }, external_runtime_config_id: 'cc1' });
+  assert.equal(mock.conversations.length, 0);
+  passed('tools-capable Claude runtime keeps built-in avatar tools enabled without an optional MCP');
 
   await page.evaluate(() => openScreen('scr-settings')); await page.waitForSelector('[data-g75-gallery] .g75-avatar');
   await page.click('[data-g75-gallery] .g75-avatar'); await page.click('[data-g75-save]');

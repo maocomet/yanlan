@@ -41,7 +41,7 @@
     for (const p of providers.provider_connections || []) if (p.enabled && (p.status === 'ok' || p.status === 'untested')) choices.push({ value: `provider:${p.id}`, label: `${p.provider} · ${p.name}`, type: p.provider, id: p.id, status: p.status, models: null });
     for (const x of external.external_runtimes || []) if (x.enabled && x.status === 'ok') {
       const models = Array.isArray(x.capabilities?.models) ? x.capabilities.models.filter((m) => typeof m === 'string' && m.trim()) : [];
-      choices.push({ value: `external:${x.id}`, label: `External · ${x.name}`, type: 'external', id: x.id, models, adapter: x.capabilities?.adapter });
+      choices.push({ value: `external:${x.id}`, label: `External · ${x.name}`, type: 'external', id: x.id, models, adapter: x.capabilities?.adapter, tools: x.capabilities?.tools === true });
     }
     form._runtimeChoices = choices;
     form.runtime.innerHTML = choices.length ? choices.map((c) => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('') : '<option value="">没有可用 Runtime</option>';
@@ -111,7 +111,9 @@
       }
       const choice = form._runtimeChoices.find((c) => c.value === form.runtime.value); if (!choice || !form.model.value) throw new Error('请选择后端提供的 Runtime 与模型');
       const selected = [...form.querySelectorAll('[name=mcp]:checked')].map((x) => x.value);
-      const runtime = { runtime_type: choice.type, model: form.model.value, params: { memory_recall: { mode: form.memory.value } }, capabilities: { tools: selected.length > 0 } };
+      // Avatar tools are built into every Agent tool set. A tools-capable External Runtime
+      // (notably Claude Code) must keep them enabled even with no optional MCP selected.
+      const runtime = { runtime_type: choice.type, model: form.model.value, params: { memory_recall: { mode: form.memory.value } }, capabilities: { tools: choice.tools === true || selected.length > 0 } };
       if (choice.type === 'external') { runtime.external_runtime_config_id = choice.id; if (choice.adapter) runtime.params.adapter = choice.adapter; } else runtime.provider_connection_id = choice.id;
       await api(`/agents/${encodeURIComponent(state.agentId)}/runtime`, { method: 'PUT', body: runtime });
       for (const server of form._mcpChoices) await api(`/agents/${encodeURIComponent(state.agentId)}/mcp-links/${encodeURIComponent(server.id)}`, { method: 'PUT', body: { enabled: selected.includes(server.id) } });
