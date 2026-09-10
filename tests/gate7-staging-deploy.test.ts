@@ -92,21 +92,23 @@ describe('Gate 7 staging deployment templates', () => {
     expect(cloudflared).toContain('User=cloudflared-yanlan');
     expect(cloudflared).toContain('Group=cloudflared-yanlan');
     expect(cloudflared).toContain(
-      'ExecCondition=/usr/bin/test -s /etc/yanlan/cloudflared/yanlan-cc-staging.token',
+      'ExecCondition=/usr/bin/test -s /etc/cloudflared-yanlan/yanlan-cc-staging.token',
     );
     expect(cloudflared).not.toContain('ExecStartPre=/usr/bin/test -s');
     expect(cloudflared).toContain('http://127.0.0.1:4400/readyz');
     expect(cloudflared).toContain('--metrics 127.0.0.1:20242');
     expect(cloudflared).toContain(
-      '--token-file /etc/yanlan/cloudflared/yanlan-cc-staging.token',
+      '--token-file /etc/cloudflared-yanlan/yanlan-cc-staging.token',
     );
     expect(cloudflared).not.toMatch(/--token(?:\s|=)(?!-file)/u);
     expect(cloudflared).not.toContain('TUNNEL_TOKEN=');
+    expect(cloudflared).not.toContain('/etc/yanlan/cloudflared');
     expect(cloudflared).not.toContain('0.0.0.0');
     expect(cloudflared).not.toMatch(/(?:yanlan|brain)\.maomao\.im/u);
 
     expect(cloudflaredToken).toContain("IFS= read -r -s -p");
     expect(cloudflaredToken).toContain('chmod 0640');
+    expect(cloudflaredToken).toContain('token_dir=/etc/cloudflared-yanlan');
     expect(cloudflaredToken).toContain('chown root:"$service_user"');
     expect(cloudflaredToken).toContain('refusing to overwrite it');
     expect(cloudflaredToken).toContain('systemctl enable --now "$service_name"');

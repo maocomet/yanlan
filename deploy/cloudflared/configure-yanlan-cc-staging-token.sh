@@ -4,7 +4,7 @@ set +x
 
 service_name=cloudflared-yanlan-cc-staging.service
 service_user=cloudflared-yanlan
-token_dir=/etc/yanlan/cloudflared
+token_dir=/etc/cloudflared-yanlan
 token_file="$token_dir/yanlan-cc-staging.token"
 
 if [[ "$(id -u)" -ne 0 ]]; then
