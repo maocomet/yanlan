@@ -86,6 +86,13 @@
 - 当前明确停在 Cloudflare 人工控制面与 Token 输入前：DNS/TLS/Public Hostname/tunnel connection 均**未完成**。用户需在 Cloudflare 创建独立 remotely-managed tunnel `yanlan-cc-staging`，只添加 `yanlan-staging.maomao.im -> http://127.0.0.1:4400`，再亲自 SSH 到 CC VPS 运行 `/usr/local/sbin/configure-yanlan-cc-staging-tunnel-token` 并隐藏粘贴 Token；Token 不得发送给 Codex。完成后仍需另轮验证 tunnel connected、公开 HTTPS health/ready、证书、Host 转发与真机闭环。
 - Gate 7.5 仍为 `[~]`，Gate 6 真机/PWA/撤销/长期登录项仍未完成，Gate 8 未开始；本轮无模型请求、无 Generation、无用户数据写入、无 DB migration、无 production/DNS/UFW/GOST/证书/旧 tunnel 修改。
 
+### 独立 Tunnel 人工接线与 HTTPS 验证（2026-09-10）
+
+- 用户在 Cloudflare 创建独立 tunnel 并亲自通过隐藏 helper 写入 Token 后，连接器未出现。零 Secret 诊断确认 Token 文件为 `root:cloudflared-yanlan 0640` 且非空，但父目录 `/etc/yanlan` 为 `root:yanlan 0750`，专用 tunnel 用户无法穿越；systemd `ExecCondition` 因而返回 1，服务保持 inactive。没有读取、输出或复制 Token。
+- 未把 `cloudflared-yanlan` 加入权限更广的 `yanlan` 组。修复提交 `d165058` 将 Token 目录隔离为 `/etc/cloudflared-yanlan`（`root:cloudflared-yanlan 0750`），同步更新 unit、helper 与测试；Token 以同文件系统原子 `mv` 迁移并保持 0640。typecheck、targeted ESLint、7/7 聚焦测试与 `git diff --check` 均 exit 0。
+- 修复后 Token 条件与本机 `/readyz` 均通过，`cloudflared-yanlan-cc-staging.service` 为 enabled/active，4 条 QUIC tunnel connection 注册成功；远程配置精确为 `yanlan-staging.maomao.im -> http://127.0.0.1:4400` 加默认 404，不涉及其他 hostname。公开 DNS 已解析到 Cloudflare，`https://yanlan-staging.maomao.im/healthz` 与 `/readyz` 均 HTTP 200、TLS verify=0。
+- 当前停在用户真实账号桌面与实体手机交互验收前。Gate 7.5 仍为 `[~]`，Gate 8 未开始；未执行模型调用、用户数据写入、数据库 migration、production 或旧 tunnel 变更。
+
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
 ## 1. 范围与结论
