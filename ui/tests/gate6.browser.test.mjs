@@ -165,13 +165,16 @@ try {
   assert.match(await page.locator('[data-provider-v2="deepseek"] .model-option-meta').first().textContent(), /64,000 ctx.*工具.*流式/);
   passed('DeepSeek key is write-only; save invokes real models:refresh and renders backend capabilities');
 
-  mock.connections[0].status = 'ok'; await page.evaluate(() => bootstrapBackend(true));
+  assert.equal(mock.connections[0].status, 'untested'); await page.evaluate(() => bootstrapBackend(true));
   mock.connectionLoadFailures = 1; await page.evaluate(() => document.querySelector('[data-create-agent]').click());
   await page.waitForFunction(() => document.querySelector('#g75Form .g75-error')?.textContent.includes('加载失败'));
   await page.fill('#g75Form [name=name]', '陈旧选项不得提交'); await page.click('#g75Form [type=submit]');
   assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]');
   passed('assistant wizard clears stale options and refuses submit after backend capability loading failure');
   await page.waitForSelector('[data-create-agent]', { state: 'attached' }); await page.evaluate(() => document.querySelector('[data-create-agent]').click()); await page.waitForSelector('#gate75AgentScreen.open');
+  assert.equal(await page.inputValue('#g75Form [name=runtime]'), 'provider:pc1');
+  assert.equal(await page.inputValue('#g75Form [name=model]'), 'deepseek-chat');
+  passed('fresh model discovery makes a newly saved untested provider available to the assistant wizard');
   await page.fill('#g75Form [name=name]', '小岚');
   assert.match(await page.inputValue('#g75Form [name=slug]'), /^[a-z0-9-]+$/);
   await page.fill('#g75Form [name=tagline]', '温柔的测试助手');
