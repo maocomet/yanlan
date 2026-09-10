@@ -216,10 +216,28 @@ try {
   await page.click('[data-g75-gallery] .g75-avatar'); await page.click('[data-g75-save]');
   await page.waitForFunction(() => document.querySelector('.av-tb img')?.src.startsWith('blob:'));
   assert.equal(mock.avatarId, 'avatar1');
+  const avatarLayout = await page.evaluate(() => ['.av-tb', '.panel-av'].map((selector) => {
+    const container = document.querySelector(selector);
+    const image = container?.querySelector('img');
+    const containerRect = container?.getBoundingClientRect();
+    const imageRect = image?.getBoundingClientRect();
+    return {
+      selector,
+      hasImage: Boolean(image),
+      overflow: container ? getComputedStyle(container).overflow : null,
+      objectFit: image ? getComputedStyle(image).objectFit : null,
+      dimensions: containerRect && imageRect ? [containerRect.width, containerRect.height, imageRect.width, imageRect.height] : null,
+      contained: Boolean(containerRect && imageRect && imageRect.width <= containerRect.width && imageRect.height <= containerRect.height),
+    };
+  }));
+  assert.deepEqual(avatarLayout, [
+    { selector: '.av-tb', hasImage: true, overflow: 'hidden', objectFit: 'cover', dimensions: [36, 36, 36, 36], contained: true },
+    { selector: '.panel-av', hasImage: true, overflow: 'hidden', objectFit: 'cover', dimensions: [60, 60, 60, 60], contained: true },
+  ]);
   assert.equal(await page.evaluate(() => Object.values({ ...localStorage }).some((value) => String(value).startsWith('blob:'))), false);
   const avatarRevoked = await page.evaluate(() => { let count = 0; const original = URL.revokeObjectURL; URL.revokeObjectURL = (...args) => { count += 1; return original.apply(URL, args); }; YanlanGate75.clearPrivateState(); URL.revokeObjectURL = original; return count; });
   assert.ok(avatarRevoked >= 1); assert.equal(await page.locator('.av-tb img').count(), 0);
-  passed('user avatar uses authenticated bytes and revocable Blob URLs without local persistence');
+  passed('user avatar stays clipped to its UI containers and uses revocable authenticated Blob URLs without local persistence');
 
   await page.click('[data-provider-v2="deepseek"] .provider-refresh');
   await page.waitForFunction(() => document.querySelectorAll('[data-provider-v2="deepseek"] .provider-modality-filter option').length === 3);
