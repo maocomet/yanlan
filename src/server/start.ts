@@ -3,7 +3,7 @@ import pg from 'pg';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { createDb, type Database } from '../db/db.js';
 import { createSecretStore, type SecretStore } from '../secret/index.js';
-import { buildApp, getHydrateMcpTools, getRecoverOrphans } from './app.js';
+import { buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
 import { AuditLogRepository } from '../repository/audit-log.js';
 import { BridgeGenerationRegistry, PrivateToolRuntimeServer, PrivateToolRuntimeService } from '../mcp-bridge/index.js';
 
@@ -71,6 +71,7 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
       serviceToken: config.toolRuntimeToken,
       service: new PrivateToolRuntimeService({
         registry: bridgeRegistry,
+        approvals: getAvatarToolApprovals(app),
         audit: async (record) => {
           await auditRepo.create({
             actor: 'ai', actorAgentId: record.agentId, action: 'cc_bridge.tool_call',

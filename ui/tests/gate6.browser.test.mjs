@@ -61,6 +61,7 @@ try {
     attachmentByteStatus: { thumbnail: 404, content: 200 }, attachmentByteCalls: { thumbnail: 0, content: 0 },
     agents: [], agentCreateCalls: 0, agentUpdateCalls: 0, agentCreateKeys: [], runtimePuts: [], runtimePutFailures: 0, profilePatches: [], configurationCompletes: 0, conversations: [], avatarId: null, firstMessageCalls: 0,
     avatarAssets: [{ id: 'avatar1', original_name: 'me.png', mime_type: 'image/png', status: 'active' }],
+    approvalStatus: 'pending', approvalDecisions: [], approvalExpiresAt: Date.now() + 60_000,
   };
 
   await context.route('**/api/v1/**', async (route) => {
@@ -103,6 +104,9 @@ try {
     if (path === '/me/avatar' && method === 'DELETE') { mock.avatarId = null; return route.fulfill({ status: 204, body: '' }); }
     if (path === '/avatar-assets') return json(route, 200, { avatar_assets: mock.avatarAssets, next_cursor: null });
     if (path === '/avatar-assets/avatar1/content') return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'private, no-store' }, body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') });
+    if (path === '/tool-approvals/approve1' && method === 'GET') return json(route, 200, { approval: { id: 'approve1', generation_id: 'g-approval', agent_id: 'a1', tool_name: 'set_my_avatar', status: mock.approvalStatus, expires_at: new Date(mock.approvalExpiresAt).toISOString(), avatar: { avatar_asset_id: 'avatar1', original_name: 'me.png', content_url: '/api/v1/avatar-assets/avatar1/content' } } });
+    if (path === '/tool-approvals/approve1/decision' && method === 'POST') { const body = request.postDataJSON(); if (mock.approvalStatus !== 'pending') return json(route, 409, { error: { code: 'approval_conflict', user_message: '这次确认已经处理' } }); mock.approvalStatus = body.decision === 'allow_once' ? 'approved' : 'denied'; mock.approvalDecisions.push(body); return json(route, 200, { approval: { id: 'approve1', status: mock.approvalStatus } }); }
+    if (path.startsWith('/tool-approvals?') || path === '/tool-approvals') return json(route, 200, { approvals: [] });
     if (path === '/attachments' && method === 'POST') { mock.uploadCalls += 1; if (mock.holdUpload) await new Promise((resolveUpload) => mock.uploadResolvers.push(resolveUpload)); if (mock.uploadStatus === 401) return json(route, 401, { error: { code: 'session_invalid', user_message: '上传会话失效' } }); return json(route, 201, { attachment: { id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready', processing_status: 'ready' } }); }
     if (path === '/attachments/att1' && method === 'DELETE') return route.fulfill({ status: 204, body: '' });
     if (path === '/attachments/att1/thumbnail') { mock.attachmentByteCalls.thumbnail += 1; if (mock.attachmentByteStatus.thumbnail === 401) return json(route, 401, { error: { code: 'session_invalid' } }); return json(route, 404, { error: { code: 'not_found' } }); }
@@ -252,6 +256,23 @@ try {
   const avatarRevoked = await page.evaluate(() => { let count = 0; const original = URL.revokeObjectURL; URL.revokeObjectURL = (...args) => { count += 1; return original.apply(URL, args); }; YanlanGate75.clearPrivateState(); URL.revokeObjectURL = original; return count; });
   assert.ok(avatarRevoked >= 1); assert.equal(await page.locator('.av-tb img').count(), 0);
   passed('user avatar stays clipped to its UI containers and uses revocable authenticated Blob URLs without local persistence');
+
+  await page.evaluate(() => YanlanToolApprovals.show({ approval_id: 'approve1' }));
+  await page.waitForSelector('.tool-approval-card');
+  await page.waitForFunction(() => document.querySelector('.tool-approval-target img')?.src.startsWith('blob:'));
+  assert.match(await page.locator('.tool-approval-card').textContent(), /允许一次头像修改.*小岚（已编辑）.*me\.png/s);
+  assert.equal(await page.locator('.tool-approval-allow').textContent(), '允许一次');
+  assert.equal(await page.locator('.tool-approval-card').getByText('永久允许').count(), 0);
+  await page.click('.tool-approval-allow');
+  await page.waitForFunction(() => YanlanToolApprovals.size() === 0);
+  assert.deepEqual(mock.approvalDecisions, [{ decision: 'allow_once' }]);
+  assert.equal(await page.evaluate(() => Object.values({ ...localStorage }).some((value) => String(value).startsWith('blob:'))), false);
+  mock.approvalStatus = 'pending'; mock.approvalExpiresAt = Date.now() + 500;
+  await page.evaluate(() => YanlanToolApprovals.show({ approval_id: 'approve1' }));
+  await page.waitForSelector('.tool-approval-card');
+  await page.waitForFunction(() => YanlanToolApprovals.size() === 0);
+  assert.match(await page.locator('#toast').textContent(), /确认已过期/);
+  passed('one-shot avatar approval card shows safe target metadata, uses a revocable Blob URL, and submits no replaceable fields');
 
   await page.click('[data-provider-v2="deepseek"] .provider-refresh');
   await page.waitForFunction(() => document.querySelectorAll('[data-provider-v2="deepseek"] .provider-modality-filter option').length === 3);

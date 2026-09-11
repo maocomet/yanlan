@@ -11,6 +11,7 @@ export const CHAT_EVENT_TYPES = [
   'message.completed',
   'tool.started',
   'tool.completed',
+  'tool.approval_required',
   'generation.completed',
   'generation.aborted',
   'generation.error',
@@ -106,6 +107,20 @@ export interface ToolCompletedPayload {
   error?: unknown;
 }
 
+/** Gate 7.5: safe, generation-scoped prompt for one-shot set_my_avatar approval. */
+export interface ToolApprovalRequiredPayload {
+  generation_id: string;
+  agent_id: string;
+  approval_id: string;
+  tool_name: 'set_my_avatar';
+  expires_at: string;
+  avatar: {
+    avatar_asset_id: string;
+    original_name: string;
+    content_url: string;
+  };
+}
+
 export interface GenerationCompletedPayload {
   generation_id: string;
   status: 'completed';
@@ -146,6 +161,7 @@ export interface ChatEventPayloadMap {
   'message.completed': MessageCompletedPayload;
   'tool.started': ToolStartedPayload;
   'tool.completed': ToolCompletedPayload;
+  'tool.approval_required': ToolApprovalRequiredPayload;
   'generation.completed': GenerationCompletedPayload;
   'generation.aborted': GenerationAbortedPayload;
   'generation.error': GenerationErrorPayload;

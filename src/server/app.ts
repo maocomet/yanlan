@@ -96,7 +96,11 @@ import {
   UnifiedToolExecutor,
 } from '../tools/index.js';
 import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES, type AvatarMutationTestHooks } from '../avatar/index.js';
-import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry.js';
+import {
+  AvatarToolApprovalService,
+  type AvatarApprovalAudit,
+  type BridgeGenerationRegistry,
+} from '../mcp-bridge/index.js';
 import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
@@ -117,6 +121,7 @@ import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
 import { registerSearchProviderConfigRoutes } from '../routes/search-provider-config.js';
 import { registerSyncRoutes } from '../routes/sync.js';
 import { registerToolCallRoutes } from '../routes/tool-call.js';
+import { registerToolApprovalRoutes } from '../routes/tool-approval.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
 import { MemoryRecallService } from '../memory-recall/index.js';
@@ -138,6 +143,13 @@ export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
 
 /** v0.2 Gate 6 §8.4：`sync.updated` 全局通知总线挂在 app 上的 key（测试 / 扩展取用）。 */
 export const APP_SYNC_NOTIFIER = Symbol.for('yanlan.app.syncNotifier');
+
+/** Gate 7.5 in-memory one-shot avatar approval owner shared with the private Tool Runtime. */
+export const APP_AVATAR_TOOL_APPROVALS = Symbol.for('yanlan.app.avatarToolApprovals');
+
+export function getAvatarToolApprovals(app: FastifyInstance): AvatarToolApprovalService | undefined {
+  return (app as unknown as Record<symbol, unknown>)[APP_AVATAR_TOOL_APPROVALS] as AvatarToolApprovalService | undefined;
+}
 
 /** 从 FastifyInstance 取启动恢复 handle（未启用生命周期 → undefined）。 */
 export function getRecoverOrphans(app: FastifyInstance): (() => Promise<number>) | undefined {
@@ -906,12 +918,44 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       stateRepo: avatarStateRepo,
       historyRepo: avatarHistoryRepo,
       userAccountRepo: new UserAccountRepository(opts.db),
+      auditAgentChanges: true,
       storage: avatarStorage,
       syncNotifier,
       testHooks: opts.avatarMutationTestHooks,
       maxBytes: opts.avatarMaxUploadBytes ?? AVATAR_MAX_UPLOAD_BYTES,
     });
     registerAvatarRoutes(app, { service: avatarService, auditRepo, accountRepo: new UserAccountRepository(opts.db) });
+
+    if (opts.bridgeRegistry !== undefined && accountRepo !== undefined) {
+      const avatarToolApprovals = new AvatarToolApprovalService({
+        registry: opts.bridgeRegistry,
+        getPrimaryUserId: async () => (await accountRepo.getPrimary())?.id,
+        findAvatar: (id) => avatarService.findAssetById(id),
+        audit: async (record: AvatarApprovalAudit) => {
+          await auditRepo.create({
+            actor: record.action === 'approved' || record.action === 'denied' ? 'user' : record.action === 'executed' ? 'ai' : 'system',
+            actorAgentId: record.action === 'executed' ? record.agentId : undefined,
+            action: `tool_approval.${record.action}`,
+            targetType: 'tool_approval',
+            targetId: record.approvalId,
+            after: {
+              generation_id: record.generationId,
+              agent_id: record.agentId,
+              tool_call_id: record.externalToolCallId,
+              tool_name: record.toolName,
+              arguments_hash: record.argumentsHash,
+              avatar_asset_id: record.avatarAssetId,
+              status: record.status,
+            },
+            requestId: record.requestId,
+            ip: record.ip,
+          });
+        },
+      });
+      registerToolApprovalRoutes(app, { service: avatarToolApprovals });
+      (app as unknown as Record<symbol, unknown>)[APP_AVATAR_TOOL_APPROVALS] = avatarToolApprovals;
+      app.addHook('onClose', async () => { avatarToolApprovals.shutdown(); });
+    }
 
     // v0.2 Gate 3b：附件 API（上传 / 元数据 / content+Range / thumbnail / delete）。
     // 上传幂等手工接入 IdempotencyService（multipart 的 req.body 不可哈希，见路由内注释）。

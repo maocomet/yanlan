@@ -557,4 +557,36 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     expect(notifier.currentSeq()).toBe(before);
     await app.close();
   });
+
+  it('Gate 7.5 approval：AI 头像 state/history/audit 同事务，commit 后通知一次；审计失败全回滚', async () => {
+    const notifier = { bump: vi.fn() };
+    const service = new AvatarService({
+      tx: new TransactionManager(t.db),
+      assetRepo: new AvatarAssetRepository(t.db),
+      stateRepo: new AgentAvatarStateRepository(t.db),
+      historyRepo: new AgentAvatarHistoryRepository(t.db),
+      userAccountRepo: new UserAccountRepository(t.db),
+      storage: new AvatarStorage(tempDir),
+      syncNotifier: notifier as never,
+      auditAgentChanges: true,
+    });
+    const asset = await new AvatarAssetRepository(t.db).create({ storageKey: 'approval.png', originalName: 'approval.png', mimeType: 'image/png', sizeBytes: 1, checksumSha256: 'c'.repeat(64), status: 'active' });
+    const actor = await new ActorRepository(t.db).create({ slug: `approval-${ulid().slice(0, 8)}`, name: 'Approval' });
+    await service.setCurrentAvatar({ agentId: actor.id, avatarAssetId: asset.id, changedBy: 'ai', reason: 'set_my_avatar' });
+    expect(await new AgentAvatarStateRepository(t.db).getByAgent(actor.id)).toMatchObject({ avatarAssetId: asset.id, changedBy: 'ai' });
+    expect(await new AgentAvatarHistoryRepository(t.db).listByAgent(actor.id)).toHaveLength(1);
+    expect(await new AuditLogRepository(t.db).listByTarget('agent_avatar_state', actor.id)).toEqual([
+      expect.objectContaining({ actor: 'ai', actorAgentId: actor.id, action: 'agent.avatar_set' }),
+    ]);
+    expect(notifier.bump).toHaveBeenCalledTimes(1);
+
+    const failedActor = await new ActorRepository(t.db).create({ slug: `approval-fail-${ulid().slice(0, 8)}`, name: 'Approval fail' });
+    const failure = vi.spyOn(AuditLogRepository.prototype, 'create').mockRejectedValueOnce(new Error('injected agent avatar audit failure'));
+    await expect(service.setCurrentAvatar({ agentId: failedActor.id, avatarAssetId: asset.id, changedBy: 'ai', reason: 'set_my_avatar' })).rejects.toThrow('injected agent avatar audit failure');
+    failure.mockRestore();
+    expect(await new AgentAvatarStateRepository(t.db).getByAgent(failedActor.id)).toBeUndefined();
+    expect(await new AgentAvatarHistoryRepository(t.db).listByAgent(failedActor.id)).toHaveLength(0);
+    expect(await new AuditLogRepository(t.db).listByTarget('agent_avatar_state', failedActor.id)).toHaveLength(0);
+    expect(notifier.bump).toHaveBeenCalledTimes(1);
+  });
 });

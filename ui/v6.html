@@ -328,6 +328,13 @@ textarea.msg-input::placeholder{color:var(--t2)}
 .bubble-opt{cursor:pointer;padding:4px;border-radius:12px;border:2px solid transparent;transition:border-color .15s}
 .bubble-opt.sel{border-color:var(--a)}
 .bubble-preview{padding:8px 12px;font-size:12px;color:var(--t);background:var(--bai);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.tool-approval-mask{position:fixed;inset:0;z-index:320;display:grid;place-items:center;padding:20px;background:rgba(42,36,40,.38);backdrop-filter:blur(5px)}
+.tool-approval-card{width:min(360px,100%);padding:18px;border:1px solid rgba(255,255,255,.78);border-radius:22px;background:var(--panel);box-shadow:0 18px 55px rgba(50,40,50,.24);color:var(--t)}
+.tool-approval-card h3{margin:0 0 7px;font-size:17px}.tool-approval-card p{margin:0 0 12px;color:var(--t2);font-size:13px;line-height:1.55}
+.tool-approval-target{display:flex;align-items:center;gap:12px;padding:10px;margin-bottom:14px;border-radius:14px;background:var(--soft)}
+.tool-approval-target img{width:58px;height:58px;flex:0 0 58px;border-radius:50%;object-fit:cover;background:var(--bai)}
+.tool-approval-target span{min-width:0;overflow-wrap:anywhere;font-size:13px}.tool-approval-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.tool-approval-actions button{min-height:42px;border-radius:12px;font-weight:700}.tool-approval-deny{background:var(--soft);color:var(--t)}.tool-approval-allow{background:var(--a);color:#fff}
 .bp-qq{border-radius:15px 15px 15px 5px}
 .bp-round{border-radius:16px}
 .bp-square{border-radius:4px}
@@ -1341,6 +1348,33 @@ function showGenerationUi(on,text='正在回复…'){
   document.getElementById('typingWrap').style.display=on?'block':'none';document.getElementById('abortBtn').style.display=on?'inline-flex':'none';document.getElementById('sendBtn').disabled=on;
   const bar=document.getElementById('toolBar');bar.classList.toggle('on',on&&text!=='正在回复…');document.getElementById('toolText').textContent=text;
 }
+const TOOL_APPROVAL_CARDS=new Map();
+function closeToolApproval(id,message){
+  const entry=TOOL_APPROVAL_CARDS.get(id);if(!entry)return;if(entry.timer)clearTimeout(entry.timer);if(entry.url)URL.revokeObjectURL(entry.url);entry.mask.remove();TOOL_APPROVAL_CARDS.delete(id);if(message)showToast(message);
+}
+function closeGenerationApprovals(generationId,message){for(const [id,entry] of TOOL_APPROVAL_CARDS){if(entry.generationId===generationId)closeToolApproval(id,message);}}
+async function showToolApproval(input){
+  const id=String(input?.approval_id||input?.id||'');if(!id||TOOL_APPROVAL_CARDS.has(id))return;
+  let approval;
+  try{approval=(await api(`/tool-approvals/${encodeURIComponent(id)}`)).approval;}catch(error){if(![404,409,410].includes(error.status))showToast(error.message);return;}
+  if(!approval||approval.status!=='pending'||approval.tool_name!=='set_my_avatar')return;
+  const mask=document.createElement('div');mask.className='tool-approval-mask';mask.dataset.approvalId=id;
+  const card=document.createElement('section');card.className='tool-approval-card';card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');
+  const title=document.createElement('h3');title.textContent='允许一次头像修改？';
+  const help=document.createElement('p');const agent=AGENTS.find(item=>item.id===approval.agent_id);help.textContent=`${agent?.name||'该助手'} 想把自己的头像设为这张图片。授权只对本次操作有效。`;
+  const target=document.createElement('div');target.className='tool-approval-target';const image=document.createElement('img');image.alt=approval.avatar?.original_name||'目标头像';
+  const label=document.createElement('span');label.textContent=approval.avatar?.original_name||'目标头像';target.append(image,label);
+  const actions=document.createElement('div');actions.className='tool-approval-actions';
+  const deny=document.createElement('button');deny.type='button';deny.className='tool-approval-deny';deny.textContent='拒绝';
+  const allow=document.createElement('button');allow.type='button';allow.className='tool-approval-allow';allow.textContent='允许一次';actions.append(deny,allow);card.append(title,help,target,actions);mask.append(card);document.body.append(mask);
+  const entry={mask,url:null,generationId:approval.generation_id,timer:null};TOOL_APPROVAL_CARDS.set(id,entry);
+  const expiresAt=Date.parse(approval.expires_at);if(Number.isFinite(expiresAt))entry.timer=setTimeout(()=>closeToolApproval(id,'这次头像确认已过期'),Math.max(0,expiresAt-Date.now()));
+  try{const response=await fetch(approval.avatar.content_url,{credentials:'same-origin',cache:'no-store'});if(response.ok){entry.url=URL.createObjectURL(await response.blob());image.src=entry.url;}}catch(_){}
+  const decide=async decision=>{allow.disabled=true;deny.disabled=true;try{await api(`/tool-approvals/${encodeURIComponent(id)}/decision`,{method:'POST',body:{decision}});closeToolApproval(id,decision==='allow_once'?'已允许这一次头像修改':'已拒绝头像修改');}catch(error){if([404,409,410].includes(error.status))closeToolApproval(id,error.message||'这次确认已失效');else{allow.disabled=false;deny.disabled=false;showToast(error.message);}}};
+  allow.addEventListener('click',()=>void decide('allow_once'));deny.addEventListener('click',()=>void decide('deny'));
+}
+async function recoverToolApprovals(generationId){try{const data=await api(`/tool-approvals?generation_id=${encodeURIComponent(generationId)}`);for(const approval of data.approvals||[])void showToolApproval(approval);}catch(error){if(error.status!==401)showToast(error.message);}}
+function clearToolApprovals(){for(const id of [...TOOL_APPROVAL_CARDS.keys()])closeToolApproval(id);}
 function ensureAssistantMessage(id){
   if(messageElements.has(id))return messageElements.get(id);const message={id,role:'assistant',content:'',created_at:new Date().toISOString()};const element=createMessageElement(message,true);document.getElementById('msgList').appendChild(element);document.getElementById('typingWrap').style.display='none';return messageElements.get(id);
 }
@@ -1350,11 +1384,13 @@ function handleGenerationEvent(event,data){
   else if(event==='message.completed'){const target=ensureAssistantMessage(data.message_id);const raw=typeof data.content==='string'?data.content:target.rawContent;setMessageRawContent(target,raw,{final:true});target.meta.textContent='刚刚';scrollChat();}
   else if(event==='tool.started'){showGenerationUi(true,`正在使用 ${data.tool_name||'工具'}…`);}
   else if(event==='tool.completed'){showGenerationUi(true,data.status==='completed'?`${data.tool_name||'工具'} 已完成`:`${data.tool_name||'工具'} 执行失败`);}
-  else if(['generation.completed','generation.aborted'].includes(event)){messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});scrollChat();}
-  else if(event==='generation.error'){messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});showToast(data.error?.user_message||data.error?.message||'回复失败');}
+  else if(event==='tool.approval_required'){showGenerationUi(true,'等待头像修改确认…');void showToolApproval(data);}
+  else if(['generation.completed','generation.aborted'].includes(event)){closeGenerationApprovals(data.generation_id);messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});scrollChat();}
+  else if(event==='generation.error'){closeGenerationApprovals(data.generation_id);messageElements.forEach(target=>{if(target.streaming)setMessageRawContent(target,target.rawContent,{final:true});});showToast(data.error?.user_message||data.error?.message||'回复失败');}
 }
 async function streamGeneration(generationId,signal){
   let lastSeq=0,retries=0,terminal=false;
+  void recoverToolApprovals(generationId);
   while(!terminal&&retries<4){
     try{
       const response=await fetch(`${API_BASE}/generations/${encodeURIComponent(generationId)}/stream?after_seq=${lastSeq}`,{credentials:'same-origin',headers:{Accept:'text/event-stream'},signal});if(!response.ok)throw new ApiError(`SSE 连接失败（${response.status}）`,response.status);
@@ -1466,8 +1502,9 @@ window.YanlanGate75Host=Object.freeze({
   setMyAvatarUrl,
   clearMyAvatar:()=>setMyAvatarUrl(null),
 });
+window.YanlanToolApprovals=Object.freeze({show:showToolApproval,recover:recoverToolApprovals,clear:clearToolApprovals,size:()=>TOOL_APPROVAL_CARDS.size});
 </script>
-<script src="app.js?v=0.2.0-7"></script>
-<script src="gate75.js?v=0.2.0-7"></script>
+<script src="app.js?v=0.2.0-8"></script>
+<script src="gate75.js?v=0.2.0-8"></script>
 </body>
 </html>

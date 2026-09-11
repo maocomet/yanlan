@@ -49,6 +49,8 @@ export interface AvatarServiceDeps {
   userAccountRepo?: Pick<UserAccountRepository, 'countByAvatarAsset' | 'getPrimary'>;
   storage: AvatarStorage;
   syncNotifier?: Pick<GlobalEventBus, 'bump'>;
+  /** Production composition enables an audit row inside the same avatar mutation transaction. */
+  auditAgentChanges?: boolean;
   /** 只供真实 PostgreSQL 竞态测试使用；生产组合根不注入。 */
   testHooks?: AvatarMutationTestHooks;
   /** 上传解码后字节上限；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。测试可注入小值。 */
@@ -339,6 +341,21 @@ export class AvatarService {
         reason: input.reason,
         changedAt: ts,
       });
+      if (this.deps.auditAgentChanges === true) {
+        await new AuditLogRepository(client).create({
+          actor: input.changedBy,
+          actorAgentId: input.changedBy === 'ai' ? input.agentId : undefined,
+          action: 'agent.avatar_set',
+          targetType: 'agent_avatar_state',
+          targetId: input.agentId,
+          after: {
+            agent_id: input.agentId,
+            avatar_asset_id: input.avatarAssetId,
+            changed_by: input.changedBy,
+            reason: input.reason,
+          },
+        });
+      }
       await this.deps.testHooks?.beforeCommit?.('agent_set');
     });
     this.deps.syncNotifier?.bump();

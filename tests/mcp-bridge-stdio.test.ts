@@ -9,8 +9,11 @@ function request(id: number, method: string, params?: unknown): Record<string, u
 describe('Yanlan MCP stdio Bridge (official MCP JSON-RPC shape, fake backend)', () => {
   it('initializes, lists frozen tools, calls a tool, and returns MCP isError for execution failures', async () => {
     const backend = {
-      list: vi.fn(async () => [{ name: 'read_memory', description: 'read', parameters: { type: 'object' }, read_only_hint: true }]),
-      call: vi.fn(async (_id: string, name: string) => name === 'read_memory'
+      list: vi.fn(async () => [
+        { name: 'list_avatar_gallery', description: 'read', parameters: { type: 'object' }, read_only_hint: true },
+        { name: 'set_my_avatar', description: 'write', parameters: { type: 'object' }, read_only_hint: false },
+      ]),
+      call: vi.fn(async (_id: string, name: string) => name === 'list_avatar_gallery'
         ? { status: 'completed' as const, result: { answer: 1 } }
         : { status: 'failed' as const, error: { code: 'tool_error', message: 'failed' } }),
     };
@@ -18,13 +21,16 @@ describe('Yanlan MCP stdio Bridge (official MCP JSON-RPC shape, fake backend)', 
     await expect(bridge.dispatch(request(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'fake', version: '1' }, capabilities: {} })))
       .resolves.toMatchObject({ result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } } } });
     await expect(bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' })).resolves.toBeUndefined();
-    await expect(bridge.dispatch(request(2, 'tools/list'))).resolves.toMatchObject({ result: { tools: [{ name: 'read_memory', inputSchema: { type: 'object' } }] } });
-    await expect(bridge.dispatch(request(3, 'tools/call', { name: 'read_memory', arguments: { q: 'x' } }))).resolves.toMatchObject({
+    await expect(bridge.dispatch(request(2, 'tools/list'))).resolves.toMatchObject({ result: { tools: [
+      { name: 'list_avatar_gallery', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+      { name: 'set_my_avatar', inputSchema: { type: 'object' }, annotations: { readOnlyHint: false } },
+    ] } });
+    await expect(bridge.dispatch(request(3, 'tools/call', { name: 'list_avatar_gallery', arguments: { q: 'x' } }))).resolves.toMatchObject({
       result: { content: [{ type: 'text', text: '{"answer":1}' }] },
     });
     backend.call.mockResolvedValueOnce({ status: 'failed', error: { code: 'tool_error', message: 'failed' } });
     await expect(bridge.dispatch(request(4, 'tools/call', { name: 'broken', arguments: {} }))).resolves.toMatchObject({ result: { isError: true } });
-    expect(backend.call).toHaveBeenCalledWith('mcp:n:3', 'read_memory', { q: 'x' }, expect.any(AbortSignal));
+    expect(backend.call).toHaveBeenCalledWith('mcp:n:3', 'list_avatar_gallery', { q: 'x' }, expect.any(AbortSignal));
   });
 
   it('negotiates unsupported versions and rejects pre-init, repeated init, malformed, and unknown requests', async () => {

@@ -1,8 +1,8 @@
 'use strict';
 
-const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-7';
+const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-8';
 const CACHE_PREFIX = 'yanlan-app-shell-';
-const VERSION = '0.2.0-7';
+const VERSION = '0.2.0-8';
 const APP_SHELL = [
   `/app/?v=${VERSION}`,
   `/app/app.js?v=${VERSION}`,

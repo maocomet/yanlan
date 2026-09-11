@@ -79,6 +79,12 @@ export const ERROR_ENVELOPE_DEFAULTS: Partial<
     userMessage: '附件内容与历史记录不一致，无法继续生成',
     technicalDetails: { reason: 'attachment_integrity_mismatch' },
   },
+  approval_not_found: { userMessage: '这次确认已失效', technicalDetails: { reason: 'approval_not_found' } },
+  approval_conflict: { userMessage: '这次确认已经处理', technicalDetails: { reason: 'approval_already_decided' } },
+  approval_expired: { userMessage: '这次确认已超时', technicalDetails: { reason: 'approval_expired' } },
+  approval_unavailable: { userMessage: '当前无法完成这次确认', technicalDetails: { reason: 'approval_unavailable' } },
+  approval_target_unavailable: { userMessage: '目标头像已不可用', technicalDetails: { reason: 'approval_target_unavailable' } },
+  approval_denied: { userMessage: '已拒绝这次头像修改', technicalDetails: { reason: 'approval_denied' } },
 };
 
 /** 取错误码的缺省信封字段（未登记的码 → 空对象，不加字段）。 */

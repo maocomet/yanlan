@@ -12,6 +12,7 @@ import type {
   MessageStartedPayload,
   TextDeltaPayload,
   ToolCompletedPayload,
+  ToolApprovalRequiredPayload,
   ToolStartedPayload,
 } from '../events/types.js';
 import { isPgForeignKeyViolation } from '../db/pg-errors.js';
@@ -268,6 +269,9 @@ export class GenerationLifecycleSink {
         return;
       case 'tool.completed':
         await this.handleToolCompleted(payload as ToolCompletedPayload);
+        return;
+      case 'tool.approval_required':
+        await this.persistAndPublish('tool.approval_required', payload as ToolApprovalRequiredPayload);
         return;
       case 'generation.completed':
         await this.deltaCoalescer.flush();

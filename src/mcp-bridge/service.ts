@@ -3,6 +3,11 @@ import { redactDeep } from '../secret/redact.js';
 import type { NormalizedToolCall, RuntimeToolDeclaration } from '../runtime/types.js';
 import { ulid } from '../types/ulid.js';
 import { BridgeGenerationRegistry, type BridgeToolCallResult } from './generation-registry.js';
+import {
+  AvatarToolApprovalService,
+  SET_AVATAR_APPROVAL_TOOL,
+  ToolApprovalError,
+} from './avatar-approval.js';
 
 export interface BridgeAuditRecord {
   generationId: string;
@@ -17,6 +22,8 @@ export interface PrivateToolRuntimeServiceOptions {
   registry: BridgeGenerationRegistry;
   audit?: (record: BridgeAuditRecord) => Promise<void> | void;
   maxConcurrentCalls?: number;
+  /** Narrow one-shot gate for the sole approved builtin write tool. */
+  approvals?: AvatarToolApprovalService;
 }
 
 export interface BridgeCallRequest {
@@ -64,13 +71,54 @@ export class PrivateToolRuntimeService {
     if (context.tools.filter((tool) => tool.name === request.toolName).length !== 1) {
       throw new PrivateToolRuntimeError('tool_conflict', 'tool name is ambiguous', 409);
     }
-    if (declaration.read_only_hint !== true) {
+    if (declaration.read_only_hint !== true
+      && (request.toolName !== SET_AVATAR_APPROVAL_TOOL
+        || (declaration.tool_kind ?? 'builtin') !== 'builtin'
+        || this.options.approvals === undefined)) {
       throw new PrivateToolRuntimeError('approval_required', 'write-capable tool requires an approval flow', 403);
     }
-    const pending = this.execute(context, declaration, request).finally(() => { this.activeCalls -= 1; });
+    const pending = this.authorizeAndExecute(context, declaration, request).finally(() => { this.activeCalls -= 1; });
     this.activeCalls += 1;
     context.calls.set(request.externalToolCallId, { fingerprint, promise: pending });
     return pending;
+  }
+
+  private async authorizeAndExecute(
+    context: NonNullable<ReturnType<BridgeGenerationRegistry['get']>>,
+    declaration: RuntimeToolDeclaration,
+    request: BridgeCallRequest,
+  ): Promise<BridgeToolCallResult> {
+    let approvalId: string | undefined;
+    const originalFingerprint = requestFingerprint(request);
+    if (declaration.read_only_hint !== true) {
+      try {
+        approvalId = await this.options.approvals!.authorize({
+          generationId: request.generationId,
+          agentId: request.agentId,
+          externalToolCallId: request.externalToolCallId,
+          toolName: request.toolName,
+          arguments: request.arguments,
+          fingerprint: originalFingerprint,
+          declaration,
+          signal: request.signal,
+        });
+      } catch (error) {
+        if (error instanceof ToolApprovalError) throw new PrivateToolRuntimeError(error.code, error.message, error.status);
+        throw error;
+      }
+      // Approval is bound to the original active context and frozen declaration. Re-check immediately before execution.
+      const current = this.context(request.generationId, request.agentId);
+      const currentDeclarations = current.tools.filter((tool) => tool.name === request.toolName);
+      if (current !== context || currentDeclarations.length !== 1 || currentDeclarations[0] !== declaration) {
+        throw new PrivateToolRuntimeError('approval_conflict', 'approved tool context changed', 409);
+      }
+      if (requestFingerprint(request) !== originalFingerprint) {
+        throw new PrivateToolRuntimeError('idempotency_conflict', 'approved tool arguments changed', 409);
+      }
+    }
+    const result = await this.execute(context, declaration, request);
+    if (approvalId !== undefined) await this.options.approvals!.auditExecution(approvalId, result.status).catch(() => undefined);
+    return result;
   }
 
   private async execute(

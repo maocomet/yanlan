@@ -67,6 +67,13 @@ export const ERROR_CODES = {
   device_not_found: { httpStatus: 404 },
   recovery_code_invalid: { httpStatus: 401 },
   version_conflict: { httpStatus: 409 },
+  /** Gate 7.5 narrow, in-memory set_my_avatar approval bridge. */
+  approval_not_found: { httpStatus: 404 },
+  approval_conflict: { httpStatus: 409 },
+  approval_expired: { httpStatus: 410 },
+  approval_unavailable: { httpStatus: 409 },
+  approval_target_unavailable: { httpStatus: 409 },
+  approval_denied: { httpStatus: 403 },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

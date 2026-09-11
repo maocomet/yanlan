@@ -864,6 +864,7 @@
     if (global.AVATAR_URLS instanceof Map) { global.AVATAR_URLS.forEach((url) => URL.revokeObjectURL(url)); global.AVATAR_URLS.clear(); }
     if (Array.isArray(global.GALLERY_URLS)) { global.GALLERY_URLS.forEach((url) => URL.revokeObjectURL(url)); global.GALLERY_URLS.length = 0; }
     global.YanlanGate75?.clearPrivateState();
+    global.YanlanToolApprovals?.clear();
     original.disposeMessageElements?.();
     document.getElementById('msgList')?.replaceChildren();
     state.activeGenerations.clear(); state.generationStreams.forEach((entry) => entry.controller.abort()); state.generationStreams.clear(); global.activeGeneration = null; global.showGenerationUi?.(false);
