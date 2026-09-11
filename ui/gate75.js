@@ -33,7 +33,7 @@
   }
 
   async function loadOptions(form) {
-    form._optionsReady = false; form._runtimeChoices = []; form._mcpChoices = [];
+    form._optionsReady = false; form._runtimeChoices = []; form._mcpChoices = []; form._modelTools = new Map();
     form.runtime.innerHTML = '<option value="">正在加载 Runtime…</option>'; form.model.innerHTML = '<option value="">正在加载模型…</option>';
     form.querySelector('[data-mcps]').innerHTML = '<span class="g75-help">正在加载 MCP…</span>';
     const [providers, external, mcps] = await Promise.all([api('/provider-connections'), api('/external-runtimes'), api('/mcp-servers')]);
@@ -55,14 +55,15 @@
   async function fillModels(form, selected) {
     form._optionsReady = false; form.model.innerHTML = '<option value="">正在加载模型…</option>';
     const choice = form._runtimeChoices?.find((c) => c.value === form.runtime.value);
-    let models = choice?.models || [];
+    let models = (choice?.models || []).map((id) => ({ id, tools: choice?.tools === true }));
     if (choice && choice.type !== 'external') {
       const data = await api(`/provider-connections/${encodeURIComponent(choice.id)}/models`);
       const trustworthy = choice.status === 'ok' || (choice.status === 'untested' && data.stale === false && data.refresh_error === undefined);
-      models = trustworthy ? (data.models || []).filter((m) => m.available !== false).map((m) => m.model || m.id).filter(Boolean) : [];
+      models = trustworthy ? (data.models || []).filter((m) => m.available !== false).map((m) => ({ id: m.model || m.id, tools: m.supports_tools === true || choice.type === 'deepseek' })).filter((m) => Boolean(m.id)) : [];
     }
-    if (selected && !models.includes(selected)) models.push(selected);
-    form.model.innerHTML = models.length ? models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('') : '<option value="">后端未提供可用模型</option>';
+    if (selected && !models.some((m) => m.id === selected)) models.push({ id: selected, tools: choice?.tools === true || choice?.type === 'deepseek' });
+    form._modelTools = new Map(models.map((m) => [m.id, m.tools === true]));
+    form.model.innerHTML = models.length ? models.map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('') : '<option value="">后端未提供可用模型</option>';
     if (selected) form.model.value = selected;
     form._optionsReady = true;
   }
@@ -111,9 +112,9 @@
       }
       const choice = form._runtimeChoices.find((c) => c.value === form.runtime.value); if (!choice || !form.model.value) throw new Error('请选择后端提供的 Runtime 与模型');
       const selected = [...form.querySelectorAll('[name=mcp]:checked')].map((x) => x.value);
-      // Avatar tools are built into every Agent tool set. A tools-capable External Runtime
-      // (notably Claude Code) must keep them enabled even with no optional MCP selected.
-      const runtime = { runtime_type: choice.type, model: form.model.value, params: { memory_recall: { mode: form.memory.value } }, capabilities: { tools: choice.tools === true || selected.length > 0 } };
+      // Avatar tools are built into every Agent tool set. Keep them enabled for a model/runtime
+      // with tool-call support even when the user did not bind an optional MCP server.
+      const runtime = { runtime_type: choice.type, model: form.model.value, params: { memory_recall: { mode: form.memory.value } }, capabilities: { tools: form._modelTools?.get(form.model.value) === true || selected.length > 0 } };
       if (choice.type === 'external') { runtime.external_runtime_config_id = choice.id; if (choice.adapter) runtime.params.adapter = choice.adapter; } else runtime.provider_connection_id = choice.id;
       await api(`/agents/${encodeURIComponent(state.agentId)}/runtime`, { method: 'PUT', body: runtime });
       for (const server of form._mcpChoices) await api(`/agents/${encodeURIComponent(state.agentId)}/mcp-links/${encodeURIComponent(server.id)}`, { method: 'PUT', body: { enabled: selected.includes(server.id) } });

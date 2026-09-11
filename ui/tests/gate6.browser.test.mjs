@@ -83,7 +83,7 @@ try {
     if (path === '/provider-connections' && method === 'GET') { if (mock.connectionLoadFailures-- > 0) return json(route, 503, { error: { code: 'provider_unavailable' } }); return json(route, 200, { provider_connections: mock.connections }); }
     if (path === '/provider-connections' && method === 'POST') { const body = request.postDataJSON(); const connection = { id: `pc${mock.connections.length + 1}`, provider: body.provider, name: body.name, status: 'untested', enabled: true }; mock.connections.push(connection); return json(route, 201, { provider_connection: connection }); }
     if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }, { id: 'deepseek-vision', display_name: 'DeepSeek Vision', context_length: null, input_modalities: ['text', 'image'], output_modalities: ['text'], supports_streaming: null, supports_tools: false, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
-    if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [{ id: 'deepseek-chat', model: 'deepseek-chat', available: true }], fetched_at: new Date().toISOString(), stale: false, next_cursor: null });
+    if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [{ id: 'deepseek-chat', model: 'deepseek-chat', supports_tools: false, available: true }], fetched_at: new Date().toISOString(), stale: false, next_cursor: null });
     if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [{ id: 'cc1', name: 'Claude Code', status: 'ok', enabled: true, capabilities: { adapter: 'claude_code', models: ['sonnet'], tools: true } }] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [{ id: 'mcp-ro', name: '只读记忆', enabled: true, status: 'connected', read_only: true }] });
     if (path === '/agents' && method === 'POST') { mock.agentCreateCalls += 1; mock.agentCreateKeys.push(request.headers()['idempotency-key']); const body = request.postDataJSON(); const agent = { id: `a${mock.agents.length + 1}`, slug: body.slug, name: body.name, kind: 'ai', status: 'active', configuration_state: 'pending' }; mock.agents.push(agent); return json(route, 201, { agent, profile: { agent_id: agent.id, tagline: body.tagline, about: body.about, system_prompt: body.system_prompt, user_managed: { configuration_state: 'pending' } }, configuration: { state: 'pending' } }); }
@@ -182,7 +182,6 @@ try {
   await page.fill('#g75Form [name=about]', '用于空账号首轮验证');
   await page.fill('#g75Form [name=system_prompt]', '只做安全回复');
   await page.selectOption('#g75Form [name=memory]', 'off');
-  await page.check('#g75Form [name=mcp][value="mcp-ro"]');
   mock.runtimePutFailures = 1;
   await page.evaluate(() => { const button = document.querySelector('#g75Form [type=submit]'); button.click(); button.click(); });
   await waitFor(() => mock.agentCreateCalls === 1, 'agent create');
@@ -191,7 +190,6 @@ try {
   await page.click('#gate75AgentScreen [data-close]'); await page.evaluate(() => bootstrapBackend(true));
   await page.waitForFunction(() => document.querySelector('.chat-item.pending')?.textContent.includes('待配置'));
   await page.evaluate(() => document.querySelector('.chat-item.pending').click()); await page.waitForFunction(() => document.querySelector('#gate75AgentScreen.open #g75Title')?.textContent.includes('继续配置'));
-  await page.check('#g75Form [name=mcp][value="mcp-ro"]');
   await page.click('#g75Form [type=submit]');
   await page.waitForFunction(() => window.curConversation?.id?.startsWith('first-') && document.getElementById('scr-chat').classList.contains('open'), null, { timeout: 5000 });
   assert.equal(mock.agentCreateCalls, 1); assert.equal(new Set(mock.agentCreateKeys).size, 1);
@@ -199,6 +197,7 @@ try {
   assert.equal(mock.configurationCompletes, 1); assert.equal(mock.agents[0].configuration_state, 'ready');
   await page.fill('#msgInput', '第一条消息'); mock.failFirstMessage = false; await page.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true }))); await waitFor(() => mock.firstMessageCalls === 1, 'first assistant message');
   mock.failFirstMessage = true;
+  passed('DeepSeek API assistant keeps built-in avatar tools enabled without an optional MCP');
   passed('mid-wizard failure survives reload, pending resumes without duplicate agent/session, then ready enters chat');
 
   mock.conversations.splice(0);
