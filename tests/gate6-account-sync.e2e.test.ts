@@ -28,6 +28,7 @@ import {
   UserAccountRepository,
 } from '../src/repository/index.js';
 import { InMemorySecretStore } from '../src/secret/index.js';
+import { BridgeGenerationRegistry } from '../src/mcp-bridge/index.js';
 import { APP_SYNC_NOTIFIER, buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
@@ -98,6 +99,18 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
     });
   }
 
+  /** 真实 buildApp + auth plugin + session-only routes；不使用简化 fixture 提前拦截。 */
+  function makeSessionGuardApp(partial: Partial<AppConfig> = {}) {
+    return buildApp({
+      config: testConfig({ authToken: 'legacy-bearer-token', ...partial }),
+      db: t.db,
+      logger: false,
+      bridgeRegistry: new BridgeGenerationRegistry(),
+      ssePingIntervalMs: 5000,
+      sseChannelIdleMs: 300,
+    });
+  }
+
   /** 从 app 取全局 sync 通知总线（测试断言 bump）。 */
   function notifierOf(app: Awaited<ReturnType<typeof makeApp>>): { currentSeq(): number } {
     return (app as unknown as Record<symbol, unknown>)[APP_SYNC_NOTIFIER] as { currentSeq(): number };
@@ -125,6 +138,48 @@ runIfDb('v0.2 Gate 6 · 账号 / 设备会话 / 同步 / 偏好（chat_backend_t
   }
 
   describe('§8.3 账号与设备会话', () => {
+    it('session guard：Bearer-only 对 approval/sync/preferences 稳定 401，真实 device cookie 保持成功', { timeout: 60_000 }, async () => {
+      const app = makeSessionGuardApp();
+      try {
+        await t.truncateAll();
+        await setup(app);
+        const loginRes = await login(app);
+        expect(loginRes.statusCode).toBe(200);
+        const cookie = cookieFrom(loginRes);
+        const bearer = { authorization: 'Bearer legacy-bearer-token' };
+
+        for (const url of [
+          '/api/v1/tool-approvals',
+          '/api/v1/sync/bootstrap',
+          '/api/v1/sync/changes',
+          '/api/v1/me/preferences',
+        ]) {
+          const res = await app.inject({ method: 'GET', url, headers: bearer });
+          expect(res.statusCode, `${url} Bearer-only`).toBe(401);
+          expect((res.json() as { error: { code: string } }).error.code).toBe('session_invalid');
+        }
+
+        const missing = await app.inject({ method: 'GET', url: '/api/v1/tool-approvals' });
+        expect(missing.statusCode).toBe(401);
+        expect((missing.json() as { error: { code: string } }).error.code).toBe('authentication_error');
+        const invalid = await app.inject({ method: 'GET', url: '/api/v1/tool-approvals', headers: { cookie: 'yanlan_session=invalid' } });
+        expect(invalid.statusCode).toBe(401);
+        expect((invalid.json() as { error: { code: string } }).error.code).toBe('session_invalid');
+
+        for (const url of [
+          '/api/v1/tool-approvals',
+          '/api/v1/sync/bootstrap',
+          '/api/v1/sync/changes',
+          '/api/v1/me/preferences',
+        ]) {
+          const res = await app.inject({ method: 'GET', url, headers: { cookie } });
+          expect(res.statusCode, `${url} device cookie`).toBe(200);
+        }
+      } finally {
+        await app.close();
+      }
+    });
+
     it('setup → login → devices → 撤销 → 已撤销设备立即 401', { timeout: 60_000 }, async () => {
       const app = makeApp();
       try {
