@@ -115,6 +115,8 @@
 - 经原 Codex 复审明确授权后，仅修正一次性 helper 的运行环境：分别从 Backend/Worker 的 effective systemd `ExecStart` 解析 `path=`，要求两者一致、为绝对路径且文件可执行；实际路径为 `/opt/yanlan/runtime/node/bin/node`，版本 `v22.23.2`。所有 Node 语法、自检、Worker health JSON 与部署版运行时契约检查均使用该绝对路径，不修改 PATH、symlink、systemd、产品配置或网络。
 - 修正后的零模型 Phase A 按新授权仅执行一次并 exit 0：三项服务 active，本机/公开 health+ready 4/4，active Generation=0、active CC run=0、Worker active_runs=0、Claude child=0、staging 非 idle DB=0；唯一目标为 external + claude-code + sonnet + tools=true，冻结工具恰为 `list_avatar_gallery`（只读）与 `set_my_avatar`（写），未授权 set 仍 fail-closed；Bearer-only approval API 返回 `401 session_invalid`；active 头像 4、有效 device session 2。Generation 创建数与 model invocation 均为 0，未发送页面消息、未进入审批交互，唯一一次 Sonnet 授权仍未消费。全部本地/远端 helper 已精确删除，现停在“用户手机已准备好”交互点。
 
+- 用户随后在实体手机的正式 UI 中只发送一次限定请求并亲自点击“允许一次”，无重试；真实 model invocation=1。Generation 与 CC run 均 completed；`list_avatar_gallery`、`set_my_avatar` tool call 各 completed 1 次，approval-required=1，tool.started/tool.completed=2/2。审批 requested/approved/executed AuditLog 各 1，avatar_set audit/history/state 各 1，state 匹配获批且仍 active 的头像；用户确认手机头像已实际更新。同步通知复用 `AvatarService` 成功写后单次 bump 路径，并由既有隔离 DB 的恰好一次/失败零通知测试守护；生产 SSE 总线不持久化逐次计数，因此不虚构 live counter。收口时 active Generation、active CC run、Worker active_runs、Claude child 均为 0，三项服务 active，临时 SQL/helper 已删除。Claude Code/Sonnet AI 自选头像审批闭环子项通过；Gate 7.5 总项仍为 `[~]`，Gate 8 未开始。
+
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
 ## 1. 范围与结论
