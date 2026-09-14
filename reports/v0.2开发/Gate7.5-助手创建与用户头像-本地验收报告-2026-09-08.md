@@ -117,9 +117,21 @@
 
 - 用户随后在实体手机的正式 UI 中只发送一次限定请求并亲自点击“允许一次”，无重试；真实 model invocation=1。Generation 与 CC run 均 completed；`list_avatar_gallery`、`set_my_avatar` tool call 各 completed 1 次，approval-required=1，tool.started/tool.completed=2/2。审批 requested/approved/executed AuditLog 各 1，avatar_set audit/history/state 各 1，state 匹配获批且仍 active 的头像；用户确认手机头像已实际更新。同步通知复用 `AvatarService` 成功写后单次 bump 路径，并由既有隔离 DB 的恰好一次/失败零通知测试守护；生产 SSE 总线不持久化逐次计数，因此不虚构 live counter。收口时 active Generation、active CC run、Worker active_runs、Claude child 均为 0，三项服务 active，临时 SQL/helper 已删除。Claude Code/Sonnet AI 自选头像审批闭环子项通过；Gate 7.5 总项仍为 `[~]`，Gate 8 未开始。
 
+### 真实桌面 + 实体手机跨设备最终闭环（2026-09-14）
+
+- 开始前在集成 worktree 核验分支 `codex/v0.2-gate5-gate6-integration`、洁净 HEAD `2b414f63f862b3fd0b45600cd0f743d211134c0d`。本轮没有修改应用、数据库、服务、Tunnel、DNS 或 production，也没有创建 Generation 或调用任何模型。
+- 唯一一次零模型只读 staging 前置 exit 0：`/opt/yanlan/staging-current` 指向 `/opt/yanlan/releases/gate75-staging-636d312`，部署标记为 `636d312cf52232b7f73b77607a3acb4641b5baa8`；Backend、Worker、独立 Tunnel 均 active，本机/公开 health 与 ready 均 HTTP 200，Worker `active_runs=0`、Claude 进程=0、active Generation=0、active CC run=0、非 idle staging DB session=0。
+- 数据库只输出脱敏计数：目标精确为 `yanlan_gate7_staging_test`，账号=1、有效 device session=2 且只属于同一账号；唯一 external + claude-code + sonnet + tools 助手为 ready，其头像引用 active 资源；用户头像和助手头像引用 deleted 资源均为 0，sync watermark 存在。未输出用户、会话、消息、Cookie、Token、头像字节或其他私有标识。
+- 用户在实体手机与桌面浏览器使用同一真实账号。此前手机已完成创建助手、配置、首次消息、本人头像、OpenRouter 多模态头像与 Claude Code/Sonnet 单次审批头像闭环；本轮桌面明确确认刚由手机更新的 Claude 助手头像一致。用户同时确认本人头像、助手/会话/既有消息、刷新与重新进入后的状态均跨设备一致。
+- 用户确认 PWA 安装/启动、飞行模式离线外壳、联网恢复同步、设备撤销、同步冲突及错误恢复在此前和本轮均无异常。飞行模式下登录明确失败而非误入已认证数据，恢复网络后同步正常。API/SSE/认证头像私有缓存边界继续引用既有自动化；附件上传、附件历史及附件真机缓存边界未在本轮执行，留待 Gate 8。
+- 一次性远端预检脚本已精确删除，本地临时文件也已删除；没有终止或清理无法明确归属的进程。Gate 7.5 任务书定义的真实账号“登录 → 创建助手 → 首次聊天 → 设置本人头像”桌面 + 实体手机闭环已经满足，Gate 7.5 总项可标为完成并停在原 Codex 总复审点。
+- 长期登录必须继续经过真实时间，仍作为 Gate 6/Gate 8 独立观察项，不能把当前即时验收冒充长期证据。Gate 8 尚未开始；未测试附件真实上传/历史、未部署 production、未 push/tag/Release。
+
 浏览器用例编写期间有两次真实失败（exit 1）：第一次断言了页面中不存在的 `scr-contacts` 容器，第二次在异步详情加载完成前读取标题；均只修正测试同步/断言目标，随后聚焦 29 checks 与完整 9+29 checks 均通过。首次沙箱内聚焦 Vitest 因 esbuild 子进程权限失败（exit 1），同一命令获准后 exit 0；未将环境失败计为产品测试失败或通过。
 
 ## 1. 范围与结论
+
+> 本节是 2026-09-08 初始本地实现阶段的历史快照；当前总体结论以其上方按日期追加的 staging、审批与 2026-09-14 真机闭环记录为准。
 
 - 工作树：`D:\yannan.worktrees\gate7-r3-real-validation`
 - 分支：`codex/v0.2-gate7-r3-real-validation`
@@ -185,6 +197,8 @@ Gate 7 报告的过期标题先由独立提交 `e90ff228789b168234e5fa0be6d170f4
 一次较早的 `agent-runtime-config` 全文件运行得到 20 passed / 4 failed：其中 3 个旧断言未包含新 pending 状态，修正后相关 3 项独立通过；另 1 项为 SSH-stdio 通道超过既有生命周期时间，随后同项独立通过。报告保留这段真实过程，不把通道性能问题写成代码通过或失败。
 
 ## 4. 已知限制与未执行项
+
+> 本节同样只描述 2026-09-08 初始本地阶段；其中 staging、真实模型与真实设备未执行等限制已被上方后续阶段证据逐项更新，附件真机链路与长期登录仍按最新记录保留未执行。
 
 - 未进行 staging/production 部署、真实 Provider/模型消息、真实手机或跨物理设备 smoke。
 - 浏览器首次使用链路使用正式 UI 代码与受控 fake API；它验证状态机、请求结构、防重复、错误恢复、Blob/PWA 边界，但不是外部上游验收。
