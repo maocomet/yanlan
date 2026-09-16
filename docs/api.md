@@ -1,13 +1,13 @@
-# 檐岚 Yanlan Backend v0.1 · API 文档
+# 檐岚 Yanlan Backend v0.2 · API 文档
 
-本文档以 `src/routes/*` + `src/routes/dto.ts` + `src/health/routes.ts` + `src/sse/routes.ts` 为源，描述 v0.1 对外 HTTP API 契约。配套文档：[事件协议](events.md)、[故障排查](troubleshooting.md)、[部署运维 / 备份恢复](../ops/README.md)。
+本文档以 `src/routes/*` + `src/routes/dto.ts` + `src/health/routes.ts` + `src/sse/routes.ts` 为源，描述 v0.2 对外 HTTP API 契约。配套文档：[事件协议](events.md)、[故障排查](troubleshooting.md)、[部署运维 / 备份恢复](../ops/README.md)。
 
 > 版本说明：本后端为单用户自用；对外只提供 API（无正式 UI）。**本仓库不含真实 Key / 口令 / 连接串**，所有 Secret 经 SecretStore 加密落库，响应 DTO / 日志 / 事件只含 `*_ref` 引用。
 
 ## 通用约定
 
 - **Base path**：`/api/v1`（健康检查除外）。
-- **认证**：单用户 Bearer Token。请求头 `Authorization: Bearer <AUTH_TOKEN>`。缺失 / 非法 → `401 authentication_error`。
+- **认证**：浏览器账号使用 HttpOnly device-session cookie，并对写请求执行同源/CSRF 门禁；legacy 管理 API 仍兼容 `Authorization: Bearer <AUTH_TOKEN>`。明确要求 device session 的 sync、preferences、tool approval 等接口，Bearer-only 稳定返回 `401 session_invalid`，不会降级为全局身份。
 - **错误信封**：所有错误响应统一为
   ```json
   { "error": { "code": "not_found", "message": "...", "user_message": "（可选，本地化提示）",
@@ -358,6 +358,23 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 - Body：`{ "provider":"openrouter|glm|deepseek", "name", "base_url"?:, "api_key" }`
 - 201：`{ "provider_connection": { "id","provider","name","base_url","key_ref","status","enabled","created_at","updated_at" } }`
 
+v0.2 的 `base_url` 不是任意 OpenAI-compatible 地址。省略时使用官方端点；显式填写只接受下表值（尾斜杠等价），新写入和公开 DTO 均返回 canonical 值：
+
+| Provider | canonical `base_url` | 兼容读取 |
+|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` | 无 |
+| DeepSeek | `https://api.deepseek.com` | 历史精确值 `https://api.deepseek.com/v1` 会在内存中归一化，不回写 DB |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | 无 |
+
+`http`、IP literal、userinfo、非默认端口、query、fragment、其他 hostname/path 均在 Secret 解密及网络请求前拒绝：新写入返回 `400 validation_error`，历史脏配置返回 `500 provider_unconfigured`；携带 Authorization 的 Provider 请求使用 `redirect: error`，不跨 Origin 转发凭证。此策略不适用于独立契约的 External Runtime。
+
+```http
+POST /api/v1/provider-connections
+Content-Type: application/json
+
+{"provider":"deepseek","name":"DeepSeek","api_key":"<write-only>"}
+```
+
 ### `GET /api/v1/provider-connections`
 - 200：`{ "provider_connections":[ProviderConnectionDto] }`
 
@@ -365,10 +382,12 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 - 200；404
 
 ### `PATCH /api/v1/provider-connections/:id`
-管理 `name / status / enabled`（软下 `enabled=0`）。
-- Body：`{ "name"?:,"status"?: "untested|ok|error","enabled"?: bool }`
+管理 `name / base_url / status / enabled`（软下 `enabled=0`）；`base_url` 使用与创建相同的官方端点策略。
+- Body：`{ "name"?:,"base_url"?:,"status"?: "untested|ok|error","enabled"?: bool }`
 - 200
 
 ### `POST /api/v1/provider-connections/:id/test`
 连接测试（只读、无生成成本）→ `status=ok|error`；GLM capability probe 未确认时带 `indeterminate:true`。失败统一映射，**不泄漏 Key**。
 - 200：`{ "provider_connection":..., "test": { "status","detail","indeterminate"?,"tested_at" } }`
+
+连接测试、模型发现和 Generation runtime 共用上述 endpoint policy；历史非法值会 fail-closed，不会先解密 Key 或发起 outbound。

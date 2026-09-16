@@ -1,6 +1,6 @@
-# Yanlan Backend · 部署运维说明（4.10）
+# Yanlan Backend · 部署运维说明（v0.2 / Gate 8）
 
-本目录存放檐岚 Backend v0.1 的 systemd / 部署骨架。真实执行涉及 VPS 写操作，按 4.10 施工提示词 §二十二 必须先获人工批准。
+本目录存放檐岚 Backend 的 systemd / 部署骨架。真实执行涉及 VPS 写操作，必须先获人工批准；本文命令不得用于身份不明确的 staging/production 数据库。
 
 ## 部署模型
 
@@ -70,6 +70,17 @@ ops/deploy.sh /path/to/yanlan-release.tgz
 
 `ops/deploy.sh` 自动完成：建 release → `npm ci --omit=dev` → preflight → 原子切 `current` → restart → healthz/readyz → 失败切回 previous。**旧 release 一律保留，不自动删除。**
 
+### migration 0000–0012 门禁
+
+1. 记录当前 release、服务状态、`healthz/readyz`、数据库精确名称和 Drizzle journal；确认无 active Generation/Worker run 与非 idle 会话。
+2. 先运行 `ops/backup.sh`，并用 `pg_restore --list` 校验新备份；记录文件名和回滚点，不在报告中记录连接串或 Secret。
+3. 使用标准构建产物：`npm run build:scripts` 后入口必须是 `dist/scripts/migrate.js` 与 `dist/scripts/verify-migrations.js`，禁止使用含 checkout/worktree 名的路径。
+4. `DATABASE_URL` 只由 root-owned 环境在进程内提供；先只读核验 `current_database()` 精确匹配目标。存在 staging/production/共享库歧义时立即停止。
+5. 执行 `npm run db:migrate`，再执行 `npm run verify:migrations`。验收 journal 必须连续为 `0000`–`0012`，并检查关键 FK/ON DELETE、CHECK、索引、回填哨兵和既有数据计数；第二次 migrate 必须幂等。
+6. 原子切换 release，正常重启 Backend/Worker，再验 `healthz/readyz`、socket owner/group/mode、active run/Generation 和非 idle DB session 均收口。
+
+仓库 verifier 支持空库、`0010→0012` 与权威 `v0.1-backend`（该 tag 的 `0000`–`0003`）升级路径。真实演练只能使用名称明确以 `_test` 结尾的一次性隔离数据库，结束后精确删除并确认不存在。
+
 ## 回滚（应用级）
 
 ```bash
@@ -82,7 +93,17 @@ systemctl restart yanlan.service
 curl -fsS http://127.0.0.1:4000/healthz && curl -fsS http://127.0.0.1:4000/readyz
 ```
 
-4.10 只做应用级 release rollback；**数据库 rollback 属 4.11**（见下）。
+应用级失败先把 `current` 切回上一 release 并正常重启。migration 采用只向前策略：不得在失败现场擅自执行 destructive down migration；保留 journal、日志和备份证据，由复审决定向前修复或在停写条件下从已验证备份恢复。
+
+## Claude Code Worker
+
+生产模板为 `deploy/systemd/yanlan-cc-worker.service.example`：独立 `claude` nologin 用户、`Group=yanlan`，仅通过 `/run/yanlan/*.sock` 与 Backend/Tool Runtime 通信，不开放公网端口。工作区、私有临时目录和 `CLAUDE_CONFIG_DIR` 位于 `/var/lib/yanlan-cc`；Secret 只在 root-owned `EnvironmentFile` 中，禁止放入 argv、Git 或 journal。
+
+- Node 与 Claude 使用受审绝对路径；Claude binary 按版本目录固定，`DISABLE_AUTOUPDATER=1`、`DISABLE_UPDATES=1`。
+- systemd 保持 `NoNewPrivileges`、`ProtectSystem=strict`、受限 `ReadWritePaths`、`LimitNOFILE`、`MemoryMax`、`CPUQuota`、`TasksMax`；socket 必须为预期 owner/group/mode。
+- 版本升级：新建版本化 binary 目录 → 离线核验版本/文件 → 更新 unit 的绝对路径 → `daemon-reload` → 正常 restart → health/ready、socket、无 orphan child 验证。旧版本保留作回滚，不改交互式全局 symlink。
+- OAuth 重新登录必须由用户在受控终端完成，Token 只写 root-owned Secret 文件；不得要求用户把 Token 发到聊天。登录失败时 Worker fail-closed，不启用危险权限或 `--dangerously-skip-permissions`。
+- quota 内部端点缺省关闭；开启时仅低频刷新，使用至少 10 分钟 TTL、有界 last-good 与 429 退避，失败不得阻塞聊天。
 
 ## 备份 / 恢复（4.11）
 

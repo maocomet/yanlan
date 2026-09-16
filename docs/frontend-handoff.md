@@ -200,10 +200,12 @@ Generation 的 `usage` 缺失字段会是 `null`。前端不得自行估算或�
 | POST | `/api/v1/provider-connections` | 创建 OpenRouter/GLM/DeepSeek 连接；API Key 仅写不返 |
 | GET | `/api/v1/provider-connections` | Provider 连接列表 |
 | GET | `/api/v1/provider-connections/:id` | 连接详情 |
-| PATCH | `/api/v1/provider-connections/:id` | 更新名称、状态、启用状态 |
+| PATCH | `/api/v1/provider-connections/:id` | 更新名称、官方 base URL、状态、启用状态 |
 | POST | `/api/v1/provider-connections/:id/test` | 无生成成本的连接测试 |
 
 完整 DTO、字段长度和状态码以 [`api.md`](api.md) 为准；前端类型应从这些响应形态建模，不要依赖数据库字段。
+
+v0.2 只支持 OpenRouter、DeepSeek、GLM 的官方 Provider Origin，不提供任意自定义 OpenAI-compatible URL。UI 可省略 `base_url`；如显示，必须使用后端返回的 canonical 值，不提供 hostname/path/端口自由编辑。DeepSeek canonical 值为 `https://api.deepseek.com`（不要追加 `/v1`）。External Runtime 的 URL 是另一套独立契约，不受此 UI 规则替代。
 
 ## 6. SSE 事件协议
 
@@ -234,6 +236,11 @@ type GenerationStarted = {
   generation_id: string; agent_id?: string | null; conversation_id: string;
   runtime_type?: string | null; provider?: string | null; model?: string | null;
   started_at: string;
+  input_attachments?: Array<{
+    attachment_id: string; filename: string; mime_type: string; kind: string;
+    processing_mode: 'native' | 'derived_text'; content_url: string;
+    size_bytes?: number; sha256?: string;
+  }>;
 };
 
 type MessageStarted = {
@@ -260,6 +267,12 @@ type ToolCompleted = {
   status: string; result?: unknown; error?: unknown;
 };
 
+type ToolApprovalRequired = {
+  generation_id: string; agent_id: string; approval_id: string;
+  tool_name: 'set_my_avatar'; expires_at: string;
+  avatar: { avatar_asset_id: string; original_name: string; content_url: string };
+};
+
 type GenerationCompleted = {
   generation_id: string; status: 'completed'; message_ids: string[];
   usage?: unknown; finished_at: string;
@@ -278,9 +291,9 @@ type GenerationError = {
 type Ping = { t: number };
 ```
 
-事件名共 9 个业务事件和 1 个心跳：
+事件名共 10 个业务事件和 1 个心跳：
 
-`generation.started`、`message.started`、`text.delta`、`message.completed`、`tool.started`、`tool.completed`、`generation.completed`、`generation.aborted`、`generation.error`、`ping`。
+`generation.started`、`message.started`、`text.delta`、`message.completed`、`tool.started`、`tool.completed`、`tool.approval_required`、`generation.completed`、`generation.aborted`、`generation.error`、`ping`。账号同步另使用非 Generation-scoped 的 `sync.updated`，收到后拉取 `/sync/changes`，不要把通知本身当数据。
 
 ### 前端状态机要求
 
@@ -291,6 +304,8 @@ type Ping = { t: number };
 5. `text.delta` 只用于即时显示；最终内容以 `message.completed` 或 Generation 快照为准。
 6. `tool.completed` 的 result 可能只是摘要；需要详情时再请求 `/tool-calls/:id`。
 7. JSON 解析失败、未知事件名或单帧异常不得破坏整个会话；记录 `request_id`/generation id，重新获取快照。
+8. `tool.approval_required` 只显示“允许一次/拒绝”；多标签重复决定以服务端首个终态为准。401 要求重新登录，409 表示已决定/上下文冲突，410 表示过期；不得自动批准或重放。
+9. `input_attachments` 只用于元数据卡片。字节仍通过受认证 content endpoint 获取；上传的 `queued/uploading/processing/ready/failed` 状态必须可见，失败重试复用文件但创建新上传动作，不能自动创建第二个 Generation。
 
 ## 7. 头像接口的特殊说明
 
