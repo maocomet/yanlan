@@ -40,9 +40,15 @@ import {
   type DeepSeekChatResponse,
   type DeepSeekUsage,
 } from './usage.js';
+import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../../provider-endpoint-policy.js';
 
 /** DeepSeek 官方默认 base_url（与连接测试常量一致）。 */
-export const DEEPSEEK_DEFAULT_BASE_URL = 'https://api.deepseek.com';
+export const DEEPSEEK_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.deepseek;
 
 /**
  * 参数白名单（§3.2 ④：当前官方契约 `POST /chat/completions` 明确支持的参数）：
@@ -130,6 +136,7 @@ export interface DeepSeekRuntimeFactoryDeps {
   connectTimeoutMs?: number;
   retry?: RetryPolicy;
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 /**
@@ -154,6 +161,12 @@ export async function createDeepSeekRuntimeFromSnapshot(
   if (keyRef === '') {
     throw new ChatRuntimeError('runtime_unavailable', 'DeepSeek runtime requires key_ref in generation runtime_snapshot');
   }
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeProviderBaseUrl('deepseek', snapshot.base_url, deps.endpointPolicy);
+  } catch (err) {
+    throw new ChatRuntimeError('runtime_unavailable', 'DeepSeek endpoint policy rejected snapshot', { cause: err });
+  }
   let apiKey: string;
   try {
     apiKey = await deps.resolveApiKey(keyRef);
@@ -165,7 +178,7 @@ export async function createDeepSeekRuntimeFromSnapshot(
   }
   return new DeepSeekRuntime({
     apiKey,
-    baseUrl: snapshot.base_url ?? undefined,
+    baseUrl,
     model: snapshot.model,
     params: snapshot.params,
     fetchImpl: deps.fetchImpl,
@@ -253,7 +266,8 @@ export class DeepSeekRuntime implements ChatRuntime {
       throw new ChatRuntimeError('runtime_unavailable', 'DeepSeek apiKey 为空');
     }
     this.apiKey = apiKey;
-    this.baseUrl = (options.baseUrl ?? DEEPSEEK_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    // Low-level constructor receives an already-trusted endpoint. Production uses the snapshot factory above.
+    this.baseUrl = (options.baseUrl ?? DEEPSEEK_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
@@ -408,11 +422,12 @@ export class DeepSeekRuntime implements ChatRuntime {
   private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
     const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
     try {
-      return await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      return await this.fetchImpl(providerEndpoint(this.baseUrl, '/chat/completions'), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: 'error',
       });
     } finally {
       clearTimeout(timer);

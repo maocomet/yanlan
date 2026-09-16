@@ -37,6 +37,7 @@ import { InMemorySecretStore } from '../src/secret/index.js';
 import { createMockGlmServer, type MockGlmServer } from './helpers/glm-mock.js';
 
 const API_KEY = 'sk-glm-test-key-abcdef123456';
+const trustedEndpoint = (fallback: string) => ({ normalize: (_provider: string, baseUrl: string | null | undefined) => baseUrl ?? fallback });
 
 const TERMINALS: readonly string[] = ['generation.completed', 'generation.aborted', 'generation.error'];
 
@@ -490,7 +491,7 @@ describe('5.9 · GLM Runtime（fake 端点）', () => {
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = await createGlmRuntimeFromSnapshot(
       { runtime_type: 'glm', model: 'fake-glm-model', base_url: m.baseUrl, key_ref: 'glm:sk_ok' },
-      { resolveApiKey: async () => API_KEY },
+      { resolveApiKey: async () => API_KEY, endpointPolicy: trustedEndpoint(m.baseUrl) },
     );
     const sink = new CaptureSink();
     const result = await rt.stream(makeRequest({ model: 'fake-glm-model' }), { sink: sink.sink });
@@ -501,6 +502,7 @@ describe('5.9 · GLM Runtime（fake 端点）', () => {
     const secretStore = new InMemorySecretStore('MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=');
     const registry = createSnapshotRuntimeRegistry(secretStore, {
       resolveGlmApiKey: async () => API_KEY,
+      providerEndpointPolicy: trustedEndpoint('http://127.0.0.1'),
     });
     expect(registry.has('glm')).toBe(true);
     expect(registry.registered()).toEqual(['external', 'glm']);

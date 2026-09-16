@@ -1,11 +1,11 @@
 /** Provider 连接测试（5.7）：只读、无生成成本。 */
 export const CONNECTION_TEST_TIMEOUT_MS = 10_000;
 /** OpenRouter 默认 base_url（5.7 实际接入 provider=openrouter）。 */
-export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const OPENROUTER_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.openrouter;
 /** GLM（智谱 BigModel v4）默认 base_url（5.9 实际接入 provider=glm）。 */
-export const GLM_DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
+export const GLM_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.glm;
 /** DeepSeek 官方默认 base_url（Gate 2 接入 provider=deepseek；连接测试优先访问官方 `GET /models`）。 */
-export const DEEPSEEK_DEFAULT_BASE_URL = 'https://api.deepseek.com';
+export const DEEPSEEK_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.deepseek;
 
 export type ConnectionTestStatus = 'ok' | 'error';
 
@@ -25,6 +25,8 @@ export interface ConnectionTesterDeps {
   /** 测试注入 fake fetch（模拟成功 / 失败 / 网络异常）；缺省用 global fetch。 */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Tests may explicitly inject a trusted local endpoint policy; production uses the strict default. */
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 /**
@@ -46,12 +48,12 @@ export async function testProviderConnection(
   deps: ConnectionTesterDeps = {},
 ): Promise<ConnectionTestResult> {
   if (connection.provider === 'openrouter') {
-    return testModelsEndpoint(connection.baseUrl, OPENROUTER_DEFAULT_BASE_URL, apiKey, deps);
+    return testModelsEndpoint('openrouter', connection.baseUrl, apiKey, deps);
   }
   if (connection.provider === 'deepseek') {
     // 官方 `GET /models` 即连接门禁（任务书 §3.1）：401/403 → 明确凭据错误；
     // 429/5xx/超时/网络 → error + "可稍后重试"（保留可重试语义，不误判为凭据失效）。
-    return testModelsEndpoint(connection.baseUrl, DEEPSEEK_DEFAULT_BASE_URL, apiKey, deps);
+    return testModelsEndpoint('deepseek', connection.baseUrl, apiKey, deps);
   }
   if (connection.provider === 'glm') {
     return testGlmCapabilityProbe(connection.baseUrl, apiKey, deps);
@@ -71,19 +73,17 @@ async function testGlmCapabilityProbe(
   apiKey: string,
   deps: ConnectionTesterDeps,
 ): Promise<ConnectionTestResult> {
-  const base = (baseUrl ?? GLM_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
-  if (base === '') {
-    return { status: 'error', detail: 'base_url 未配置' };
-  }
+  const base = normalizeProviderBaseUrl('glm', baseUrl, deps.endpointPolicy);
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const timeoutMs = deps.timeoutMs ?? CONNECTION_TEST_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(`${base}/models`, {
+    const res = await fetchImpl(providerEndpoint(base, '/models'), {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       signal: controller.signal,
+      redirect: 'error',
     });
     if (res.ok) {
       return { status: 'ok', detail: 'GLM /models 能力探测可达（凭据有效）' };
@@ -110,24 +110,22 @@ async function testGlmCapabilityProbe(
 }
 
 async function testModelsEndpoint(
+  provider: 'openrouter' | 'deepseek',
   baseUrl: string | null,
-  defaultBaseUrl: string,
   apiKey: string,
   deps: ConnectionTesterDeps,
 ): Promise<ConnectionTestResult> {
-  const base = (baseUrl ?? defaultBaseUrl).trim().replace(/\/+$/, '');
-  if (base === '') {
-    return { status: 'error', detail: 'base_url 未配置' };
-  }
+  const base = normalizeProviderBaseUrl(provider, baseUrl, deps.endpointPolicy);
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const timeoutMs = deps.timeoutMs ?? CONNECTION_TEST_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(`${base}/models`, {
+    const res = await fetchImpl(providerEndpoint(base, '/models'), {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       signal: controller.signal,
+      redirect: 'error',
     });
     if (res.ok) return { status: 'ok' };
     if (res.status === 401) return { status: 'error', detail: '认证失败（API Key 无效或已过期）' };
@@ -143,3 +141,9 @@ async function testModelsEndpoint(
     clearTimeout(timer);
   }
 }
+import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../provider-endpoint-policy.js';

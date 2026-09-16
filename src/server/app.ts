@@ -79,6 +79,7 @@ import {
   type ToolExecutor,
 } from '../runtime/index.js';
 import { ProviderModelDiscoveryService } from '../provider-model/index.js';
+import type { ProviderEndpointPolicy } from '../provider-endpoint-policy.js';
 import { SlidingWindowRateLimiter } from '../rate-limit/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
@@ -213,6 +214,8 @@ export function createSnapshotRuntimeRegistry(
      */
     resolveExternalTokenByRef?: (ref: string) => Promise<string | undefined>;
     onExternalControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
+    /** Tests only: explicitly trusted Provider endpoints. Production omits this. */
+    providerEndpointPolicy?: ProviderEndpointPolicy;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -237,7 +240,10 @@ export function createSnapshotRuntimeRegistry(
       }
       // 5.7 Final Review：resolveApiKeyByRefOrThrow 对非法/已撤销 ref fail-closed（provider_unconfigured），
       // factory 包装为 ChatRuntimeError('runtime_unavailable')（同一信封），零 outbound。
-      return createOpenRouterRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveOpenRouterApiKey! });
+      return createOpenRouterRuntimeFromSnapshot(snapshot, {
+        resolveApiKey: opts.resolveOpenRouterApiKey!,
+        endpointPolicy: opts.providerEndpointPolicy,
+      });
     });
   }
   if (opts.resolveGlmApiKey !== undefined) {
@@ -248,7 +254,10 @@ export function createSnapshotRuntimeRegistry(
       }
       // 5.7 Final Review fail-closed 同 openrouter：resolveApiKeyByRefOrThrow 对非法/已撤销 ref
       // 抛 provider_unconfigured，factory 包装为 ChatRuntimeError('runtime_unavailable')，零 outbound。
-      return createGlmRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveGlmApiKey! });
+      return createGlmRuntimeFromSnapshot(snapshot, {
+        resolveApiKey: opts.resolveGlmApiKey!,
+        endpointPolicy: opts.providerEndpointPolicy,
+      });
     });
   }
   if (opts.resolveDeepSeekApiKey !== undefined) {
@@ -259,7 +268,10 @@ export function createSnapshotRuntimeRegistry(
       }
       // Gate 2b fail-closed 同 openrouter/glm：resolveApiKeyByRefOrThrow 对非法/已撤销 ref
       // 抛 provider_unconfigured，factory 包装为 ChatRuntimeError('runtime_unavailable')，零 outbound。
-      return createDeepSeekRuntimeFromSnapshot(snapshot, { resolveApiKey: opts.resolveDeepSeekApiKey! });
+      return createDeepSeekRuntimeFromSnapshot(snapshot, {
+        resolveApiKey: opts.resolveDeepSeekApiKey!,
+        endpointPolicy: opts.providerEndpointPolicy,
+      });
     });
   }
   return registry;
@@ -304,6 +316,8 @@ export interface BuildAppOptions {
   providerConnectionFetch?: typeof fetch;
   /** 5.7 连接测试超时（ms），缺省 10s。 */
   providerConnectionTestTimeoutMs?: number;
+  /** Tests only: trusted local Provider endpoint policy. Production is intentionally not configurable. */
+  providerEndpointPolicy?: ProviderEndpointPolicy;
   /**
    * Gate 1b：模型发现服务（测试注入带 spy logger / fake fetch 的实例；缺省按
    * `modelDiscoveryFetch` / `modelDiscoveryTimeoutMs` / `modelDiscoveryMaxResponseBytes` 构造）。
@@ -446,6 +460,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         ? new ProviderConnectionSecretService(providerConnRepo, opts.secretStore, {
             fetchImpl: opts.providerConnectionFetch,
             timeoutMs: opts.providerConnectionTestTimeoutMs,
+            endpointPolicy: opts.providerEndpointPolicy,
           })
         : undefined);
     // Gate 1b：Provider 模型发现（Repository + DiscoveryService + 路由）。明文 Key 仅服务内
@@ -461,6 +476,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             timeoutMs: opts.modelDiscoveryTimeoutMs,
             maxResponseBytes: opts.modelDiscoveryMaxResponseBytes,
             log: app.log,
+            endpointPolicy: opts.providerEndpointPolicy,
           })
         : undefined);
 
@@ -630,6 +646,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           resolveGlmApiKey: resolveKeyByRef,
           // Gate 2b：deepseek 走同一 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow fail-closed。
           resolveDeepSeekApiKey: resolveKeyByRef,
+          providerEndpointPolicy: opts.providerEndpointPolicy,
           resolveExternalTokenByRef,
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
@@ -780,6 +797,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       generationRepo,
       runtimeConfigRepo: new RuntimeConfigRepository(opts.db),
       providerConnectionRepo: new ProviderConnectionRepository(opts.db),
+      providerEndpointPolicy: opts.providerEndpointPolicy,
       externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(opts.db),
       messageRepo,
       assembler,

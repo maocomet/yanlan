@@ -28,6 +28,7 @@ import type {
   RuntimeBackendSnapshot,
 } from './types.js';
 import { toRuntimeSnapshot } from './types.js';
+import { normalizeProviderBaseUrl, ProviderEndpointPolicyError, type ProviderEndpointPolicy } from '../provider-endpoint-policy.js';
 
 /**
  * 5.3 Generation 创建服务（第三关 §6.1 / 顺序书 5.3 · new generation）。
@@ -68,6 +69,8 @@ export interface GenerationCreateDeps {
   generationRepo: Pick<GenerationRepository, 'findActiveByConversation'>;
   runtimeConfigRepo: Pick<RuntimeConfigRepository, 'findByAgent'>;
   providerConnectionRepo: Pick<ProviderConnectionRepository, 'findById'>;
+  /** Tests only: trusted local Provider endpoints. Production omits this and uses strict policy. */
+  providerEndpointPolicy?: ProviderEndpointPolicy;
   externalRuntimeConfigRepo: Pick<ExternalRuntimeConfigRepository, 'findById'>;
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   assembler: ContextAssembler;
@@ -423,7 +426,21 @@ export class GenerationCreateService {
           userMessage: 'Provider 连接配置缺失，无法创建生成',
         });
       }
-      return { kind: 'provider', connection };
+      try {
+        return {
+          kind: 'provider',
+          connection: {
+            ...connection,
+            baseUrl: normalizeProviderBaseUrl(connection.provider, connection.baseUrl, this.deps.providerEndpointPolicy),
+          },
+        };
+      } catch (err) {
+        if (!(err instanceof ProviderEndpointPolicyError)) throw err;
+        throw new AppError('provider_unconfigured', {
+          message: 'provider endpoint policy rejected stored configuration',
+          userMessage: 'Provider 连接地址不受支持，无法创建生成',
+        });
+      }
     }
     throw new AppError('provider_unconfigured', {
       message: `runtime_config for agent has no provider_connection_id or external_runtime_config_id`,

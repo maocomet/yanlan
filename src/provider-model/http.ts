@@ -61,6 +61,7 @@ export async function fetchModelsJson(
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
       signal: controller.signal,
+      redirect: 'error',
     });
     const status = res.status;
     if (status === 401 || status === 403) {

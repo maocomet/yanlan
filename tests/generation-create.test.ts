@@ -362,7 +362,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     const app = await makeApp();
     const agent = await seedAgent();
     await seedProfile(agent.id);
-    await seedProviderRuntime(agent.id, { baseUrl: 'https://or.example/v1', keyRef: 'openrouter:sk_or' });
+    await seedProviderRuntime(agent.id, { baseUrl: 'https://openrouter.ai/api/v1', keyRef: 'openrouter:sk_or' });
     const conv = await seedConversation(agent.id);
     await userMsg(conv.id, 'M1');
 
@@ -372,7 +372,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(gen.runtime_snapshot).toMatchObject({
       runtime_type: 'openrouter',
       provider: 'openrouter',
-      base_url: 'https://or.example/v1',
+      base_url: 'https://openrouter.ai/api/v1',
       key_ref: 'openrouter:sk_or',
     });
     // Secret 不存明文：snapshot 无 api_key / 明文 token 字段

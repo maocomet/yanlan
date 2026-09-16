@@ -91,6 +91,7 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
           minProperties: 1,
           properties: {
             name: { type: 'string', minLength: 1, maxLength: 100 },
+            base_url: { type: 'string' },
             status: { type: 'string', enum: [...STATUSES] },
             // anyOf 而非 type 联合数组：规避 AJV strictTypes 警告（strict 模式下 type 不接受数组）
             enabled: { anyOf: [{ type: 'boolean' }, { type: 'integer', minimum: 0, maximum: 1 }] },
@@ -100,14 +101,19 @@ export function registerProviderConnectionRoutes(app: FastifyInstance, deps: Pro
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const body = req.body as { name?: string; status?: string; enabled?: boolean | number };
+      const body = req.body as { name?: string; base_url?: string; status?: string; enabled?: boolean | number };
       const existing = await deps.service.findById(id);
       if (existing === undefined) {
         throw new AppError('not_found', { message: `provider_connection not found: ${id}` });
       }
       const enabled =
         typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1;
-      const row = await deps.service.update(id, { name: body.name, status: body.status as never, enabled });
+      const row = await deps.service.update(id, {
+        name: body.name,
+        baseUrl: body.base_url,
+        status: body.status as never,
+        enabled,
+      });
       await deps.auditRepo.create({
         actor: 'user',
         action: 'provider_connection.update',

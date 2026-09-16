@@ -43,9 +43,15 @@ import {
   type GlmChatResponse,
   type GlmUsage,
 } from './usage.js';
+import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../../provider-endpoint-policy.js';
 
 /** GLM 默认 base_url（智谱 BigModel v4 中国大陆端点；连接测试常量一致）。 */
-export const GLM_DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
+export const GLM_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.glm;
 
 /** 非异常 finish_reason（正常完成路径；'sensitive'=内容安全拦截、'error'=Provider 声明错误 → 终态错误）。 */
 const NORMAL_FINISH_REASONS: ReadonlySet<string> = new Set(['stop', 'length', 'tool_calls']);
@@ -93,6 +99,7 @@ export interface GlmRuntimeFactoryDeps {
   connectTimeoutMs?: number;
   retry?: RetryPolicy;
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 /**
@@ -116,6 +123,12 @@ export async function createGlmRuntimeFromSnapshot(
   if (keyRef === '') {
     throw new ChatRuntimeError('runtime_unavailable', 'GLM runtime requires key_ref in generation runtime_snapshot');
   }
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeProviderBaseUrl('glm', snapshot.base_url, deps.endpointPolicy);
+  } catch (err) {
+    throw new ChatRuntimeError('runtime_unavailable', 'GLM endpoint policy rejected snapshot', { cause: err });
+  }
   let apiKey: string;
   try {
     apiKey = await deps.resolveApiKey(keyRef);
@@ -127,7 +140,7 @@ export async function createGlmRuntimeFromSnapshot(
   }
   return new GlmRuntime({
     apiKey,
-    baseUrl: snapshot.base_url ?? undefined,
+    baseUrl,
     model: snapshot.model,
     params: snapshot.params,
     fetchImpl: deps.fetchImpl,
@@ -211,7 +224,8 @@ export class GlmRuntime implements ChatRuntime {
       throw new ChatRuntimeError('runtime_unavailable', 'GLM apiKey 为空');
     }
     this.apiKey = apiKey;
-    this.baseUrl = (options.baseUrl ?? GLM_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    // Low-level constructor receives an already-trusted endpoint. Production uses the snapshot factory above.
+    this.baseUrl = (options.baseUrl ?? GLM_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
@@ -388,11 +402,12 @@ export class GlmRuntime implements ChatRuntime {
   private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
     const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
     try {
-      return await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      return await this.fetchImpl(providerEndpoint(this.baseUrl, '/chat/completions'), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: 'error',
       });
     } finally {
       clearTimeout(timer);

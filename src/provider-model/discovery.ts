@@ -10,6 +10,12 @@ import type { ProviderConnectionSecretService } from '../secret/index.js';
 import { fetchModelsJson } from './http.js';
 import { parseModelsByProvider } from './parsers.js';
 import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../provider-endpoint-policy.js';
+import {
   ModelDiscoveryError,
   silentDiscoveryLogger,
   type DiscoveryLogger,
@@ -18,7 +24,7 @@ import {
 } from './types.js';
 
 /** DeepSeek 官方默认 base_url（Gate 2 接入 provider=deepseek 时并入统一枚举；本 Gate 仅发现用）。 */
-export const DEEPSEEK_DEFAULT_BASE_URL = 'https://api.deepseek.com';
+export const DEEPSEEK_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.deepseek;
 
 function defaultBaseUrlFor(provider: string): string {
   switch (provider) {
@@ -39,22 +45,12 @@ function defaultBaseUrlFor(provider: string): string {
  * - base=`https://openrouter.ai/api/v1` → `/api/v1/models`；
  * - base=`https://api.deepseek.com`（或尾斜杠）→ `/models`。
  */
-export function modelsEndpoint(baseUrl: string | null, provider: string): string {
-  const base = (baseUrl ?? defaultBaseUrlFor(provider)).trim();
-  if (base === '') {
-    throw new ModelDiscoveryError('unsupported_provider', 'base_url 未配置');
-  }
-  let u: URL;
+export function modelsEndpoint(baseUrl: string | null, provider: string, policy?: ProviderEndpointPolicy): string {
   try {
-    u = new URL(base);
+    return providerEndpoint(normalizeProviderBaseUrl(provider, baseUrl ?? defaultBaseUrlFor(provider), policy), '/models');
   } catch {
-    throw new ModelDiscoveryError('unsupported_provider', 'base_url 非法（非 URL）');
+    throw new ModelDiscoveryError('unsupported_provider', 'Provider endpoint 不受支持');
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new ModelDiscoveryError('unsupported_provider', 'base_url 非法（需 http(s) URL）');
-  }
-  u.pathname = `${u.pathname.replace(/\/+$/, '')}/models`;
-  return u.toString();
 }
 
 export interface ProviderModelDiscoveryDeps {
@@ -70,6 +66,8 @@ export interface ProviderModelDiscoveryDeps {
   ttlSeconds?: number;
   /** 日志（只记 connection_id / provider / HTTP 状态 / 耗时；缺省静默）。 */
   log?: DiscoveryLogger;
+  /** Tests may explicitly inject a trusted local endpoint policy; production uses strict policy. */
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 function rowToNormalizedModel(row: ProviderModelRow): NormalizedProviderModel {
@@ -210,8 +208,8 @@ export class ProviderModelDiscoveryService {
       });
     }
     // 明文 Key 仅在此处内存短暂存在（decrypt → 出站 → 随即丢弃），不落库 / 日志 / 错误体。
+    const url = modelsEndpoint(conn.baseUrl, conn.provider, this.deps.endpointPolicy);
     const apiKey = await this.deps.providerConnectionService.getDecryptedApiKey(conn);
-    const url = modelsEndpoint(conn.baseUrl, conn.provider);
     const startedAt = Date.now();
 
     try {

@@ -43,9 +43,15 @@ import {
   type OpenRouterChatResponse,
   type OpenRouterUsage,
 } from './usage.js';
+import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../../provider-endpoint-policy.js';
 
 /** OpenRouter 默认 base_url（与 5.7 连接测试常量一致）。 */
-export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const OPENROUTER_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.openrouter;
 
 /** 从 chunk.error 对象提取错误文本（脱敏在调用方）；无则 undefined。 */
 function midStreamErrorText(errorObj: unknown): string | undefined {
@@ -96,6 +102,7 @@ export interface OpenRouterRuntimeFactoryDeps {
   connectTimeoutMs?: number;
   retry?: RetryPolicy;
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 /**
@@ -119,6 +126,12 @@ export async function createOpenRouterRuntimeFromSnapshot(
   if (keyRef === '') {
     throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter runtime requires key_ref in generation runtime_snapshot');
   }
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeProviderBaseUrl('openrouter', snapshot.base_url, deps.endpointPolicy);
+  } catch (err) {
+    throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter endpoint policy rejected snapshot', { cause: err });
+  }
   let apiKey: string;
   try {
     apiKey = await deps.resolveApiKey(keyRef);
@@ -130,7 +143,7 @@ export async function createOpenRouterRuntimeFromSnapshot(
   }
   return new OpenRouterRuntime({
     apiKey,
-    baseUrl: snapshot.base_url ?? undefined,
+    baseUrl,
     model: snapshot.model,
     params: snapshot.params,
     // Review D：sticky routing session key 从冻结的 conversation_id 派生（snapshot-only，不重读 mutable）。
@@ -210,7 +223,8 @@ export class OpenRouterRuntime implements ChatRuntime {
       throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter apiKey 为空');
     }
     this.apiKey = apiKey;
-    this.baseUrl = (options.baseUrl ?? OPENROUTER_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    // Low-level constructor receives an already-trusted endpoint. Production uses the snapshot factory above.
+    this.baseUrl = (options.baseUrl ?? OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
@@ -395,11 +409,12 @@ export class OpenRouterRuntime implements ChatRuntime {
   private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
     const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
     try {
-      return await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      return await this.fetchImpl(providerEndpoint(this.baseUrl, '/chat/completions'), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: 'error',
       });
     } finally {
       clearTimeout(timer);

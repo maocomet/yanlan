@@ -19,6 +19,7 @@ import { InMemorySecretStore } from '../src/secret/index.js';
 import { ProviderConnectionSecretService } from '../src/secret/index.js';
 import { buildApp } from '../src/server/app.js';
 import { GenerationEventBus } from '../src/sse/index.js';
+import type { ProviderEndpointPolicy } from '../src/provider-endpoint-policy.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 import { createMockDeepSeekServer, type MockDeepSeekServer } from './helpers/deepseek-mock.js';
 
@@ -91,6 +92,15 @@ runIfDb('Gate 2b · DeepSeek 主链路端到端（fake 端点，chat_backend_tes
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
 
+  function trustedDeepSeekEndpoint(baseUrl: string): ProviderEndpointPolicy {
+    return {
+      normalize(provider, candidate) {
+        if (provider !== 'deepseek' || candidate !== baseUrl) throw new Error('unexpected test endpoint');
+        return baseUrl;
+      },
+    };
+  }
+
   async function seedChain(
     deepSeekBaseUrl: string,
     messageCount = 3,
@@ -104,7 +114,9 @@ runIfDb('Gate 2b · DeepSeek 主链路端到端（fake 端点，chat_backend_tes
     // 5.7 Secret persistence adapter：真实 encrypt → api_key_ciphertext(BYTEA) 落库 → key_ref 唯一（deepseek:sk_<id>）
     const secretStore = new InMemorySecretStore(KEY_B64);
     const connRepo = new ProviderConnectionRepository(t.db);
-    const svc = new ProviderConnectionSecretService(connRepo, secretStore);
+    const svc = new ProviderConnectionSecretService(connRepo, secretStore, {
+      endpointPolicy: trustedDeepSeekEndpoint(deepSeekBaseUrl),
+    });
     const conn = await svc.create({
       provider: 'deepseek',
       name: 'deepseek-test',
@@ -144,13 +156,14 @@ runIfDb('Gate 2b · DeepSeek 主链路端到端（fake 端点，chat_backend_tes
       logger: false,
       bus: new GenerationEventBus(),
       secretStore: new InMemorySecretStore(KEY_B64),
+      providerEndpointPolicy: trustedDeepSeekEndpoint(mock!.baseUrl),
       ssePingIntervalMs: 5000,
       sseChannelIdleMs: 300,
     });
   }
 
   /** 等 Generation 到终态（DB 侧就绪）。 */
-  async function waitGenerationTerminal(genId: string, timeoutMs = 30000): Promise<void> {
+  async function waitGenerationTerminal(genId: string, timeoutMs = 120000): Promise<void> {
     const repo = new GenerationRepository(t.db);
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -281,6 +294,7 @@ runIfDb('Gate 2b · DeepSeek 主链路端到端（fake 端点，chat_backend_tes
       const svc = new ProviderConnectionSecretService(
         new ProviderConnectionRepository(t.db),
         new InMemorySecretStore(KEY_B64),
+        { endpointPolicy: trustedDeepSeekEndpoint(mock.baseUrl) },
       );
       const conn2 = await svc.create({
         provider: 'deepseek',

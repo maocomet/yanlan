@@ -40,6 +40,7 @@ import {
 } from './helpers/openrouter-mock.js';
 
 const API_KEY = 'sk-or-test-key-abcdef123456';
+const trustedEndpoint = (fallback: string) => ({ normalize: (_provider: string, baseUrl: string | null | undefined) => baseUrl ?? fallback });
 
 const TERMINALS: readonly string[] = ['generation.completed', 'generation.aborted', 'generation.error'];
 
@@ -495,7 +496,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
         params: { cache: { enabled: true, target_ttl: '1h' } },
         conversation_id: 'conv_01J',
       },
-      { resolveApiKey: async () => API_KEY },
+      { resolveApiKey: async () => API_KEY, endpointPolicy: trustedEndpoint(m.baseUrl) },
     );
     await rt.stream(makeRequest({ conversationId: 'conv_01J', model: 'fake-model' }), { sink: new CaptureSink().sink });
     expect(m.requests[0]!.body.session_id).toBe(deriveSessionId('conv_01J'));
@@ -510,7 +511,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
         params: { cache: { enabled: true } },
         conversation_id: 'conv_02J',
       },
-      { resolveApiKey: async () => API_KEY },
+      { resolveApiKey: async () => API_KEY, endpointPolicy: trustedEndpoint(m2.baseUrl) },
     );
     await rt2.stream(makeRequest({ conversationId: 'conv_02J', model: 'fake-model' }), { sink: new CaptureSink().sink });
     expect(m2.requests[0]!.body.session_id).not.toBe(m.requests[0]!.body.session_id);
@@ -591,7 +592,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = await createOpenRouterRuntimeFromSnapshot(
       { runtime_type: 'openrouter', model: 'fake-model', base_url: m.baseUrl, key_ref: 'openrouter:sk_ok' },
-      { resolveApiKey: async () => API_KEY },
+      { resolveApiKey: async () => API_KEY, endpointPolicy: trustedEndpoint(m.baseUrl) },
     );
     const sink = new CaptureSink();
     const result = await rt.stream(makeRequest({ model: 'fake-model' }), { sink: sink.sink });
@@ -602,6 +603,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
     const secretStore = new InMemorySecretStore('MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=');
     const registry = createSnapshotRuntimeRegistry(secretStore, {
       resolveOpenRouterApiKey: async () => API_KEY,
+      providerEndpointPolicy: trustedEndpoint('http://127.0.0.1'),
     });
     expect(registry.has('openrouter')).toBe(true);
     expect(registry.registered()).toEqual(['external', 'openrouter']);

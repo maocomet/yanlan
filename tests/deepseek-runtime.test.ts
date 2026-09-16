@@ -43,6 +43,7 @@ import { InMemorySecretStore } from '../src/secret/index.js';
 import { createMockDeepSeekServer, type MockDeepSeekServer } from './helpers/deepseek-mock.js';
 
 const API_KEY = 'sk-ds-test-key-abcdef123456';
+const trustedEndpoint = (fallback: string) => ({ normalize: (_provider: string, baseUrl: string | null | undefined) => baseUrl ?? fallback });
 
 const TERMINALS: readonly string[] = ['generation.completed', 'generation.aborted', 'generation.error'];
 
@@ -424,7 +425,7 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = await createDeepSeekRuntimeFromSnapshot(
       { runtime_type: 'deepseek', model: 'fake-deepseek-model', base_url: m.baseUrl, key_ref: 'deepseek:sk_ok' },
-      { resolveApiKey: async () => API_KEY },
+      { resolveApiKey: async () => API_KEY, endpointPolicy: trustedEndpoint(m.baseUrl) },
     );
     const sink = new CaptureSink();
     const result = await rt.stream(makeRequest({ model: 'fake-deepseek-model' }), { sink: sink.sink });
@@ -441,6 +442,7 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
           resolved.push(ref);
           return 'old-key';
         },
+        endpointPolicy: trustedEndpoint('http://127.0.0.1:9'),
       },
     );
     expect(rt1.runtimeType).toBe('deepseek');
@@ -454,6 +456,7 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
           resolved.push(ref);
           return 'new-key';
         },
+        endpointPolicy: trustedEndpoint('http://127.0.0.1:9'),
       },
     );
     expect(resolved).toEqual(['deepseek:sk_old', 'deepseek:sk_new']);
@@ -464,6 +467,7 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
     const secretStore = new InMemorySecretStore('MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=');
     const registry = createSnapshotRuntimeRegistry(secretStore, {
       resolveDeepSeekApiKey: async () => API_KEY,
+      providerEndpointPolicy: trustedEndpoint('http://127.0.0.1'),
     });
     expect(registry.has('deepseek')).toBe(true);
     expect(registry.registered()).toEqual(['deepseek', 'external']);

@@ -121,6 +121,47 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       expect(await svc.getDecryptedApiKey(row)).toBe(FAKE_KEY);
     });
 
+    it('create/update 只持久化官方 canonical URL；DeepSeek /v1 legacy alias 仅在内存归一', async () => {
+      const svc = makeService();
+      const deepseek = await svc.create({
+        provider: 'deepseek',
+        name: 'DS',
+        apiKey: FAKE_KEY,
+        baseUrl: 'https://api.deepseek.com/v1/',
+      });
+      expect(deepseek.baseUrl).toBe('https://api.deepseek.com');
+      expect((await new ProviderConnectionRepository(t.db).findById(deepseek.id))!.baseUrl)
+        .toBe('https://api.deepseek.com');
+
+      const updated = await svc.update(deepseek.id, { baseUrl: 'https://api.deepseek.com/' });
+      expect(updated!.baseUrl).toBe('https://api.deepseek.com');
+      await expect(svc.update(deepseek.id, { baseUrl: 'https://127.0.0.1' }))
+        .rejects.toMatchObject({ code: 'validation_error' });
+      expect((await new ProviderConnectionRepository(t.db).findById(deepseek.id))!.baseUrl)
+        .toBe('https://api.deepseek.com');
+    });
+
+    it('历史非法 endpoint 在解密与 outbound 前 fail-closed', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const dirty = await repo.create({
+        provider: 'openrouter',
+        name: 'dirty',
+        baseUrl: 'http://127.0.0.1',
+        apiKeyCiphertext: Buffer.from('not-decrypted'),
+        keyRef: 'openrouter:sk_dirty_endpoint',
+        status: 'untested',
+        enabled: 1,
+      });
+      const decrypt = vi.spyOn(secretStore, 'decrypt');
+      const outbound = vi.fn(async () => new Response('{}', { status: 200 }));
+      const svc = makeService(outbound as typeof fetch);
+
+      await expect(svc.testConnection(dirty.id)).rejects.toMatchObject({ code: 'provider_unconfigured' });
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(outbound).not.toHaveBeenCalled();
+      decrypt.mockRestore();
+    });
+
     it('密文落库不透明文：api_key_ciphertext 为 BYTEA(Buffer)，key_ref 唯一指向本行', async () => {
       const svc = makeService();
       const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
