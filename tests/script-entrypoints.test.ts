@@ -35,7 +35,10 @@ describe('migration script build entrypoints', () => {
 
   it('accepts both canonical artifacts regardless of checkout directory name', () => {
     const root = fixture(scripts, canonical);
-    expect(verifyBuiltScriptEntrypoints(root)).toEqual(canonical);
+    expect(verifyBuiltScriptEntrypoints(root)).toEqual([
+      ...canonical,
+      'drizzle/baselines/v0.1/manifest.json',
+    ]);
   });
 
   it('rejects a package script that embeds the current checkout directory name', () => {
