@@ -570,7 +570,7 @@
     item.querySelector('.accordion-head').addEventListener('click', () => global.toggleAccordion?.(item));
     ui.search.addEventListener('input', () => renderModelCatalog(provider, ui.catalog, ui.search.value));
     item.querySelector('.provider-modality-filter').addEventListener('change', (event) => { state.providerModalityFilters[provider] = event.target.value; renderModelCatalog(provider, ui.catalog, ui.search.value); });
-    ui.refresh.addEventListener('click', () => { const connection = state.providerConnections.filter((value) => value.provider === provider && value.enabled !== false).at(-1); void refreshProviderModels(provider, connection?.id, ui, true); });
+    ui.refresh.addEventListener('click', () => { const connection = state.providerConnections.filter((value) => value.provider === provider && value.enabled !== false && value.endpoint_valid !== false).at(-1); void refreshProviderModels(provider, connection?.id, ui, true); });
     item.querySelector('.provider-add').addEventListener('click', async () => {
       const key = item.querySelector('.provider-key').value; if (!key) { ui.status.textContent = '请输入 API Key'; return; }
       const add = item.querySelector('.provider-add'); add.disabled = true;
@@ -592,7 +592,7 @@
       const [connections, external] = await Promise.all([api('/provider-connections'), api('/external-runtimes')]);
       state.providerConnections = connections.provider_connections || []; state.externalRuntimes = external.external_runtimes || [];
       host.querySelectorAll('[data-provider-v2]').forEach((item) => {
-        const provider = item.dataset.providerV2; const connection = state.providerConnections.filter((value) => value.provider === provider && value.enabled !== false).at(-1);
+        const provider = item.dataset.providerV2; const connection = state.providerConnections.filter((value) => value.provider === provider && value.enabled !== false && value.endpoint_valid !== false).at(-1);
         const badge = item.querySelector('.accordion-status'); badge.textContent = connection ? (connection.status === 'error' ? '连接异常' : '已配置') : '未配置'; badge.classList.toggle('off', !connection || connection.status === 'error');
         if (connection) {
           const ui = item.__providerUi; void refreshProviderModels(provider, connection.id, ui, false);

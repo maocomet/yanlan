@@ -40,6 +40,12 @@ export interface ProviderConnectionUpdateInput {
   enabled?: boolean;
 }
 
+/** Safe management projection. Invalid historical endpoints are never copied into `row.baseUrl`. */
+export interface ManagedProviderConnection {
+  row: ProviderConnectionRow;
+  endpointValid: boolean;
+}
+
 /**
  * secret_ref 前缀：`<provider>:sk_<connection_id>`（5.7 Review A）——
  * **secret_ref 唯一 + 不可变**：连接 id 即不可变 Secret version id（该行 ciphertext 写后不改）。
@@ -108,6 +114,27 @@ export class ProviderConnectionSecretService {
     }
   }
 
+  private managementView(row: ProviderConnectionRow): ManagedProviderConnection {
+    try {
+      return { row: this.normalizeConnection(row), endpointValid: true };
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'provider_unconfigured') throw err;
+      return { row: { ...row, baseUrl: null }, endpointValid: false };
+    }
+  }
+
+  private normalizeBaseUrl(provider: string, baseUrl: string): string {
+    try {
+      return normalizeProviderBaseUrl(provider, baseUrl, this.endpointPolicy());
+    } catch (err) {
+      if (!(err instanceof ProviderEndpointPolicyError)) throw err;
+      throw new AppError('validation_error', {
+        message: 'base_url 必须是该 Provider 的官方地址',
+        userMessage: 'v0.2 仅支持 Provider 官方地址',
+      });
+    }
+  }
+
   /** 创建连接：加密落库（status='untested'，enabled 默认 1）；返回行（不含明文 Key）。 */
   async create(input: ProviderConnectionCreateInput): Promise<ProviderConnectionRow> {
     if (!PROVIDER_CONNECTION_PROVIDERS.includes(input.provider)) {
@@ -158,11 +185,31 @@ export class ProviderConnectionSecretService {
     return (await this.repo.listAll()).map((row) => this.normalizeConnection(row));
   }
 
+  async findForManagement(id: string): Promise<ManagedProviderConnection | undefined> {
+    const row = await this.repo.findById(id);
+    return row === undefined ? undefined : this.managementView(row);
+  }
+
+  async listForManagement(): Promise<ManagedProviderConnection[]> {
+    return (await this.repo.listAll()).map((row) => this.managementView(row));
+  }
+
   async listByProvider(provider: string): Promise<ProviderConnectionRow[]> {
     return (await this.repo.listByProvider(provider)).map((row) => this.normalizeConnection(row));
   }
 
   async update(id: string, patch: ProviderConnectionUpdateInput): Promise<ProviderConnectionRow | undefined> {
+    return (await this.updateForManagement(id, patch))?.row;
+  }
+
+  /** Invalid historical rows may only be repaired to an official endpoint or disabled. */
+  async updateForManagement(
+    id: string,
+    patch: ProviderConnectionUpdateInput,
+  ): Promise<ManagedProviderConnection | undefined> {
+    const existingRaw = await this.repo.findById(id);
+    if (existingRaw === undefined) return undefined;
+    const existing = this.managementView(existingRaw);
     const upd: Partial<{
       name: string;
       status: ProviderConnectionStatus;
@@ -175,17 +222,7 @@ export class ProviderConnectionSecretService {
       upd.name = name;
     }
     if (patch.baseUrl !== undefined) {
-      const existing = await this.findById(id);
-      if (existing === undefined) return undefined;
-      try {
-        upd.baseUrl = normalizeProviderBaseUrl(existing.provider, patch.baseUrl, this.endpointPolicy());
-      } catch (err) {
-        if (!(err instanceof ProviderEndpointPolicyError)) throw err;
-        throw new AppError('validation_error', {
-          message: 'base_url 必须是该 Provider 的官方地址',
-          userMessage: 'v0.2 仅支持 Provider 官方地址',
-        });
-      }
+      upd.baseUrl = this.normalizeBaseUrl(existingRaw.provider, patch.baseUrl);
     }
     if (patch.status !== undefined) {
       if (!PROVIDER_CONNECTION_STATUSES.includes(patch.status)) {
@@ -196,7 +233,22 @@ export class ProviderConnectionSecretService {
     if (patch.enabled !== undefined) {
       upd.enabled = patch.enabled ? 1 : 0;
     }
-    return this.repo.update(id, upd);
+    const repaired = upd.baseUrl !== undefined;
+    const disabling = patch.enabled === false;
+    if (patch.enabled === true && !existing.endpointValid && !repaired) {
+      throw new AppError('validation_error', {
+        message: '非法 Provider endpoint 不得重新启用',
+        userMessage: '请先修复为官方 Provider 地址再启用',
+      });
+    }
+    if (!existing.endpointValid && !repaired && !disabling) {
+      throw new AppError('validation_error', {
+        message: '历史 Provider endpoint 非法；仅允许修复为官方地址或禁用连接',
+        userMessage: '该 Provider 地址需要先修复或停用',
+      });
+    }
+    const updated = await this.repo.update(id, upd);
+    return updated === undefined ? undefined : this.managementView(updated);
   }
 
   /** 解密 api_key_ciphertext → 明文（仅供 runtime / 连接测试内部使用，不透出）。 */
@@ -273,6 +325,6 @@ export class ProviderConnectionSecretService {
     // 不得把有效凭据标成 error；真实 Key 有效性由最小成本 chat completion 门禁证明。
     const updated =
       result.indeterminate === true ? conn : ((await this.repo.update(id, { status: result.status })) ?? conn);
-    return { connection: updated, result };
+    return { connection: this.normalizeConnection(updated), result };
   }
 }

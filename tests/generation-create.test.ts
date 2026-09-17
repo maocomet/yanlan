@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
@@ -377,6 +377,23 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     });
     // Secret 不存明文：snapshot 无 api_key / 明文 token 字段
     expect(JSON.stringify(gen.runtime_snapshot)).not.toContain('fake-ciphertext');
+    await app.close();
+  });
+
+  it('历史非法 Provider endpoint → Generation 创建 fail-closed 且不持久化、不调度', async () => {
+    const executor = vi.fn();
+    const app = await makeApp(executor);
+    const agent = await seedAgent();
+    await seedProfile(agent.id);
+    await seedProviderRuntime(agent.id, { baseUrl: 'http://127.0.0.1:9999/private' });
+    const conv = await seedConversation(agent.id);
+    await userMsg(conv.id, 'M1');
+
+    const res = await postGeneration(app, conv.id);
+    expect(res.statusCode).toBe(500);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+    expect(executor).not.toHaveBeenCalled();
+    expect(await countRows(t.pool, 'generation')).toBe(0);
     await app.close();
   });
 

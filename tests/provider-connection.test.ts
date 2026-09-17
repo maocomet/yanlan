@@ -338,6 +338,123 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       await app.close();
     });
 
+    it('历史非法 endpoint 的管理读取脱敏且可修复；严格出站在解密和网络前拒绝', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const svc = makeService();
+      const legal = await svc.create({ provider: 'openrouter', name: 'legal', apiKey: FAKE_KEY });
+      const dirty = await svc.create({ provider: 'deepseek', name: 'dirty', apiKey: FAKE_KEY });
+      const rawIllegalUrl = 'http://127.0.0.1:9999/private';
+      await repo.update(dirty.id, { baseUrl: rawIllegalUrl });
+
+      const decrypt = vi.spyOn(secretStore, 'decrypt');
+      const outbound = vi.fn(async () => new Response('{}', { status: 200 }));
+      const app = await makeApp(outbound as typeof fetch);
+
+      const list = await app.inject({ method: 'GET', url: '/api/v1/provider-connections', headers: AUTH });
+      expect(list.statusCode).toBe(200);
+      const listed = (list.json() as {
+        provider_connections: Array<{ id: string; base_url: string | null; endpoint_valid: boolean }>;
+      }).provider_connections;
+      expect(listed.find((row) => row.id === legal.id)).toMatchObject({
+        base_url: 'https://openrouter.ai/api/v1',
+        endpoint_valid: true,
+      });
+      expect(listed.find((row) => row.id === dirty.id)).toMatchObject({ base_url: null, endpoint_valid: false });
+      expect(JSON.stringify(list.json())).not.toContain(rawIllegalUrl);
+
+      const detail = await app.inject({
+        method: 'GET',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+      });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json()).toMatchObject({ provider_connection: { base_url: null, endpoint_valid: false } });
+      expect(JSON.stringify(detail.json())).not.toContain(rawIllegalUrl);
+
+      const blockedTest = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${dirty.id}/test`,
+        headers: AUTH,
+      });
+      expect(blockedTest.statusCode).toBe(500);
+      expect((blockedTest.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(outbound).not.toHaveBeenCalled();
+
+      const nameOnly = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { name: 'still dirty' },
+      });
+      expect(nameOnly.statusCode).toBe(400);
+
+      const repaired = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { base_url: 'https://api.deepseek.com/v1/', name: 'repaired', enabled: true },
+      });
+      expect(repaired.statusCode).toBe(200);
+      expect(repaired.json()).toMatchObject({
+        provider_connection: {
+          name: 'repaired',
+          base_url: 'https://api.deepseek.com',
+          endpoint_valid: true,
+          enabled: 1,
+        },
+      });
+      expect((await repo.findById(dirty.id))!.baseUrl).toBe('https://api.deepseek.com');
+
+      const repairedTest = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${dirty.id}/test`,
+        headers: AUTH,
+      });
+      expect(repairedTest.statusCode).toBe(200);
+      expect(decrypt).toHaveBeenCalledTimes(1);
+      expect(outbound).toHaveBeenCalledTimes(1);
+
+      const auditRows = await new AuditLogRepository(t.db).listByTarget('provider_connection', dirty.id);
+      expect(auditRows.some((row) => row.action === 'provider_connection.update')).toBe(true);
+      expect(JSON.stringify(auditRows)).not.toContain(rawIllegalUrl);
+      decrypt.mockRestore();
+      await app.close();
+    });
+
+    it('历史非法 endpoint 可安全禁用，但不得仅改字段或无修复地重新启用', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const svc = makeService();
+      const dirty = await svc.create({ provider: 'glm', name: 'dirty', apiKey: FAKE_KEY });
+      const rawIllegalUrl = 'https://example.invalid/provider';
+      await repo.update(dirty.id, { baseUrl: rawIllegalUrl });
+      const app = await makeApp();
+
+      const disabled = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { enabled: false, name: 'disabled dirty' },
+      });
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json()).toMatchObject({
+        provider_connection: { name: 'disabled dirty', enabled: 0, base_url: null, endpoint_valid: false },
+      });
+
+      const reenable = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { enabled: true },
+      });
+      expect(reenable.statusCode).toBe(400);
+      expect(JSON.stringify(reenable.json())).not.toContain(rawIllegalUrl);
+
+      const auditRows = await new AuditLogRepository(t.db).listByTarget('provider_connection', dirty.id);
+      expect(JSON.stringify(auditRows)).not.toContain(rawIllegalUrl);
+      await app.close();
+    });
+
     it('PATCH 软下 enabled=0 / status；404 合理', async () => {
       const app = await makeApp();
       const created = await app.inject({

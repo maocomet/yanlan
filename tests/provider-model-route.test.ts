@@ -10,7 +10,7 @@
  *
  * 性能：单个共享 Fastify app + 可切换 fake fetch（避免每用例 buildApp 拉长 SSH 隧道负载窗口）。
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../src/config/types.js';
 import {
@@ -201,6 +201,29 @@ runIfDb('Gate 1b · Provider 模型发现 API（chat_backend_test）', () => {
       const disabled = await app.inject({ method: 'GET', url: `/api/v1/provider-connections/${id}/models`, headers: AUTH });
       expect(disabled.statusCode).toBe(500);
       expect((disabled.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+    });
+
+    it('历史非法 endpoint → discovery 在 Secret 解密和 outbound 前 fail-closed', async () => {
+      const { id } = await seedConnection('openrouter');
+      await new ProviderConnectionRepository(t.db).update(id, { baseUrl: 'http://127.0.0.1:9999/private' });
+      const decrypt = vi.spyOn(secretStore, 'decrypt');
+
+      const get = await app.inject({ method: 'GET', url: `/api/v1/provider-connections/${id}/models`, headers: AUTH });
+      expect(get.statusCode).toBe(500);
+      expect((get.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(upstreamCalls.n).toBe(0);
+
+      const refresh = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${id}/models:refresh`,
+        headers: AUTH,
+      });
+      expect(refresh.statusCode).toBe(500);
+      expect((refresh.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(upstreamCalls.n).toBe(0);
+      decrypt.mockRestore();
     });
 
     it('401 无认证；limit 非法 → 400', async () => {

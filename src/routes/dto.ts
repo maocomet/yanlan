@@ -178,12 +178,13 @@ export function toRuntimeConfigDto(row: RuntimeConfigRow) {
 /**
  * ProviderConnection DTO（5.7；**永不包含 api_key / ciphertext**，key_ref 仅为脱敏日志用引用）。
  */
-export function toProviderConnectionDto(row: ProviderConnectionRow) {
+export function toProviderConnectionDto(row: ProviderConnectionRow, endpointValid = true) {
   return {
     id: row.id,
     provider: row.provider,
     name: row.name,
-    base_url: row.baseUrl ?? null,
+    base_url: endpointValid ? (row.baseUrl ?? null) : null,
+    endpoint_valid: endpointValid,
     key_ref: row.keyRef ?? null,
     status: row.status,
     enabled: row.enabled,

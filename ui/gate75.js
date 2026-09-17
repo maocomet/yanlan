@@ -38,7 +38,7 @@
     form.querySelector('[data-mcps]').innerHTML = '<span class="g75-help">正在加载 MCP…</span>';
     const [providers, external, mcps] = await Promise.all([api('/provider-connections'), api('/external-runtimes'), api('/mcp-servers')]);
     const choices = [];
-    for (const p of providers.provider_connections || []) if (p.enabled && (p.status === 'ok' || p.status === 'untested')) choices.push({ value: `provider:${p.id}`, label: `${p.provider} · ${p.name}`, type: p.provider, id: p.id, status: p.status, models: null });
+    for (const p of providers.provider_connections || []) if (p.enabled && p.endpoint_valid !== false && (p.status === 'ok' || p.status === 'untested')) choices.push({ value: `provider:${p.id}`, label: `${p.provider} · ${p.name}`, type: p.provider, id: p.id, status: p.status, models: null });
     for (const x of external.external_runtimes || []) if (x.enabled && x.status === 'ok') {
       const models = Array.isArray(x.capabilities?.models) ? x.capabilities.models.filter((m) => typeof m === 'string' && m.trim()) : [];
       choices.push({ value: `external:${x.id}`, label: `External · ${x.name}`, type: 'external', id: x.id, models, adapter: x.capabilities?.adapter, tools: x.capabilities?.tools === true });
