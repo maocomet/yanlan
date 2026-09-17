@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:scripts": "tsc -p tsconfig.scripts.json && node dist/scripts/verify-script-entrypoints.js",
+    "build:scripts": "tsc -p tsconfig.scripts.json && node dist/scripts/verify-script-entrypoints.js && node dist/scripts/verify-v01-fixture-provenance.js && node dist/scripts/verify-release-layout.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
@@ -18,8 +18,8 @@
     "start:cc-worker": "node dist/cc-worker/main.js",
     "start:mcp-bridge": "node dist/mcp-bridge/main.js",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "npm run build:scripts && node dist/scripts/migrate.js",
-    "verify:migrations": "npm run build:scripts && node dist/scripts/verify-migrations.js"
+    "db:migrate": "node dist/scripts/migrate.js",
+    "verify:migrations": "node dist/scripts/verify-migrations.js"
   },
   "dependencies": {
     "@fastify/multipart": "^9.4.0",

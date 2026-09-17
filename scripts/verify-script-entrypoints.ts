@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertV01Fixture } from './verify-migrations.js';
 
 const STANDARD_ENTRYPOINTS = {
   'db:migrate': 'dist/scripts/migrate.js',
@@ -40,6 +41,9 @@ export function verifyBuiltScriptEntrypoints(projectRoot = process.cwd()): strin
     }
     verified.push(expectedEntrypoint);
   }
+
+  assertV01Fixture(projectRoot);
+  verified.push('drizzle/baselines/v0.1/manifest.json');
 
   return verified;
 }

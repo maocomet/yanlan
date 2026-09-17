@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   EXTERNAL_DATABASE_PREFLIGHT_SQL,
   assertMigrationJournal,
-  assertV01TagIdentity,
+  assertV01Fixture,
   buildV01MigrationsFolder,
   verifyExternallyManagedDatabases,
   type ExternalDatabasePreflight,
   type ExternalVerificationOps,
 } from '../scripts/verify-migrations.js';
+import { assertV01FixtureMatchesGitTag } from '../scripts/verify-v01-fixture-provenance.js';
 
 const BASE_URL = 'postgresql://fixture.invalid/postgres';
 const EMPTY_DB = 'gate7_r31_empty_test';
@@ -41,14 +44,33 @@ describe('migration journal contract', () => {
     expect(() => assertMigrationJournal()).not.toThrow();
   });
 
-  it('resolves the authoritative annotated v0.1 tag and materializes exactly 0000~0003', () => {
-    expect(() => assertV01TagIdentity()).not.toThrow();
+  it('validates the release-vendored v0.1 fixture and materializes exactly 0000~0003', () => {
+    expect(() => assertV01Fixture()).not.toThrow();
     const dir = buildV01MigrationsFolder();
     try {
-      expect(dir).toContain('drizzle-v01-tag-');
+      expect(dir).toContain('drizzle-v01-fixture-');
       expect(readdirSync(dir).filter((name) => name.endsWith('.sql'))).toHaveLength(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('proves the vendored bytes match the authoritative annotated tag in a Git worktree', () => {
+    expect(() => assertV01FixtureMatchesGitTag()).not.toThrow();
+  });
+
+  it('fails closed on fixture hash drift or an undeclared extra file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'v01-fixture-test-'));
+    try {
+      cpSync('drizzle/baselines/v0.1', join(root, 'drizzle/baselines/v0.1'), { recursive: true });
+      writeFileSync(join(root, 'drizzle/baselines/v0.1/drizzle/0001_closed_deadpool.sql'), 'tampered');
+      expect(() => assertV01Fixture(root)).toThrow('SHA-256 不匹配');
+      rmSync(join(root, 'drizzle/baselines/v0.1'), { recursive: true, force: true });
+      cpSync('drizzle/baselines/v0.1', join(root, 'drizzle/baselines/v0.1'), { recursive: true });
+      writeFileSync(join(root, 'drizzle/baselines/v0.1/extra.sql'), 'extra');
+      expect(() => assertV01Fixture(root)).toThrow('实际文件集不匹配');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

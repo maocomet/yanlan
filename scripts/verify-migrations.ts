@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import pg from 'pg';
 import { runMigrations } from './migrate.js';
 
@@ -16,7 +16,7 @@ import { runMigrations } from './migrate.js';
  *  ② Gate 7 升级：CREATE `chat_backend_test_upgrade0010_<suffix>` → 临时迁移目录只含 0000~0010
  *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0012 → 断言 Gate 7/7.5
  *     两表、索引、CHECK、哨兵数据保留与二次 migrate 幂等 → 清理临时库。
- *  ③ v0.1 升级：从权威 annotated tag `v0.1-backend` 提取受版本控制的 0000~0003 journal/SQL
+ *  ③ v0.1 升级：从 release 内置、逐文件校验的权威 v0.1 fixture 读取 0000~0003 journal/SQL
  *     → 构造核心 FK/非空哨兵图 → 用当前标准入口升级 0004~0012 → 验证 schema、数据保留与幂等。
  *
  * 受控环境可预先创建三个 `_test` 数据库，再通过 `MIGRATION_VERIFY_EMPTY_DB`、
@@ -110,7 +110,21 @@ const DRIZZLE_DIR = 'drizzle';
 const V01_TAG = 'v0.1-backend';
 const V01_TAG_OBJECT = 'e39282546b83900446aa5a539ec9089e0dc99099';
 const V01_COMMIT = 'dce2192247928336ec0629bafe8c4f7315f58b60';
+const V01_BASELINE_RELATIVE_DIR = join(DRIZZLE_DIR, 'baselines', 'v0.1');
+const V01_FIXTURE_FILES = [
+  'drizzle/0000_steady_the_hunter.sql',
+  'drizzle/0001_closed_deadpool.sql',
+  'drizzle/0002_smiling_captain_britain.sql',
+  'drizzle/0003_empty_sharon_carter.sql',
+  'drizzle/meta/_journal.json',
+] as const;
 const ADMIN_DB = (process.env.PG_ADMIN_DB ?? '').trim() || 'postgres';
+
+interface V01FixtureManifest {
+  format_version: number;
+  source: { tag: string; tag_object: string; commit: string };
+  files: Record<string, string>;
+}
 
 function describe(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -152,32 +166,71 @@ function readJournal(): {
   };
 }
 
-function gitText(args: string[]): string {
-  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-}
-
-export function assertV01TagIdentity(): void {
-  const tagObject = gitText(['rev-parse', V01_TAG]).trim();
-  const commit = gitText(['rev-parse', `${V01_TAG}^{commit}`]).trim();
-  if (tagObject !== V01_TAG_OBJECT || commit !== V01_COMMIT) {
-    throw new Error('v0.1-backend tag identity mismatch');
+function listFiles(root: string, relative = ''): string[] {
+  const dir = join(root, relative);
+  const result: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const child = relative === '' ? entry.name : `${relative}/${entry.name}`;
+    if (entry.isDirectory()) result.push(...listFiles(root, child));
+    else if (entry.isFile()) result.push(child);
+    else throw new Error(`v0.1 fixture 不允许符号链接或特殊文件: ${child}`);
   }
+  return result.sort();
 }
 
-/** Materialize the authoritative v0.1 migration journal and SQL directly from the signed-off tag. */
-export function buildV01MigrationsFolder(): string {
-  assertV01TagIdentity();
-  const journalText = gitText(['show', `${V01_TAG}:drizzle/meta/_journal.json`]);
+function sha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+export function assertV01Fixture(projectRoot = process.cwd()): string {
+  const baselineRoot = join(projectRoot, V01_BASELINE_RELATIVE_DIR);
+  const manifestPath = join(baselineRoot, 'manifest.json');
+  if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('v0.1 fixture manifest 缺失');
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as V01FixtureManifest;
+  if (manifest.format_version !== 1
+      || manifest.source?.tag !== V01_TAG
+      || manifest.source?.tag_object !== V01_TAG_OBJECT
+      || manifest.source?.commit !== V01_COMMIT) {
+    throw new Error('v0.1 fixture provenance 不匹配');
+  }
+  const declared = Object.keys(manifest.files ?? {}).sort();
+  const expected = [...V01_FIXTURE_FILES].sort();
+  if (JSON.stringify(declared) !== JSON.stringify(expected)) {
+    throw new Error('v0.1 fixture manifest 文件集不匹配');
+  }
+  const actual = listFiles(baselineRoot);
+  const expectedOnDisk = ['manifest.json', ...expected].sort();
+  if (JSON.stringify(actual) !== JSON.stringify(expectedOnDisk)) {
+    throw new Error('v0.1 fixture 实际文件集不匹配');
+  }
+  for (const relative of expected) {
+    const expectedHash = manifest.files[relative];
+    if (!/^[a-f0-9]{64}$/u.test(expectedHash ?? '') || sha256(join(baselineRoot, ...relative.split('/'))) !== expectedHash) {
+      throw new Error(`v0.1 fixture SHA-256 不匹配: ${relative}`);
+    }
+  }
+  const fixtureRoot = join(baselineRoot, 'drizzle');
+  const journal = JSON.parse(readFileSync(join(fixtureRoot, 'meta', '_journal.json'), 'utf8')) as ReturnType<typeof readJournal>;
+  const expectedTags = V01_FIXTURE_FILES.filter((file) => file.endsWith('.sql')).map((file) => file.slice('drizzle/'.length, -'.sql'.length));
+  if (journal.entries.length !== 4 || journal.entries.some((entry, index) => entry.idx !== index || entry.tag !== expectedTags[index])) {
+    throw new Error('v0.1 fixture migration journal 必须精确为 0000~0003');
+  }
+  return fixtureRoot;
+}
+
+/** Validate and materialize the release-vendored authoritative v0.1 migration fixture. */
+export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
+  const fixtureRoot = assertV01Fixture(projectRoot);
+  const journalText = readFileSync(join(fixtureRoot, 'meta', '_journal.json'), 'utf8');
   const journal = JSON.parse(journalText) as ReturnType<typeof readJournal>;
-  if (journal.entries.length !== 4 || journal.entries.some((entry, index) => entry.idx !== index || !entry.tag.startsWith(index.toString().padStart(4, '0')))) {
-    throw new Error('v0.1-backend migration journal must be exactly 0000~0003');
-  }
-  const dir = mkdtempSync(join(tmpdir(), 'drizzle-v01-tag-'));
+  const dir = mkdtempSync(join(tmpdir(), 'drizzle-v01-fixture-'));
   const metaDir = join(dir, 'meta');
   mkdirSync(metaDir, { recursive: true });
   writeFileSync(join(metaDir, '_journal.json'), journalText);
   for (const entry of journal.entries) {
-    writeFileSync(join(dir, `${entry.tag}.sql`), gitText(['show', `${V01_TAG}:drizzle/${entry.tag}.sql`]));
+    copyFileSync(join(fixtureRoot, `${entry.tag}.sql`), join(dir, `${entry.tag}.sql`));
   }
   return dir;
 }
