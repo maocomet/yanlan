@@ -175,11 +175,14 @@ try {
   await page.fill('#g75Form [name=name]', '陈旧选项不得提交'); await page.click('#g75Form [type=submit]');
   assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]');
   passed('assistant wizard clears stale options and refuses submit after backend capability loading failure');
+  mock.connections.push({ id: 'pc-dirty', provider: 'openrouter', name: '历史非法地址', status: 'ok', enabled: true, base_url: null, endpoint_valid: false });
   await page.waitForSelector('[data-create-agent]', { state: 'attached' }); await page.evaluate(() => document.querySelector('[data-create-agent]').click()); await page.waitForSelector('#gate75AgentScreen.open');
   await page.waitForFunction(() => document.querySelector('#g75Form [name=runtime]')?.value === 'provider:pc1' && document.querySelector('#g75Form [name=model]')?.value === 'deepseek-chat');
   assert.equal(await page.inputValue('#g75Form [name=runtime]'), 'provider:pc1');
   assert.equal(await page.inputValue('#g75Form [name=model]'), 'deepseek-chat');
+  assert.equal(await page.locator('#g75Form [name=runtime] option[value="provider:pc-dirty"]').count(), 0);
   passed('fresh model discovery makes a newly saved untested provider available to the assistant wizard');
+  passed('historical invalid Provider endpoints are not selectable in the assistant wizard');
   await page.fill('#g75Form [name=name]', '小岚');
   assert.match(await page.inputValue('#g75Form [name=slug]'), /^[a-z0-9-]+$/);
   await page.fill('#g75Form [name=tagline]', '温柔的测试助手');
