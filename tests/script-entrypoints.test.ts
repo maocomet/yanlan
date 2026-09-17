@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { verifyBuiltScriptEntrypoints } from '../scripts/verify-script-entrypoints.js';
 
@@ -13,6 +13,7 @@ function fixture(scripts: Record<string, string>, artifacts: string[]): string {
   writeFileSync(join(root, 'tsconfig.scripts.json'), JSON.stringify({
     compilerOptions: { rootDir: '.', outDir: 'dist' },
   }));
+  cpSync(resolve('drizzle/baselines/v0.1'), join(root, 'drizzle/baselines/v0.1'), { recursive: true });
   for (const artifact of artifacts) {
     const path = join(root, ...artifact.split('/'));
     mkdirSync(dirname(path), { recursive: true });
