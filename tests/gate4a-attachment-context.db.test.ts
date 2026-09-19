@@ -32,6 +32,7 @@ import {
   ProviderConnectionRepository,
   ProviderModelRepository,
   RuntimeConfigRepository,
+  UserAccountRepository,
   type ActorRow,
   type AttachmentAssetRow,
   type ConversationRow,
@@ -63,12 +64,17 @@ function fakeSlug(prefix: string): string {
 
 runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
   let t: TestDb;
+  let ownerUserId: string;
 
   beforeAll(async () => {
     t = await createTestDb(url!);
   });
   beforeEach(async () => {
     await t.truncateAll();
+    ownerUserId = (await new UserAccountRepository(t.db).create({
+      username: 'gate4a-attachment-owner',
+      passwordHash: 'test-only-hash',
+    })).id;
   });
   afterAll(async () => {
     await t?.pool.end();
@@ -125,6 +131,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     opts: { kind?: AttachmentAssetRow['kind']; mimeType?: string; filename?: string; sha256?: string } = {},
   ): Promise<AttachmentAssetRow> {
     return new AttachmentAssetRepository(t.db).create({
+      ownerUserId,
       storageKey: `test-${ulid().toLowerCase()}`,
       originalName: opts.filename ?? 'photo.png',
       mimeType: opts.mimeType ?? 'image/png',

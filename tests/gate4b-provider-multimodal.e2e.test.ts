@@ -29,6 +29,7 @@ import {
   type ConversationRow,
 } from '../src/repository/index.js';
 import { InMemorySecretStore, ProviderConnectionSecretService } from '../src/secret/index.js';
+import type { ProviderEndpointPolicy } from '../src/provider/endpoint-policy.js';
 import { buildApp } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { MIN_PNG } from './helpers/image-fixtures.js';
@@ -38,7 +39,7 @@ import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/tes
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
-const AUTH = { authorization: 'Bearer test-token' };
+let AUTH: Record<string, string>;
 const OPENROUTER_KEY = 'sk-or-gate4b-fake';
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 const BOUNDARY = '----yanlan-gate4b-boundary';
@@ -59,6 +60,15 @@ function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
     maxRequestBodyBytes: 1024 * 1024,
     authToken: 'test-token',
     ...partial,
+  };
+}
+
+function trustedTestEndpoint(baseUrl: string): ProviderEndpointPolicy {
+  return {
+    normalize(_provider, candidate) {
+      if (candidate !== baseUrl) throw new Error('unexpected test endpoint');
+      return baseUrl;
+    },
   };
 }
 
@@ -98,8 +108,24 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
   beforeEach(async () => {
     await t.truncateAll();
     for (const f of fs.readdirSync(tempDir)) {
-      fs.rmSync(path.join(tempDir, f), { force: true });
+      fs.rmSync(path.join(tempDir, f), { recursive: true, force: true });
     }
+    const authApp = buildApp({ config: testConfig({ attachmentDir: tempDir }), db: t.db, logger: false });
+    const setup = await authApp.inject({
+      method: 'POST', url: '/api/v1/auth/setup', headers: { authorization: 'Bearer test-token' },
+      payload: { username: 'gate4b-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(setup.statusCode).toBe(201);
+    const login = await authApp.inject({
+      method: 'POST', url: '/api/v1/auth/login',
+      payload: { username: 'gate4b-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(login.statusCode).toBe(200);
+    const raw = login.headers['set-cookie'];
+    const cookie = (Array.isArray(raw) ? raw[0] : raw)?.split(';')[0];
+    expect(cookie).toBeTruthy();
+    AUTH = { cookie: cookie! };
+    await authApp.close();
   });
   afterEach(async () => {
     if (orMock !== undefined) await orMock.stop();
@@ -118,11 +144,13 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
   const fakeSlug = (p: string): string => `${p}-${ulid().toLowerCase()}`;
 
   function makeApp() {
+    if (orMock === undefined) throw new Error('provider mock must be started before app composition');
     return buildApp({
       config: testConfig({ attachmentDir: tempDir }),
       db: t.db,
       logger: false,
       secretStore: new InMemorySecretStore(KEY_B64),
+      providerEndpointPolicy: trustedTestEndpoint(orMock.baseUrl),
       ssePingIntervalMs: 5000,
       sseChannelIdleMs: 300,
     });
@@ -148,6 +176,7 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
     const svc = new ProviderConnectionSecretService(
       new ProviderConnectionRepository(t.db),
       new InMemorySecretStore(KEY_B64),
+      { endpointPolicy: trustedTestEndpoint(opts.baseUrl) },
     );
     const conn = await svc.create({
       provider: opts.provider,

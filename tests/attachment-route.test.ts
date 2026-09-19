@@ -188,6 +188,10 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
 
   async function makeActorConv(app: Awaited<ReturnType<typeof makeApp>>) {
     const actor = await new ActorRepository(t.db).create({ slug: `ag-${ulid().slice(0, 8)}`, name: 'T' });
+    await new AgentProfileRepository(t.db).upsert({
+      agentId: actor.id,
+      userManaged: { configuration_state: 'ready' },
+    });
     const convRes = await app.inject({
       method: 'POST',
       url: '/api/v1/conversations',
@@ -271,6 +275,13 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     const conflict = await upload(app, { idempotencyKey: key, filename: 'b.png' });
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe('conflict');
+
+    // 元数据、请求长度完全相同但真实字节不同 → SHA-256 指纹冲突，不得重放旧附件。
+    const changedBytes = Buffer.from(PNG_BYTES);
+    changedBytes[changedBytes.length - 1] ^= 1;
+    const byteConflict = await upload(app, { idempotencyKey: key, bytes: changedBytes });
+    expect(byteConflict.statusCode).toBe(409);
+    expect(byteConflict.json().error.code).toBe('conflict');
     expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
   });
 
@@ -386,11 +397,6 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     expect(del.statusCode).toBe(204);
     expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
 
-    // 元数据、请求长度完全相同但真实字节不同 → SHA-256 指纹冲突，不得重放旧附件。
-    const changedBytes = Buffer.from(PNG_BYTES); changedBytes[changedBytes.length - 1] ^= 1;
-    const byteConflict = await upload(app, { idempotencyKey: key, bytes: changedBytes });
-    expect(byteConflict.statusCode).toBe(409);
-    expect(byteConflict.json().error.code).toBe('conflict');
     expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
     expect((await new AttachmentAssetRepository(t.db).findById(id))?.status).toBe('deleted');
     expect(fs.existsSync(path.join(tempDir, key))).toBe(false); // 物理回收
