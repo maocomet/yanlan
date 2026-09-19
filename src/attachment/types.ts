@@ -5,7 +5,14 @@
  */
 
 export type AttachmentKind = 'image' | 'audio' | 'pdf' | 'document' | 'other';
-export type AttachmentStatus = 'uploaded' | 'processing' | 'ready' | 'failed' | 'deleted';
+export type AttachmentStatus =
+  | 'uploaded'
+  | 'processing'
+  | 'pending_publish'
+  | 'ready'
+  | 'delete_pending'
+  | 'failed'
+  | 'deleted';
 
 export type DerivativeKind = 'pdf_text' | 'thumbnail' | 'audio_transcript' | 'audio_meta' | 'image_meta';
 export type DerivativeStatus = 'pending' | 'processing' | 'ready' | 'failed';

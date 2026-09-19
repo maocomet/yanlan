@@ -99,6 +99,13 @@ export function buildPartForAttachment(
   caps: AttachmentCapabilities,
   model: string,
 ): NormalizedContentPart {
+  if (asset.status !== 'ready' || asset.ownerUserId === null) {
+    throw new AppError('attachment_processing', {
+      message: `attachment ${asset.id} is not ready`,
+      userMessage: '附件尚未就绪或已不可用，请重新上传后再试',
+      technicalDetails: { attachment_id: asset.id, status: asset.status, model },
+    });
+  }
   switch (asset.kind) {
     case 'image': {
       if (!caps.image) throw unsupportedAttachment(asset, model);

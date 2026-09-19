@@ -17,6 +17,7 @@ const BASE_URL = 'postgresql://fixture.invalid/postgres';
 const EMPTY_DB = 'gate7_r31_empty_test';
 const UPGRADE_DB = 'gate7_r31_upgrade_test';
 const V01_UPGRADE_DB = 'gate8_v01_upgrade_test';
+const UPGRADE_0012_DB = 'gate8_0012_upgrade_test';
 
 function databaseName(url: string): string {
   return decodeURIComponent(new URL(url).pathname.slice(1));
@@ -33,6 +34,7 @@ function ops(inspectDatabase: ExternalVerificationOps['inspectDatabase']): Exter
     assertFullSchema: vi.fn(async () => undefined),
     verify0010Upgrade: vi.fn(async () => undefined),
     verifyV01Upgrade: vi.fn(async () => undefined),
+    verify0012Upgrade: vi.fn(async () => undefined),
     dropDatabase: vi.fn(async () => undefined),
   };
 }
@@ -40,7 +42,7 @@ function ops(inspectDatabase: ExternalVerificationOps['inspectDatabase']): Exter
 beforeEach(() => { vi.restoreAllMocks(); });
 
 describe('migration journal contract', () => {
-  it('accepts the repository migration chain through 0012', () => {
+  it('accepts the repository migration chain through 0013', () => {
     expect(() => assertMigrationJournal()).not.toThrow();
   });
 
@@ -76,14 +78,15 @@ describe('migration journal contract', () => {
 });
 
 describe('externally-managed migration verifier preflight', () => {
-  it('allows three distinct empty _test databases before running verification', async () => {
+  it('allows four distinct empty _test databases before running verification', async () => {
     const dependencies = ops(async (url) => emptyState(databaseName(url)));
-    await verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies);
-    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(3);
+    await verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies);
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(4);
     expect(dependencies.runMigrations).toHaveBeenCalledTimes(2);
     expect(dependencies.assertFullSchema).toHaveBeenCalledTimes(2);
     expect(dependencies.verify0010Upgrade).toHaveBeenCalledOnce();
     expect(dependencies.verifyV01Upgrade).toHaveBeenCalledOnce();
+    expect(dependencies.verify0012Upgrade).toHaveBeenCalledOnce();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
 
@@ -99,9 +102,9 @@ describe('externally-managed migration verifier preflight', () => {
     ['composite relation', 'c'],
   ])('rejects a public %s (%s) before migration and never drops either target', async () => {
     const dependencies = ops(async (url) => ({ ...emptyState(databaseName(url)), publicUserRelationCount: 1 }));
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies))
       .rejects.toThrow(`空库验证目标 ${EMPTY_DB} 非空`);
-    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(3);
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(4);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
@@ -117,9 +120,9 @@ describe('externally-managed migration verifier preflight', () => {
       const name = databaseName(url);
       return { ...emptyState(name), publicUserRelationCount: name === UPGRADE_DB ? 1 : 0 };
     });
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies))
       .rejects.toThrow(`0010 升级验证目标 ${UPGRADE_DB} 非空`);
-    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(3);
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(4);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
@@ -130,7 +133,7 @@ describe('externally-managed migration verifier preflight', () => {
       return { ...emptyState(name), migrationJournalExists: name === EMPTY_DB };
     });
     let message = '';
-    try { await verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies); }
+    try { await verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies); }
     catch (error) { message = error instanceof Error ? error.message : String(error); }
     expect(message).toBe(`空库验证目标 ${EMPTY_DB} 非空`);
     expect(message).not.toContain(BASE_URL);
@@ -141,19 +144,19 @@ describe('externally-managed migration verifier preflight', () => {
 
   it('rejects unsafe names and identical targets without connecting', async () => {
     const unsafe = ops(async (url) => emptyState(databaseName(url)));
-    await expect(verifyExternallyManagedDatabases(BASE_URL, 'production', UPGRADE_DB, V01_UPGRADE_DB, unsafe))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, 'production', UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, unsafe))
       .rejects.toThrow('明确包含 _test');
     expect(unsafe.inspectDatabase).not.toHaveBeenCalled();
 
     const identical = ops(async (url) => emptyState(databaseName(url)));
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, EMPTY_DB, V01_UPGRADE_DB, identical))
-      .rejects.toThrow('三个验证目标必须使用不同的 _test 数据库');
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, EMPTY_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, identical))
+      .rejects.toThrow('四个验证目标必须使用不同的 _test 数据库');
     expect(identical.inspectDatabase).not.toHaveBeenCalled();
   });
 
   it('fails closed on current_database mismatch before migration', async () => {
     const dependencies = ops(async () => emptyState('different_test'));
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies))
       .rejects.toThrow(`数据库名不匹配（期望 ${EMPTY_DB}）`);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
@@ -165,9 +168,9 @@ describe('externally-managed migration verifier preflight', () => {
       if (name === EMPTY_DB) throw new Error('synthetic inspection failure');
       return emptyState(name);
     });
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies))
       .rejects.toThrow(`空库验证目标 ${EMPTY_DB} 无法完成只读空库检查`);
-    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(3);
+    expect(dependencies.inspectDatabase).toHaveBeenCalledTimes(4);
     expect(dependencies.runMigrations).not.toHaveBeenCalled();
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });
@@ -175,7 +178,7 @@ describe('externally-managed migration verifier preflight', () => {
   it('never drops externally-managed targets when migration later fails', async () => {
     const dependencies = ops(async (url) => emptyState(databaseName(url)));
     vi.mocked(dependencies.runMigrations).mockRejectedValueOnce(new Error('synthetic migration failure'));
-    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, dependencies))
+    await expect(verifyExternallyManagedDatabases(BASE_URL, EMPTY_DB, UPGRADE_DB, V01_UPGRADE_DB, UPGRADE_0012_DB, dependencies))
       .rejects.toThrow('synthetic migration failure');
     expect(dependencies.dropDatabase).not.toHaveBeenCalled();
   });

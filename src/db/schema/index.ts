@@ -541,6 +541,8 @@ export const attachmentAsset = pgTable(
   'attachment_asset',
   {
     id: text('id').primaryKey(),
+    /** Gate 8：附件所有权；历史无账号数据可为 null，但所有正式读写均 fail-closed。 */
+    ownerUserId: text('owner_user_id').references((): AnyPgColumn => userAccount.id, { onDelete: 'restrict' }),
     storageKey: text('storage_key').notNull(),
     originalName: text('original_name').notNull(),
     mimeType: text('mime_type').notNull(),
@@ -553,6 +555,7 @@ export const attachmentAsset = pgTable(
   },
   (t) => [
     uniqueIndex('attachment_asset_storage_key_uq').on(t.storageKey),
+    index('attachment_asset_owner_user_id_idx').on(t.ownerUserId),
     index('attachment_asset_status_idx').on(t.status),
     index('attachment_asset_sha256_idx').on(t.sha256),
     check('attachment_asset_size_bytes_check', sql`${t.sizeBytes} > 0`),
@@ -562,7 +565,7 @@ export const attachmentAsset = pgTable(
     ),
     check(
       'attachment_asset_status_check',
-      sql`${t.status} in ('uploaded','processing','ready','failed','deleted')`,
+      sql`${t.status} in ('uploaded','processing','pending_publish','ready','delete_pending','failed','deleted')`,
     ),
   ],
 );

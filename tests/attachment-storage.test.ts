@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 function fileList(dir: string): string[] {
-  return fs.readdirSync(dir);
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
 }
 
 describe('v0.2 Gate 3 · AttachmentStorage 路径安全', () => {
@@ -59,7 +59,7 @@ describe('v0.2 Gate 3 · AttachmentStorage 路径安全', () => {
     expect(storage.resolvePath('ok-key')).toBe(path.join(path.resolve(storage.resolvePath('')), 'ok-key'));
     // 以 storage_key 带 .. 调用写入同样被拒绝（同步抛错 → async 转 rejection）
     const { storage: s2 } = makeStorage();
-    await expect(s2.writeTempFromStream('../evil', Readable.from([MIN_PNG]), 1024)).rejects.toThrow(/非法 storage_key/);
+    await expect(s2.writeTempFromStream('../evil', Readable.from([MIN_PNG]), 1024)).rejects.toThrow(/非法 (?:storage_key|staging 路径)/);
   });
 });
 
@@ -85,6 +85,36 @@ describe('v0.2 Gate 3 · AttachmentStorage 存储 key 与内容安全', () => {
     await storage.commitTemp(key);
     expect(fs.existsSync(storage.resolvePath(key))).toBe(true);
     expect(fs.readFileSync(storage.resolvePath(key))).toEqual(MIN_PNG);
+  });
+
+  it('正式读取/删除拒绝目录等非普通文件，不把特殊节点当附件', async () => {
+    const { storage } = makeStorage();
+    const key = AttachmentStorage.generateStorageKey();
+    fs.mkdirSync(storage.resolvePath(key));
+    expect(storage.exists(key)).toBe(false);
+    expect(storage.stat(key)).toBeUndefined();
+    expect(() => storage.createReadStream(key)).toThrow('不是普通文件');
+    await expect(storage.readBytes(key)).resolves.toBeUndefined();
+    await expect(storage.deleteFile(key)).rejects.toThrow('不是普通文件');
+  });
+
+  it('正式读取/删除拒绝符号链接（Windows 无创建权限时只验证平台能力边界）', async () => {
+    const { dir, storage } = makeStorage();
+    const key = AttachmentStorage.generateStorageKey();
+    const target = path.join(dir, 'outside-target');
+    fs.writeFileSync(target, MIN_PNG);
+    try {
+      fs.symlinkSync(target, storage.resolvePath(key), 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+    expect(storage.exists(key)).toBe(false);
+    expect(storage.stat(key)).toBeUndefined();
+    expect(() => storage.createReadStream(key)).toThrow('不是普通文件');
+    await expect(storage.readBytes(key)).resolves.toBeUndefined();
+    await expect(storage.deleteFile(key)).rejects.toThrow('不是普通文件');
+    expect(fs.readFileSync(target)).toEqual(MIN_PNG);
   });
 });
 

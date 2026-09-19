@@ -5,7 +5,14 @@
  */
 export { AttachmentStorage, MIME_PROBE_HEADER_BYTES } from './storage.js';
 export { AttachmentService, sanitizeFilename } from './service.js';
-export type { AttachmentServiceDeps, AttachmentUploadInput, AttachmentUploadResult, AttachmentDeleteResult } from './service.js';
+export type {
+  AttachmentServiceDeps,
+  AttachmentUploadInput,
+  AttachmentUploadResult,
+  AttachmentDeleteResult,
+  AttachmentDeleteContext,
+  AttachmentMutationTestHooks,
+} from './service.js';
 export {
   detectAttachmentType,
   isSupportedAttachmentType,

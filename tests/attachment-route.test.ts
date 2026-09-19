@@ -6,10 +6,9 @@
  * - GET /api/v1/attachments/:id/content：200 全量 / Range 206 / 越界·多 Range·start>end 416 /
  *   HEAD Content-Length 正确 / nosniff / 中文文件名 RFC 5987 Content-Disposition；
  * - GET /api/v1/attachments/:id/thumbnail：未生成 → 404 thumbnail_not_available（明确状态）；
- * - DELETE：未引用物理删 204（文件回收）、被 message/generation 引用软删 200 + status=deleted、
- *   已删幂等 204、不存在 404 attachment_not_found；
- * - 越权读取/删除（单用户应用：不存在/不可访问 → 404）；软删会话中的附件历史仍可读；
- * - 被 Generation 引用附件不可物理丢失（软删后文件仍在盘、历史字节可读）；
+ * - DELETE：未引用经可恢复状态机回收并留 tombstone；被 message/generation 引用 409；
+ *   已删幂等 204、不存在/越权 404；
+ * - 被引用附件保持 ready 且历史字节可读；私有正文 `private, no-store`；
  * - 消息 attachment_ids：content/attachment_ids 至少其一、存在性/状态校验与消息落库+关联同事务、
  *   上传与消息幂等、MessageDto attachments 数组向后兼容；批量消息逐条 attachment_ids。
  * 全部为测试用假字节（不含真实 Secret）。
@@ -25,7 +24,7 @@ import {
   GenerationAttachmentLinkRepository,
   GenerationRepository,
 } from '../src/repository/index.js';
-import { buildApp } from '../src/server/app.js';
+import { buildApp, type BuildAppOptions } from '../src/server/app.js';
 import { ulid } from '../src/types/ulid.js';
 import { MIN_PNG } from './helpers/image-fixtures.js';
 import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
@@ -33,12 +32,27 @@ import { countRows, createTestDb, resolveTestDatabaseUrl, type TestDb } from './
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
-const AUTH = { authorization: 'Bearer test-token' };
+let AUTH: Record<string, string> = { authorization: 'Bearer test-token' };
 const BOUNDARY = '----yanlan-gate3b-test-boundary';
 const PNG_BYTES = MIN_PNG; // 33 字节 1×1 PNG（image/png；image_meta 派生 ready）
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 /** 100 字节确定性缓冲区（Range 测试；无魔数 → kind='other'）。 */
 const RANGE_BYTES = Buffer.from(Array.from({ length: 100 }, (_, i) => i % 256));
+
+function storedFiles(dir: string): string[] {
+  const root = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const staging = path.join(dir, '.staging');
+  const staged = fs.existsSync(staging)
+    ? fs.readdirSync(staging, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `.staging/${entry.name}`)
+    : [];
+  return [...root, ...staged];
+}
 
 function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -71,6 +85,18 @@ function multipartBody(spec: PartSpec): Buffer {
   return Buffer.concat([pre, spec.bytes, post]);
 }
 
+function multipartBodyMultiple(specs: PartSpec[]): Buffer {
+  const chunks: Buffer[] = [];
+  for (const spec of specs) {
+    chunks.push(Buffer.from(
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="${spec.filename}"\r\nContent-Type: ${spec.contentType}\r\n\r\n`,
+      'utf8',
+    ), spec.bytes, Buffer.from('\r\n', 'utf8'));
+  }
+  chunks.push(Buffer.from(`--${BOUNDARY}--\r\n`, 'utf8'));
+  return Buffer.concat(chunks);
+}
+
 runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）', () => {
   let t: TestDb;
   let tempDir: string;
@@ -82,13 +108,29 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
   beforeEach(async () => {
     await t.truncateAll();
     for (const f of fs.readdirSync(tempDir)) {
-      fs.rmSync(path.join(tempDir, f), { force: true });
+      fs.rmSync(path.join(tempDir, f), { recursive: true, force: true });
     }
+    const authApp = await makeApp();
+    const setup = await authApp.inject({
+      method: 'POST', url: '/api/v1/auth/setup', headers: { authorization: 'Bearer test-token' },
+      payload: { username: 'attachment-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(setup.statusCode).toBe(201);
+    const login = await authApp.inject({
+      method: 'POST', url: '/api/v1/auth/login',
+      payload: { username: 'attachment-owner', password: 'correct-horse-battery-9' },
+    });
+    expect(login.statusCode).toBe(200);
+    const raw = login.headers['set-cookie'];
+    const cookie = (Array.isArray(raw) ? raw[0] : raw)?.split(';')[0];
+    expect(cookie).toBeTruthy();
+    AUTH = { cookie: cookie! };
+    await authApp.close();
   });
   afterEach(() => {
     if (tempDir === undefined) return;
     for (const f of fs.readdirSync(tempDir)) {
-      fs.rmSync(path.join(tempDir, f), { force: true });
+      fs.rmSync(path.join(tempDir, f), { recursive: true, force: true });
     }
   });
   afterAll(async () => {
@@ -96,11 +138,15 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     await t?.pool.end();
   });
 
-  async function makeApp(partial: Partial<AppConfig> = {}) {
+  async function makeApp(
+    partial: Partial<AppConfig> = {},
+    hooks: Pick<BuildAppOptions, 'attachmentMutationTestHooks' | 'messageAttachmentMutationTestHooks'> = {},
+  ) {
     return buildApp({
       config: testConfig({ attachmentDir: tempDir, ...partial }),
       db: t.db,
       logger: false,
+      ...hooks,
     });
   }
 
@@ -204,7 +250,7 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     expect(res.statusCode).toBe(413);
     expect(res.json().error.code).toBe('payload_too_large');
     expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
-    expect(fs.readdirSync(tempDir)).toHaveLength(0);
+    expect(storedFiles(tempDir)).toHaveLength(0);
   });
 
   it('POST /attachments 幂等：同 Idempotency-Key + 同请求 → 重放原 201（不重复生成资源）；不同请求 → 409', async () => {
@@ -213,12 +259,12 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     const first = await upload(app, { idempotencyKey: key });
     expect(first.statusCode).toBe(201);
     const firstId = first.json().attachment.id;
-    const filesAfter = fs.readdirSync(tempDir).length;
+    const filesAfter = storedFiles(tempDir).length;
 
     const retry = await upload(app, { idempotencyKey: key });
     expect(retry.statusCode).toBe(201);
     expect(retry.json().attachment.id).toBe(firstId); // 重放，不重复生成
-    expect(fs.readdirSync(tempDir)).toHaveLength(filesAfter);
+    expect(storedFiles(tempDir)).toHaveLength(filesAfter);
     expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
 
     // 同 key 不同请求体（不同文件名）→ 409 conflict
@@ -251,7 +297,7 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     const get = await app.inject({ method: 'GET', url: `/api/v1/attachments/${id}/content`, headers: AUTH });
     expect(get.statusCode).toBe(200);
     expect(get.headers['x-content-type-options']).toBe('nosniff');
-    expect(get.headers['cache-control']).toBe('private, max-age=3600');
+    expect(get.headers['cache-control']).toBe('private, no-store');
     expect(get.headers['content-length']).toBe(String(PNG_BYTES.length));
     expect(get.rawPayload).toEqual(PNG_BYTES);
 
@@ -331,25 +377,33 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
   });
 
   // ── DELETE / 删除语义 ─────────────────────────────────────────
-  it('DELETE 未引用 → 204（行 + 文件物理回收）；再次删除 → 204 幂等；不存在 → 404', async () => {
+  it('DELETE 未引用 → 204（字节回收 + deleted tombstone）；再次删除 → 204 幂等；不存在 → 404', async () => {
     const app = await makeApp();
     const id = await uploadId(app);
     const key = await storageKeyOf(id);
     expect(fs.existsSync(path.join(tempDir, key))).toBe(true);
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
     expect(del.statusCode).toBe(204);
-    expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
+    expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
+
+    // 元数据、请求长度完全相同但真实字节不同 → SHA-256 指纹冲突，不得重放旧附件。
+    const changedBytes = Buffer.from(PNG_BYTES); changedBytes[changedBytes.length - 1] ^= 1;
+    const byteConflict = await upload(app, { idempotencyKey: key, bytes: changedBytes });
+    expect(byteConflict.statusCode).toBe(409);
+    expect(byteConflict.json().error.code).toBe('conflict');
+    expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
+    expect((await new AttachmentAssetRepository(t.db).findById(id))?.status).toBe('deleted');
     expect(fs.existsSync(path.join(tempDir, key))).toBe(false); // 物理回收
 
-    // 物理删后行已移除 → 再次 DELETE 404（资源已永久删除；后续每次结果一致 = 幂等语义）。
+    // tombstone 仍在 → 再次 DELETE 204。
     const again = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
-    expect(again.statusCode).toBe(404);
+    expect(again.statusCode).toBe(204);
     const nf = await app.inject({ method: 'DELETE', url: '/api/v1/attachments/nope', headers: AUTH });
     expect(nf.statusCode).toBe(404);
     expect(nf.json().error.code).toBe('attachment_not_found');
   });
 
-  it('DELETE 被消息引用 → 软删 200 + status=deleted；文件保留、历史 content 仍可读', async () => {
+  it('DELETE 被消息引用 → 409 attachment_in_use；文件与 ready 状态保持', async () => {
     const app = await makeApp();
     const id = await uploadId(app);
     const { conversationId } = await makeActorConv(app);
@@ -363,28 +417,105 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
 
     const key = await storageKeyOf(id);
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
-    expect(del.statusCode).toBe(200);
-    expect(del.json().attachment.status).toBe('deleted');
+    expect(del.statusCode).toBe(409);
+    expect(del.json().error.code).toBe('attachment_in_use');
     expect(fs.existsSync(path.join(tempDir, key))).toBe(true); // 文件保留
-    // 已软删 → 再次 DELETE 204 幂等
+    // 引用仍存在 → 重复删除稳定冲突
     const again = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
-    expect(again.statusCode).toBe(204);
-    // 软删后历史字节仍可读（历史会话展示）
+    expect(again.statusCode).toBe(409);
+    // 字节仍可读（历史会话展示）
     const content = await app.inject({ method: 'GET', url: `/api/v1/attachments/${id}/content`, headers: AUTH });
     expect(content.statusCode).toBe(200);
     expect(content.rawPayload).toEqual(PNG_BYTES);
-    // 被引用的附件不可再被新消息绑定
+    // 资源仍 ready，可继续由同一账号绑定
     const rebind = await app.inject({
       method: 'POST',
       url: `/api/v1/conversations/${conversationId}/messages`,
       headers: AUTH,
       payload: { attachment_ids: [id] },
     });
-    expect(rebind.statusCode).toBe(404);
-    expect(rebind.json().error.code).toBe('attachment_not_found');
+    expect(rebind.statusCode).toBe(201);
   });
 
-  it('DELETE 被 Generation 引用 → 软删 200（不可物理丢失）；文件仍在盘、元数据 status=deleted', async () => {
+  it('POST /attachments：额外文件在任何 DB 写入前拒绝，不留下资产或暂存字节', async () => {
+    const app = await makeApp();
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/attachments',
+      headers: { ...AUTH, 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+      payload: multipartBodyMultiple([
+        { filename: 'first.png', contentType: 'image/png', bytes: PNG_BYTES },
+        { filename: 'second.png', contentType: 'image/png', bytes: PNG_BYTES },
+      ]),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('validation_error');
+    expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
+    expect(storedFiles(tempDir)).toHaveLength(0);
+  });
+
+  it('attach-vs-delete：关联先持有 asset 锁时关联提交，删除随后稳定 409', async () => {
+    const attachLocked = deferred();
+    const deleteAttempting = deferred();
+    const releaseAttach = deferred();
+    const app = await makeApp({}, {
+      messageAttachmentMutationTestHooks: {
+        afterAssetLocks: async () => { attachLocked.resolve(); await releaseAttach.promise; },
+      },
+      attachmentMutationTestHooks: {
+        beforeAssetLock: async (operation) => { if (operation === 'delete') deleteAttempting.resolve(); },
+      },
+    });
+    const id = await uploadId(app);
+    const { conversationId } = await makeActorConv(app);
+    const attachRun = app.inject({
+      method: 'POST', url: `/api/v1/conversations/${conversationId}/messages`, headers: AUTH,
+      payload: { content: 'race attach wins', attachment_ids: [id] },
+    });
+    await attachLocked.promise;
+    const deleteRun = app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
+    await deleteAttempting.promise;
+    releaseAttach.resolve();
+    const [attached, deleted] = await Promise.all([attachRun, deleteRun]);
+    expect(attached.statusCode).toBe(201);
+    expect(deleted.statusCode).toBe(409);
+    expect(deleted.json().error.code).toBe('attachment_in_use');
+    expect((await new AttachmentAssetRepository(t.db).findById(id))?.status).toBe('ready');
+    expect(await countRows(t.pool, 'message_attachment')).toBe(1);
+  });
+
+  it('attach-vs-delete：删除先持有 asset 锁时删除完成，关联随后 fail-closed', async () => {
+    const deleteLocked = deferred();
+    const attachAttempting = deferred();
+    const releaseDelete = deferred();
+    const app = await makeApp({}, {
+      attachmentMutationTestHooks: {
+        afterAssetLock: async (operation) => {
+          if (operation === 'delete') { deleteLocked.resolve(); await releaseDelete.promise; }
+        },
+      },
+      messageAttachmentMutationTestHooks: {
+        beforeAssetLocks: async () => { attachAttempting.resolve(); },
+      },
+    });
+    const id = await uploadId(app);
+    const { conversationId } = await makeActorConv(app);
+    const deleteRun = app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
+    await deleteLocked.promise;
+    const attachRun = app.inject({
+      method: 'POST', url: `/api/v1/conversations/${conversationId}/messages`, headers: AUTH,
+      payload: { content: 'race delete wins', attachment_ids: [id] },
+    });
+    await attachAttempting.promise;
+    releaseDelete.resolve();
+    const [deleted, attached] = await Promise.all([deleteRun, attachRun]);
+    expect(deleted.statusCode).toBe(204);
+    expect(attached.statusCode).toBe(404);
+    expect(attached.json().error.code).toBe('attachment_not_found');
+    expect((await new AttachmentAssetRepository(t.db).findById(id))?.status).toBe('deleted');
+    expect(await countRows(t.pool, 'message_attachment')).toBe(0);
+  });
+
+  it('DELETE 被 Generation 引用 → 409（不可物理丢失）；文件与元数据 ready 保持', async () => {
     const app = await makeApp();
     const id = await uploadId(app);
     const { actor, conversationId } = await makeActorConv(app);
@@ -404,10 +535,11 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     });
     const key = await storageKeyOf(id);
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
-    expect(del.statusCode).toBe(200);
-    expect(del.json().attachment.status).toBe('deleted');
+    expect(del.statusCode).toBe(409);
+    expect(del.json().error.code).toBe('attachment_in_use');
     expect(fs.existsSync(path.join(tempDir, key))).toBe(true); // 不可物理丢失
-    // 软删后字节仍可读
+    expect((await new AttachmentAssetRepository(t.db).findById(id))?.status).toBe('ready');
+    // 拒绝删除后字节仍可读
     const content = await app.inject({ method: 'GET', url: `/api/v1/attachments/${id}/content`, headers: AUTH });
     expect(content.statusCode).toBe(200);
   });

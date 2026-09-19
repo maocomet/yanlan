@@ -53,7 +53,7 @@
     style.textContent = `
       .session-card{max-height:calc(100vh - 40px);overflow:auto}.auth-fields{display:grid;gap:9px}.auth-actions{display:flex;gap:8px;margin-top:10px}.auth-link{flex:1;padding:8px;color:var(--a);font-size:12px}.auth-recovery{margin:12px 0;padding:12px;border:1px dashed var(--a);border-radius:12px;background:var(--a2);color:var(--t);font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:text}.auth-error{min-height:18px;margin-top:8px;color:#aa5965;font-size:11px;line-height:1.45}.sync-pill{margin-left:auto;padding:3px 8px;border-radius:12px;background:var(--soft);color:var(--t2);font-size:10px;white-space:nowrap}.sync-pill[data-state="ok"]{color:#56816e}.sync-pill[data-state="offline"],.sync-pill[data-state="stale"]{color:#a67549}.sync-pill[data-state="conflict"],.sync-pill[data-state="error"]{color:#aa5965}.device-row{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid var(--ln)}.device-row:last-child{border-bottom:0}.device-main{flex:1;min-width:0}.device-name{font-size:13px;color:var(--t);font-weight:600}.device-meta{font-size:10px;color:var(--t2);overflow-wrap:anywhere}.device-revoke{padding:6px 9px;border-radius:9px;background:var(--a2);color:var(--a);font-size:11px}.preference-status{padding:9px 12px;color:var(--t2);font-size:11px}.spark-toggle-row{display:flex;align-items:center;justify-content:space-between;padding:12px}.offline-disabled{opacity:.48;pointer-events:none}.setup-secret-note{margin-top:5px;color:var(--t2);font-size:10px;line-height:1.45}
       .provider-status{min-height:18px;margin-top:8px;color:var(--t2);font-size:10.5px;line-height:1.45}.provider-tools{display:flex;gap:8px;align-items:center;margin-top:9px}.provider-tools .set-input{flex:1}.provider-filter-row{display:flex;gap:8px;margin-top:7px}.provider-modality-filter{width:100%;padding:7px 9px;border:1px solid var(--ln);border-radius:9px;background:var(--sf);color:var(--t);font-size:10.5px}.provider-icon-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:transparent;color:var(--a)}.provider-icon-btn:active{transform:scale(.88)}.provider-icon-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.model-catalog{display:grid;gap:6px;max-height:230px;overflow:auto;margin-top:8px}.model-option{display:flex;gap:7px;align-items:flex-start;padding:7px 9px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);text-align:left}.model-option.on{border-color:var(--a);background:var(--a2)}.model-option-main{flex:1;min-width:0}.model-option-name{color:var(--t);font-size:11.5px;overflow-wrap:anywhere}.model-option-meta{color:var(--t2);font-size:9.5px;line-height:1.4}.external-row{padding:10px 12px;border-top:1px solid var(--ln);font-size:11px;color:var(--t)}
-      .attachment-tray{display:none;gap:7px;overflow-x:auto;padding:0 2px 7px}.attachment-tray.on{display:flex}.upload-chip{min-width:145px;max-width:220px;padding:7px 8px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);font-size:10px}.upload-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t)}.upload-state{margin-top:3px;color:var(--t2)}.upload-state.error{color:#aa5965}.upload-progress{height:3px;margin-top:4px;border-radius:2px;background:var(--soft);overflow:hidden}.upload-progress span{display:block;height:100%;background:var(--a);transition:width .15s}.upload-actions{display:flex;gap:8px;margin-top:5px}.upload-actions button{color:var(--a);font-size:10px}.attach-btn{width:31px;height:31px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;color:var(--a)}.attach-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.message-attachments{display:grid;gap:7px;margin-top:8px}.message-attachment{max-width:100%;padding:7px;border:1px solid var(--ln);border-radius:10px;background:rgba(255,255,255,.45);font-size:10px;color:var(--t2)}.message-attachment img{display:block;max-width:100%;max-height:230px;border-radius:8px;object-fit:contain}.message-attachment audio{display:block;width:min(280px,100%);margin-top:5px}.attachment-error{color:#aa5965}.app.chat-active .spark-pet{visibility:hidden}`;
+      .attachment-tray{display:none;gap:7px;overflow-x:auto;padding:0 2px 7px}.attachment-tray.on{display:flex}.upload-chip{min-width:145px;max-width:220px;padding:7px 8px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);font-size:10px}.upload-preview{display:block;width:100%;height:72px;margin-bottom:6px;border-radius:7px;object-fit:cover;background:var(--soft)}.upload-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t)}.upload-state{margin-top:3px;color:var(--t2)}.upload-state.error{color:#aa5965}.upload-progress{height:3px;margin-top:4px;border-radius:2px;background:var(--soft);overflow:hidden}.upload-progress span{display:block;height:100%;background:var(--a);transition:width .15s}.upload-actions{display:flex;gap:8px;margin-top:5px}.upload-actions button{color:var(--a);font-size:10px}.attach-btn{width:31px;height:31px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;color:var(--a)}.attach-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.message-attachments{display:grid;gap:7px;margin-top:8px}.message-attachment{max-width:100%;padding:7px;border:1px solid var(--ln);border-radius:10px;background:rgba(255,255,255,.45);font-size:10px;color:var(--t2)}.message-attachment img{display:block;max-width:100%;max-height:230px;border-radius:8px;object-fit:contain}.message-attachment audio{display:block;width:min(280px,100%);margin-top:5px}.attachment-error{color:#aa5965}.app.chat-active .spark-pet{visibility:hidden}`;
     document.head.appendChild(style);
   }
 
@@ -261,7 +261,7 @@
         const session = (await fetchDetailed('/auth/session', { authRetry: false })).data;
         state.currentDeviceId = session.device_id || null;
         await onAuthenticated();
-      } catch (_) {
+      } catch {
         state.refreshAttempted = false;
         if (await refreshSession()) await onAuthenticated();
         else await showAuthMode('login');
@@ -374,7 +374,7 @@
       const raw = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
       let event = 'message'; const lines = [];
       raw.split('\n').forEach((line) => { if (line.startsWith('event:')) event = line.slice(6).trim(); else if (line.startsWith('data:')) lines.push(line.slice(5).trimStart()); });
-      let data = {}; try { data = JSON.parse(lines.join('\n') || '{}'); } catch (_) {}
+      let data = {}; try { data = JSON.parse(lines.join('\n') || '{}'); } catch {}
       onFrame(event, data);
     }
     return buffer;
@@ -403,7 +403,7 @@
           });
           if (done) break;
         }
-      } catch (error) { if (signal.aborted) return; }
+      } catch { if (signal.aborted) return; }
       state.syncRetry += 1; setSyncStatus('stale', '连接中断，正在补拉');
       await pullSync(false).catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, Math.min(15000, 500 * (2 ** Math.min(state.syncRetry, 5)))));
@@ -417,7 +417,7 @@
     const appearance = {};
     const mapping = { 'yl.theme': 'theme', 'yl.background': 'background', 'yl.font': 'font', 'yl.bubble': 'bubble' };
     Object.entries(mapping).forEach(([key, field]) => { const value = localStorage.getItem(key); if (value) appearance[field] = value; });
-    let visible = null; try { visible = JSON.parse(localStorage.getItem('yl.providerModels') || 'null'); } catch (_) {}
+    let visible = null; try { visible = JSON.parse(localStorage.getItem('yl.providerModels') || 'null'); } catch {}
     return {
       appearance,
       ...(visible && typeof visible === 'object' ? { models: { visible } } : {}),
@@ -484,7 +484,7 @@
       state.preferencePatch = deepMerge(patch, state.preferencePatch);
       if (error.code === 'version_conflict') {
         state.conflict = true;
-        try { const fresh = (await fetchDetailed('/me/preferences')).data.preferences; if (fresh) applyPreferencesRecord(fresh); } catch (_) {}
+        try { const fresh = (await fetchDetailed('/me/preferences')).data.preferences; if (fresh) applyPreferencesRecord(fresh); } catch {}
         setSyncStatus('conflict', '设置冲突，点此重试');
       } else setSyncStatus('error', '设置保存失败，点此重试');
       const retry = document.getElementById('retryPreferencesBtn'); if (retry) retry.style.display = '';
@@ -644,6 +644,7 @@
     const tray = document.getElementById('attachmentTray'); if (!tray) return; tray.innerHTML = ''; tray.classList.toggle('on', state.uploads.length > 0);
     state.uploads.forEach((upload) => {
       const chip = document.createElement('div'); chip.className = 'upload-chip';
+      if (upload.previewUrl) { const preview = document.createElement('img'); preview.className = 'upload-preview'; preview.src = upload.previewUrl; preview.alt = ''; chip.appendChild(preview); }
       const name = document.createElement('div'); name.className = 'upload-name'; name.textContent = upload.file.name;
       const status = document.createElement('div'); status.className = `upload-state${upload.status === 'error' ? ' error' : ''}`; status.textContent = uploadStateText(upload);
       const progress = document.createElement('div'); progress.className = 'upload-progress'; progress.innerHTML = `<span style="width:${upload.progress}%"></span>`;
@@ -659,7 +660,7 @@
       const xhr = new XMLHttpRequest(); upload.xhr = xhr; xhr.open('POST', `${API_BASE}/attachments`); xhr.withCredentials = true; xhr.setRequestHeader('Accept', 'application/json'); xhr.setRequestHeader('Idempotency-Key', upload.idempotencyKey);
       xhr.upload.addEventListener('progress', (event) => { if (event.lengthComputable) { upload.progress = Math.round(event.loaded / event.total * 100); renderUploadTray(); } });
       xhr.addEventListener('load', () => {
-        let data = null; try { data = JSON.parse(xhr.responseText || 'null'); } catch (_) {}
+        let data = null; try { data = JSON.parse(xhr.responseText || 'null'); } catch {}
         if (xhr.status >= 200 && xhr.status < 300) resolve(data); else { const error = data?.error || {}; reject(new Gate6ApiError(error.user_message || error.message || `上传失败（${xhr.status}）`, xhr.status, error.code, error.request_id)); }
       });
       xhr.addEventListener('error', () => reject(new Gate6ApiError('上传网络中断，可重试', 0, 'network')));
@@ -684,6 +685,8 @@
 
   async function removeUpload(upload) {
     if (upload.status === 'uploading') upload.xhr?.abort();
+    if (upload.previewUrl) { URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; }
+    upload.file = null;
     state.uploads = state.uploads.filter((item) => item !== upload); renderUploadTray();
     if (upload.asset?.id) {
       try { await api(`/attachments/${encodeURIComponent(upload.asset.id)}`, { method: 'DELETE' }); }
@@ -692,8 +695,17 @@
   }
 
   function addFiles(files) {
-    [...files].slice(0, Math.max(0, 20 - state.uploads.length)).forEach((file) => {
-      const upload = { file, status: 'pending', progress: 0, error: '', asset: null, xhr: null, idempotencyKey: `attachment-${crypto.randomUUID()}` };
+    const remaining = Math.max(0, 20 - state.uploads.length); const selected = [...files];
+    if (selected.length > remaining) global.showToast?.('单条消息最多添加 20 个附件');
+    selected.slice(0, remaining).forEach((file) => {
+      if (file.size === 0) { global.showToast?.(`「${file.name}」是空文件，未上传`); return; }
+      if (file.size > 20 * 1024 * 1024) { global.showToast?.(`「${file.name}」超过 20 MB，未上传`); return; }
+      const lower = file.name.toLowerCase();
+      const allowed = file.type.startsWith('image/') || file.type.startsWith('audio/') || file.type === 'application/pdf'
+        || (file.type === '' && /\.(png|jpe?g|webp|gif|pdf|mp3|wav|m4a|ogg)$/i.test(lower));
+      if (!allowed) { global.showToast?.(`「${file.name}」的类型不受支持`); return; }
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
+      const upload = { file, previewUrl, status: 'pending', progress: 0, error: '', asset: null, xhr: null, idempotencyKey: `attachment-${crypto.randomUUID()}` };
       state.uploads.push(upload); void startUpload(upload);
     }); renderUploadTray();
   }
@@ -802,7 +814,7 @@
       const created = await api(`/conversations/${encodeURIComponent(global.curConversation.id)}/generations`, { method: 'POST', headers: { 'Idempotency-Key': attempt.generationKey }, body: { message_ids: [attempt.message.id] } });
       const conversationId = global.curConversation.id; const generationId = created.generation.generation_id;
       setActiveGeneration(conversationId, generationId); state.broadcast?.postMessage({ type: 'generation.started', conversationId, generationId });
-      input.value = ''; input.style.height = ''; localStorage.removeItem(`yl.draft.${global.curConversation.id}`); state.uploads = []; state.sendAttempt = null; renderUploadTray();
+      input.value = ''; input.style.height = ''; localStorage.removeItem(`yl.draft.${global.curConversation.id}`); state.uploads.forEach((upload) => { if (upload.previewUrl) URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; upload.file = null; }); state.uploads = []; state.sendAttempt = null; renderUploadTray();
       await followGeneration(conversationId, generationId, true);
     } catch (error) { global.showGenerationUi?.(false); input.value = content; global.showToast?.(error.status === 422 ? `附件或上下文不受支持：${error.message}` : error.message); }
   }
@@ -858,7 +870,7 @@
   global.isApiBackedAgent = (agent) => ['openrouter', 'glm', 'deepseek', 'external'].includes(String(agent.runtimeType ?? agent.runtime_type ?? agent.runtime_config?.runtime_type ?? '').toLowerCase());
 
   function clearPrivateSessionState() {
-    state.uploads.forEach((upload) => { try { upload.xhr?.abort(); } catch (_) {} upload.xhr = null; upload.file = null; });
+    state.uploads.forEach((upload) => { try { upload.xhr?.abort(); } catch {} if (upload.previewUrl) URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; upload.xhr = null; upload.file = null; });
     state.uploads = []; state.sendAttempt = null; renderUploadTray();
     revokeAttachmentBlobs();
     if (global.AVATAR_URLS instanceof Map) { global.AVATAR_URLS.forEach((url) => URL.revokeObjectURL(url)); global.AVATAR_URLS.clear(); }
@@ -917,7 +929,7 @@
       });
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (state.updateApproved && !hasUnsafeReloadState()) location.reload(); });
       const status = document.getElementById('pwaStatus'); if (status) status.textContent = matchMedia('(display-mode: standalone)').matches ? '已安装运行' : '可安装网页应用';
-    } catch (_) { const status = document.getElementById('pwaStatus'); if (status) status.textContent = 'Service Worker 注册失败'; }
+    } catch { const status = document.getElementById('pwaStatus'); if (status) status.textContent = 'Service Worker 注册失败'; }
   }
 
   global.addEventListener('online', updateOnlineUi);

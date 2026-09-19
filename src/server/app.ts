@@ -102,7 +102,7 @@ import {
   type AvatarApprovalAudit,
   type BridgeGenerationRegistry,
 } from '../mcp-bridge/index.js';
-import { AttachmentService, AttachmentStorage } from '../attachment/index.js';
+import { AttachmentService, AttachmentStorage, type AttachmentMutationTestHooks } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { registerAgentMcpLinkRoutes } from '../routes/agent-mcp-link.js';
 import { registerAgentRoutes, type AgentRouteTestHooks } from '../routes/agent.js';
@@ -114,7 +114,7 @@ import { registerExternalRuntimeConfigRoutes } from '../routes/external-runtime-
 import { registerGenerationRoutes } from '../routes/generation.js';
 import { registerMcpServerRoutes } from '../routes/mcp-server.js';
 import { registerMessageEditRoutes } from '../routes/message-edit.js';
-import { registerMessageRoutes } from '../routes/message.js';
+import { registerMessageRoutes, type MessageRouteDeps } from '../routes/message.js';
 import { registerPreferencesRoutes } from '../routes/preferences.js';
 import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
 import { registerProviderModelRoutes } from '../routes/provider-model.js';
@@ -183,7 +183,9 @@ function createLoadAttachmentDataUrl(
 ): (attachmentId: string) => Promise<string> {
   return async (attachmentId: string): Promise<string> => {
     const asset = await assetRepo.findById(attachmentId);
-    if (asset === undefined) throw new Error(`attachment not found: ${attachmentId}`);
+    if (asset === undefined || asset.status !== 'ready' || asset.ownerUserId === null) {
+      throw new Error(`attachment unavailable: ${attachmentId}`);
+    }
     const bytes = await storage.readBytes(asset.storageKey);
     if (bytes === undefined) throw new Error(`attachment file missing on disk: ${attachmentId}`);
     return `data:${asset.mimeType};base64,${bytes.toString('base64')}`;
@@ -344,6 +346,10 @@ export interface BuildAppOptions {
   avatarMaxUploadBytes?: number;
   /** Gate 7.5 R1：头像资源行锁/commit 确定性交错测试钩子；生产不注入。 */
   avatarMutationTestHooks?: AvatarMutationTestHooks;
+  /** Gate 8：附件锁序/提交/文件动作确定性测试钩子；生产不注入。 */
+  attachmentMutationTestHooks?: AttachmentMutationTestHooks;
+  /** Gate 8：消息关联取得附件锁前后的确定性测试钩子；生产不注入。 */
+  messageAttachmentMutationTestHooks?: MessageRouteDeps['attachmentMutationTestHooks'];
   /** Gate 7.5 R1：Agent profile/configuration 共同行锁的确定性交错测试钩子；生产不注入。 */
   agentRouteTestHooks?: AgentRouteTestHooks;
   /**
@@ -502,13 +508,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     };
     // v0.2 Gate 3b：multipart 流式解析（@fastify/multipart，MIT）。
     // `fileSize = maxFileBytes + 1`：让 AttachmentStorage.writeTempFromStream 的字节计数先抛 413
-    // 并清理临时文件（busboy 不会在刚好 maxFileBytes 处静默截断）；files 上限兜底但单文件 API 在
-    // 路由内自行拒绝第二个文件。
+    // 并清理临时文件（busboy 不会在刚好 maxFileBytes 处静默截断）；当前仅有单文件附件上传 API，
+    // 路由在 DB 写入前读取一次额外 part 并拒绝；files=2 仅允许观测到首个违规文件，不能无限解析。
     app.register(multipart, {
       throwFileSizeLimit: false,
       limits: {
-        parts: 1000,
-        files: Math.max(1, attachmentLimits.maxFilesPerRequest),
+        parts: 2,
+        files: 2,
         fields: 10,
         fieldSize: 64 * 1024,
         fieldNameSize: 100,
@@ -530,6 +536,15 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       generationAttachmentLinkRepo,
       storage: attachmentStorage,
       limits: attachmentLimits,
+      idempotencyRetentionHours: opts.idempotencyRetentionHours,
+      syncNotifier,
+      testHooks: opts.attachmentMutationTestHooks,
+    });
+    app.addHook('onReady', async () => {
+      const recovered = await attachmentService.reconcilePending();
+      if (recovered.published + recovered.deleted + recovered.failed + recovered.expiredTemps > 0) {
+        app.log.info({ recovered }, 'attachment recovery completed');
+      }
     });
 
     // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
@@ -552,6 +567,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       messageAttachmentRepo,
       assetRepo: attachmentAssetRepo,
       syncNotifier,
+      attachmentMutationTestHooks: opts.messageAttachmentMutationTestHooks,
     });
     registerMessageEditRoutes(app, {
       conversationRepo,
@@ -979,10 +995,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 上传幂等手工接入 IdempotencyService（multipart 的 req.body 不可哈希，见路由内注释）。
     registerAttachmentRoutes(app, {
       service: attachmentService,
-      auditRepo,
-      idempotencyService,
       limits: attachmentLimits,
-      syncNotifier,
     });
 
     // v0.2 Gate 6：单用户账号 / 设备会话 / 同步 / 偏好（db 可用即注册；sessionService / accountRepo /

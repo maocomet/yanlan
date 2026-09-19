@@ -41,6 +41,11 @@ export class UserAccountRepository extends BaseRepository {
     return row;
   }
 
+  async lockById(id: string): Promise<UserAccountRow | undefined> {
+    const [row] = await this.db.select().from(userAccount).where(eq(userAccount.id, id)).for('update');
+    return row;
+  }
+
   async findByUsername(username: string): Promise<UserAccountRow | undefined> {
     const [row] = await this.db
       .select()

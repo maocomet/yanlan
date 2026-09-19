@@ -3,16 +3,16 @@
  * - 上传 → 落行 + 派生（图片 image_meta / PDF pdf_text / 音频 audio_meta+audio_transcript）；
  * - 魔数 MIME 为准（伪造声明 / 双扩展名 / 路径穿越文件名不影响存储 key 与 kind）；
  * - 0 字节拒绝；图片像素 / PDF 页数 / 音频时长 / 总存储量超限 → 413 payload_too_large，临时文件与行不残留；
- * - 删除：未引用物理删（行 + 文件）、被 message / generation 引用软删（历史保留）、FK 竞态兜底转软删；
- * - 资源访问语义（服务层无用户概念，鉴权在 Gate 3b 路由层）：readContent 对不存在 / 缺盘返回 not_found、
- *   软删历史仍可读；delete 幂等与 not_found。
+ * - 删除：引用 fail-closed；未引用使用 delete_pending → deleted 补偿状态机；并发 attach/delete 共用资产锁；
+ * - owner + ready 双重读取门禁、字节级幂等、用户锁配额串行、审计回滚与恢复通知语义。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AttachmentService, AttachmentStorage, sanitizeFilename } from '../src/attachment/index.js';
+import type { AttachmentMutationTestHooks, AttachmentServiceDeps } from '../src/attachment/index.js';
 import type { AttachmentLimits } from '../src/attachment/types.js';
 import { TransactionManager } from '../src/db/db.js';
 import {
@@ -24,6 +24,7 @@ import {
   GenerationRepository,
   MessageAttachmentRepository,
   MessageRepository,
+  UserAccountRepository,
 } from '../src/repository/index.js';
 import { ulid } from '../src/types/ulid.js';
 import { MIN_PNG } from './helpers/image-fixtures.js';
@@ -34,6 +35,21 @@ const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
 const PNG_BYTES = MIN_PNG;
+
+function storedFiles(dir: string): string[] {
+  const root = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const staging = path.join(dir, '.staging');
+  const staged = fs.existsSync(staging)
+    ? fs.readdirSync(staging, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `.staging/${entry.name}`)
+    : [];
+  return [...root, ...staged];
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 function makeLimits(overrides: Partial<AttachmentLimits> = {}): AttachmentLimits {
   return {
@@ -71,6 +87,7 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
   let derivativeRepo: AttachmentDerivativeRepository;
   let messageAttachmentRepo: MessageAttachmentRepository;
   let generationLinkRepo: GenerationAttachmentLinkRepository;
+  let ownerUserId: string;
 
   beforeAll(async () => {
     t = await createTestDb(url!);
@@ -83,14 +100,18 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
   });
   beforeEach(async () => {
     await t.truncateAll();
+    ownerUserId = (await new UserAccountRepository(t.db).create({
+      username: 'attachment-owner', passwordHash: 'test-only-hash',
+    })).id;
     for (const f of fs.readdirSync(dir)) {
-      fs.rmSync(path.join(dir, f), { force: true });
+      fs.rmSync(path.join(dir, f), { recursive: true, force: true });
     }
+    storage = new AttachmentStorage(dir);
   });
   afterEach(() => {
     if (dir === undefined) return;
     for (const f of fs.readdirSync(dir)) {
-      fs.rmSync(path.join(dir, f), { force: true });
+      fs.rmSync(path.join(dir, f), { recursive: true, force: true });
     }
   });
   afterAll(async () => {
@@ -98,8 +119,11 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
     await t?.pool.end();
   });
 
-  function makeService(limits: AttachmentLimits = makeLimits()) {
-    return new AttachmentService({
+  function makeService(
+    limits: AttachmentLimits = makeLimits(),
+    extras: Pick<AttachmentServiceDeps, 'syncNotifier' | 'testHooks'> = {},
+  ) {
+    const service = new AttachmentService({
       tx: new TransactionManager(t.db),
       assetRepo,
       derivativeRepo,
@@ -107,7 +131,26 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       generationAttachmentLinkRepo: generationLinkRepo,
       storage,
       limits,
+      ...extras,
     });
+    const upload = service.uploadStream.bind(service);
+    service.uploadStream = ((input) => upload({
+      ...input,
+      ownerUserId,
+      scope: `${ownerUserId}:attachment-service-test`,
+      serializeResponse: (asset, derivatives) => ({ attachment_id: asset.id, derivatives: derivatives.length }),
+    })) as typeof service.uploadStream;
+    const remove = service.delete.bind(service);
+    service.delete = ((id) => remove(id, { ownerUserId })) as typeof service.delete;
+    const find = service.findById.bind(service);
+    service.findById = ((id) => find(id, ownerUserId)) as typeof service.findById;
+    const read = service.readContent.bind(service);
+    service.readContent = ((id) => read(id, ownerUserId)) as typeof service.readContent;
+    const stat = service.stat.bind(service);
+    service.stat = ((id) => stat(id, ownerUserId)) as typeof service.stat;
+    const open = service.openContent.bind(service);
+    service.openContent = ((id, range) => open(id, ownerUserId, range)) as typeof service.openContent;
+    return service;
   }
 
   async function makeConversationAndMessage() {
@@ -205,13 +248,101 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
     });
   });
 
+  describe('Gate 8 · 字节幂等、配额锁与发布恢复', () => {
+    it('完全相同请求重放不重复资产、派生、审计、配额或同步通知', async () => {
+      let bumps = 0;
+      const svc = makeService(makeLimits(), { syncNotifier: { bump: () => { bumps += 1; } } });
+      const input = { filename: 'same.png', stream: Readable.from([PNG_BYTES]), idempotencyKey: 'same-upload' };
+      const first = await svc.uploadStream(input);
+      const auditBefore = await countRows(t.pool, 'audit_log');
+      const second = await svc.uploadStream({ ...input, stream: Readable.from([PNG_BYTES]) });
+
+      expect(second).toMatchObject({ created: false, replayed: true });
+      expect(second.asset.id).toBe(first.asset.id);
+      expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
+      expect(await countRows(t.pool, 'attachment_derivative')).toBe(1);
+      expect(await countRows(t.pool, 'idempotency_record')).toBe(1);
+      expect(await countRows(t.pool, 'audit_log')).toBe(auditBefore);
+      expect(bumps).toBe(1);
+      expect(storedFiles(dir)).toHaveLength(1);
+    });
+
+    it('上传事务审计/提交失败时资产、派生、幂等、审计全部回滚且零通知', async () => {
+      let bumps = 0;
+      const hooks: AttachmentMutationTestHooks = {
+        beforeCommit: async (operation) => { if (operation === 'upload') throw new Error('synthetic upload audit failure'); },
+      };
+      const svc = makeService(makeLimits(), { testHooks: hooks, syncNotifier: { bump: () => { bumps += 1; } } });
+      await expect(svc.uploadStream({
+        filename: 'rollback.png', stream: Readable.from([PNG_BYTES]), idempotencyKey: 'rollback-upload',
+      })).rejects.toThrow('synthetic upload audit failure');
+      expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
+      expect(await countRows(t.pool, 'attachment_derivative')).toBe(0);
+      expect(await countRows(t.pool, 'idempotency_record')).toBe(0);
+      expect(await countRows(t.pool, 'audit_log')).toBe(0);
+      expect(storedFiles(dir)).toHaveLength(0);
+      expect(bumps).toBe(0);
+    });
+
+    it('DB commit 后发布失败保留 pending，reconciler 成功且重复恢复不重复通知', async () => {
+      let failedBumps = 0;
+      const failing = makeService(makeLimits(), {
+        testHooks: { beforePublish: async () => { throw new Error('synthetic publish failure'); } },
+        syncNotifier: { bump: () => { failedBumps += 1; } },
+      });
+      await expect(failing.uploadStream({ filename: 'pending.png', stream: Readable.from([PNG_BYTES]) }))
+        .rejects.toThrow('synthetic publish failure');
+      const [pending] = await assetRepo.listByStatus('pending_publish');
+      expect(pending).toBeDefined();
+      expect(storage.hasUploadTemp(pending!.storageKey)).toBe(true);
+      expect(await failing.readContent(pending!.id)).toBe('not_found');
+      expect(failedBumps).toBe(0);
+
+      let recoveredBumps = 0;
+      const recovery = makeService(makeLimits(), { syncNotifier: { bump: () => { recoveredBumps += 1; } } });
+      expect(await recovery.reconcilePending()).toMatchObject({ published: 1, failed: 0 });
+      expect((await assetRepo.findById(pending!.id))?.status).toBe('ready');
+      expect(storage.hasFinal(pending!.storageKey)).toBe(true);
+      expect(recoveredBumps).toBe(1);
+      expect(await recovery.reconcilePending()).toMatchObject({ published: 0, failed: 0 });
+      expect(recoveredBumps).toBe(1);
+    });
+
+    it('并发上传在剩余配额只够一个时经用户行锁串行，恰好一个成功', async () => {
+      const firstLocked = deferred();
+      const secondAttemptingLock = deferred();
+      const releaseFirst = deferred();
+      let bumps = 0;
+      const first = makeService({ ...makeLimits(), totalStorageBytes: PNG_BYTES.length }, {
+        testHooks: { afterUserLock: async () => { firstLocked.resolve(); await releaseFirst.promise; } },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      const second = makeService({ ...makeLimits(), totalStorageBytes: PNG_BYTES.length }, {
+        testHooks: { beforeUserLock: async () => { secondAttemptingLock.resolve(); } },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      const firstRun = first.uploadStream({ filename: 'first.png', stream: Readable.from([PNG_BYTES]) });
+      await firstLocked.promise;
+      const secondRun = second.uploadStream({ filename: 'second.png', stream: Readable.from([PNG_BYTES]) });
+      await secondAttemptingLock.promise;
+      releaseFirst.resolve();
+      const results = await Promise.allSettled([firstRun, secondRun]);
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      expect(rejected?.reason).toMatchObject({ code: 'payload_too_large' });
+      expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
+      expect(storedFiles(dir)).toHaveLength(1);
+      expect(bumps).toBe(1);
+    });
+  });
+
   describe('上传拒绝：0 字节与各类超限（413）', () => {
     it('0 字节 → validation_error；临时文件清理、不插行', async () => {
       const svc = makeService();
       await expect(
         svc.uploadStream({ filename: 'empty.png', stream: Readable.from([]) }),
       ).rejects.toMatchObject({ code: 'validation_error' });
-      expect(fs.readdirSync(dir)).toHaveLength(0);
+      expect(storedFiles(dir)).toHaveLength(0);
       expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
     });
 
@@ -223,7 +354,7 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       await expect(
         svc.uploadStream({ filename: 'big.png', stream: Readable.from([big]) }),
       ).rejects.toMatchObject({ code: 'payload_too_large' });
-      expect(fs.readdirSync(dir)).toHaveLength(0);
+      expect(storedFiles(dir)).toHaveLength(0);
       expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
     });
 
@@ -232,7 +363,7 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       await expect(
         svc.uploadStream({ filename: 'many.pdf', stream: Readable.from([MIN_PDF]) }),
       ).rejects.toMatchObject({ code: 'payload_too_large' });
-      expect(fs.readdirSync(dir)).toHaveLength(0);
+      expect(storedFiles(dir)).toHaveLength(0);
       expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
     });
 
@@ -241,7 +372,7 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       await expect(
         svc.uploadStream({ filename: 'long.wav', stream: Readable.from([longWav(20)]) }),
       ).rejects.toMatchObject({ code: 'payload_too_large' });
-      expect(fs.readdirSync(dir)).toHaveLength(0);
+      expect(storedFiles(dir)).toHaveLength(0);
       expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
     });
 
@@ -253,37 +384,37 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
         svc.uploadStream({ filename: 'b.png', stream: Readable.from([PNG_BYTES]) }),
       ).rejects.toMatchObject({ code: 'payload_too_large' });
       // 第一个文件仍在；第二个无残留
-      expect(fs.readdirSync(dir)).toHaveLength(1);
+      expect(storedFiles(dir)).toHaveLength(1);
       expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
     });
   });
 
-  describe('删除：未引用物理删 / 被引用软删 / FK 竞态兜底', () => {
-    it('未引用 → 物理删（行删除 + 文件删除）', async () => {
+  describe('删除：delete_pending 状态机 / 被引用 fail-closed', () => {
+    it('未引用 → 字节删除、元数据保留 deleted tombstone', async () => {
       const svc = makeService();
       const { asset } = await svc.uploadStream({ filename: 'a.png', stream: Readable.from([PNG_BYTES]) });
       const result = await svc.delete(asset.id);
       expect(result.status).toBe('deleted');
-      expect(await assetRepo.findById(asset.id)).toBeUndefined();
-      expect(await countRows(t.pool, 'attachment_asset')).toBe(0);
+      expect((await assetRepo.findById(asset.id))?.status).toBe('deleted');
+      expect(await countRows(t.pool, 'attachment_asset')).toBe(1);
       expect(fs.existsSync(storage.resolvePath(asset.storageKey))).toBe(false);
     });
 
-    it('被 message 引用 → 软删（行保留 status=deleted、文件保留、引用保留）', async () => {
+    it('被 message 引用 → 409 语义（in_use），资源保持 ready', async () => {
       const svc = makeService();
       const { asset } = await svc.uploadStream({ filename: 'a.png', stream: Readable.from([PNG_BYTES]) });
       const { msg } = await makeConversationAndMessage();
       await messageAttachmentRepo.create({ messageId: msg.id, attachmentId: asset.id, ordinal: 0 });
 
       const result = await svc.delete(asset.id);
-      expect(result.status).toBe('soft_deleted');
+      expect(result.status).toBe('in_use');
       const row = await assetRepo.findById(asset.id);
-      expect(row!.status).toBe('deleted');
+      expect(row!.status).toBe('ready');
       expect(fs.existsSync(storage.resolvePath(row!.storageKey))).toBe(true);
       expect(await countRows(t.pool, 'message_attachment')).toBe(1);
     });
 
-    it('被 generation_attachment_link 引用 → 软删（历史快照保留）', async () => {
+    it('被 generation_attachment_link 引用 → in_use（历史快照保留）', async () => {
       const svc = makeService();
       const { asset } = await svc.uploadStream({ filename: 'a.png', stream: Readable.from([PNG_BYTES]) });
       const { conv } = await makeConversationAndMessage();
@@ -302,41 +433,24 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       });
 
       const result = await svc.delete(asset.id);
-      expect(result.status).toBe('soft_deleted');
+      expect(result.status).toBe('in_use');
       const row = await assetRepo.findById(asset.id);
-      expect(row!.status).toBe('deleted');
+      expect(row!.status).toBe('ready');
       expect(fs.existsSync(storage.resolvePath(row!.storageKey))).toBe(true);
       expect(await countRows(t.pool, 'generation_attachment_link')).toBe(1);
     });
 
-    it('FK 竞态兜底：count 之后并发插入引用 → hardDelete 撞 FK restrict → 转软删（文件不丢）', async () => {
+    it('delete 持有 asset 锁时引用已存在 → in_use 且不删除文件', async () => {
       const svc = makeService();
       const { asset } = await svc.uploadStream({ filename: 'race.png', stream: Readable.from([PNG_BYTES]) });
       const { msg } = await makeConversationAndMessage();
 
-      const realAssetRepo = new AttachmentAssetRepository(t.db);
-      const spyRepo = Object.assign(Object.create(Object.getPrototypeOf(realAssetRepo)), realAssetRepo, {
-        hardDelete: vi.fn(async (id: string) => {
-          // 模拟竞态：countByAttachment 之后、物理删除之前插入引用
-          await messageAttachmentRepo.create({ messageId: msg.id, attachmentId: id, ordinal: 0 });
-          return realAssetRepo.hardDelete(id);
-        }),
-      }) as unknown as AttachmentAssetRepository;
-
-      const raceSvc = new AttachmentService({
-        tx: new TransactionManager(t.db),
-        assetRepo: spyRepo,
-        derivativeRepo,
-        messageAttachmentRepo,
-        generationAttachmentLinkRepo: generationLinkRepo,
-        storage,
-        limits: makeLimits(),
-      });
-      const result = await raceSvc.delete(asset.id);
-      expect(result.status).toBe('soft_deleted');
-      const row = await realAssetRepo.findById(asset.id);
+      await messageAttachmentRepo.create({ messageId: msg.id, attachmentId: asset.id, ordinal: 0 });
+      const result = await svc.delete(asset.id);
+      expect(result.status).toBe('in_use');
+      const row = await assetRepo.findById(asset.id);
       expect(row).toBeDefined();
-      expect(row!.status).toBe('deleted');
+      expect(row!.status).toBe('ready');
       expect(fs.existsSync(storage.resolvePath(row!.storageKey))).toBe(true);
       expect(await countRows(t.pool, 'message_attachment')).toBe(1);
     });
@@ -347,12 +461,115 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       const { asset } = await svc.uploadStream({ filename: 'a.png', stream: Readable.from([PNG_BYTES]) });
       const { msg } = await makeConversationAndMessage();
       await messageAttachmentRepo.create({ messageId: msg.id, attachmentId: asset.id, ordinal: 0 });
-      expect((await svc.delete(asset.id)).status).toBe('soft_deleted');
-      expect((await svc.delete(asset.id)).status).toBe('already_deleted');
+      expect((await svc.delete(asset.id)).status).toBe('in_use');
+      expect((await svc.delete(asset.id)).status).toBe('in_use');
+    });
+
+    it('错误用户对读取和删除均 fail-closed', async () => {
+      const svc = makeService();
+      const { asset } = await svc.uploadStream({ filename: 'private.png', stream: Readable.from([PNG_BYTES]) });
+      const other = await new UserAccountRepository(t.db).findById(ownerUserId);
+      expect(other).toBeDefined();
+      const raw = new AttachmentService({
+        tx: new TransactionManager(t.db), assetRepo, derivativeRepo, messageAttachmentRepo,
+        generationAttachmentLinkRepo: generationLinkRepo, storage, limits: makeLimits(),
+      });
+      expect(await raw.findById(asset.id, 'wrong-user')).toBeUndefined();
+      expect(await raw.readContent(asset.id, 'wrong-user')).toBe('not_found');
+      expect(await raw.delete(asset.id, { ownerUserId: 'wrong-user' })).toEqual({ status: 'not_found' });
+      expect((await assetRepo.findById(asset.id))?.status).toBe('ready');
+      expect(storage.hasFinal(asset.storageKey)).toBe(true);
+    });
+
+    it('文件隔离失败保留不可读 delete_pending，reconciler 可恢复且只通知一次', async () => {
+      const uploader = makeService();
+      const { asset } = await uploader.uploadStream({ filename: 'recover-delete.png', stream: Readable.from([PNG_BYTES]) });
+      let bumps = 0;
+      const failing = makeService(makeLimits(), {
+        testHooks: { beforeDeleteFile: async () => { throw new Error('synthetic file failure'); } },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      expect((await failing.delete(asset.id)).status).toBe('delete_pending');
+      expect((await assetRepo.findById(asset.id))?.status).toBe('delete_pending');
+      expect(await failing.readContent(asset.id)).toBe('not_found');
+      expect(storage.hasFinal(asset.storageKey)).toBe(true);
+      expect(bumps).toBe(1);
+
+      const recovery = makeService(makeLimits(), { syncNotifier: { bump: () => { bumps += 1; } } });
+      expect(await recovery.reconcilePending()).toMatchObject({ deleted: 1, failed: 0 });
+      expect((await assetRepo.findById(asset.id))?.status).toBe('deleted');
+      expect(storage.hasFinal(asset.storageKey)).toBe(false);
+      expect(bumps).toBe(1);
+    });
+
+    it('delete_complete 审计/事务失败回滚 DB 并恢复文件，且不会发第二次通知', async () => {
+      const uploader = makeService();
+      const { asset } = await uploader.uploadStream({ filename: 'audit-delete.png', stream: Readable.from([PNG_BYTES]) });
+      let bumps = 0;
+      const failing = makeService(makeLimits(), {
+        testHooks: {
+          beforeCommit: async (operation) => {
+            if (operation === 'delete_complete') throw new Error('synthetic delete audit failure');
+          },
+        },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      await expect(failing.delete(asset.id)).rejects.toThrow('synthetic delete audit failure');
+      expect((await assetRepo.findById(asset.id))?.status).toBe('delete_pending');
+      expect(storage.hasFinal(asset.storageKey)).toBe(true);
+      expect(storage.listManagedStaging().filter((name) => name.endsWith('.delete'))).toHaveLength(0);
+      expect(bumps).toBe(1);
+      const completedAudits = await t.pool.query(
+        `SELECT count(*)::int AS count FROM audit_log WHERE action = 'attachment.delete_completed'`,
+      );
+      expect(completedAudits.rows[0]?.count).toBe(0);
+
+      const recovery = makeService(makeLimits(), { syncNotifier: { bump: () => { bumps += 1; } } });
+      expect(await recovery.reconcilePending()).toMatchObject({ deleted: 1, failed: 0 });
+      expect((await assetRepo.findById(asset.id))?.status).toBe('deleted');
+      expect(bumps).toBe(1);
+    });
+
+    it('并发双删除共享 asset 行锁，只有一个调用推进状态和清理', async () => {
+      const uploader = makeService();
+      const { asset } = await uploader.uploadStream({ filename: 'double-delete.png', stream: Readable.from([PNG_BYTES]) });
+      const firstLocked = deferred();
+      const secondAttempting = deferred();
+      const releaseFirst = deferred();
+      let bumps = 0;
+      const first = makeService(makeLimits(), {
+        testHooks: {
+          afterAssetLock: async (operation) => {
+            if (operation === 'delete') { firstLocked.resolve(); await releaseFirst.promise; }
+          },
+        },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      const second = makeService(makeLimits(), {
+        testHooks: {
+          beforeAssetLock: async (operation) => { if (operation === 'delete') secondAttempting.resolve(); },
+        },
+        syncNotifier: { bump: () => { bumps += 1; } },
+      });
+      const firstRun = first.delete(asset.id);
+      await firstLocked.promise;
+      const secondRun = second.delete(asset.id);
+      await secondAttempting.promise;
+      releaseFirst.resolve();
+      const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
+      expect([firstResult.status, secondResult.status]).toContain('deleted');
+      expect(['delete_pending', 'already_deleted']).toContain(secondResult.status);
+      expect((await assetRepo.findById(asset.id))?.status).toBe('deleted');
+      expect(storage.hasFinal(asset.storageKey)).toBe(false);
+      expect(bumps).toBe(1);
+      const completedAudits = await t.pool.query(
+        `SELECT count(*)::int AS count FROM audit_log WHERE action = 'attachment.delete_completed'`,
+      );
+      expect(completedAudits.rows[0]?.count).toBe(1);
     });
   });
 
-  describe('资源访问语义（服务层无用户概念；鉴权在 Gate 3b 路由层）', () => {
+  describe('资源访问语义（owner + ready 双重门禁）', () => {
     it('readContent：不存在 id / 缺盘 → not_found（不泄漏细节）', async () => {
       const svc = makeService();
       expect(await svc.readContent('no-such')).toBe('not_found');
@@ -361,19 +578,19 @@ runIfDb('v0.2 Gate 3 · AttachmentService 数据面（chat_backend_test）', () 
       expect(await svc.readContent(asset.id)).toBe('not_found');
     });
 
-    it('readContent：软删历史仍可读（字节一致）；未引用物理删后不可读', async () => {
+    it('readContent：被引用删除拒绝后仍可读；未引用删除后不可读', async () => {
       const svc = makeService();
-      // 软删（被 message 引用）
+      // 被引用删除 fail-closed
       const { asset } = await svc.uploadStream({ filename: 'a.png', stream: Readable.from([PNG_BYTES]) });
       const { msg } = await makeConversationAndMessage();
       await messageAttachmentRepo.create({ messageId: msg.id, attachmentId: asset.id, ordinal: 0 });
-      await svc.delete(asset.id);
+      expect((await svc.delete(asset.id)).status).toBe('in_use');
       const read = await svc.readContent(asset.id);
       expect(read).not.toBe('not_found');
       expect((read as { asset: { mimeType: string } }).asset.mimeType).toBe('image/png');
       expect(await collect((read as { stream: NodeJS.ReadableStream }).stream)).toEqual(PNG_BYTES);
 
-      // 物理删（未引用）
+      // 未引用删除后状态不再 ready
       const { asset: orphan } = await svc.uploadStream({ filename: 'b.png', stream: Readable.from([PNG_BYTES]) });
       await svc.delete(orphan.id);
       expect(await svc.readContent(orphan.id)).toBe('not_found');

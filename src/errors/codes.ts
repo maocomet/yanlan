@@ -28,6 +28,8 @@ export const ERROR_CODES = {
   generation_in_progress: { httpStatus: 409 },
   /** v0.2 Gate 3b：附件资源不存在或不可访问（404，稳定 machine code，Gate 4 §5.4 契约）。 */
   attachment_not_found: { httpStatus: 404 },
+  /** Gate 8：仍被消息或 Generation 引用，删除 fail-closed。 */
+  attachment_in_use: { httpStatus: 409 },
   /** v0.2 Gate 3b：缩略图尚未生成（404 + 明确状态，区别于资源不存在）。 */
   thumbnail_not_available: { httpStatus: 404 },
   /** v0.2 Gate 3b：Range 请求不满足（416；多 Range 明确策略也走此码）。 */

@@ -1,20 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { hashRequestBody, type IdempotencyService } from '../idempotency/index.js';
-import { AuditLogRepository } from '../repository/index.js';
-import type { GlobalEventBus } from '../sse/global-bus.js';
 import type { AttachmentService } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
 import { toAttachmentDto } from './dto.js';
+import { requireSession } from './session-guard.js';
 
 export interface AttachmentRouteDeps {
   service: AttachmentService;
-  auditRepo: AuditLogRepository;
-  /** Gate 3b：上传幂等（multipart 的 req.body 不可哈希，路由手工接入 IdempotencyService）。 */
-  idempotencyService?: IdempotencyService;
   limits: AttachmentLimits;
-  /** v0.2 Gate 6 §8.4：附件上传/删除 → `sync.updated` SSE 失效通知（可选注入）。 */
-  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -26,85 +19,49 @@ export interface AttachmentRouteDeps {
  * - GET /api/v1/attachments/:id/content：鉴权后返回字节；Range 合法 206、非法/多 Range 416；
  *   HEAD 与 Content-Length 正确；`nosniff` + RFC 5987 Content-Disposition（中文文件名）；
  * - GET /api/v1/attachments/:id/thumbnail：可选缩略图；未生成 → 404 thumbnail_not_available（明确状态）；
- * - DELETE /api/v1/attachments/:id：未引用物理删（204）；被消息/Generation 引用软删（200 + status=deleted）；
- *   已删幂等 204；不存在 → 404 attachment_not_found。
- * 鉴权：全端点走全局 Bearer 认证；`attachment_asset` 无 owner FK，越权语义 = 不存在/不可访问 → 404
- * （单用户应用；Gate 0 D3 决策）。soft-deleted 附件的历史字节仍可读（历史会话展示）。
+ * - DELETE /api/v1/attachments/:id：未引用进入可恢复删除状态机（完成 204 / 待恢复 202）；
+ *   被消息/Generation 引用 409；已删幂等 204；不存在 → 404 attachment_not_found。
+ * 鉴权：全端点要求有效 device session，并按 `attachment_asset.owner_user_id` fail-closed；仅 ready 可读。
  */
 export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentRouteDeps): void {
   app.post('/api/v1/attachments', async (req, reply) => {
+    const ownerUserId = requireSession(req).userId;
     if (!req.isMultipart()) {
       throw new AppError('validation_error', { message: '需要 multipart/form-data 请求体' });
     }
-    const part = await req.file();
-    if (part === undefined) {
+    const parts = req.parts();
+    const first = await parts.next();
+    if (first.done || first.value.type !== 'file' || first.value.fieldname !== 'file') {
       throw new AppError('validation_error', { message: '缺少 file 字段（multipart 单文件）' });
     }
+    const part = first.value;
 
-    // 手工幂等：multipart 的 req.body 不可哈希（流式），用 文件名+MIME+Content-Length 作请求指纹
-    // （网络重试字节一致 → 指纹一致 → 重放；不同文件用同一 key → 指纹不同 → 409）。
     const rawKey = req.headers['idempotency-key'];
     const idemKey = typeof rawKey === 'string' && rawKey.trim() !== '' ? rawKey.trim() : undefined;
-    const scope = `${req.method} ${req.url.split('?')[0] ?? req.url}`;
-    const contentLength = Number(req.headers['content-length'] ?? 0);
-    const requestHash =
-      idemKey !== undefined
-        ? hashRequestBody({ filename: part.filename, mimetype: part.mimetype, content_length: contentLength })
-        : undefined;
-
-    if (idemKey !== undefined) {
-      if (deps.idempotencyService === undefined) {
-        throw new AppError('internal_error', { message: 'idempotency 未装配' });
-      }
-      const result = await deps.idempotencyService.evaluate(scope, idemKey, requestHash!);
-      if (result.kind === 'replay') {
-        // 丢弃未消费的文件流（请求体剩余字节由 Fastify 连接层兜底清理）。
-        part.file.destroy();
-        reply.code(result.status);
-        return result.snapshot ?? {};
-      }
-      if (result.kind === 'conflict') {
-        part.file.destroy();
-        throw new AppError('conflict', {
-          message: 'Idempotency-Key 已用于不同请求体（request_hash 不一致）',
-          userMessage: '幂等键冲突：同一 Idempotency-Key 使用了不同请求体',
-        });
-      }
-    }
+    if (idemKey !== undefined && idemKey.length > 200) throw new AppError('validation_error', { message: 'Idempotency-Key 过长' });
+    const scope = `${ownerUserId}:${req.method} ${req.url.split('?')[0] ?? req.url}`;
 
     try {
-      const { asset } = await deps.service.uploadStream({
+      const result = await deps.service.uploadStream({
         filename: part.filename,
         declaredMime: part.mimetype,
         stream: part.file,
-      });
-      const derivatives = await deps.service.listDerivatives(asset.id);
-      const body = { attachment: toAttachmentDto(asset, derivatives) };
-
-      await deps.auditRepo.create({
-        actor: 'user',
-        action: 'attachment.upload',
-        targetType: 'attachment_asset',
-        targetId: asset.id,
-        after: body.attachment,
+        ownerUserId,
+        scope,
+        idempotencyKey: idemKey,
         requestId: req.id,
         ip: req.ip,
+        serializeResponse: (asset, derivatives) => ({ attachment: toAttachmentDto(asset, derivatives) }),
+        beforePersist: async () => {
+          const extra = await parts.next();
+          if (!extra.done) {
+            if (extra.value.type === 'file') extra.value.file.resume();
+            throw new AppError('validation_error', { message: '附件上传只允许一个 file 字段且不接受额外表单字段' });
+          }
+        },
       });
-
-      if (idemKey !== undefined) {
-        await deps.idempotencyService!.record({
-          scope,
-          key: idemKey,
-          requestHash: requestHash!,
-          resourceType: 'attachment',
-          resourceId: asset.id,
-          status: 201,
-          snapshot: body,
-        });
-      }
-      deps.syncNotifier?.bump();
       reply.code(201);
-      return body;
+      return result.responseSnapshot;
     } catch (err) {
       // 上传失败：storage 已清理临时文件；此处 drain 剩余文件流（best-effort），继续抛错。
       part.file.resume();
@@ -113,8 +70,9 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
   });
 
   app.get('/api/v1/attachments/:id', async (req) => {
+    const ownerUserId = requireSession(req).userId;
     const { id } = req.params as { id: string };
-    const asset = await deps.service.findById(id);
+    const asset = await deps.service.findById(id, ownerUserId);
     if (asset === undefined) {
       throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
     }
@@ -123,10 +81,11 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
   });
 
   app.get('/api/v1/attachments/:id/content', async (req, reply) => {
+    const ownerUserId = requireSession(req).userId;
     const { id } = req.params as { id: string };
     const rangeHeader = typeof req.headers['range'] === 'string' ? req.headers['range'] : undefined;
 
-    const info = await deps.service.stat(id);
+    const info = await deps.service.stat(id, ownerUserId);
     if (info === 'not_found') {
       throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
     }
@@ -134,12 +93,12 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
 
     reply.header('accept-ranges', 'bytes');
     reply.header('x-content-type-options', 'nosniff');
-    reply.header('cache-control', 'private, max-age=3600');
+    reply.header('cache-control', 'private, no-store');
     reply.type(asset.mimeType);
     reply.header('content-disposition', contentDisposition(asset.originalName, asset.kind));
 
     if (rangeHeader === undefined) {
-      const r = await deps.service.openContent(id, { start: 0, end: Math.max(0, size - 1) });
+      const r = await deps.service.openContent(id, ownerUserId, { start: 0, end: Math.max(0, size - 1) });
       if (r === 'not_found') {
         throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
       }
@@ -154,7 +113,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
         message: `Range 不满足（资源 ${size} 字节，多 Range 明确拒绝）`,
       });
     }
-    const r = await deps.service.openContent(id, { start: parsed.start, end: parsed.end });
+    const r = await deps.service.openContent(id, ownerUserId, { start: parsed.start, end: parsed.end });
     if (r === 'not_found') {
       throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
     }
@@ -165,8 +124,9 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
   });
 
   app.get('/api/v1/attachments/:id/thumbnail', async (req, reply) => {
+    const ownerUserId = requireSession(req).userId;
     const { id } = req.params as { id: string };
-    const asset = await deps.service.findById(id);
+    const asset = await deps.service.findById(id, ownerUserId);
     if (asset === undefined) {
       throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
     }
@@ -179,15 +139,11 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
         userMessage: '该附件暂无缩略图',
       });
     }
-    const info = await deps.service.stat(id);
-    if (info === 'not_found') {
-      throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
-    }
     reply.header('x-content-type-options', 'nosniff');
-    reply.header('cache-control', 'private, max-age=3600');
+    reply.header('cache-control', 'private, no-store');
     reply.type('image/jpeg');
     reply.header('content-disposition', contentDisposition(`thumbnail-${asset.originalName}`, 'image'));
-    const r = await deps.service.openContent(id, { start: 0, end: Math.max(0, info.size - 1) });
+    const r = await deps.service.openDerivative(id, ownerUserId, 'thumbnail');
     if (r === 'not_found') {
       throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
     }
@@ -196,8 +152,9 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
   });
 
   app.delete('/api/v1/attachments/:id', async (req, reply) => {
+    const ownerUserId = requireSession(req).userId;
     const { id } = req.params as { id: string };
-    const result = await deps.service.delete(id);
+    const result = await deps.service.delete(id, { ownerUserId, requestId: req.id, ip: req.ip });
     switch (result.status) {
       case 'not_found':
         throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
@@ -206,34 +163,14 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
         reply.code(204);
         return reply.send();
       case 'deleted': {
-        // 未引用物理删：行 + 文件回收。
-        await deps.auditRepo.create({
-          actor: 'user',
-          action: 'attachment.delete',
-          targetType: 'attachment_asset',
-          targetId: id,
-          requestId: req.id,
-          ip: req.ip,
-        });
-        deps.syncNotifier?.bump();
         reply.code(204);
         return reply.send();
       }
-      case 'soft_deleted': {
-        // 被消息/Generation 引用 → 只软删（历史快照可审计，文件保留）。返回 200 + 资源（status=deleted）。
-        const derivatives = await deps.service.listDerivatives(id);
-        await deps.auditRepo.create({
-          actor: 'user',
-          action: 'attachment.soft_delete',
-          targetType: 'attachment_asset',
-          targetId: id,
-          after: toAttachmentDto(result.asset, derivatives),
-          requestId: req.id,
-          ip: req.ip,
-        });
-        deps.syncNotifier?.bump();
-        reply.code(200);
-        return { attachment: toAttachmentDto(result.asset, derivatives) };
+      case 'in_use':
+        throw new AppError('attachment_in_use', { message: 'attachment is referenced', userMessage: '附件已被消息或生成记录引用，不能删除' });
+      case 'delete_pending': {
+        reply.code(202);
+        return { attachment: toAttachmentDto(result.asset, []) };
       }
     }
   });

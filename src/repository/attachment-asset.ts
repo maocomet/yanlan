@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { attachmentAsset } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -28,6 +28,7 @@ export class AttachmentAssetRepository extends BaseRepository {
       .insert(attachmentAsset)
       .values({
         id: input.id ?? ulid(),
+        ownerUserId: input.ownerUserId,
         storageKey: input.storageKey,
         originalName: input.originalName,
         mimeType: input.mimeType,
@@ -44,6 +45,31 @@ export class AttachmentAssetRepository extends BaseRepository {
 
   async findById(id: string): Promise<AttachmentAssetRow | undefined> {
     const [row] = await this.db.select().from(attachmentAsset).where(eq(attachmentAsset.id, id)).limit(1);
+    return row;
+  }
+
+  /** 所有附件写路径的共同串行点；多资源调用方必须按 id 升序取得锁。 */
+  async lockById(id: string): Promise<AttachmentAssetRow | undefined> {
+    const [row] = await this.db.select().from(attachmentAsset).where(eq(attachmentAsset.id, id)).for('update');
+    return row;
+  }
+
+  async listByIdsForUpdate(ids: string[]): Promise<AttachmentAssetRow[]> {
+    if (ids.length === 0) return [];
+    return this.db
+      .select()
+      .from(attachmentAsset)
+      .where(inArray(attachmentAsset.id, [...ids].sort()))
+      .orderBy(asc(attachmentAsset.id))
+      .for('update');
+  }
+
+  async findReadyByIdAndOwner(id: string, ownerUserId: string): Promise<AttachmentAssetRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(attachmentAsset)
+      .where(and(eq(attachmentAsset.id, id), eq(attachmentAsset.ownerUserId, ownerUserId), eq(attachmentAsset.status, 'ready')))
+      .limit(1);
     return row;
   }
 
@@ -81,13 +107,39 @@ export class AttachmentAssetRepository extends BaseRepository {
     return row !== undefined;
   }
 
-  /** 未软删（status <> 'deleted'）的 size_bytes 总和（总存储量限额用，Gate 0 D6）。 */
+  /** 计费状态的用户级权威总量；调用方必须先锁 user_account 行。 */
+  async sumQuotaSizeBytes(ownerUserId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ total: sql<number>`coalesce(sum(${attachmentAsset.sizeBytes}), 0)` })
+      .from(attachmentAsset)
+      .where(and(
+        eq(attachmentAsset.ownerUserId, ownerUserId),
+        sql`${attachmentAsset.status} in ('uploaded','processing','pending_publish','ready')`,
+      ));
+    return row?.total ?? 0;
+  }
+
+  /** 兼容既有测试/运维统计；正式配额写路径使用 sumQuotaSizeBytes。 */
   async sumActiveSizeBytes(): Promise<number> {
     const [row] = await this.db
       .select({ total: sql<number>`coalesce(sum(${attachmentAsset.sizeBytes}), 0)` })
       .from(attachmentAsset)
-      .where(sql`${attachmentAsset.status} <> 'deleted'`);
+      .where(sql`${attachmentAsset.status} in ('uploaded','processing','pending_publish','ready')`);
     return row?.total ?? 0;
+  }
+
+  async updateStatus(id: string, from: string | string[], status: string): Promise<AttachmentAssetRow | undefined> {
+    const allowed = Array.isArray(from) ? from : [from];
+    const [row] = await this.db
+      .update(attachmentAsset)
+      .set({ status })
+      .where(and(eq(attachmentAsset.id, id), inArray(attachmentAsset.status, allowed)))
+      .returning();
+    return row;
+  }
+
+  async listByStatus(status: string): Promise<AttachmentAssetRow[]> {
+    return this.db.select().from(attachmentAsset).where(eq(attachmentAsset.status, status)).orderBy(asc(attachmentAsset.id));
   }
 
   /** 测试辅助：按 id 升序列出。 */

@@ -13,6 +13,7 @@ import {
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toMessageDto, toRevisionDto } from './dto.js';
+import { requireSession } from './session-guard.js';
 
 export interface MessageRouteDeps {
   conversationRepo: ConversationRepository;
@@ -25,6 +26,11 @@ export interface MessageRouteDeps {
   assetRepo: AttachmentAssetRepository;
   /** v0.2 Gate 6 §8.4：消息变更 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
+  /** Tests only: deterministic attach-vs-delete lock interleavings. */
+  attachmentMutationTestHooks?: {
+    beforeAssetLocks?: (attachmentIds: string[]) => Promise<void>;
+    afterAssetLocks?: (attachmentIds: string[]) => Promise<void>;
+  };
 }
 
 /** 消息写入入参：content 与 attachment_ids 至少其一（Gate 3b §4.3）。 */
@@ -67,9 +73,10 @@ export async function loadAttachmentsByMessages(
  * - 只落库，不触发生成（触发在 5.3）。
  */
 async function appendUserMessages(
-  deps: Pick<MessageRouteDeps, 'tx'>,
+  deps: Pick<MessageRouteDeps, 'tx' | 'attachmentMutationTestHooks'>,
   conversationId: string,
   inputs: AppendMessageInput[],
+  ownerUserId?: string,
 ): Promise<MessageRow[]> {
   const normalized = inputs.map((inp) => ({
     content: inp.content?.trim() ?? '',
@@ -85,6 +92,26 @@ async function appendUserMessages(
     const assetRepo = new AttachmentAssetRepository(client);
     const linkRepo = new MessageAttachmentRepository(client);
 
+    const flatIds = [...new Set(normalized.flatMap((n) => n.attachmentIds))].sort();
+    // 全局锁序：attachment_asset(id 升序) → conversation → message_attachment。
+    // delete 只持 attachment 锁后检查引用，因此 attach-vs-delete 不再有 TOCTOU。
+    if (flatIds.length > 0 && ownerUserId === undefined) {
+      throw new AppError('session_invalid', { message: 'attachment message requires device session' });
+    }
+    if (flatIds.length > 0) await deps.attachmentMutationTestHooks?.beforeAssetLocks?.(flatIds);
+    const assets = flatIds.length === 0 ? [] : await assetRepo.listByIdsForUpdate(flatIds);
+    if (flatIds.length > 0) await deps.attachmentMutationTestHooks?.afterAssetLocks?.(flatIds);
+    const assetMap = new Map(assets.map((a) => [a.id, a]));
+    for (const id of flatIds) {
+      const asset = assetMap.get(id);
+      if (asset === undefined || asset.ownerUserId !== ownerUserId || asset.status !== 'ready') {
+        throw new AppError('attachment_not_found', {
+          message: `attachment unavailable: ${id}`,
+          userMessage: '附件不存在、尚未就绪或不属于当前账号',
+        });
+      }
+    }
+
     const conv = await convRepo.lockById(conversationId);
     if (conv === undefined) {
       throw new AppError('not_found', { message: `conversation not found: ${conversationId}` });
@@ -99,24 +126,6 @@ async function appendUserMessages(
     }
 
     // 校验所有 attachment_ids：存在 + 未被软删（同一事务内，与落库同连接，防并发删除竞态）。
-    const flatIds = [...new Set(normalized.flatMap((n) => n.attachmentIds))];
-    if (flatIds.length > 0) {
-      const assets = await assetRepo.listByIds(flatIds);
-      const assetMap = new Map(assets.map((a) => [a.id, a]));
-      for (const id of flatIds) {
-        const asset = assetMap.get(id);
-        if (asset === undefined) {
-          throw new AppError('attachment_not_found', { message: `attachment not found: ${id}` });
-        }
-        if (asset.status === 'deleted') {
-          throw new AppError('attachment_not_found', {
-            message: `attachment 已删除：${id}`,
-            userMessage: '附件已被删除，不可用于新消息',
-          });
-        }
-      }
-    }
-
     const base = await msgRepo.nextConversationSeq(conversationId);
     const now = new Date();
     const created: MessageRow[] = [];
@@ -185,7 +194,8 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = req.body as { content?: string; attachment_ids?: string[] };
-      const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }]);
+      const ownerUserId = (body.attachment_ids?.length ?? 0) > 0 ? requireSession(req).userId : undefined;
+      const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }], ownerUserId);
       const attachments = await loadAttachmentsByMessages(deps, [message!]);
       req.idemResourceId = message!.id;
       deps.syncNotifier?.bump();
@@ -230,10 +240,12 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = req.body as { messages: Array<{ content?: string; attachment_ids?: string[] }> };
+      const ownerUserId = body.messages.some((m) => (m.attachment_ids?.length ?? 0) > 0) ? requireSession(req).userId : undefined;
       const created = await appendUserMessages(
         deps,
         id,
         body.messages.map((m) => ({ content: m.content, attachmentIds: m.attachment_ids })),
+        ownerUserId,
       );
       const attachments = await loadAttachmentsByMessages(deps, created);
       req.idemResourceId = created[0]!.id;

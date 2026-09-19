@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
 import { readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
@@ -26,8 +26,14 @@ export interface TempWriteStats {
  *   校验通过后原子 `rename` 为最终文件；请求取消 / 失败 → 清理临时文件。
  */
 export class AttachmentStorage {
+  private readonly stagingDir: string;
+
   constructor(private readonly rootDir: string) {
     mkdirSync(this.rootDir, { recursive: true });
+    this.stagingDir = path.join(path.resolve(this.rootDir), '.staging');
+    mkdirSync(this.stagingDir, { recursive: true });
+    const st = lstatSync(this.stagingDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('附件 staging 根目录必须是普通目录');
   }
 
   /** 防路径穿越：storageKey 由服务端生成（非用户输入），仍拒绝 `..` 越界（镜像 avatar）。 */
@@ -42,7 +48,23 @@ export class AttachmentStorage {
 
   /** 临时文件路径（同目录，保证 rename 在同一文件系统内原子）。 */
   tempPathFor(storageKey: string): string {
-    return this.resolvePath(`${storageKey}.tmp`);
+    return this.resolveStagingPath(`${storageKey}.upload`);
+  }
+
+  deleteTempPathFor(storageKey: string): string {
+    return this.resolveStagingPath(`${storageKey}.delete`);
+  }
+
+  private resolveStagingPath(name: string): string {
+    const base = path.resolve(this.stagingDir);
+    const resolved = path.resolve(base, name);
+    if (resolved === base || !resolved.startsWith(base + path.sep)) throw new Error('非法 staging 路径');
+    return resolved;
+  }
+
+  private assertRegularFile(filePath: string): void {
+    const st = lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error('附件暂存对象不是普通文件');
   }
 
   /**
@@ -97,12 +119,17 @@ export class AttachmentStorage {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw err;
     }
+    this.assertRegularFile(tmpPath);
     return { bytes, sha256: hash.digest('hex'), header: Buffer.concat(headerChunks) };
   }
 
   /** 校验通过后原子 rename：临时文件 → 最终文件。 */
   async commitTemp(storageKey: string): Promise<void> {
-    await rename(this.tempPathFor(storageKey), this.resolvePath(storageKey));
+    const temp = this.tempPathFor(storageKey);
+    this.assertRegularFile(temp);
+    const final = this.resolvePath(storageKey);
+    if (existsSync(final)) throw new Error('附件正式路径已存在');
+    await rename(temp, final);
   }
 
   /** 清理临时文件（失败/取消/超限路径 best-effort）。 */
@@ -112,17 +139,111 @@ export class AttachmentStorage {
 
   /** 删除最终文件（best-effort，幂等）。 */
   async deleteFile(storageKey: string): Promise<void> {
-    await rm(this.resolvePath(storageKey), { force: true });
+    const final = this.resolvePath(storageKey);
+    if (existsSync(final)) this.assertRegularFile(final);
+    await rm(final, { force: true });
+  }
+
+  /** 删除补偿：正式文件先移入受限 staging，再删除；各步均可幂等重试。 */
+  async quarantineForDelete(storageKey: string): Promise<void> {
+    const final = this.resolvePath(storageKey);
+    const staged = this.deleteTempPathFor(storageKey);
+    if (!existsSync(final)) return;
+    const st = lstatSync(final);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error('附件正式对象不是普通文件');
+    if (existsSync(staged)) throw new Error('附件删除暂存路径已存在');
+    await rename(final, staged);
+  }
+
+  async finalizeDelete(storageKey: string): Promise<void> {
+    const staged = this.deleteTempPathFor(storageKey);
+    if (existsSync(staged)) this.assertRegularFile(staged);
+    await rm(staged, { force: true });
+  }
+
+  /** DB 完成事务失败时把隔离文件原子恢复到正式路径。 */
+  async restoreQuarantinedDelete(storageKey: string): Promise<void> {
+    const staged = this.deleteTempPathFor(storageKey);
+    if (!existsSync(staged)) return;
+    this.assertRegularFile(staged);
+    const final = this.resolvePath(storageKey);
+    if (existsSync(final)) throw new Error('附件恢复目标已存在');
+    await rename(staged, final);
+  }
+
+  hasUploadTemp(storageKey: string): boolean {
+    const p = this.tempPathFor(storageKey);
+    if (!existsSync(p)) return false;
+    this.assertRegularFile(p);
+    return true;
+  }
+
+  hasFinal(storageKey: string): boolean {
+    const p = this.resolvePath(storageKey);
+    if (!existsSync(p)) return false;
+    const st = lstatSync(p);
+    return st.isFile() && !st.isSymbolicLink();
+  }
+
+  async hashFinal(storageKey: string): Promise<{ bytes: number; sha256: string }> {
+    const final = this.resolvePath(storageKey);
+    const st = lstatSync(final);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error('附件正式对象不是普通文件');
+    const hash = createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of createReadStream(final)) {
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += data.length;
+      hash.update(data);
+    }
+    return { bytes, sha256: hash.digest('hex') };
+  }
+
+  async adoptUploadTemp(sourceStorageKey: string, targetStorageKey: string): Promise<void> {
+    const source = this.tempPathFor(sourceStorageKey);
+    const target = this.tempPathFor(targetStorageKey);
+    this.assertRegularFile(source);
+    if (existsSync(target)) {
+      this.assertRegularFile(target);
+      await rm(source, { force: true });
+      return;
+    }
+    await rename(source, target);
+  }
+
+  /** 只枚举本组件后缀；未知文件永不删除。 */
+  listManagedStaging(): string[] {
+    return readdirSync(this.stagingDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && /\.(upload|delete)$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+  }
+
+  /** 只清理无 DB 记录、符合服务端 key 格式且超过 TTL 的 upload 临时文件。 */
+  async cleanupExpiredUploadTemps(knownStorageKeys: Set<string>, olderThan: Date): Promise<number> {
+    let removed = 0;
+    for (const name of this.listManagedStaging()) {
+      const match = /^([0-9A-HJKMNP-TV-Z]{26}-[0-9a-f]{16})\.upload$/.exec(name);
+      if (match === null || knownStorageKeys.has(match[1]!)) continue;
+      const filePath = this.resolveStagingPath(name);
+      const st = lstatSync(filePath);
+      if (!st.isFile() || st.isSymbolicLink() || st.mtime >= olderThan) continue;
+      await rm(filePath, { force: true });
+      removed += 1;
+    }
+    return removed;
   }
 
   exists(storageKey: string): boolean {
-    return existsSync(this.resolvePath(storageKey));
+    return this.hasFinal(storageKey);
   }
 
   /** 文件大小（Gate 3b Range / Content-Length 用）；文件缺失 → undefined。 */
   stat(storageKey: string): { size: number } | undefined {
     try {
-      const st = statSync(this.resolvePath(storageKey));
+      const filePath = this.resolvePath(storageKey);
+      const st = lstatSync(filePath);
+      if (!st.isFile() || st.isSymbolicLink()) return undefined;
       return { size: st.size };
     } catch {
       return undefined;
@@ -131,10 +252,12 @@ export class AttachmentStorage {
 
   /** content 端点流式返回；`range` 提供时仅输出 `[start, end]` 字节（Gate 3b Range 206）。 */
   createReadStream(storageKey: string, range?: { start: number; end: number }): Readable {
+    const filePath = this.resolvePath(storageKey);
+    this.assertRegularFile(filePath);
     if (range !== undefined) {
-      return createReadStream(this.resolvePath(storageKey), { start: range.start, end: range.end });
+      return createReadStream(filePath, { start: range.start, end: range.end });
     }
-    return createReadStream(this.resolvePath(storageKey));
+    return createReadStream(filePath);
   }
 
   /**
@@ -144,7 +267,9 @@ export class AttachmentStorage {
    */
   async readBytes(storageKey: string): Promise<Buffer | undefined> {
     try {
-      return await readFile(this.resolvePath(storageKey));
+      const filePath = this.resolvePath(storageKey);
+      this.assertRegularFile(filePath);
+      return await readFile(filePath);
     } catch {
       return undefined;
     }

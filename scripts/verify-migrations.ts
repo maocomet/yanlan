@@ -10,17 +10,18 @@ import { runMigrations } from './migrate.js';
  * 9.1 · Migration 空库 / 旧库升级验证脚本（第九关顺序书 §13 ② 决策）。
  *
  * 功能（零 schema / migration 变更）：
- *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0012）
+ *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0013）
  *     → 断言 33 表（以 tests/schema.test.ts 清单为基准）+ 关键索引 + CHECK 约束 → **再执行一次确认幂等**
  *     （重复执行不报重复对象错误）→ 清理临时库。
  *  ② Gate 7 升级：CREATE `chat_backend_test_upgrade0010_<suffix>` → 临时迁移目录只含 0000~0010
- *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0012 → 断言 Gate 7/7.5
+ *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0013 → 断言 Gate 7/7.5/8
  *     两表、索引、CHECK、哨兵数据保留与二次 migrate 幂等 → 清理临时库。
  *  ③ v0.1 升级：从 release 内置、逐文件校验的权威 v0.1 fixture 读取 0000~0003 journal/SQL
- *     → 构造核心 FK/非空哨兵图 → 用当前标准入口升级 0004~0012 → 验证 schema、数据保留与幂等。
+ *     → 构造核心 FK/非空哨兵图 → 用当前标准入口升级 0004~0013 → 验证 schema、数据保留与幂等。
+ *  ④ 0012 升级：构造唯一账号与历史附件哨兵 → 应用 0013 → 验证 owner 回填、状态机/FK/索引与幂等。
  *
- * 受控环境可预先创建三个 `_test` 数据库，再通过 `MIGRATION_VERIFY_EMPTY_DB`、
- * `MIGRATION_VERIFY_UPGRADE_DB` 与 `MIGRATION_VERIFY_V01_DB` 交给本脚本验证；此模式不创建或
+ * 受控环境可预先创建四个 `_test` 数据库，再通过 `MIGRATION_VERIFY_EMPTY_DB`、
+ * `MIGRATION_VERIFY_UPGRADE_DB`、`MIGRATION_VERIFY_V01_DB` 与 `MIGRATION_VERIFY_0012_DB` 交给本脚本验证；此模式不创建或
  * 删除数据库，适用于业务 role 没有 CREATEDB、由 postgres peer auth 在脚本外管理测试库生命周期的场景。
  *
  * 权限：CREATE / DROP DATABASE 需 postgres superuser 或 `chat_backend` role 的 CREATEDB 权限；
@@ -60,6 +61,7 @@ const KEY_INDEXES = [
   'tool_call_generation_seq_uq',
   // Gate 3：附件索引抽查
   'attachment_asset_storage_key_uq',
+  'attachment_asset_owner_user_id_idx',
   'message_attachment_message_attachment_uq',
   'message_attachment_message_ordinal_uq',
   'attachment_derivative_uq',
@@ -237,7 +239,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 13) throw new Error(`migration journal 应有 13 项（0000~0012），实际 ${entries.length}`);
+  if (entries.length !== 14) throw new Error(`migration journal 应有 14 项（0000~0013），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -245,8 +247,8 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[12]?.tag.startsWith('0012_')) throw new Error('migration journal 最后一项必须是 0012');
-  console.log('[journal] 0000~0012 连续，SQL 文件均存在');
+  if (!entries[13]?.tag.startsWith('0013_')) throw new Error('migration journal 最后一项必须是 0013');
+  console.log('[journal] 0000~0013 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
@@ -342,12 +344,30 @@ async function assertFullSchema(databaseUrl: string, label: string): Promise<voi
     throw new Error(`[${label}] CHECK 约束断言失败：缺失 ${missingChecks.join(', ')}`);
   }
 
+  const attachmentContract = await query(databaseUrl, `
+    SELECT
+      (SELECT is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'attachment_asset' AND column_name = 'owner_user_id') AS owner_nullable,
+      (SELECT pg_get_constraintdef(c.oid)
+         FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+        WHERE r.relname = 'attachment_asset' AND c.conname = 'attachment_asset_owner_user_id_user_account_id_fk') AS owner_fk,
+      (SELECT pg_get_constraintdef(c.oid)
+         FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+        WHERE r.relname = 'attachment_asset' AND c.conname = 'attachment_asset_status_check') AS status_check`);
+  const contract = attachmentContract[0];
+  if (contract?.owner_nullable !== 'YES'
+      || !String(contract.owner_fk ?? '').includes('ON DELETE RESTRICT')
+      || !String(contract.status_check ?? '').includes('pending_publish')
+      || !String(contract.status_check ?? '').includes('delete_pending')) {
+    throw new Error(`[${label}] Gate 8 attachment owner/status/FK 契约不匹配`);
+  }
+
   console.log(
     `[${label}] 断言通过：${KEY_TABLES.length} 表（+ __drizzle_migrations）+ ${KEY_INDEXES.length} 关键索引 + ${KEY_CHECKS.length} 关键 CHECK`,
   );
 }
 
-// ── 0010 → 0012 升级 ────────────────────────────────────────────────────────────────────
+// ── 历史基线升级 ─────────────────────────────────────────────────────────────────────────
 /** 构造只含 0000~lastIndex 的临时迁移目录（复制 SQL + 精简 _journal.json）。 */
 function buildMigrationsFolderThrough(lastIndex: number): string {
   const dir = mkdtempSync(join(tmpdir(), `drizzle-through-${lastIndex}-`));
@@ -390,7 +410,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
     );
 
     await runMigrations(url, DRIZZLE_DIR);
-    console.log('[upgrade0010] 0011~0012 应用完成');
+    console.log('[upgrade0010] 0011~0013 应用完成');
     await assertFullSchema(url, 'upgrade0010');
 
     const rows = await query(url, `SELECT value FROM settings WHERE key = 'gate7-migration-sentinel'`);
@@ -400,7 +420,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
 
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade0010-recheck');
-    console.log('[upgrade0010] 0010 → 0012、数据保留与二次 migrate 幂等通过');
+    console.log('[upgrade0010] 0010 → 0013、数据保留与二次 migrate 幂等通过');
   } finally {
     rmSync(through0010Dir, { recursive: true, force: true });
   }
@@ -449,9 +469,43 @@ async function verifyV01Upgrade(databaseUrl: string, upgradeDb: string): Promise
     }
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade-v01-recheck');
-    console.log('[upgrade-v01] v0.1 (0000~0003) → 0012, sentinel preservation and idempotency passed');
+    console.log('[upgrade-v01] v0.1 (0000~0003) → 0013, sentinel preservation and idempotency passed');
   } finally {
     rmSync(v01Dir, { recursive: true, force: true });
+  }
+}
+
+async function verify0012Upgrade(databaseUrl: string, upgradeDb: string): Promise<void> {
+  const url = dbUrl(databaseUrl, upgradeDb);
+  const through0012Dir = buildMigrationsFolderThrough(12);
+  try {
+    await runMigrations(url, through0012Dir);
+    console.log('[upgrade0012] 0000~0012 应用完成（Gate 7.5 基线构造成功）');
+    await query(url, `
+      INSERT INTO user_account (id, username, password_hash, password_algorithm, created_at, updated_at)
+      VALUES ('gate8_attachment_owner', 'gate8-sentinel', 'non-secret-sentinel', 'scrypt', now(), now());
+      INSERT INTO attachment_asset
+        (id, storage_key, original_name, mime_type, size_bytes, sha256, kind, status, metadata, created_at)
+      VALUES
+        ('gate8_attachment_sentinel', 'gate8-attachment-sentinel', 'sentinel.png', 'image/png', 1,
+         repeat('a', 64), 'image', 'ready', '{"safe":true}'::jsonb, now());
+    `);
+    await runMigrations(url, DRIZZLE_DIR);
+    await assertFullSchema(url, 'upgrade0012');
+    const rows = await query(url, `
+      SELECT owner_user_id, status, metadata
+        FROM attachment_asset
+       WHERE id = 'gate8_attachment_sentinel'`);
+    const row = rows[0];
+    if (rows.length !== 1 || row?.owner_user_id !== 'gate8_attachment_owner' || row?.status !== 'ready'
+        || (row?.metadata as { safe?: boolean } | undefined)?.safe !== true) {
+      throw new Error('[upgrade0012] 0012 attachment sentinel owner/data was not preserved');
+    }
+    await runMigrations(url, DRIZZLE_DIR);
+    await assertFullSchema(url, 'upgrade0012-recheck');
+    console.log('[upgrade0012] 0012 → 0013、owner 回填、数据保留与二次 migrate 幂等通过');
+  } finally {
+    rmSync(through0012Dir, { recursive: true, force: true });
   }
 }
 
@@ -467,6 +521,7 @@ export interface ExternalVerificationOps {
   assertFullSchema: (databaseUrl: string, label: string) => Promise<void>;
   verify0010Upgrade: (databaseUrl: string, upgradeDb: string) => Promise<void>;
   verifyV01Upgrade: (databaseUrl: string, upgradeDb: string) => Promise<void>;
+  verify0012Upgrade: (databaseUrl: string, upgradeDb: string) => Promise<void>;
   /** Present so tests can prove the externally-managed path never drops its targets. */
   dropDatabase: (databaseUrl: string, name: string) => Promise<void>;
 }
@@ -499,6 +554,7 @@ const REAL_EXTERNAL_OPS: ExternalVerificationOps = {
   assertFullSchema,
   verify0010Upgrade,
   verifyV01Upgrade,
+  verify0012Upgrade,
   dropDatabase,
 };
 
@@ -511,14 +567,16 @@ export async function verifyExternallyManagedDatabases(
   verifyDb: string,
   upgradeDb: string,
   v01UpgradeDb: string,
+  upgrade0012Db: string,
   ops: ExternalVerificationOps = REAL_EXTERNAL_OPS,
 ): Promise<void> {
   assertTestDatabaseName(verifyDb, '空库验证目标');
   assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
   assertTestDatabaseName(v01UpgradeDb, 'v0.1 升级验证目标');
-  if (new Set([verifyDb, upgradeDb, v01UpgradeDb]).size !== 3) throw new Error('三个验证目标必须使用不同的 _test 数据库');
+  assertTestDatabaseName(upgrade0012Db, '0012 升级验证目标');
+  if (new Set([verifyDb, upgradeDb, v01UpgradeDb, upgrade0012Db]).size !== 4) throw new Error('四个验证目标必须使用不同的 _test 数据库');
 
-  const targets = [['空库验证目标', verifyDb], ['0010 升级验证目标', upgradeDb], ['v0.1 升级验证目标', v01UpgradeDb]] as const;
+  const targets = [['空库验证目标', verifyDb], ['0010 升级验证目标', upgradeDb], ['v0.1 升级验证目标', v01UpgradeDb], ['0012 升级验证目标', upgrade0012Db]] as const;
   const preflights = await Promise.all(targets.map(async ([label, name]) => {
     try {
       return { label, name, state: await ops.inspectDatabase(dbUrl(databaseUrl, name)) };
@@ -535,16 +593,17 @@ export async function verifyExternallyManagedDatabases(
     }
   }
 
-  console.log(`[targets] empty=${verifyDb} upgrade0010=${upgradeDb} upgrade_v01=${v01UpgradeDb} environment=test externally_managed=true`);
+  console.log(`[targets] empty=${verifyDb} upgrade0010=${upgradeDb} upgrade_v01=${v01UpgradeDb} upgrade0012=${upgrade0012Db} environment=test externally_managed=true`);
   const verifyUrl = dbUrl(databaseUrl, verifyDb);
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
-  console.log('[verify] 空库全量 migrate（0000~0012）完成');
+  console.log('[verify] 空库全量 migrate（0000~0013）完成');
   await ops.assertFullSchema(verifyUrl, 'verify');
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
   console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
   await ops.assertFullSchema(verifyUrl, 'verify-recheck');
   await ops.verify0010Upgrade(databaseUrl, upgradeDb);
   await ops.verifyV01Upgrade(databaseUrl, v01UpgradeDb);
+  await ops.verify0012Upgrade(databaseUrl, upgrade0012Db);
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────────────────────────
@@ -560,22 +619,25 @@ export async function main(): Promise<void> {
   const suppliedVerifyDb = process.env.MIGRATION_VERIFY_EMPTY_DB?.trim();
   const suppliedUpgradeDb = process.env.MIGRATION_VERIFY_UPGRADE_DB?.trim();
   const suppliedV01UpgradeDb = process.env.MIGRATION_VERIFY_V01_DB?.trim();
-  const suppliedCount = [suppliedVerifyDb, suppliedUpgradeDb, suppliedV01UpgradeDb].filter((value) => value !== undefined).length;
-  if (suppliedCount !== 0 && suppliedCount !== 3) {
-    throw new Error('MIGRATION_VERIFY_EMPTY_DB、MIGRATION_VERIFY_UPGRADE_DB 与 MIGRATION_VERIFY_V01_DB 必须同时设置或同时省略');
+  const supplied0012UpgradeDb = process.env.MIGRATION_VERIFY_0012_DB?.trim();
+  const suppliedCount = [suppliedVerifyDb, suppliedUpgradeDb, suppliedV01UpgradeDb, supplied0012UpgradeDb].filter((value) => value !== undefined).length;
+  if (suppliedCount !== 0 && suppliedCount !== 4) {
+    throw new Error('MIGRATION_VERIFY_EMPTY_DB、MIGRATION_VERIFY_UPGRADE_DB、MIGRATION_VERIFY_V01_DB 与 MIGRATION_VERIFY_0012_DB 必须同时设置或同时省略');
   }
-  const externallyManaged = suppliedCount === 3;
+  const externallyManaged = suppliedCount === 4;
   const verifyDb = suppliedVerifyDb ?? `chat_backend_test_verify_${suffix}`;
   const upgradeDb = suppliedUpgradeDb ?? `chat_backend_test_upgrade0010_${suffix}`;
   const v01UpgradeDb = suppliedV01UpgradeDb ?? `chat_backend_test_upgrade_v01_${suffix}`;
+  const upgrade0012Db = supplied0012UpgradeDb ?? `chat_backend_test_upgrade0012_${suffix}`;
   assertTestDatabaseName(verifyDb, '空库验证目标');
   assertTestDatabaseName(upgradeDb, '0010 升级验证目标');
   assertTestDatabaseName(v01UpgradeDb, 'v0.1 升级验证目标');
-  if (new Set([verifyDb, upgradeDb, v01UpgradeDb]).size !== 3) throw new Error('三个验证目标必须使用不同的 _test 数据库');
+  assertTestDatabaseName(upgrade0012Db, '0012 升级验证目标');
+  if (new Set([verifyDb, upgradeDb, v01UpgradeDb, upgrade0012Db]).size !== 4) throw new Error('四个验证目标必须使用不同的 _test 数据库');
 
   if (externallyManaged) {
-    await verifyExternallyManagedDatabases(databaseUrl, verifyDb, upgradeDb, v01UpgradeDb);
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0012 + 空库/幂等 + 0010→0012 + v0.1→0012');
+    await verifyExternallyManagedDatabases(databaseUrl, verifyDb, upgradeDb, v01UpgradeDb, upgrade0012Db);
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0013 + 空库/幂等 + 0010→0013 + v0.1→0013 + 0012→0013');
     return;
   }
 
@@ -592,10 +654,11 @@ export async function main(): Promise<void> {
     if (probed) await probe.end().catch(() => undefined);
   }
 
-  console.log(`[targets] empty=${verifyDb} upgrade0010=${upgradeDb} upgrade_v01=${v01UpgradeDb} environment=test externally_managed=${externallyManaged}`);
+  console.log(`[targets] empty=${verifyDb} upgrade0010=${upgradeDb} upgrade_v01=${v01UpgradeDb} upgrade0012=${upgrade0012Db} environment=test externally_managed=${externallyManaged}`);
   let verifyCreated = false;
   let upgradeCreated = false;
   let v01UpgradeCreated = false;
+  let upgrade0012Created = false;
 
   try {
     // ── ① 空库全量执行 ─────────────────────────────────────────────────────────────────
@@ -605,7 +668,7 @@ export async function main(): Promise<void> {
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
-    console.log('[verify] 空库全量 migrate（0000~0012）完成');
+    console.log('[verify] 空库全量 migrate（0000~0013）完成');
     await assertFullSchema(verifyUrl, 'verify');
 
     // 幂等重跑：再次执行不得报重复对象错误
@@ -613,7 +676,7 @@ export async function main(): Promise<void> {
     console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
     await assertFullSchema(verifyUrl, 'verify-recheck');
 
-    // ── ② 0010 → 0012 升级 ──────────────────────────────────────────────────────────────
+    // ── ② 0010 → 0013 升级 ──────────────────────────────────────────────────────────────
     console.log(`[upgrade0010] 使用临时测试库 ${upgradeDb}`);
     await createDatabase(databaseUrl, upgradeDb);
     upgradeCreated = true;
@@ -624,7 +687,12 @@ export async function main(): Promise<void> {
     v01UpgradeCreated = true;
     await verifyV01Upgrade(databaseUrl, v01UpgradeDb);
 
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0012 + 空库/幂等 + 0010→0012 + v0.1→0012');
+    console.log(`[upgrade0012] 使用临时测试库 ${upgrade0012Db}`);
+    await createDatabase(databaseUrl, upgrade0012Db);
+    upgrade0012Created = true;
+    await verify0012Upgrade(databaseUrl, upgrade0012Db);
+
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0013 + 空库/幂等 + 0010→0013 + v0.1→0013 + 0012→0013');
   } finally {
     if (verifyCreated) {
       console.log(`[verify] 清理临时库 ${verifyDb}`);
@@ -637,6 +705,10 @@ export async function main(): Promise<void> {
     if (v01UpgradeCreated) {
       console.log(`[upgrade-v01] 清理临时库 ${v01UpgradeDb}`);
       await dropDatabase(databaseUrl, v01UpgradeDb);
+    }
+    if (upgrade0012Created) {
+      console.log(`[upgrade0012] 清理临时库 ${upgrade0012Db}`);
+      await dropDatabase(databaseUrl, upgrade0012Db);
     }
   }
 }

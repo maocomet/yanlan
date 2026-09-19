@@ -70,7 +70,7 @@ export function toAttachmentSummaryDto(row: AttachmentAssetRow) {
     size_bytes: row.sizeBytes,
     kind: row.kind,
     status: row.status,
-    content_url: `/api/v1/attachments/${row.id}/content`,
+    content_url: row.status === 'ready' ? `/api/v1/attachments/${row.id}/content` : null,
     created_at: row.createdAt.toISOString(),
   };
 }
@@ -110,8 +110,8 @@ export function toAttachmentDto(row: AttachmentAssetRow, derivatives: Attachment
     metadata: row.metadata,
     processing_status: computeAttachmentProcessingStatus(derivatives, row.status),
     derivatives: derivatives.map(toDerivativeDto),
-    content_url: `/api/v1/attachments/${row.id}/content`,
-    thumbnail_url: thumbnail !== undefined ? `/api/v1/attachments/${row.id}/thumbnail` : null,
+    content_url: row.status === 'ready' ? `/api/v1/attachments/${row.id}/content` : null,
+    thumbnail_url: row.status === 'ready' && thumbnail !== undefined ? `/api/v1/attachments/${row.id}/thumbnail` : null,
     created_at: row.createdAt.toISOString(),
   };
 }
