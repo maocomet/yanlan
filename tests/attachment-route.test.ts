@@ -622,15 +622,9 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     });
     expect(nf.statusCode).toBe(404);
     expect(nf.json().error.code).toBe('attachment_not_found');
-    // 软删后不可绑定（先引用再删 → 软删，再尝试绑定）
-    const first = await app.inject({
-      method: 'POST',
-      url: `/api/v1/conversations/${conversationId}/messages`,
-      headers: AUTH,
-      payload: { content: 'x', attachment_ids: [id] },
-    });
-    expect(first.statusCode).toBe(201);
-    await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
+    // 未引用附件删除完成后不可再绑定；已引用资源的 in_use 语义由独立用例覆盖。
+    const deleted = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
+    expect(deleted.statusCode).toBe(204);
     const softDeleted = await app.inject({
       method: 'POST',
       url: `/api/v1/conversations/${conversationId}/messages`,
