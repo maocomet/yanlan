@@ -62,8 +62,9 @@ export function applyIdempotency(app: FastifyInstance, deps: IdempotencyDeps): v
 
     if (result.kind === 'replay') {
       req.idem = { scope, key: header, requestHash, replayed: true };
-      reply.code(result.status).send(result.snapshot ?? {});
-      return; // 期望：preHandler 内 send → 生命周期短路，不再进入 handler
+      // Fastify async hooks 必须 return reply 才会切断 promise chain；仅 send 后 return void
+      // 仍可能继续执行 handler，造成幂等响应已重放但业务写入被重复触发。
+      return reply.code(result.status).send(result.snapshot ?? {});
     }
     if (result.kind === 'conflict') {
       throw new AppError('conflict', {

@@ -15,17 +15,24 @@ export interface TestRoutesDeps {
  */
 export function registerTestRoutes(app: FastifyInstance, deps: TestRoutesDeps): void {
   if (deps.idempotencyService === undefined) return;
+  let idempotencyHandlerExecutions = 0;
 
   app.post(
     '/__test/idempotency-resource',
     { config: { idempotent: true, resourceType: 'idempotency_test_resource' } },
     async (req, reply) => {
+      idempotencyHandlerExecutions += 1;
       const body = (req.body ?? {}) as { name?: string };
       const id = ulid();
       req.idemResourceId = id;
       reply.code(201);
       return {
-        resource: { id, name: body.name ?? 'unnamed', created_at: new Date().toISOString() },
+        resource: {
+          id,
+          name: body.name ?? 'unnamed',
+          created_at: new Date().toISOString(),
+          handler_execution_count: idempotencyHandlerExecutions,
+        },
       };
     },
   );
