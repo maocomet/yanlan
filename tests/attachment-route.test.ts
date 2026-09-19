@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
+  AgentProfileRepository,
   AttachmentAssetRepository,
   GenerationAttachmentLinkRepository,
   GenerationRepository,

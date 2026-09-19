@@ -305,8 +305,8 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     });
     const [img, pdf] = assets;
     const expectedParts = [
-      { type: 'image', attachmentId: img!.id, mimeType: 'image/png', filename: 'photo.png', sha256: 's1'.repeat(32), metadata: { width: 10, height: 10 } },
-      { type: 'file', attachmentId: pdf!.id, mimeType: 'application/pdf', filename: 'doc.pdf', sha256: 's2'.repeat(32), metadata: { width: 10, height: 10 } },
+      { type: 'image', attachmentId: img!.id, mimeType: 'image/png', filename: 'photo.png', sha256: 's1'.repeat(32), sizeBytes: 100, metadata: { width: 10, height: 10 } },
+      { type: 'file', attachmentId: pdf!.id, mimeType: 'application/pdf', filename: 'doc.pdf', sha256: 's2'.repeat(32), sizeBytes: 100, metadata: { width: 10, height: 10 } },
     ];
 
     // Generation 创建事务：ContextAssembler 读 message_attachment → 有序 parts（图片在前，PDF file 在后，
