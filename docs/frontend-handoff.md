@@ -305,7 +305,9 @@ type Ping = { t: number };
 6. `tool.completed` 的 result 可能只是摘要；需要详情时再请求 `/tool-calls/:id`。
 7. JSON 解析失败、未知事件名或单帧异常不得破坏整个会话；记录 `request_id`/generation id，重新获取快照。
 8. `tool.approval_required` 只显示“允许一次/拒绝”；多标签重复决定以服务端首个终态为准。401 要求重新登录，409 表示已决定/上下文冲突，410 表示过期；不得自动批准或重放。
-9. `input_attachments` 只用于元数据卡片。字节仍通过受认证 content endpoint 获取；上传的 `queued/uploading/processing/ready/failed` 状态必须可见，失败重试复用文件但创建新上传动作，不能自动创建第二个 Generation。
+9. `input_attachments` 只用于元数据卡片。字节仍通过受认证 content endpoint 获取；上传的 `queued/uploading/processing/ready/failed` 状态必须可见，失败重试复用同一 `Idempotency-Key` 与原始字节，不得自动创建第二个资产、消息或 Generation。同 key 但文件字节/文件名/MIME 改变时后端返回 409，客户端必须创建新的上传动作。
+10. `pending_publish`、`delete_pending` 是服务端内部恢复态，客户端不得构造可读 URL；DTO 没有 `content_url` 即按不可读处理。DELETE 返回 202 时显示“正在清理，可稍后重试”，不能继续把该附件加入消息。
+11. 私有附件 Blob URL 在移除、重试替换、消息元素销毁、退出登录和终态认证失败时立即 revoke；不得把附件正文、Blob URL 或受认证响应写入 Cache Storage、Service Worker、localStorage 或日志。
 
 ## 7. 头像接口的特殊说明
 

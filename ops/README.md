@@ -70,16 +70,16 @@ ops/deploy.sh /path/to/yanlan-release.tgz
 
 `ops/deploy.sh` 自动完成：建 release → `npm ci --omit=dev` → preflight → 原子切 `current` → restart → healthz/readyz → 失败切回 previous。**旧 release 一律保留，不自动删除。**
 
-### migration 0000–0012 门禁
+### migration 0000–0013 门禁
 
 1. 记录当前 release、服务状态、`healthz/readyz`、数据库精确名称和 Drizzle journal；确认无 active Generation/Worker run 与非 idle 会话。
 2. 先运行 `ops/backup.sh`，并用 `pg_restore --list` 校验新备份；记录文件名和回滚点，不在报告中记录连接串或 Secret。
 3. 使用标准构建产物：`npm run build:scripts` 后入口必须是 `dist/scripts/migrate.js` 与 `dist/scripts/verify-migrations.js`，禁止使用含 checkout/worktree 名的路径。
 4. `DATABASE_URL` 只由 root-owned 环境在进程内提供；先只读核验 `current_database()` 精确匹配目标。存在 staging/production/共享库歧义时立即停止。
-5. 执行 `npm run db:migrate`，再执行 `npm run verify:migrations`。验收 journal 必须连续为 `0000`–`0012`，并检查关键 FK/ON DELETE、CHECK、索引、回填哨兵和既有数据计数；第二次 migrate 必须幂等。
+5. 执行 `npm run db:migrate`，再执行 `npm run verify:migrations`。验收 journal 必须连续为 `0000`–`0013`，并检查关键 FK/ON DELETE、CHECK、索引、回填哨兵和既有数据计数；第二次 migrate 必须幂等。`0013` 新增附件 owner、发布/删除恢复状态与 owner 索引；历史行仅在可唯一确定用户时回填，否则保持 `NULL` 并在读取/关联路径 fail-closed。
 6. 原子切换 release，正常重启 Backend/Worker，再验 `healthz/readyz`、socket owner/group/mode、active run/Generation 和非 idle DB session 均收口。
 
-仓库 verifier 支持空库、`0010→0012` 与权威 `v0.1-backend`（该 tag 的 `0000`–`0003`）升级路径。真实演练只能使用名称明确以 `_test` 结尾的一次性隔离数据库，结束后精确删除并确认不存在。
+仓库 verifier 支持空库、`0010→0013`、`0012→0013` 与权威 `v0.1-backend`（该 tag 的 `0000`–`0003`）升级路径。真实演练只能使用名称明确以 `_test` 结尾的一次性隔离数据库，结束后精确删除并确认不存在。
 
 ## 回滚（应用级）
 

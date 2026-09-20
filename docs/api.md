@@ -15,6 +15,7 @@
   ```
   `request_id` 恒有。错误码 → HTTP 状态映射见下方表格。
 - **Idempotency-Key**：带 `Idempotency-Key` 头的**幂等 POST** 路由（conversation 创建 / 消息写入 / generation 创建 / retry）判重：同资源 + 同 key + 同 body → 重放原 status + 原响应；同资源 + 同 key + 不同 body → `409 conflict`。不带该头 → 正常执行（幂等可选）。`scope` 按实际请求路径（去 query）隔离。PATCH（消息编辑）**不扩展**幂等协议。
+- **幂等 replay 短路**：命中 replay 后 Fastify `preHandler` 必须直接返回原响应，不再执行业务 handler；响应重放和业务副作用都只能发生一次。
 - **时间**：一律 ISO 8601；可空时间字段为 `null`（不做空串兜底）。
 - **Rate limit**（8.0，默认关闭，生产开启）：超限 → `429 rate_limit` + `retry_after_seconds`。
 
@@ -31,6 +32,9 @@
 | `invalid_state` | 409 | 已软删会话只读（消息写入 / 编辑 / 删除） |
 | `edit_window_expired` | 409 | 消息超过限时编辑窗口 |
 | `avatar_in_use` | 409 | 删除被 `agent_avatar_state` 引用的头像资源 |
+| `attachment_not_found` | 404 | 附件不存在、未就绪、已删除或不属于当前账号（统一 fail-closed） |
+| `attachment_in_use` | 409 | 附件已被消息或 Generation 引用，不能删除 |
+| `attachment_processing` | 409 | 附件或所需派生物尚未就绪 |
 | `generation_in_progress` | 409 | 同会话已有 active Generation |
 | `context_budget_exceeded` | 422 | 上下文超出 token 预算 |
 | `rate_limit` | 429 | 滑动窗口限流 |
@@ -143,6 +147,29 @@ Agent 详情（含 profile / runtime_config）。
 只读修订历史。
 - 200：`{ "revisions":[ { "id","message_id","revision_seq","content_before","edited_at","edited_by" } ] }`
 - 404
+
+---
+
+## Attachment
+
+附件端点只接受有效 device-session cookie；legacy Bearer-only 不获得附件身份。`attachment_asset.owner_user_id` 是读取、关联、删除和配额的共同权限边界。服务端只向客户端公开 `ready` 资源；`pending_publish`、`delete_pending` 与 `failed` 是内部可恢复状态，旧客户端按不可读处理。
+
+### `POST /api/v1/attachments`
+单文件 `multipart/form-data` 上传，字段名固定为 `file`；额外字段/文件、空文件、超限、声明长度或 MIME 欺骗均 fail-closed。
+- 可选 `Idempotency-Key`。指纹绑定用户、路由作用域、规范化文件名、服务端 sniff 后 MIME、实际字节数与流式 SHA-256；同 key 同字节重放原 201，不重复资产/派生/审计/配额/通知；任一绑定字段变化 → `409 conflict`。
+- 文件先写随机、有界的内部 staging 路径。资产、派生、幂等记录和 AuditLog 同一 DB 事务提交后，才以同文件系统原子 rename 发布；发布失败保留 `pending_publish` 供 reconciler 幂等恢复，正式读取路径不可见。
+- 201：`{ "attachment":AttachmentDto }`，其中 `content_url` 仅在 `ready` 时存在；DTO 不含磁盘路径、`storage_key` 或正文。
+
+### `GET /api/v1/attachments/:id` / `GET|HEAD /api/v1/attachments/:id/content`
+仅当前用户的 `ready` 附件可读；正文响应为 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`，支持合法单 Range。不存在、越权、未发布或删除中统一为 `404 attachment_not_found`。
+
+### `GET /api/v1/attachments/:id/thumbnail`
+缩略图已就绪时返回私有字节；尚未生成 → `404 thumbnail_not_available`。正文与缩略图均不得进入 Service Worker / Cache Storage / localStorage。
+
+### `DELETE /api/v1/attachments/:id`
+锁序固定为 `attachment_asset(id 升序) → 引用主体`。有消息或 Generation 引用 → `409 attachment_in_use`；未引用资源事务内进入 `delete_pending` 并审计，commit 后隔离/删除文件。完成 → 204；文件清理失败 → 202 + 不可读状态，由 reconciler 重试；重复删除幂等。审计失败必须回滚，且不删除文件、不发布 `sync.updated`。
+
+消息 `attachment_ids` 在同一事务内按上述 asset 锁序验证 owner + `ready`，再锁 conversation 并写 message/link；attach-vs-delete 不存在事务外 TOCTOU。成功 commit 后才恰好一次通知，冲突、重放、回滚或无变化不通知。
 
 ---
 
