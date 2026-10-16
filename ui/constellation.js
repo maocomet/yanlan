@@ -38,24 +38,7 @@
     close,
     document.documentElement.dataset.reducedMotion === "true" ? 100 : 1600,
   );
-  const motion = document.createElement("button");
-  motion.type = "button";
-  motion.className = "v03-motion";
-  motion.textContent = "✧ 动效";
-  motion.setAttribute("aria-label", "减少动态效果");
-  motion.setAttribute(
-    "aria-pressed",
-    document.documentElement.dataset.reducedMotion,
-  );
-  motion.onclick = () => {
-    const v = document.documentElement.dataset.reducedMotion !== "true";
-    document.documentElement.dataset.reducedMotion = String(v);
-    motion.setAttribute("aria-pressed", String(v));
-    try {
-      localStorage.setItem("yanlan.reduce-motion", String(v));
-    } catch {}
-  };
-  document.querySelector(".app")?.append(motion);
+  reduced.addEventListener('change',()=>{document.documentElement.dataset.reducedMotion=String(choice==='true'||reduced.matches);});
   document.addEventListener("visibilitychange", () => {
     stars.style.display = document.hidden ? "none" : "";
   });

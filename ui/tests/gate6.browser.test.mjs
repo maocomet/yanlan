@@ -56,6 +56,7 @@ try {
     connections: [], connectionLoadFailures: 0, modelRefreshCalls: 0, uploadCalls: 0, messageCalls: 0,
     messageKeys: [], failFirstMessage: true, syncBootstrapCalls: 0, syncReset: false,
     modelRefreshError: 0, preferenceConflict: false, generationCalls: 0, streamCalls: 0,
+    abortCalls: 0, abortFailures: 0, holdAbort: false, abortResolvers: [], holdMessage: false, messageResolvers: [],
     holdGenerationStreams: false, generationStreamEvent: 'generation.completed', streamResolvers: [],
     syncEventStatus: 200, syncEventCalls: 0, uploadStatus: 201, holdUpload: false, uploadResolvers: [],
     attachmentByteStatus: { thumbnail: 404, content: 200 }, attachmentByteCalls: { thumbnail: 0, content: 0 },
@@ -114,10 +115,16 @@ try {
     if (path === '/attachments/att1/content') { mock.attachmentByteCalls.content += 1; if (mock.attachmentByteStatus.content === 401) return json(route, 401, { error: { code: 'session_invalid' } }); return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64') }); }
     if (path === '/attachments/pdf1') return json(route, 200, { attachment: { id: 'pdf1', metadata: { page_count: 7 } } });
     if (path === '/attachments/audio1/content') return route.fulfill({ status: 200, contentType: 'audio/mpeg', body: Buffer.from([0x49, 0x44, 0x33, 0x04]) });
-    if (path === '/conversations/c1/messages' && method === 'POST') { mock.messageCalls += 1; mock.messageKeys.push(request.headers()['idempotency-key']); if (mock.failFirstMessage) { mock.failFirstMessage = false; return json(route, 500, { error: { code: 'internal_error', user_message: '暂时失败' } }); } const body = request.postDataJSON(); return json(route, 201, { message: { id: 'm1', conversation_id: 'c1', role: 'user', author_kind: 'user', content: body.content, attachments: [{ id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready' }], created_at: new Date().toISOString(), deleted_at: null } }); }
+    if (path === '/conversations/c1/messages' && method === 'POST') { mock.messageCalls += 1; if(mock.holdMessage)await new Promise(resolveMessage=>mock.messageResolvers.push(resolveMessage)); mock.messageKeys.push(request.headers()['idempotency-key']); if (mock.failFirstMessage) { mock.failFirstMessage = false; return json(route, 500, { error: { code: 'internal_error', user_message: '暂时失败' } }); } const body = request.postDataJSON(); return json(route, 201, { message: { id: 'm1', conversation_id: 'c1', role: 'user', author_kind: 'user', content: body.content, attachments: [{ id: 'att1', original_name: 'tiny.png', mime_type: 'image/png', size_bytes: 68, kind: 'image', status: 'ready' }], created_at: new Date().toISOString(), deleted_at: null } }); }
     if (/^\/conversations\/first-\d+\/messages$/.test(path) && method === 'POST') { mock.firstMessageCalls += 1; const body = request.postDataJSON(); return json(route, 201, { message: { id: 'first-message', conversation_id: path.split('/')[2], role: 'user', author_kind: 'user', content: body.content, attachments: [], created_at: new Date().toISOString(), deleted_at: null } }); }
     if (path === '/conversations/c1/generations' && method === 'POST') { mock.generationCalls += 1; return json(route, 202, { generation: { generation_id: `g${mock.generationCalls}` } }); }
     if (/^\/conversations\/first-\d+\/generations$/.test(path) && method === 'POST') { mock.generationCalls += 1; return json(route, 202, { generation: { generation_id: `g${mock.generationCalls}` } }); }
+    if (/^\/generations\/g\d+\/abort$/.test(path) && method === 'POST') {
+      mock.abortCalls++; if(mock.abortFailures-- > 0)return json(route,503,{error:{code:'provider_error',user_message:'模拟停止失败'}});
+      if(mock.holdAbort)await new Promise(resolveAbort=>mock.abortResolvers.push(resolveAbort));
+      mock.generationStreamEvent='generation.aborted';mock.streamResolvers.splice(0).forEach(resolveStream=>resolveStream());
+      return json(route,200,{generation:{generation_id:path.split('/')[2],status:'aborted'}});
+    }
     if (/^\/generations\/g\d+\/stream$/.test(path)) { mock.streamCalls += 1; if (mock.holdGenerationStreams) await new Promise((resolveStream) => mock.streamResolvers.push(resolveStream)); const generationId = path.split('/')[2]; const event = mock.generationStreamEvent; return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `id: 1\nevent: ${event}\ndata: {"generation_id":"${generationId}","status":"${event.split('.')[1]}","message_ids":[]}\n\n` }); }
     if (/^\/generations\/g\d+$/.test(path)) { const generationId = path.split('/')[2]; return json(route, 200, { generation: { generation_id: generationId, status: mock.generationStreamEvent.split('.')[1], output_messages: [] } }); }
     return json(route, 404, { error: { code: 'not_found', message: path } });
@@ -325,7 +332,8 @@ try {
   await Promise.all([page.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true }))), page2.evaluate(() => document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click', { bubbles: true })))]);
   await waitFor(() => mock.messageCalls === 1 && mock.generationCalls === 1 && mock.streamCalls === 2, 'two-window generation start');
   assert.equal(await page.evaluate(() => activeGeneration), 'g1'); assert.equal(await page2.evaluate(() => activeGeneration), 'g1');
-  assert.equal(await page.locator('#sendBtn').isDisabled(), true); assert.equal(await page2.locator('#sendBtn').isDisabled(), true);
+  assert.equal(await page.locator('#sendBtn').isDisabled(), false); assert.equal(await page2.locator('#sendBtn').isDisabled(), false);
+  assert.equal(await page.locator('#sendBtn').getAttribute('aria-label'), '停止生成');assert.equal(await page.locator('#abortBtn').count(),0);
   mock.streamResolvers.splice(0).forEach((resolveStream) => resolveStream());
   await Promise.all([page.waitForFunction(() => activeGeneration === null), page2.waitForFunction(() => activeGeneration === null)]);
 
@@ -333,7 +341,14 @@ try {
   await page.fill('#msgInput', '中止后应解锁'); await page.click('#sendBtn');
   await waitFor(() => mock.generationCalls === 2 && mock.streamCalls === 4, 'aborted generation followers');
   assert.equal(await page2.evaluate(() => activeGeneration), 'g2');
-  mock.streamResolvers.splice(0).forEach((resolveStream) => resolveStream());
+  const actionBox=await page.locator('#sendBtn').boundingBox();
+  mock.abortFailures=1;await page.click('#sendBtn');
+  await waitFor(()=>mock.abortCalls===1,'abort failure submitted');await page.waitForFunction(()=>document.getElementById('sendBtn').dataset.state==='generating');
+  mock.holdAbort=true;await page.click('#sendBtn');await waitFor(()=>mock.abortCalls===2,'abort retry submitted');
+  assert.equal(await page.locator('#sendBtn').getAttribute('data-state'),'stopping');assert.equal(await page.locator('#sendBtn').isDisabled(),true);
+  assert.deepEqual(await page.locator('#sendBtn').boundingBox(),actionBox);
+  await page.evaluate(()=>document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click',{bubbles:true})));
+  assert.equal(mock.abortCalls,2);mock.abortResolvers.splice(0).forEach(resolveAbort=>resolveAbort());mock.holdAbort=false;
   await Promise.all([page.waitForFunction(() => activeGeneration === null), page2.waitForFunction(() => activeGeneration === null)]);
   mock.holdGenerationStreams = false; mock.generationStreamEvent = 'generation.completed';
   await page2.fill('#msgInput', '中止后再次发送'); await page2.click('#sendBtn');
@@ -342,6 +357,51 @@ try {
   assert.equal(mock.streamCalls, 6);
   passed('two real pages coordinate one message/generation, follow one SSE each, share terminal state and unlock after abort');
   await page2.close();
+  const previousCalls=mock.messageCalls;mock.holdMessage=true;mock.generationStreamEvent='generation.error';
+  await page.fill('#msgInput','检查发送中与错误恢复');await page.click('#sendBtn');
+  await waitFor(()=>mock.messageCalls===previousCalls+1,'pending message');
+  assert.equal(await page.locator('#sendBtn').getAttribute('data-state'),'sending');assert.equal(await page.locator('#sendBtn').isDisabled(),true);
+  await page.evaluate(()=>{document.getElementById('sendBtn').dispatchEvent(new MouseEvent('click',{bubbles:true}));document.getElementById('msgInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
+  assert.equal(mock.messageCalls,previousCalls+1);mock.holdMessage=false;mock.messageResolvers.splice(0).forEach(resolveMessage=>resolveMessage());
+  await page.waitForFunction(()=>document.getElementById('sendBtn').dataset.state==='idle');assert.equal(await page.locator('#sendBtn').getAttribute('aria-label'),'发送消息');
+  passed('fixed composer action handles sending, stop failure/retry, duplicate stop, terminal abort/error and restores send without moving');
+  mock.holdGenerationStreams=true;mock.generationStreamEvent='generation.completed';
+  await page.evaluate(()=>{window.curConversation={id:'c1'};window.__oldChatStream=YanlanGate6.followGeneration('c1','g777');});
+  await waitFor(()=>mock.streamResolvers.length===1,'old conversation stream');
+  await page.evaluate(()=>{window.curConversation={id:'c2'};window.activeGeneration='g888';showGenerationUi(true);});
+  mock.streamResolvers.splice(0).forEach(resolveStream=>resolveStream());await page.evaluate(()=>window.__oldChatStream);
+  assert.equal(await page.evaluate(()=>activeGeneration),'g888');assert.equal(await page.locator('#sendBtn').getAttribute('data-state'),'generating');
+  await page.evaluate(()=>{window.curConversation={id:'c1'};window.activeGeneration=null;showGenerationUi(false);});mock.holdGenerationStreams=false;
+  passed('an old conversation stream completing cannot reset the active conversation stop button');
+
+
+  await page.evaluate(()=>renderMessages([
+    {id:'public-thought',role:'assistant',content:'正文仍然显示',reasoning:'已有公开摘要',created_at:new Date().toISOString()},
+    {id:'no-thought',role:'assistant',content:'没有公开思考的回复',created_at:new Date().toISOString()},
+    {id:'user-thought',role:'user',content:'用户消息',reasoning:'不应显示为助手思考',created_at:new Date().toISOString()},
+  ]));
+  assert.equal(await page.locator('.v03-thinking').count(),1);assert.equal(await page.locator('.v03-thinking').textContent(),'它在想…');
+  const thought=page.locator('.v03-reasoning');assert.equal(await thought.getAttribute('data-open'),'false');
+  assert.equal(await thought.evaluate(el=>el.getBoundingClientRect().height),0);
+  await page.locator('.v03-thinking').click();await page.waitForFunction(()=>document.querySelector('.v03-reasoning').getBoundingClientRect().height>0);
+  await page.evaluate(()=>handleGenerationEvent('reasoning.delta',{message_id:'public-thought',delta:'，流式更新 <img src=x onerror=alert(1)>'}));
+  assert.equal(await page.locator('.v03-reasoning pre').textContent(),'已有公开摘要，流式更新 <img src=x onerror=alert(1)>');assert.equal(await thought.locator('img').count(),0);
+  assert.equal(await page.locator('.v03-thinking').getAttribute('aria-expanded'),'true');await page.locator('.v03-thinking').click();
+  await page.waitForFunction(()=>document.querySelector('.v03-reasoning').getBoundingClientRect().height<1);
+  await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await thought.evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  passed('public reasoning is beside the assistant avatar, initially collapsed, safely streams while expanded and collapses with reduced-motion support');
+
+  await page.evaluate(async()=>{await openChat({id:'a1',configuration_state:'ready',name:'聊天布局检查',emoji:'✧'},{id:'c1'});document.getElementById('sparkPet').classList.add('visible');window.__chatSparkPlays=0;const original=sparkPlayer.play.bind(sparkPlayer);sparkPlayer.play=(...args)=>{window.__chatSparkPlays++;return original(...args);};});
+  assert.equal(await page.locator('#sparkPet').count(),1);assert.equal(await page.locator('#chatSparkDock #sparkPet').count(),1);
+  await page.locator('#sparkPet').click();await page.locator('#sparkPet').press('Enter');assert.equal(await page.evaluate(()=>window.__chatSparkPlays),2);
+  for(const size of [{width:320,height:568},{width:390,height:844},{width:1280,height:900}]){
+    await page.setViewportSize(size);const rects=await page.evaluate(()=>{const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};return {spark:rect(document.getElementById('sparkPet')),header:rect(document.querySelector('.chat-topbar')),input:rect(document.querySelector('.composer')),back:rect(document.querySelector('.chat-topbar .ib')),name:rect(document.getElementById('chatName'))};});
+    assert.ok(rects.spark.x>=rects.name.x+rects.name.width-1);assert.ok(rects.spark.y+rects.spark.height<=rects.header.y+rects.header.height+1);assert.ok(rects.spark.y+rects.spark.height<rects.input.y);assert.ok(rects.spark.x>=rects.back.x+rects.back.width);
+  }
+  assert.equal(await page.locator('.v03-motion').count(),0);await page.evaluate(()=>closeScreen('scr-chat'));assert.equal(await page.locator('#chatSparkDock #sparkPet').count(),0);await page.setViewportSize({width:1280,height:900});
+  passed('one existing Spark docks in chat, responds to pointer/keyboard and avoids text/composer controls at 320/390/1280 widths; motion button removed');
+
 
   await page.evaluate(() => YanlanGate6.state.syncAbort?.abort());
   await page.waitForFunction(() => navigator.serviceWorker?.ready);

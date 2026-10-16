@@ -81,11 +81,12 @@ const app = buildApp({
 });
 await app.listen({ host: "127.0.0.1", port: 0 });
 const origin = `http://127.0.0.1:${app.server.address().port}`;
+const screenshotDir=process.env.YANLAN_SCREENSHOT_DIR||"reports/v0.3/screenshots";
 let browser;
 const errors = [];
 try {
   browser = await chromium.launch({ headless: true });
-  await mkdir("reports/v0.3/screenshots", { recursive: true });
+  await mkdir(screenshotDir, { recursive: true });
   for (const [name, viewport] of [
     ["phone", { width: 390, height: 844 }],
     ["desktop", { width: 1280, height: 900 }],
@@ -137,7 +138,7 @@ try {
       "true",
     );
     await page.screenshot({
-      path: `reports/v0.3/screenshots/${name}-home.png`,
+      path: `${screenshotDir}/${name}-home.png`,
       fullPage: true,
     });
     await page.getByRole("button", { name: "打开星空工作台" }).click();
@@ -199,7 +200,7 @@ try {
       await page.getByText("虚构灯塔", { exact: true }).waitFor();
       await page.locator(".v03-panel").evaluate((el) => (el.scrollTop = 0));
       await page.screenshot({
-        path: "reports/v0.3/screenshots/phone-memory.png",
+        path: `${screenshotDir}/phone-memory.png`,
         fullPage: true,
       });
       await page.getByRole("button", { name: "MCP 连接", exact: true }).click();
@@ -207,19 +208,41 @@ try {
       await mcp.locator("[name=name]").fill("虚构 MCP");
       await mcp.locator("[name=url]").fill("https://fixture.example/mcp");
       await mcp.getByRole("button", { name: "创建连接" }).click();
-      await page.getByRole("button", { name: "添加请求头" }).click();
-      await page.locator("[name=header-name]").fill("X-Fixture");
+      await page.locator(".v03-panel [data-headers]").waitFor();
+      if(!await page.locator(".v03-panel [name=header-name]").count())await page.getByRole("button", { name: "添加请求头" }).click();
+      await page.locator(".v03-panel [name=header-name]").fill("X-Fixture");
       await page
-        .locator("[name=header-value]")
+        .locator(".v03-panel [name=header-value]")
         .fill("synthetic-browser-header");
       await page.getByRole("button", { name: "加密保存请求头" }).click();
       await page.waitForTimeout(300);
-      assert.equal(await page.locator("[name=header-value]").inputValue(), "");
+      assert.equal(await page.locator(".v03-panel [name=header-value]").inputValue(), "");
       await page.screenshot({
-        path: "reports/v0.3/screenshots/phone-mcp.png",
+        path: `${screenshotDir}/phone-mcp.png`,
         fullPage: true,
       });
       await page.getByRole("button", { name: "关闭工作台" }).click();
+      // The ordinary settings entry must expose the same encrypted Header feature.
+      await page.evaluate(()=>openScreen('scr-settings'));
+      await page.locator('#addMcpBtn').click();await page.locator('#newMcpName').fill('虚构设置 MCP');
+      await page.locator('#newMcpUrl').fill('https://fixture.example/settings-mcp');
+      await page.locator('#newMcpHeaders [name=header-name]').fill('Authorization');
+      await page.locator('#newMcpHeaders [name=header-value]').fill('Bearer synthetic-browser-value');
+      await page.locator('#addMcpHeaderBtn').click();
+      await page.locator('#newMcpHeaders [name=header-name]').nth(1).fill('X-Second');
+      await page.locator('#newMcpHeaders [name=header-value]').nth(1).fill('synthetic-second');
+      await page.locator('#saveMcpBtn').click();await page.waitForFunction(()=>!document.getElementById('mcpAddForm').classList.contains('open'));
+      const servers=(await (await context.request.get(origin+'/api/v1/mcp-servers')).json()).mcp_servers;
+      const configured=servers.find(server=>server.name==='虚构设置 MCP');assert.ok(configured);
+      const stored=await (await context.request.get(origin+'/api/v1/mcp-servers/'+configured.id+'/headers')).json();
+      assert.equal(stored.headers.length,2);assert.ok(stored.headers.every(h=>h.configured&&!('value' in h)));
+      await page.locator(`[data-mcp-id="${configured.id}"] .accordion-head`).click();
+      await page.locator(`[data-mcp-id="${configured.id}"] [data-mcp-action=headers]`).click();
+      await page.locator('.v03-panel [name=header-name]').first().waitFor();assert.equal(await page.locator('.v03-panel [name=header-name]').count(),2);
+      assert.equal(await page.locator('.v03-panel [name=header-value]').first().inputValue(),'');
+      await page.locator('.v03-panel [name=header-name]').first().evaluate(el=>el.scrollIntoView());
+      await page.screenshot({path:`${screenshotDir}/phone-mcp-entry-fix.png`,fullPage:true});
+      await page.getByRole('button',{name:'关闭工作台'}).click();await page.evaluate(()=>closeScreen('scr-settings'));
       const aid = (await context.request.get(origin + "/api/v1/agents")).ok()
         ? (await (await context.request.get(origin + "/api/v1/agents")).json())
             .agents[0].id
@@ -232,12 +255,12 @@ try {
       await page.locator("#msgInput").fill("虚构测试，请介绍星空。");
       await page.locator("#sendBtn").click();
       await page.getByText("星河已亮起。", { exact: false }).first().waitFor();
-      await page.locator(".v03-reasoning summary").first().click();
+      await page.locator(".v03-thinking").first().click();
       await page
         .getByText("公开思考测试摘要：这里只使用虚构资料。", { exact: true })
         .waitFor();
       await page.screenshot({
-        path: "reports/v0.3/screenshots/phone-chat.png",
+        path: `${screenshotDir}/phone-chat.png`,
         fullPage: true,
       });
       await page.evaluate(()=>window.YanlanV03.open());await page.evaluate(()=>window.YanlanGate6.invalidateSession('虚构验收会话失效'));
@@ -247,7 +270,7 @@ try {
       await page.locator("[data-assistant]").waitFor();
       assert.equal(await page.locator("[data-assistant] [name=avatar]").inputValue(),"🌌");
       await page.screenshot({
-        path: "reports/v0.3/screenshots/desktop-assistant.png",
+        path: `${screenshotDir}/desktop-assistant.png`,
         fullPage: true,
       });
     }

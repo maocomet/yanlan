@@ -1,12 +1,12 @@
 'use strict';
 
-const SHELL_VERSION = 'yanlan-app-shell-v0.3.2';
+const SHELL_VERSION = 'yanlan-app-shell-v0.3.3';
 const CACHE_PREFIX = 'yanlan-app-shell-';
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 const APP_SHELL = [
-  '/app/constellation.css?v=0.3.2',
-  '/app/constellation.js?v=0.3.2',
-  '/app/manage.js?v=0.3.2',
+  '/app/constellation.css?v=0.3.3',
+  '/app/constellation.js?v=0.3.3',
+  '/app/manage.js?v=0.3.3',
   `/app/?v=${VERSION}`,
   `/app/app.js?v=${VERSION}`,
   `/app/gate75.js?v=${VERSION}`,

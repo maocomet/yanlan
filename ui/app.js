@@ -31,6 +31,7 @@
     sendAttempt: null,
     attachmentBlobs: new Map(),
     activeGenerations: new Map(),
+    pendingSends: new Set(),
     generationStreams: new Map(),
     installPrompt: null,
     waitingWorker: null,
@@ -53,7 +54,7 @@
     style.textContent = `
       .session-card{max-height:calc(100vh - 40px);overflow:auto}.auth-fields{display:grid;gap:9px}.auth-actions{display:flex;gap:8px;margin-top:10px}.auth-link{flex:1;padding:8px;color:var(--a);font-size:12px}.auth-recovery{margin:12px 0;padding:12px;border:1px dashed var(--a);border-radius:12px;background:var(--a2);color:var(--t);font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:text}.auth-error{min-height:18px;margin-top:8px;color:#aa5965;font-size:11px;line-height:1.45}.sync-pill{margin-left:auto;padding:3px 8px;border-radius:12px;background:var(--soft);color:var(--t2);font-size:10px;white-space:nowrap}.sync-pill[data-state="ok"]{color:#56816e}.sync-pill[data-state="offline"],.sync-pill[data-state="stale"]{color:#a67549}.sync-pill[data-state="conflict"],.sync-pill[data-state="error"]{color:#aa5965}.device-row{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid var(--ln)}.device-row:last-child{border-bottom:0}.device-main{flex:1;min-width:0}.device-name{font-size:13px;color:var(--t);font-weight:600}.device-meta{font-size:10px;color:var(--t2);overflow-wrap:anywhere}.device-revoke{padding:6px 9px;border-radius:9px;background:var(--a2);color:var(--a);font-size:11px}.preference-status{padding:9px 12px;color:var(--t2);font-size:11px}.spark-toggle-row{display:flex;align-items:center;justify-content:space-between;padding:12px}.offline-disabled{opacity:.48;pointer-events:none}.setup-secret-note{margin-top:5px;color:var(--t2);font-size:10px;line-height:1.45}
       .provider-status{min-height:18px;margin-top:8px;color:var(--t2);font-size:10.5px;line-height:1.45}.provider-tools{display:flex;gap:8px;align-items:center;margin-top:9px}.provider-tools .set-input{flex:1}.provider-filter-row{display:flex;gap:8px;margin-top:7px}.provider-modality-filter{width:100%;padding:7px 9px;border:1px solid var(--ln);border-radius:9px;background:var(--sf);color:var(--t);font-size:10.5px}.provider-icon-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:transparent;color:var(--a)}.provider-icon-btn:active{transform:scale(.88)}.provider-icon-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.model-catalog{display:grid;gap:6px;max-height:230px;overflow:auto;margin-top:8px}.model-option{display:flex;gap:7px;align-items:flex-start;padding:7px 9px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);text-align:left}.model-option.on{border-color:var(--a);background:var(--a2)}.model-option-main{flex:1;min-width:0}.model-option-name{color:var(--t);font-size:11.5px;overflow-wrap:anywhere}.model-option-meta{color:var(--t2);font-size:9.5px;line-height:1.4}.external-row{padding:10px 12px;border-top:1px solid var(--ln);font-size:11px;color:var(--t)}
-      .attachment-tray{display:none;gap:7px;overflow-x:auto;padding:0 2px 7px}.attachment-tray.on{display:flex}.upload-chip{min-width:145px;max-width:220px;padding:7px 8px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);font-size:10px}.upload-preview{display:block;width:100%;height:72px;margin-bottom:6px;border-radius:7px;object-fit:cover;background:var(--soft)}.upload-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t)}.upload-state{margin-top:3px;color:var(--t2)}.upload-state.error{color:#aa5965}.upload-progress{height:3px;margin-top:4px;border-radius:2px;background:var(--soft);overflow:hidden}.upload-progress span{display:block;height:100%;background:var(--a);transition:width .15s}.upload-actions{display:flex;gap:8px;margin-top:5px}.upload-actions button{color:var(--a);font-size:10px}.attach-btn{width:31px;height:31px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;color:var(--a)}.attach-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.message-attachments{display:grid;gap:7px;margin-top:8px}.message-attachment{max-width:100%;padding:7px;border:1px solid var(--ln);border-radius:10px;background:rgba(255,255,255,.45);font-size:10px;color:var(--t2)}.message-attachment img{display:block;max-width:100%;max-height:230px;border-radius:8px;object-fit:contain}.message-attachment audio{display:block;width:min(280px,100%);margin-top:5px}.attachment-error{color:#aa5965}.app.chat-active .spark-pet{visibility:hidden}`;
+      .attachment-tray{display:none;gap:7px;overflow-x:auto;padding:0 2px 7px}.attachment-tray.on{display:flex}.upload-chip{min-width:145px;max-width:220px;padding:7px 8px;border:1px solid var(--ln);border-radius:10px;background:var(--sf);font-size:10px}.upload-preview{display:block;width:100%;height:72px;margin-bottom:6px;border-radius:7px;object-fit:cover;background:var(--soft)}.upload-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t)}.upload-state{margin-top:3px;color:var(--t2)}.upload-state.error{color:#aa5965}.upload-progress{height:3px;margin-top:4px;border-radius:2px;background:var(--soft);overflow:hidden}.upload-progress span{display:block;height:100%;background:var(--a);transition:width .15s}.upload-actions{display:flex;gap:8px;margin-top:5px}.upload-actions button{color:var(--a);font-size:10px}.attach-btn{width:31px;height:31px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;color:var(--a)}.attach-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}.message-attachments{display:grid;gap:7px;margin-top:8px}.message-attachment{max-width:100%;padding:7px;border:1px solid var(--ln);border-radius:10px;background:rgba(255,255,255,.45);font-size:10px;color:var(--t2)}.message-attachment img{display:block;max-width:100%;max-height:230px;border-radius:8px;object-fit:contain}.message-attachment audio{display:block;width:min(280px,100%);margin-top:5px}.attachment-error{color:#aa5965}`;
     document.head.appendChild(style);
   }
 
@@ -792,31 +793,36 @@
     const ready = state.uploads.filter((upload) => upload.status === 'ready');
     if (state.uploads.some((upload) => upload.status === 'uploading' || upload.status === 'pending')) { global.showToast?.('请等待附件上传完成'); return; }
     if (!content && !ready.length) return;
-    if (!global.curConversation || global.activeGeneration) return;
+    if (!global.curConversation || global.activeGeneration || state.pendingSends.has(global.curConversation.id)) return;
     if (!lockHeld && navigator.locks?.request) {
-      return navigator.locks.request(`yanlan-send-${global.curConversation.id}`, { ifAvailable: true }, (lock) => {
+      const lockedConversationId=global.curConversation.id;
+      return navigator.locks.request(`yanlan-send-${lockedConversationId}`, { ifAvailable: true }, (lock) => {
         if (!lock) { global.showToast?.('另一窗口正在发送这段会话'); return undefined; }
+        if(global.curConversation?.id!==lockedConversationId)return undefined;
         return sendWithAttachments(true);
       });
     }
+    const conversationId = global.curConversation.id;
+    state.pendingSends.add(conversationId);
     const ids = ready.map((upload) => upload.asset.id);
     let attempt = state.sendAttempt;
-    if (!attempt || attempt.content !== content || JSON.stringify(attempt.attachmentIds) !== JSON.stringify(ids)) {
-      attempt = { content, attachmentIds: ids, messageKey: `message-${crypto.randomUUID()}`, generationKey: `generation-${crypto.randomUUID()}`, message: null };
+    if (!attempt || attempt.conversationId!==conversationId || attempt.content !== content || JSON.stringify(attempt.attachmentIds) !== JSON.stringify(ids)) {
+      attempt = { conversationId, content, attachmentIds: ids, messageKey: `message-${crypto.randomUUID()}`, generationKey: `generation-${crypto.randomUUID()}`, message: null };
       state.sendAttempt = attempt;
     }
     global.showGenerationUi?.(true);
     try {
       if (!attempt.message) {
-        const sent = await api(`/conversations/${encodeURIComponent(global.curConversation.id)}/messages`, { method: 'POST', headers: { 'Idempotency-Key': attempt.messageKey }, body: { content, attachment_ids: ids } });
-        attempt.message = sent.message; document.getElementById('msgList').appendChild(global.createMessageElement(sent.message)); global.scrollChat?.(true);
+        const sent = await api(`/conversations/${encodeURIComponent(conversationId)}/messages`, { method: 'POST', headers: { 'Idempotency-Key': attempt.messageKey }, body: { content, attachment_ids: ids } });
+        attempt.message = sent.message; if(global.curConversation?.id===conversationId){document.getElementById('msgList').appendChild(global.createMessageElement(sent.message)); global.scrollChat?.(true);}
       }
-      const created = await api(`/conversations/${encodeURIComponent(global.curConversation.id)}/generations`, { method: 'POST', headers: { 'Idempotency-Key': attempt.generationKey }, body: { message_ids: [attempt.message.id] } });
-      const conversationId = global.curConversation.id; const generationId = created.generation.generation_id;
+      const created = await api(`/conversations/${encodeURIComponent(conversationId)}/generations`, { method: 'POST', headers: { 'Idempotency-Key': attempt.generationKey }, body: { message_ids: [attempt.message.id] } });
+      const generationId = created.generation.generation_id;
       setActiveGeneration(conversationId, generationId); state.broadcast?.postMessage({ type: 'generation.started', conversationId, generationId });
-      input.value = ''; input.style.height = ''; localStorage.removeItem(`yl.draft.${global.curConversation.id}`); state.uploads.forEach((upload) => { if (upload.previewUrl) URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; upload.file = null; }); state.uploads = []; state.sendAttempt = null; renderUploadTray();
+      if(global.curConversation?.id===conversationId){input.value = ''; input.style.height = '';} localStorage.removeItem(`yl.draft.${conversationId}`); state.uploads.forEach((upload) => { if (upload.previewUrl) URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; upload.file = null; }); state.uploads = []; state.sendAttempt = null; renderUploadTray();
       await followGeneration(conversationId, generationId, true);
-    } catch (error) { global.showGenerationUi?.(false); input.value = content; global.showToast?.(error.status === 422 ? `附件或上下文不受支持：${error.message}` : error.message); }
+    } catch (error) { if(global.curConversation?.id===conversationId){global.showGenerationUi?.(false); input.value = content; global.showToast?.(error.status === 422 ? `附件或上下文不受支持：${error.message}` : error.message);} }
+    finally { state.pendingSends.delete(conversationId); }
   }
 
   function installAttachments() {
@@ -825,8 +831,8 @@
     const input = document.createElement('input'); input.type = 'file'; input.multiple = true; input.accept = 'image/*,application/pdf,audio/*'; input.hidden = true; input.id = 'attachmentInput';
     const button = document.createElement('button'); button.type = 'button'; button.className = 'attach-btn'; button.setAttribute('aria-label', '添加附件'); button.title = '添加附件'; button.innerHTML = '<svg viewBox="0 0 24 24"><path d="M21.4 11.6 12 21a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 1 1-2.8-2.8l9.3-9.3"/></svg>';
     button.addEventListener('click', () => input.click()); input.addEventListener('change', () => { addFiles(input.files || []); input.value = ''; }); line.insertBefore(button, line.firstChild); line.appendChild(input);
-    const send = document.getElementById('sendBtn'); send.addEventListener('click', (event) => { event.preventDefault(); event.stopImmediatePropagation(); void sendWithAttachments(); }, true);
-    document.getElementById('msgInput').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.stopImmediatePropagation(); void sendWithAttachments(); } }, true);
+    const send = document.getElementById('sendBtn'); send.addEventListener('click', (event) => { event.preventDefault(); event.stopImmediatePropagation(); if(global.activeGeneration)void global.stopChatGeneration();else void sendWithAttachments(); }, true);
+    document.getElementById('msgInput').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.stopImmediatePropagation(); if(!global.activeGeneration)void sendWithAttachments(); } }, true);
     document.getElementById('msgInput').addEventListener('input', () => { if (global.curConversation) localStorage.setItem(`yl.draft.${global.curConversation.id}`, document.getElementById('msgInput').value); });
   }
 
@@ -859,8 +865,8 @@
     return article;
   };
   if (original.disposeMessageElements) global.disposeMessageElements = () => { revokeAttachmentBlobs(); original.disposeMessageElements(); };
-  if (original.openChat) global.openChat = async (...args) => { document.getElementById('app')?.classList.add('chat-active'); const result = await original.openChat(...args); const conversationId = global.curConversation?.id; const active = conversationId ? state.activeGenerations.get(conversationId) : null; if (active) void followGeneration(conversationId, active, false); const draft = global.curConversation ? localStorage.getItem(`yl.draft.${global.curConversation.id}`) : null; if (draft) { const input = document.getElementById('msgInput'); input.value = draft; input.dispatchEvent(new Event('input')); } return result; };
-  if (original.closeScreen) global.closeScreen = (id) => { if (id === 'scr-chat') document.getElementById('app')?.classList.remove('chat-active'); return original.closeScreen(id); };
+  if (original.openChat) global.openChat = async (...args) => { document.getElementById('app')?.classList.add('chat-active'); global.updateChatSparkDock?.();global.activeGeneration=null;global.showGenerationUi?.(false); const result = await original.openChat(...args); const conversationId = global.curConversation?.id; const active = conversationId ? state.activeGenerations.get(conversationId) : null; if (active) {global.activeGeneration=active;global.showGenerationUi?.(true);void followGeneration(conversationId, active, false);}else if(state.pendingSends.has(conversationId))global.showGenerationUi?.(true); const draft = global.curConversation ? localStorage.getItem(`yl.draft.${global.curConversation.id}`) : null; if (draft) { const input = document.getElementById('msgInput'); input.value = draft; input.dispatchEvent(new Event('input')); } return result; };
+  if (original.closeScreen) global.closeScreen = (id) => { if (id === 'scr-chat') {document.getElementById('app')?.classList.remove('chat-active');global.updateChatSparkDock?.();} return original.closeScreen(id); };
   global.modelsForAgent = (agent) => {
     const provider = String(agent.runtimeType ?? agent.runtime_type ?? agent.runtime_config?.runtime_type ?? '').toLowerCase();
     if (provider === 'external') return [agent.model].filter(Boolean);
@@ -870,6 +876,7 @@
   global.isApiBackedAgent = (agent) => ['openrouter', 'glm', 'deepseek', 'external'].includes(String(agent.runtimeType ?? agent.runtime_type ?? agent.runtime_config?.runtime_type ?? '').toLowerCase());
 
   function clearPrivateSessionState() {
+    document.querySelectorAll('#newMcpToken,#newMcpHeaders [name="header-value"]').forEach(input=>{input.value='';});
     state.uploads.forEach((upload) => { try { upload.xhr?.abort(); } catch {} if (upload.previewUrl) URL.revokeObjectURL(upload.previewUrl); upload.previewUrl = null; upload.xhr = null; upload.file = null; });
     state.uploads = []; state.sendAttempt = null; renderUploadTray();
     revokeAttachmentBlobs();
@@ -880,7 +887,7 @@
     global.YanlanToolApprovals?.clear();
     original.disposeMessageElements?.();
     document.getElementById('msgList')?.replaceChildren();
-    state.activeGenerations.clear(); state.generationStreams.forEach((entry) => entry.controller.abort()); state.generationStreams.clear(); global.activeGeneration = null; global.showGenerationUi?.(false);
+    state.pendingSends.clear();state.activeGenerations.clear(); state.generationStreams.forEach((entry) => entry.controller.abort()); state.generationStreams.clear(); global.activeGeneration = null; global.showGenerationUi?.(false);
     state.currentDeviceId = null; state.syncCursor = null; state.preferences = null; state.preferencePatch = {}; state.conflict = false;
     state.providerConnections = []; state.providerModels = { openrouter: [], glm: [], deepseek: [] }; state.externalRuntimes = [];
     global.curAgent = null; global.curConversation = null;

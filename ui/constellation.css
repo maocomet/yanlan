@@ -289,41 +289,25 @@ select:focus-visible {
   border: 1px solid #c2d5ff25;
   border-radius: 24px;
 }
-.v03-reasoning {
-  margin: 6px 0 12px;
-  color: #c1cdeb;
-  border: 1px solid var(--ln);
-  border-radius: 12px;
-  background: #acbfff08;
-  font-size: 13px;
-  max-width: 100%;
-}
-.v03-reasoning summary {
-  cursor: pointer;
-  padding: 9px 13px;
-  color: #b8c8f9;
-}
-.v03-reasoning pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: inherit;
-  padding: 0 13px 13px;
-  max-height: 360px;
-  overflow: auto;
-  line-height: 1.8;
-}
-.v03-motion {
-  position: absolute;
-  right: 12px;
-  bottom: calc(70px + var(--sb));
-  z-index: 20;
-  font-size: 11px;
-  color: var(--t2);
-  background: #11182de6;
-  border: 1px solid var(--ln);
-  border-radius: 20px;
-  padding: 6px 10px;
-}
+/* Chat: a fixed composer action, quiet public reasoning, and the existing Spark. */
+.send-btn .send-icon { display: grid; place-items: center; }
+.send-btn .stop-icon { display: none; }
+.send-btn[data-state="generating"] .send-icon,
+.send-btn[data-state="stopping"] .send-icon { display: none; }
+.send-btn[data-state="generating"] .stop-icon,
+.send-btn[data-state="stopping"] .stop-icon { display: block; }
+.send-btn:disabled { opacity: .55; cursor: wait; }
+.msg.has-reasoning { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 8px; row-gap: 3px; }
+.msg.has-reasoning > .av { grid-column: 1; grid-row: 1; }
+.msg.has-reasoning > .msg-stack { grid-column: 2; grid-row: 2; max-width: 100%; width: min(100%, 370px); }
+.v03-thinking { grid-column: 2; grid-row: 1; justify-self: start; align-self: center; min-height: 30px; padding: 2px 4px; border: 0; background: transparent; color: var(--t2); font: inherit; font-size: 11px; cursor: pointer; }
+.v03-thinking:focus-visible { outline: 2px solid var(--a); outline-offset: 2px; border-radius: 4px; }
+.v03-reasoning { display: grid; grid-template-rows: 0fr; opacity: 0; color: var(--t2); font-size: 11px; max-width: 100%; transition: grid-template-rows .2s ease, opacity .2s ease; }
+.v03-reasoning[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+.v03-reasoning-inner { min-height: 0; overflow: hidden; }
+.v03-reasoning pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; margin: 0; padding: 0 2px 8px; max-height: 360px; overflow: auto; line-height: 1.7; }
+#chatSparkDock { flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; }
+#chatSparkDock .spark-pet.chat-docked { position: static; width: 38px; height: 38px; margin: 0; cursor: pointer; touch-action: manipulation; z-index: auto; }
 .v03-panel {
   position: fixed;
   inset: 0;

@@ -78,7 +78,8 @@
   }
   const button = (label, attr = "") =>
     `<button type="button" class="action" ${attr}>${esc(label)}</button>`;
-  async function open() {
+  async function open(options = {}) {
+    if(options.tab==='mcp'){tab='mcp';selectedServer=options.serverId||'';}
     const ticket=++epoch;busy=false;
     panel?.remove();
     panel = document.createElement("section");
@@ -672,6 +673,8 @@
       editor.querySelector("[data-rows]").append(row);
     };
     headers.forEach(add);
+    if(!headers.length)add();
+
     editor.querySelector("[data-add]").onclick = () => add();
     editor.querySelector("form").onsubmit = action(async () => {
       const values = [...editor.querySelectorAll(".v03-card")].map((row) => {
