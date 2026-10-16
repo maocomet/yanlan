@@ -1,3 +1,4 @@
+import { exerciseUi2 } from "./ui2-flow.mjs";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -72,8 +73,11 @@ const app = buildApp({
   logger: false,
   db: createDb(pool),
   secretStore: new InMemorySecretStore(randomBytes(32).toString("base64")),
-  mcpServerFetch: async () => {
-    throw new Error("browser tests do not call external MCP");
+  mcpServerFetch: async (url,init) => {
+    const request=JSON.parse(String(init?.body));
+    const names=String(url).includes('/ui2-a')?['fixture_a_read','fixture_a_write']:String(url).includes('/ui2-b')?['fixture_b_read']:[];
+    const result=request.method==='tools/list'?{tools:names.map(name=>({name,description:'Fictional UI test tool',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:!name.endsWith('write')}}))}:request.method==='tools/call'?{content:[{type:'text',text:'fictional tool result'}]}:{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'fictional',version:'1'}};
+    return Response.json({jsonrpc:'2.0',id:request.id,result},{headers:{'mcp-session-id':'fictional-browser-session'}});
   },
   modelDiscoveryFetch: async () => {
     return Response.json({data:[{id:"fictional-auto-model"}]});
@@ -113,7 +117,7 @@ try {
     });
     assert.equal(login.status(), 200);
     await page.goto(origin + "/app/");
-    await page.getByRole("button", { name: "打开星空工作台" }).waitFor();
+    await page.waitForFunction(()=>Boolean(window.YanlanV03));
     await page.waitForTimeout(700);
     for (let attempt = 0; attempt < 2; attempt++) {
       const points = await page.locator("[data-dot]").evaluateAll((els) =>
@@ -141,22 +145,22 @@ try {
       path: `${screenshotDir}/${name}-home.png`,
       fullPage: true,
     });
-    await page.getByRole("button", { name: "打开星空工作台" }).click();
-    await page.getByRole("button", { name: "API 提供商", exact: true }).click();
+    await page.evaluate(()=>window.YanlanV03.open());
+    await page.locator(".v03-panel").getByRole("button", { name: "API 提供商", exact: true }).click();
     if (name === "phone") {
-      const f = page.locator("[data-provider]");
+      const f = page.locator(".v03-panel [data-provider]");
       await f.locator("[name=name]").fill("虚构兼容服务");
       await f.locator("[name=url]").fill("https://fixture.example/v1");
       await f.locator("[name=key]").fill("synthetic-browser-value");
       await f.getByRole("button", { name: "加密保存连接" }).click();
-      await page.getByRole("button", { name: "手动添加模型" }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "手动添加模型" }).click();
       await page
-        .locator("[data-model-list] [name=model]")
+        .locator(".v03-panel [data-model-list] [name=model]")
         .fill("fictional-model");
-      await page.getByRole("button", { name: "保存模型", exact: true }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "保存模型", exact: true }).click();
       await page.getByText("模型已保存，实际可用性仍待聊天验证。").waitFor();
-      await page.getByRole('button',{name:'读取模型列表',exact:true}).click();await page.getByText('fictional-auto-model',{exact:false}).first().waitFor();
-      await page.getByRole("button", { name: "关闭工作台" }).click();
+      await page.locator(".v03-panel").getByRole('button',{name:'读取模型列表',exact:true}).click();await page.getByText('fictional-auto-model',{exact:false}).first().waitFor();
+      await page.locator(".v03-panel").getByRole("button", { name: "关闭工作台" }).click();
       await page.evaluate(() => window.YanlanGate75.openCreate());
       const wizard = page.locator("#g75Form");
       await wizard.locator("[name=name]").fill("星河测试助手");
@@ -176,7 +180,7 @@ try {
             .classList.contains("open"),
       );
       await page.evaluate(() => window.YanlanV03.open());
-      await page.getByRole("button", { name: "助手", exact: true }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "助手", exact: true }).click();
       await page.locator('[data-assistant] [name=avatar]').fill('🌌');
       await page
         .locator("[data-assistant] [name=memory]")
@@ -185,7 +189,7 @@ try {
         .getByRole("button", { name: "保存当前助手", exact: true })
         .click();
       await page.waitForTimeout(500);
-      await page.getByRole("button", { name: "记忆", exact: true }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "记忆", exact: true }).click();
       const mf = page.locator("[data-new]");
       await mf.locator("[name=title]").fill("虚构灯塔");
       await mf.locator("[name=content]").fill("只用于自动化验收的虚构内容");
@@ -203,25 +207,25 @@ try {
         path: `${screenshotDir}/phone-memory.png`,
         fullPage: true,
       });
-      await page.getByRole("button", { name: "MCP 连接", exact: true }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "MCP 连接", exact: true }).click();
       const mcp = page.locator("[data-new-mcp]");
       await mcp.locator("[name=name]").fill("虚构 MCP");
       await mcp.locator("[name=url]").fill("https://fixture.example/mcp");
       await mcp.getByRole("button", { name: "创建连接" }).click();
       await page.locator(".v03-panel [data-headers]").waitFor();
-      if(!await page.locator(".v03-panel [name=header-name]").count())await page.getByRole("button", { name: "添加请求头" }).click();
+      if(!await page.locator(".v03-panel [name=header-name]").count())await page.locator(".v03-panel").getByRole("button", { name: "添加请求头" }).click();
       await page.locator(".v03-panel [name=header-name]").fill("X-Fixture");
       await page
         .locator(".v03-panel [name=header-value]")
         .fill("synthetic-browser-header");
-      await page.getByRole("button", { name: "加密保存请求头" }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "加密保存请求头" }).click();
       await page.waitForTimeout(300);
       assert.equal(await page.locator(".v03-panel [name=header-value]").inputValue(), "");
       await page.screenshot({
         path: `${screenshotDir}/phone-mcp.png`,
         fullPage: true,
       });
-      await page.getByRole("button", { name: "关闭工作台" }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "关闭工作台" }).click();
       // The ordinary settings entry must expose the same encrypted Header feature.
       await page.evaluate(()=>openScreen('scr-settings'));
       await page.locator('#addMcpBtn').click();await page.locator('#newMcpName').fill('虚构设置 MCP');
@@ -242,7 +246,7 @@ try {
       assert.equal(await page.locator('.v03-panel [name=header-value]').first().inputValue(),'');
       await page.locator('.v03-panel [name=header-name]').first().evaluate(el=>el.scrollIntoView());
       await page.screenshot({path:`${screenshotDir}/phone-mcp-entry-fix.png`,fullPage:true});
-      await page.getByRole('button',{name:'关闭工作台'}).click();await page.evaluate(()=>closeScreen('scr-settings'));
+      await page.locator(".v03-panel").getByRole('button',{name:'关闭工作台'}).click();await page.evaluate(()=>closeScreen('scr-settings'));
       const aid = (await context.request.get(origin + "/api/v1/agents")).ok()
         ? (await (await context.request.get(origin + "/api/v1/agents")).json())
             .agents[0].id
@@ -263,10 +267,11 @@ try {
         path: `${screenshotDir}/phone-chat.png`,
         fullPage: true,
       });
-      await page.evaluate(()=>window.YanlanV03.open());await page.evaluate(()=>window.YanlanGate6.invalidateSession('虚构验收会话失效'));
-      assert.equal(await page.locator('.v03-panel').count(),0,'private workbench removed on terminal auth');
+      await exerciseUi2(page,context,origin,screenshotDir);
+      await page.evaluate(async()=>{await window.YanlanV03.open();await window.YanlanContacts.open(AGENTS[0].id);await window.YanlanMemoryScene.open(AGENTS[0].id);});await page.evaluate(()=>window.YanlanGate6.invalidateSession('虚构验收会话失效'));
+      assert.equal(await page.locator('.v03-panel').count(),0,'private workbench removed on terminal auth');assert.equal(await page.locator('.contact-editor,.memory-scene').count(),0,'contact and memory world private state removed on terminal auth');
     } else {
-      await page.getByRole("button", { name: "助手", exact: true }).click();
+      await page.locator(".v03-panel").getByRole("button", { name: "助手", exact: true }).click();
       await page.locator("[data-assistant]").waitFor();
       assert.equal(await page.locator("[data-assistant] [name=avatar]").inputValue(),"🌌");
       await page.screenshot({

@@ -197,7 +197,7 @@ try {
   await page.fill('#g75Form [name=tagline]', '温柔的测试助手');
   await page.fill('#g75Form [name=about]', '用于空账号首轮验证');
   await page.fill('#g75Form [name=system_prompt]', '只做安全回复');
-  await page.selectOption('#g75Form [name=memory]', 'off');
+  assert.equal(await page.locator('#g75Form [name=memory]').inputValue(),'off');
   mock.runtimePutFailures = 1;
   await page.evaluate(() => { const button = document.querySelector('#g75Form [type=submit]'); button.click(); button.click(); });
   await waitFor(() => mock.agentCreateCalls === 1, 'agent create');
@@ -219,7 +219,7 @@ try {
   mock.conversations.splice(0);
   const agentUpdatesBeforeEdit = mock.agentUpdateCalls;
   const openScreensBeforeEdit = await page.evaluate(() => [...document.querySelectorAll('.slide-screen.open')].map((node) => node.id));
-  await page.evaluate(() => { openScreen('scr-contacts'); document.querySelector('[data-edit]')?.click(); });
+  await page.evaluate(() => { openScreen('scr-contacts'); void YanlanGate75.openEdit(AGENTS[0].id); });
   await page.waitForSelector('#gate75AgentScreen.open');
   await page.waitForFunction(() => document.querySelector('#g75Title')?.textContent === '编辑助手');
   assert.equal(await page.locator('#g75Title').textContent(), '编辑助手');
@@ -246,7 +246,7 @@ try {
   await page.click('[data-g75-gallery] .g75-avatar'); await page.click('[data-g75-save]');
   await page.waitForFunction(() => document.querySelector('.av-tb img')?.src.startsWith('blob:'));
   assert.equal(mock.avatarId, 'avatar1');
-  const avatarLayout = await page.evaluate(() => ['.av-tb', '.panel-av'].map((selector) => {
+  const avatarLayout = await page.evaluate(() => ['[data-g75-preview]', '.panel-av'].map((selector) => {
     const container = document.querySelector(selector);
     const image = container?.querySelector('img');
     const containerRect = container?.getBoundingClientRect();
@@ -261,7 +261,7 @@ try {
     };
   }));
   assert.deepEqual(avatarLayout, [
-    { selector: '.av-tb', hasImage: true, overflow: 'hidden', objectFit: 'cover', dimensions: [36, 36, 36, 36], contained: true },
+    { selector: '[data-g75-preview]', hasImage: true, overflow: 'hidden', objectFit: 'cover', dimensions: [64, 64, 64, 64], contained: true },
     { selector: '.panel-av', hasImage: true, overflow: 'hidden', objectFit: 'cover', dimensions: [60, 60, 60, 60], contained: true },
   ]);
   assert.equal(await page.evaluate(() => Object.values({ ...localStorage }).some((value) => String(value).startsWith('blob:'))), false);

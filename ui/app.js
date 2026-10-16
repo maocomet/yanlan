@@ -600,6 +600,7 @@
         }
       });
       renderExternalRows();
+      void global.YanlanProviders?.refresh();
     } catch (error) { global.showToast?.(error.message); }
   }
 
@@ -884,6 +885,9 @@
     if (Array.isArray(global.GALLERY_URLS)) { global.GALLERY_URLS.forEach((url) => URL.revokeObjectURL(url)); global.GALLERY_URLS.length = 0; }
     global.YanlanGate75?.clearPrivateState();
     global.YanlanV03?.clearPrivateState();
+    global.YanlanContacts?.clearPrivateState();
+    global.YanlanMemoryScene?.clearPrivateState();
+    global.YanlanProviders?.clearPrivateState();
     global.YanlanToolApprovals?.clear();
     original.disposeMessageElements?.();
     document.getElementById('msgList')?.replaceChildren();
@@ -901,7 +905,7 @@
   }
 
   function hasUnsafeReloadState() {
-    return Boolean(document.getElementById('msgInput')?.value.trim()) || Boolean(global.activeGeneration);
+    return Boolean(document.getElementById('msgInput')?.value.trim()) || Boolean(global.activeGeneration) || Boolean(document.querySelector('.contact-editor,.memory-scene,.provider-custom [data-provider]:not([hidden]),.provider-custom details[open]'));
   }
 
   function installPwaUi() {

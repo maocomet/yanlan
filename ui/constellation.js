@@ -39,7 +39,9 @@
     document.documentElement.dataset.reducedMotion === "true" ? 100 : 1600,
   );
   reduced.addEventListener('change',()=>{document.documentElement.dataset.reducedMotion=String(choice==='true'||reduced.matches);});
+  const gold=document.createElement("div");gold.className="ui2-gold-stars";gold.setAttribute("aria-hidden","true");for(let i=0;i<9;i++){const star=document.createElement("i");star.textContent="✦";star.style.left=((i*37+9)%100)+"%";star.style.top=((i*23+6)%100)+"%";star.style.animationDelay=(-i*3)+"s";gold.append(star);}document.body.append(gold);
   document.addEventListener("visibilitychange", () => {
+    gold.classList.toggle("paused",document.hidden);
     stars.style.display = document.hidden ? "none" : "";
   });
 })();

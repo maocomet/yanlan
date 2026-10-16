@@ -7,20 +7,20 @@
 <meta name="theme-color" content="#090e20">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.3.3">
-<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.3.3">
-<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.3.3">
-<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.3.3">
-<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.3.3">
-<script src="vendor/lucide/lucide.min.js?v=0.3.3"></script>
-<script src="vendor/markdown-it/markdown-it.min.js?v=0.3.3"></script>
-<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.3.3"></script>
-<script src="vendor/dompurify/purify.min.js?v=0.3.3"></script>
-<script src="vendor/highlight/highlight.min.js?v=0.3.3"></script>
-<script src="vendor/katex/katex.min.js?v=0.3.3"></script>
-<script src="vendor/katex/contrib/mhchem.min.js?v=0.3.3"></script>
-<script src="vendor/katex/contrib/auto-render.min.js?v=0.3.3"></script>
-<script src="richtext.js?v=0.3.3"></script>
+<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.3.4">
+<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.3.4">
+<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.3.4">
+<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.3.4">
+<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.3.4">
+<script src="vendor/lucide/lucide.min.js?v=0.3.4"></script>
+<script src="vendor/markdown-it/markdown-it.min.js?v=0.3.4"></script>
+<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.3.4"></script>
+<script src="vendor/dompurify/purify.min.js?v=0.3.4"></script>
+<script src="vendor/highlight/highlight.min.js?v=0.3.4"></script>
+<script src="vendor/katex/katex.min.js?v=0.3.4"></script>
+<script src="vendor/katex/contrib/mhchem.min.js?v=0.3.4"></script>
+<script src="vendor/katex/contrib/auto-render.min.js?v=0.3.4"></script>
+<script src="richtext.js?v=0.3.4"></script>
 <style>
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:linear-gradient(145deg,#edf4fb 0%,#f8eef3 52%,#f7f5ee 100%);font-family:var(--font,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
@@ -413,7 +413,7 @@ textarea.msg-input::placeholder{color:var(--t2)}
 @keyframes spark-orbit{0%{transform:rotate(0) scale(1)}50%{transform:rotate(190deg) scale(.9)}100%{transform:rotate(360deg) scale(1)}}
 @keyframes spark-writing{0%,100%{transform:translate(0,0) rotate(0)}20%{transform:translate(-8px,3px) rotate(-8deg)}45%{transform:translate(7px,-2px) rotate(7deg)}70%{transform:translate(-5px,2px) rotate(-5deg)}}
 </style>
-<link rel="stylesheet" href="constellation.css?v=0.3.3">
+<link rel="stylesheet" href="constellation.css?v=0.3.4">
 </head>
 <body>
 <div class="app" id="app">
@@ -443,13 +443,13 @@ textarea.msg-input::placeholder{color:var(--t2)}
 
   <!-- TAB: 聊天 -->
   <div class="tab-page active" id="tab-main">
-    <div class="topbar">
+    <div class="topbar" hidden>
       <div class="tb-user" id="openPanelBtn">
         <div class="av av-tb">猫</div>
         <div class="tb-uname">猫猫</div>
       </div>
     </div>
-    <div class="search-wrap">
+    <div class="search-wrap" hidden>
       <div class="search-inner"><i data-lucide="rocket"></i>搜索</div>
     </div>
     <div class="scroll-list" id="chatList"></div>
@@ -472,6 +472,7 @@ textarea.msg-input::placeholder{color:var(--t2)}
     <div class="tab-item" data-tab="contacts">
       <div class="tab-icon" id="ti-contacts"><i data-lucide="paw-print"></i></div>
     </div>
+    <button class="tab-shortcut" type="button" id="openSettingsDirect" aria-label="设置"><i data-lucide="settings"></i></button>
   </div>
 </div>
 
@@ -1202,6 +1203,7 @@ function openScreen(id){const el=document.getElementById(id);if(!el)return;el.cl
 function closeScreen(id){document.getElementById(id)?.classList.remove('open');}
 document.querySelectorAll('[data-back]').forEach(btn=>btn.addEventListener('click',()=>closeScreen(btn.dataset.back)));
 
+document.getElementById('openSettingsDirect')?.addEventListener('click',()=>openScreen('scr-settings'));
 // ── TAB BAR ──
 let activeTab='main';
 document.querySelectorAll('.tab-item').forEach(item=>{
@@ -1231,105 +1233,15 @@ function renderChatList(){
 // ── CONTACTS (compact card with inline model + MCP accordion) ──
 function renderContacts(){
   const list=document.getElementById('contactsList');list.innerHTML='';
-  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><span class="empty-orbit" aria-hidden="true">✧</span><b>每一位助手，一颗独特的星</b><p>提示词、记忆与工具，都由你独立安排。</p><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
-  AGENTS.forEach(a=>{
-    const card=document.createElement('div');card.className='agent-card';
-    const mcpLabel=a.mcps.length?a.mcps.join(' · '):'无';
-    const apiBacked=isApiBackedAgent(a);
-    const quotaHtml=apiBacked?'':`
-      <div class="ac-prog-wrap">
-        <div class="ac-prog-item">
-          <span class="prog-lbl-sm">5h</span>
-          <div class="prog-bar"><div class="prog-fill" style="width:${a.fiveHour ?? a.daily ?? 0}%"></div></div>
-          <span class="prog-val-sm">${a.fiveHour ?? a.daily ?? 0}%</span>
-        </div>
-        <div class="ac-prog-item">
-          <span class="prog-lbl-sm">本周</span>
-          <div class="prog-bar"><div class="prog-fill" style="width:${a.weekly ?? 0}%;opacity:.7"></div></div>
-          <span class="prog-val-sm">${a.weekly ?? 0}%</span>
-        </div>
-      </div>`;
-
-    card.innerHTML=`
-      <div class="ac-head">
-        ${avatarHtml(a)}
-        <div class="ac-meta">
-          <div class="ac-name">${escapeHtml(a.name)}${a.configuration_state==='ready'?'':' · 待配置'}</div>
-          <div class="ac-model-toggle" data-panel="am-${a.id}">
-            <span>${escapeHtml(a.model)}</span><span class="achev">⌄</span>
-          </div>
-        </div>
-        <button class="ac-chat-btn" data-hist="${a.id}" aria-label="查看历史会话" title="历史会话"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></button>
-        <button class="ac-chat-btn" data-edit="${a.id}" aria-label="编辑助手" title="编辑助手"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>
-      </div>
-      <!-- model accordion -->
-      <div class="ac-model-panel" id="am-${a.id}">
-        <div class="model-chips" id="mc-${a.id}"></div>
-      </div>
-      <!-- MCP section -->
-      <div class="ac-section" data-panel="amcp-${a.id}">
-        <div class="ac-section-icon"><i data-lucide="plug"></i></div>
-        <span class="ac-section-lbl">MCP 管理</span>
-        <span class="ac-section-sub">${mcpLabel}</span>
-        <span class="ac-section-chev">⌄</span>
-      </div>
-      <div class="ac-mcp-panel" id="amcp-${a.id}"></div>
-      ${quotaHtml}`;
-    list.appendChild(card);
-
-    // build model chips
-    const mc=card.querySelector('#mc-'+a.id);
-    let agentModels=[];if(a.runtime_config&&a.configuration_state==='ready'){try{agentModels=modelsForAgent(a);}catch{agentModels=[a.model].filter(Boolean);}}
-    agentModels.forEach(m=>{
-      const chip=document.createElement('div');chip.className='model-chip'+(m===a.model?' sel':'');chip.textContent=m;
-      chip.addEventListener('click',async()=>{
-        if(!a.runtime_config){showToast('这个助手还没有配置运行方式');return;}
-        try{const body={runtime_type:a.runtime_config.runtime_type,model:m,params:a.runtime_config.params||{},capabilities:a.runtime_config.capabilities||{}};if(a.runtime_config.provider_connection_id)body.provider_connection_id=a.runtime_config.provider_connection_id;if(a.runtime_config.external_runtime_config_id)body.external_runtime_config_id=a.runtime_config.external_runtime_config_id;const data=await api(`/agents/${encodeURIComponent(a.id)}/runtime`,{method:'PUT',body});a.runtime_config=data.runtime_config;a.model=m;mc.querySelectorAll('.model-chip').forEach(c=>c.classList.remove('sel'));chip.classList.add('sel');card.querySelector('.ac-model-toggle span').textContent=m;showToast('模型已切换为 '+m);}catch(error){showToast(error.message);}
-      });
-      mc.appendChild(chip);
-    });
-
-    // build MCP items
-    const mcpPanel=card.querySelector('#amcp-'+a.id);
-    MCP_SERVERS.forEach(server=>{
-      const mcp=server.name;const link=a.mcpLinks.find(value=>value.mcp_server_id===server.id);const on=Boolean(link?.enabled);
-      const item=document.createElement('div');item.className='mcp-item';
-      item.innerHTML=`<span>${mcp}</span><div class="mini-toggle${on?'':' off'}" title="${on?'已开启':'已关闭'}"></div>`;
-      item.querySelector('.mini-toggle').addEventListener('click',async function(event){
-        event.stopPropagation();
-        const isOn=this.classList.contains('off');
-        try{const data=await api(`/agents/${encodeURIComponent(a.id)}/mcp-links/${encodeURIComponent(server.id)}`,{method:'PUT',body:{enabled:isOn}});const next=data.mcp_link;const existing=a.mcpLinks.findIndex(value=>value.mcp_server_id===server.id);if(existing>=0)a.mcpLinks[existing]=next;else a.mcpLinks.push(next);a.mcps=a.mcpLinks.filter(value=>value.enabled).map(value=>MCP_SERVERS.find(s=>s.id===value.mcp_server_id)?.name).filter(Boolean);this.classList.toggle('off',!isOn);card.querySelector('.ac-section-sub').textContent=a.mcps.length?a.mcps.join(' · '):'无';showToast(mcp+(isOn?' 已启用':' 已停用'));}catch(error){showToast(error.message);}
-      });
-      mcpPanel.appendChild(item);
-    });
-
-    // model toggle
-    card.querySelector('.ac-model-toggle').addEventListener('click',()=>{
-      const panel=card.querySelector('#am-'+a.id);
-      const chev=card.querySelector('.achev');
-      const isOpen=panel.classList.contains('open');
-      panel.classList.toggle('open',!isOpen);
-      chev.style.transform=isOpen?'':'rotate(180deg)';
-    });
-
-    // MCP toggle
-    card.querySelector('.ac-section').addEventListener('click',()=>{
-      const panel=card.querySelector('#amcp-'+a.id);
-      const chev=card.querySelector('.ac-section-chev');
-      const isOpen=panel.classList.contains('open');
-      panel.classList.toggle('open',!isOpen);
-      chev.style.transform=isOpen?'':'rotate(180deg)';
-    });
-
-    // 历史会话入口放到卡片头部，缩短整张卡片。
-    card.querySelector('[data-hist]')?.addEventListener('click',function(){
-      this.classList.remove('bouncing');void this.offsetWidth;this.classList.add('bouncing');
-      this.addEventListener('animationend',()=>this.classList.remove('bouncing'),{once:true});
-      setTimeout(()=>openAgentHistory(a),180);
-    });
-    card.querySelector('[data-edit]')?.addEventListener('click',()=>window.YanlanGate75?.openEdit(a.id));
-  });
-  if(window.lucide) lucide.createIcons({nodes:[list]});
+  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>还没有联系人</b><button class="set-btn" data-create-agent>创建第一个助手</button></div>';list.querySelector('[data-create-agent]').onclick=()=>window.YanlanGate75?.openCreate();return;}
+  for(const agent of AGENTS){
+    const row=document.createElement('div');row.className='contact-row';row.dataset.contactId=agent.id;
+    const modelNames={'claude-sonnet-4-5-20250929':'Claude Sonnet 4.5','claude-sonnet-4-6':'Claude Sonnet 4.6'};
+    row.innerHTML=`<div class="contact-avatar">${avatarHtml(agent)}</div><button type="button" class="contact-info"><span class="contact-name">${escapeHtml(agent.name)}</span><span class="contact-model" title="${escapeHtml(agent.model)}">${escapeHtml(modelNames[agent.model]||agent.model||'未配置模型')}</span></button><button type="button" class="contact-edit action" data-edit="${escapeHtml(agent.id)}">编辑</button>`;
+    row.querySelector('.contact-info').onclick=()=>agent.configuration_state==='ready'?openChat(agent):window.YanlanGate75?.openEdit(agent.id);
+    row.querySelector('[data-edit]').onclick=()=>window.YanlanContacts?.open(agent.id);
+    list.appendChild(row);
+  }
 }
 
 // ── AGENT HISTORY ──
@@ -1655,9 +1567,12 @@ window.YanlanGate75Host=Object.freeze({
 });
 window.YanlanToolApprovals=Object.freeze({show:showToolApproval,recover:recoverToolApprovals,clear:clearToolApprovals,size:()=>TOOL_APPROVAL_CARDS.size});
 </script>
-<script src="app.js?v=0.3.3"></script>
-<script src="gate75.js?v=0.3.3"></script>
-<script src="constellation.js?v=0.3.3"></script>
-<script src="manage.js?v=0.3.3"></script>
+<script src="app.js?v=0.3.4"></script>
+<script src="gate75.js?v=0.3.4"></script>
+<script src="constellation.js?v=0.3.4"></script>
+<script src="manage.js?v=0.3.4"></script>
+<script src="contacts.js?v=0.3.4"></script>
+<script src="memory-scene.js?v=0.3.4"></script>
+<script src="providers.js?v=0.3.4"></script>
 </body>
 </html>

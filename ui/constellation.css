@@ -603,3 +603,820 @@ html[data-reduced-motion="true"] *::after {
 .chat-topbar .av {
   background: linear-gradient(135deg, #7697bf, #665ba0);
 }
+
+/* Contacts: compact rows and independent per-contact settings. */
+.contact-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--ln);
+}
+.contact-avatar .av {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+}
+.contact-info {
+  text-align: left;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  background: none;
+  color: var(--t);
+  border: 0;
+}
+.contact-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-model {
+  font-size: 11px;
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-edit.action {
+  border: 0;
+  background: none;
+  padding: 10px;
+  color: var(--a);
+}
+.contact-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  background: var(--bg);
+  overflow: auto;
+  color: var(--t);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.contact-editor header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 90px 1fr 90px;
+  align-items: center;
+  background: var(--hd);
+  backdrop-filter: blur(12px);
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+}
+.contact-editor h1 {
+  text-align: center;
+  font-size: 16px;
+  margin: 0;
+}
+.contact-editor main {
+  max-width: 680px;
+  margin: auto;
+  padding: 12px 20px 40px;
+}
+.contact-editor button {
+  border: 0;
+  background: transparent;
+  color: var(--a);
+  font: inherit;
+  padding: 12px;
+  cursor: pointer;
+}
+.contact-editor button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.contact-editor button:focus-visible {
+  outline: 2px solid var(--a);
+  outline-offset: 2px;
+}
+.contact-editor [data-status] {
+  font-size: 12px;
+  color: var(--t2);
+  min-height: 18px;
+}
+.contact-editor [role="alert"] {
+  color: #efb4b4;
+}
+.contact-identity {
+  text-align: center;
+}
+.contact-portrait {
+  width: 84px;
+  height: 84px;
+  margin: 16px auto;
+  display: grid;
+  place-items: center;
+  font-size: 42px;
+  border-radius: 50%;
+  background: var(--soft);
+  overflow: hidden;
+}
+.contact-portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.contact-identity h2 {
+  font-size: 20px;
+  margin: 12px 0 24px;
+}
+.contact-editor label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  margin: 16px 0;
+  text-align: left;
+}
+.contact-editor input:not([type="checkbox"]),
+.contact-editor textarea,
+.contact-editor select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--t);
+  font: inherit;
+  padding: 12px;
+}
+.contact-editor textarea {
+  min-height: 180px;
+  resize: vertical;
+  line-height: 1.8;
+}
+.contact-editor form > button {
+  display: block;
+  margin: 20px auto;
+  background: var(--a2);
+  border-radius: 18px;
+  padding: 12px 28px;
+}
+.contact-editor details {
+  padding: 12px 0;
+}
+.contact-editor summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--t2);
+}
+.contact-note {
+  font-size: 12px;
+  color: var(--t2);
+  line-height: 1.7;
+}
+.contact-settings {
+  display: grid;
+  margin-top: 24px;
+}
+.contact-settings button {
+  display: grid;
+  grid-template-columns: 1fr auto 16px;
+  gap: 12px;
+  text-align: left;
+  padding: 20px 4px;
+  color: var(--t);
+}
+.contact-settings small {
+  font-size: 11px;
+  color: var(--t2);
+}
+.contact-switch,
+.contact-tool {
+  display: flex !important;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.contact-editor input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  accent-color: #c9ad6b;
+}
+.contact-tool b {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.contact-tool small {
+  display: block;
+  font-size: 11px;
+  color: var(--t2);
+  line-height: 1.6;
+  margin-top: 4px;
+}
+.contact-server {
+  padding: 12px 0;
+}
+.contact-server summary {
+  font-size: 14px;
+  color: var(--t);
+}
+.contact-server small {
+  color: var(--t2);
+  font-size: 11px;
+}
+
+/* Borderless memory worlds; decorative motion follows the existing reduced-motion policy. */
+#tab-chat > .topbar,
+#tab-chat > .search-wrap {
+  display: none;
+}
+.memory-scene {
+  position: fixed;
+  inset: 0;
+  z-index: 800;
+  overflow: auto;
+  background: #0d1428;
+  color: #e5eafa;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.memory-scene[data-zone="sky"] {
+  background: linear-gradient(#89c7ed, #d2e5f4);
+  color: #254562;
+}
+.memory-scene[data-zone="sea"] {
+  background: linear-gradient(#123c56, #09263a);
+  color: #d3eafa;
+}
+.memory-scene > header {
+  display: grid;
+  grid-template-columns: 80px 1fr 80px;
+  align-items: center;
+  padding: calc(12px + env(safe-area-inset-top)) 12px 12px;
+}
+.memory-scene h1 {
+  font-size: 18px;
+  text-align: center;
+}
+.memory-scene button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 10px;
+}
+.memory-scene button:disabled {
+  opacity: 0.4;
+}
+.memory-scene button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.memory-scene > [data-status] {
+  font-size: 12px;
+  text-align: center;
+  min-height: 18px;
+}
+.memory-scene main {
+  max-width: 900px;
+  margin: auto;
+  padding: 8px 18px 32px;
+}
+.memory-portal {
+  position: relative;
+  height: min(75dvh, 800px);
+  min-height: 450px;
+  animation: memory-enter 0.6s ease both;
+}
+.realm {
+  position: absolute;
+  inset: 0;
+  font-size: 22px !important;
+}
+.realm small {
+  display: block;
+  font-size: 12px;
+  margin-top: 12px;
+  opacity: 0.7;
+}
+.realm-stars {
+  clip-path: polygon(0 0, 100% 0, 100% 31%, 66% 38%, 45% 37%, 23% 30%, 0 38%);
+  background: radial-gradient(ellipse at top, #38426b, #11172a) !important;
+}
+.realm-stars span {
+  position: absolute;
+  top: 14%;
+  left: 30%;
+}
+.realm-sky {
+  clip-path: polygon(
+    0 39%,
+    23% 31%,
+    44% 39%,
+    43% 53%,
+    57% 71%,
+    50% 100%,
+    0 100%
+  );
+  background: linear-gradient(120deg, #b5d8ef, #759fca) !important;
+  color: #254563 !important;
+}
+.realm-sky span {
+  position: absolute;
+  top: 62%;
+  left: 8%;
+}
+.realm-sea {
+  clip-path: polygon(
+    46% 40%,
+    67% 40%,
+    100% 33%,
+    100% 100%,
+    53% 100%,
+    60% 71%,
+    47% 52%
+  );
+  background: linear-gradient(140deg, #427d96, #123b50) !important;
+}
+.realm-sea span {
+  position: absolute;
+  top: 65%;
+  right: 6%;
+}
+.memory-river {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.memory-river path {
+  fill: none;
+  stroke: #ceeaf5b3;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 2;
+  animation: river-flow 20s linear infinite;
+}
+.memory-anchors {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 26px 0;
+}
+.memory-anchor {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  color: #e5c883 !important;
+  min-height: 110px;
+}
+.memory-anchor > span {
+  font-size: 48px;
+  text-shadow: 0 0 25px #ecd48760;
+}
+.memory-anchor.moon > span {
+  font-size: 68px;
+  color: #e6ecff;
+}
+.memory-anchor small {
+  font-size: 12px;
+  color: #c2cee4;
+}
+.memory-legend {
+  font-size: 11px;
+  text-align: center;
+  opacity: 0.75;
+  margin: 16px 0 32px;
+}
+.memory-lights {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+  gap: 14px;
+  min-height: 250px;
+}
+.memory-light {
+  font-size: 28px !important;
+  align-self: start;
+  transform: translateY(var(--light-shift));
+  text-shadow: 0 0 18px currentColor;
+}
+.memory-light.gold {
+  color: #dfbd70;
+}
+.memory-light.purple {
+  color: #ba9adf;
+}
+.memory-light.mint {
+  color: #2b978b;
+}
+.memory-light.rose {
+  color: #b46b93;
+}
+.memory-empty {
+  grid-column: 1/-1;
+  text-align: center;
+  font-size: 13px;
+  opacity: 0.7;
+  align-self: center;
+}
+.memory-card-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: #07102180;
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+.memory-card {
+  width: min(600px, 100%);
+  max-height: 85dvh;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  border: 0;
+  border-radius: 24px;
+  background: #172139;
+  color: #e5eafa;
+  box-shadow: 0 15px 80px #0005;
+  animation: memory-enter 0.18s ease both;
+}
+.memory-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.memory-card h2 {
+  font-size: 16px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.memory-card [data-status] {
+  font-size: 12px;
+  color: #ccb674;
+  min-height: 16px;
+}
+.memory-text {
+  white-space: pre-wrap;
+  line-height: 1.9;
+  font-size: 15px;
+  min-height: 90px;
+  padding: 18px 0;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.memory-card label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  margin: 12px 0;
+}
+.memory-card input,
+.memory-card textarea,
+.memory-card select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 0;
+  font: inherit;
+  outline-offset: 4px;
+}
+.memory-card textarea {
+  min-height: 160px;
+  font-size: 15px;
+  line-height: 1.9;
+  resize: vertical;
+}
+.memory-card select {
+  background: #172139;
+}
+.memory-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.memory-card summary {
+  list-style: none;
+  padding: 10px;
+  cursor: pointer;
+}
+.memory-policy {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0 !important;
+}
+.memory-policy span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #555c70;
+}
+.memory-policy.policy-recall span {
+  background: #d7c596;
+  box-shadow: 0 0 10px #dbbc7255;
+}
+.memory-policy.policy-always span {
+  background: #bd8e37;
+  box-shadow: 0 0 14px #e4b45c80;
+}
+.memory-policy small,
+.memory-append,
+.memory-revision {
+  font-size: 11px;
+  opacity: 0.75;
+  line-height: 1.7;
+}
+.ocean-nav,
+.ocean-paging,
+.person-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ocean-nav [aria-pressed="true"] {
+  color: #e6c77e;
+}
+.ocean-graph {
+  height: min(68dvh, 650px);
+  min-height: 360px;
+  position: relative;
+}
+.ocean-graph svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ocean-graph line {
+  stroke: #93c3d16b;
+  stroke-width: 0.25;
+}
+.ocean-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: #335975;
+  border-radius: 50%;
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  text-align: center;
+}
+.ocean-person {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: 11px !important;
+  max-width: 88px;
+  overflow-wrap: anywhere;
+  background: #183c54 !important;
+  border-radius: 50%;
+  min-width: 44px;
+  min-height: 44px;
+}
+.ocean-list {
+  height: auto;
+  display: grid;
+  gap: 8px;
+}
+.ocean-person-row {
+  text-align: left;
+}
+.ocean-event {
+  display: block;
+  text-align: left;
+  white-space: pre-wrap;
+  font-size: 13px !important;
+  line-height: 1.7;
+  width: 100%;
+}
+.memory-card [data-person-view] p small {
+  display: block;
+  opacity: 0.65;
+  font-size: 11px;
+}
+.memory-card [data-person-view] p span {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+@keyframes memory-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes river-flow {
+  to {
+    stroke-dashoffset: -70;
+  }
+}
+.ui2-gold-stars {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: hidden;
+}
+.ui2-gold-stars i {
+  position: absolute;
+  color: #e3c17b;
+  font-size: 9px;
+  opacity: 0.3;
+  animation:
+    gold-drift 30s linear infinite,
+    gold-breathe 7s ease-in-out infinite alternate;
+}
+.ui2-gold-stars.paused i {
+  animation-play-state: paused;
+}
+@keyframes gold-drift {
+  50% {
+    transform: translate(20px, -24px);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+@keyframes gold-breathe {
+  to {
+    opacity: 0.7;
+    text-shadow: 0 0 9px #e7c17b;
+  }
+}
+#tab-main > .topbar,
+#tab-main > .search-wrap {
+  display: none;
+}
+.provider-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.provider-heading .settings-section-title {
+  flex: 1;
+}
+.provider-plus {
+  border: 0;
+  background: none;
+  color: var(--a);
+  font-size: 24px;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+.provider-custom {
+  padding: 12px;
+}
+.provider-custom .v03-card {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 16px 0;
+}
+.provider-custom label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  margin: 12px 0;
+}
+.provider-custom input:not([type="checkbox"]) {
+  border: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--soft);
+  color: var(--t);
+  padding: 10px;
+  border-radius: 10px;
+}
+.provider-custom button {
+  border: 0;
+  background: transparent;
+  color: var(--a);
+  font: inherit;
+  font-size: 12px;
+  padding: 10px;
+  cursor: pointer;
+}
+.provider-custom [hidden] {
+  display: none !important;
+}
+.provider-custom summary {
+  font-size: 12px;
+  color: var(--t2);
+  cursor: pointer;
+}
+.provider-custom h2 {
+  font-size: 15px;
+}
+.provider-custom .v03-actions {
+  flex-wrap: wrap;
+}
+
+.tab-shortcut {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--t2);
+  cursor: pointer;
+}
+.tab-shortcut svg {
+  width: 22px;
+  height: 22px;
+  stroke: currentColor;
+}
+.settings-shortcuts {
+  display: flex;
+  justify-content: space-around;
+  padding: 18px;
+}
+.settings-shortcuts button,
+#scr-settings .action,
+#scr-settings .provider-icon-btn {
+  border: 0;
+  background: none;
+  color: var(--a);
+}
+
+.memory-scene[data-zone="portal"] main {
+  max-width: 1100px;
+  padding: 0;
+  margin: auto;
+}
+.memory-portal {
+  height: calc(100dvh - 100px);
+  min-height: 480px;
+}
+.memory-river .river-bank {
+  stroke: #70b9d9;
+  stroke-width: 3;
+  stroke-dasharray: none;
+  stroke-linecap: round;
+  animation: none;
+  filter: drop-shadow(0 0 2px #b6e6ed);
+}
+.memory-river .river-current {
+  stroke: #e0f4f5a6;
+  stroke-width: 0.35;
+  stroke-dasharray: 3 4;
+  stroke-linecap: round;
+}
+.realm-stars {
+  background:
+    radial-gradient(circle at 16% 15%, #f5dfa4 0 1px, transparent 2px),
+    radial-gradient(circle at 79% 24%, #f3e1b2 0 1px, transparent 2px),
+    radial-gradient(circle at 58% 9%, #ecddc4 0 1px, transparent 2px),
+    radial-gradient(circle at 39% 27%, #e1e6ff 0 1px, transparent 2px),
+    radial-gradient(ellipse at top, #38466e, #10172b) !important;
+}
+.realm-sky {
+  background:
+    radial-gradient(ellipse at 12% 63%, #e4f1f779, transparent 28%),
+    linear-gradient(120deg, #b5d8ef, #759fca) !important;
+}
+.realm-sea {
+  background:
+    repeating-linear-gradient(170deg, transparent 0 46px, #8ac1d008 48px 50px),
+    linear-gradient(140deg, #427d96, #123b50) !important;
+}
+.ui2-gold-stars {
+  z-index: 850;
+}
+.memory-scene > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: inherit;
+}
+.memory-disabled-note {
+  font-size: 12px;
+  text-align: center;
+  opacity: 0.75;
+  padding: 12px;
+}
+.ocean-person {
+  max-width: 72px;
+}
+.v03-panel[data-scope="mcp"] [hidden] {
+  display: none !important;
+}
+.v03-panel[data-scope="mcp"] .action,
+.v03-panel[data-scope="mcp"] button {
+  border: 0;
+}
+.v03-panel[data-scope="mcp"] .v03-card,
+.v03-panel[data-scope="mcp"] input {
+  border: 0;
+}
+.memory-header-tools{display:flex;justify-content:flex-end;align-items:center}.memory-header-tools button{padding:7px;font-size:20px}.memory-search{display:flex;gap:6px;align-items:center;max-width:700px;margin:0 auto;padding:8px 16px}.memory-search[hidden]{display:none!important}.memory-search input{flex:1;min-width:0;padding:10px;border:0;border-radius:12px;background:#ffffff12;color:inherit;font:inherit}.memory-search button{font-size:12px;padding:7px}
