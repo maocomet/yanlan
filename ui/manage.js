@@ -38,6 +38,8 @@
     agentId = "",
     tab = "assistant",
     selectedServer = "";
+  let epoch=0;
+  function clearPrivateState(){epoch++;panel?.remove();panel=null;content=null;agentId="";selectedServer="";busy=false;}
   const json = (v) => JSON.stringify(v ?? {}, null, 2);
   function error(e) {
     const el = panel?.querySelector("[data-error]");
@@ -49,6 +51,7 @@
       e?.preventDefault();
       if (busy) return;
       busy = true;
+      const operationEpoch=epoch;
       const current = panel;
       const controls = [
         ...current.querySelectorAll("button,[data-agents],[data-server]"),
@@ -61,7 +64,7 @@
       } catch (x) {
         error(x);
       } finally {
-        busy = false;
+        if(epoch===operationEpoch)busy = false;
         for (const el of controls) if (el.isConnected) el.disabled = false;
         if (current.isConnected) current.removeAttribute("aria-busy");
       }
@@ -76,6 +79,7 @@
   const button = (label, attr = "") =>
     `<button type="button" class="action" ${attr}>${esc(label)}</button>`;
   async function open() {
+    const ticket=++epoch;busy=false;
     panel?.remove();
     panel = document.createElement("section");
     panel.className = "v03-panel";
@@ -109,6 +113,7 @@
     };
     panel.querySelector("[data-close]").focus();
     const agents = (await api("/agents")).agents || [];
+    if(ticket!==epoch||!panel)return;
     if (!agents.some((a) => a.id === agentId)) agentId = agents[0]?.id || "";
     const select = panel.querySelector("[data-agents]");
     select.innerHTML = agents.length
@@ -166,7 +171,7 @@
   }
   async function assistant() {
     const base = `/agents/${enc(agentId)}`;
-    const [detail, settings, connections, external, mcps, links, catalog] =
+    const [detail, settings, connections, external, mcps, links, catalog, avatarData] =
       await Promise.all([
         api(base),
         api(base + "/settings"),
@@ -175,6 +180,7 @@
         api("/mcp-servers"),
         api(base + "/mcp-links"),
         api(base + "/tool-catalog"),
+        api(base + "/avatar"),
       ]);
     const a = detail.agent || {};
     const p = detail.profile || {};
@@ -204,7 +210,7 @@
         .filter((x) => x.enabled)
         .map((x) => x.mcp_server_id),
     );
-    content.innerHTML = `<form data-assistant>${field("助手名称", "name", a.name)}${area("系统提示词", "prompt", p.system_prompt || "")}<label>运行连接<select name="runtime">${choices.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join("")}</select></label>${field("默认模型 ID", "model", r.model || "")}<datalist id="v03Models"></datalist><p class="v03-hint" data-model-hint>显示名称与实际模型 ID 分开；未验证不会冒充可用。</p>${field("温度（留空采用默认）", "temperature", r.params?.temperature ?? "", "number")}${field("最长回复 Token 数（留空采用默认）", "max_tokens", r.params?.max_tokens ?? "", "number")}<label><input type=checkbox name=allow_tools ${r.capabilities?.tools ? "checked" : ""}> 允许此助手使用已授权工具</label><label><input type=checkbox name=allow_stream ${r.params?.stream !== false ? "checked" : ""}> 实时流式回复（不支持时关闭）</label><details><summary>高级模型参数与能力</summary>${area("额外参数（JSON）", "params", json(r.params))}${area("额外能力（JSON）", "capabilities", json(r.capabilities))}</details><label>记忆系统<select name="memory"><option value="off">关闭</option><option value="managed">檐岚新记忆 · ALWAYS / RECALL</option><option value="ob">旧 OB · 隔离兼容模式</option></select></label><h2>MCP Server 授权</h2><p class="v03-hint">连接是共享资源，下列勾选只授权当前助手。</p>${(mcps.mcp_servers || []).map((m) => `<label><input type="checkbox" name="server" value="${esc(m.id)}" ${active.has(m.id) ? "checked" : ""} ${!m.enabled ? "disabled" : ""}> ${esc(m.name)} · ${esc(m.status)}</label>`).join("")}<h2>工具权限</h2>${(catalog.tools || []).map((t) => `<label><input type="checkbox" name="tool" value="${esc(t.name)}" ${cfg.tools[t.name] !== false ? "checked" : ""}> ${esc(t.name)}</label>`).join("")}<div class="v03-actions"><button type="submit" class="action">保存当前助手</button>${button("头像与创建向导", "data-avatar")}</div><p class="v03-hint">逐项保存失败时会提示；其他助手配置不受影响。</p></form>`;
+    content.innerHTML = `<form data-assistant>${field("助手名称", "name", a.name)}<div class="v03-card">${avatarData.avatar?.avatar_asset_id?`<img width="64" height="64" style="border-radius:16px;object-fit:cover" alt="当前助手头像" src="/api/v1/avatar-assets/${enc(avatarData.avatar.avatar_asset_id)}/content">`:`<span style="font-size:36px">${esc(p.avatar_emoji||a.name?.slice(0,1)||"✧")}</span>`}<p class="v03-hint">图片头像沿用助手选图与确认流程；可在工具权限中独立控制。</p>${field("备用头像表情","avatar",p.avatar_emoji||"")}</div>${area("系统提示词", "prompt", p.system_prompt || "")}<label>运行连接<select name="runtime">${choices.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join("")}</select></label>${field("默认模型 ID", "model", r.model || "")}<datalist id="v03Models"></datalist><p class="v03-hint" data-model-hint>显示名称与实际模型 ID 分开；未验证不会冒充可用。</p>${field("温度（留空采用默认）", "temperature", r.params?.temperature ?? "", "number")}${field("最长回复 Token 数（留空采用默认）", "max_tokens", r.params?.max_tokens ?? "", "number")}<label><input type=checkbox name=allow_tools ${r.capabilities?.tools ? "checked" : ""}> 允许此助手使用已授权工具</label><label><input type=checkbox name=allow_stream ${r.params?.stream !== false ? "checked" : ""}> 实时流式回复（不支持时关闭）</label><details><summary>高级模型参数与能力</summary>${area("额外参数（JSON）", "params", json(r.params))}${area("额外能力（JSON）", "capabilities", json(r.capabilities))}</details><label>记忆系统<select name="memory"><option value="off">关闭</option><option value="managed">檐岚新记忆 · ALWAYS / RECALL</option><option value="ob">旧 OB · 隔离兼容模式</option></select></label><h2>MCP Server 授权</h2><p class="v03-hint">连接是共享资源，下列勾选只授权当前助手。</p>${(mcps.mcp_servers || []).map((m) => `<label><input type="checkbox" name="server" value="${esc(m.id)}" ${active.has(m.id) ? "checked" : ""} ${!m.enabled ? "disabled" : ""}> ${esc(m.name)} · ${esc(m.status)}</label>`).join("")}<h2>工具权限</h2>${(catalog.tools || []).map((t) => `<label><input type="checkbox" name="tool" value="${esc(t.name)}" ${cfg.tools[t.name] !== false ? "checked" : ""}> ${esc(t.name)}</label>`).join("")}<div class="v03-actions"><button type="submit" class="action">保存当前助手</button>${button("简介与创建向导", "data-avatar")}</div><p class="v03-hint">逐项保存失败时会提示；其他助手配置不受影响。</p></form>`;
     const form = content.querySelector("form");
     form.elements.namedItem("runtime").value = r.provider_connection_id
       ? "p:" + r.provider_connection_id
@@ -289,7 +295,7 @@
       });
       await api(base + "/profile", {
         method: "PATCH",
-        body: { system_prompt: form.elements.namedItem("prompt").value },
+        body: { system_prompt: form.elements.namedItem("prompt").value,avatar_emoji:form.elements.namedItem("avatar").value.trim()||null },
       });
       await api(base + "/runtime", {
         method: "PUT",
@@ -709,5 +715,6 @@
   entry.style.cssText = "color:var(--a);padding:8px;font-size:13px";
   entry.onclick = () => void open().catch(error);
   document.querySelector(".topbar")?.append(entry);
-  window.YanlanV03 = Object.freeze({ open });
+  window.YanlanV03 = Object.freeze({ open,clearPrivateState });
+  window.addEventListener("pagehide",clearPrivateState);
 })();

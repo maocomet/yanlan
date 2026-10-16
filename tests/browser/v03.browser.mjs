@@ -176,6 +176,7 @@ try {
       );
       await page.evaluate(() => window.YanlanV03.open());
       await page.getByRole("button", { name: "助手", exact: true }).click();
+      await page.locator('[data-assistant] [name=avatar]').fill('🌌');
       await page
         .locator("[data-assistant] [name=memory]")
         .selectOption("managed");
@@ -239,9 +240,12 @@ try {
         path: "reports/v0.3/screenshots/phone-chat.png",
         fullPage: true,
       });
+      await page.evaluate(()=>window.YanlanV03.open());await page.evaluate(()=>window.YanlanGate6.invalidateSession('虚构验收会话失效'));
+      assert.equal(await page.locator('.v03-panel').count(),0,'private workbench removed on terminal auth');
     } else {
       await page.getByRole("button", { name: "助手", exact: true }).click();
       await page.locator("[data-assistant]").waitFor();
+      assert.equal(await page.locator("[data-assistant] [name=avatar]").inputValue(),"🌌");
       await page.screenshot({
         path: "reports/v0.3/screenshots/desktop-assistant.png",
         fullPage: true,
