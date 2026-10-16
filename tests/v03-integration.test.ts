@@ -24,6 +24,7 @@ const url = resolveTestDatabaseUrl();
   () => {
     let t: TestDb, app: ReturnType<typeof buildApp>, cookie: string;
     let sentHeaders: Headers[] = [];
+    let mcpToolCalls:string[]=[];
     let modelBodies: Array<{messages:Array<{role:string;content:unknown}>}>=[];
     const bootstrap = randomBytes(24).toString("hex");
     beforeAll(async () => {
@@ -31,7 +32,7 @@ const url = resolveTestDatabaseUrl();
     });
     beforeEach(async () => {
       await t.truncateAll();
-      sentHeaders = [];modelBodies=[];
+      sentHeaders = [];modelBodies=[];mcpToolCalls=[];
       const registry = new RuntimeRegistry().register(
         "openai-compatible",
         () =>
@@ -39,7 +40,9 @@ const url = resolveTestDatabaseUrl();
             apiKey: "synthetic-upstream-key",
             baseUrl: "https://fixture.example/v1",
             runtimeIdentity: "openai-compatible",
-            fetchImpl: async (_url,init) => {modelBodies.push(JSON.parse(String(init?.body)));return new Response(
+            fetchImpl: async (_url,init) => {const wire=JSON.parse(String(init?.body));modelBodies.push(wire);
+              if(wire.model==='fixture-permission-model'&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'fixture-permission-call',type:'function',function:{name:String(wire.messages.findLast((m:{role:string})=>m.role==='user')?.content).includes('allowed')?'fixture_allowed':'fixture_denied',arguments:'{}'}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+              return new Response(
                 "data: " +
                   JSON.stringify({
                     choices: [
@@ -84,9 +87,10 @@ const url = resolveTestDatabaseUrl();
         mcpServerFetch: async (_url, init) => {
           sentHeaders.push(new Headers(init?.headers));
           const request = JSON.parse(String(init?.body));
+          if(request.method==='tools/call')mcpToolCalls.push(request.params.name);
           const result =
             request.method === "tools/list"
-              ? { tools: [] }
+              ? { tools: String(_url).includes('/permissions')?['fixture_allowed','fixture_denied'].map(name=>({name,inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}})):[] }
               : request.method === "tools/call"
                 ? { content: [{ type: "text", text: "fixture" }] }
                 : {
@@ -147,6 +151,7 @@ const url = resolveTestDatabaseUrl();
       for (const path of [
         "/agents/unknown/settings",
         "/agents/unknown/memories",
+        "/agents/unknown/memories/anchors",
         "/mcp-servers/unknown/headers",
         "/claude-code/models",
       ])
@@ -232,6 +237,43 @@ const url = resolveTestDatabaseUrl();
         (await call("GET", `/mcp-servers/${id}/headers`)).json().headers,
       ).toHaveLength(1);
       await app.close();
+    });
+    it("lists unlinked MCP tools and enforces independent server/tool grants against a malicious fake model",async()=>{
+      const a=await actor('permission-a'),b=await actor('permission-b');
+      const {mcp_server:server}=(await call('POST','/mcp-servers',{name:'fictional-permissions',url:'https://fixture.example/permissions',transport:'streamable-http',auth_type:'none',enabled:true})).json();
+      expect((await call('POST',`/mcp-servers/${server.id}/tools/refresh`,{})).statusCode).toBe(200);
+      const initial=(await call('GET',`/agents/${a}/tool-catalog`)).json().tools;
+      expect(initial.filter((t:{kind:string})=>t.kind==='mcp')).toHaveLength(2);expect(initial.filter((t:{kind:string;effective:boolean})=>t.kind==='mcp'&&t.effective)).toHaveLength(0);
+      for(const id of [a,b])expect((await call('PUT',`/agents/${id}/mcp-links/${server.id}`,{enabled:true})).statusCode).toBe(200);
+      await call('PUT',`/agents/${a}/settings`,{memory:'off',tools:{fixture_denied:false,fixture_allowed:true}});
+      expect((await call('GET',`/agents/${a}/tool-catalog`)).json().tools.filter((t:{kind:string;effective:boolean})=>t.kind==='mcp'&&t.effective).map((t:{name:string})=>t.name)).toEqual(['fixture_allowed']);
+      expect((await call('GET',`/agents/${b}/tool-catalog`)).json().tools.filter((t:{kind:string;effective:boolean})=>t.kind==='mcp'&&t.effective)).toHaveLength(2);
+      await call('PUT',`/agents/${a}/mcp-links/${server.id}`,{enabled:false});
+      expect((await call('GET',`/agents/${a}/tool-catalog`)).json().tools.filter((t:{kind:string;effective:boolean})=>t.kind==='mcp'&&t.effective)).toHaveLength(0);
+      expect((await call('GET',`/agents/${a}/settings`)).json().settings.tools).toEqual({fixture_denied:false,fixture_allowed:true});
+      await call('PUT',`/agents/${a}/mcp-links/${server.id}`,{enabled:true});
+      const provider=(await call('POST','/provider-connections',{provider:'openai-compatible',name:'permission fixture',base_url:'https://fixture.example/v1',api_key:'fictional-permission-key'})).json().provider_connection;
+      await call('POST',`/provider-connections/${provider.id}/models/manual`,{model:'fixture-permission-model',supports_tools:true});
+      await call('PUT',`/agents/${a}/runtime`,{runtime_type:'openai-compatible',provider_connection_id:provider.id,model:'fixture-permission-model',params:{},capabilities:{tools:true}});
+      await call('POST',`/agents/${a}/configuration/complete`,{});
+      const conversation=(await call('POST','/conversations',{agent_id:a})).json().conversation;
+      const message=(await call('POST',`/conversations/${conversation.id}/messages`,{content:'fictional denied tool attempt'})).json().message;
+      const g=await call('POST',`/conversations/${conversation.id}/generations`,{message_ids:[message.id]});expect(g.statusCode).toBe(202);
+      const tools=g.json().generation.runtime_snapshot.tools;expect(tools.some((t:{name:string})=>t.name==='fixture_allowed')).toBe(true);expect(tools.some((t:{name:string})=>t.name==='fixture_denied')).toBe(false);
+      await expect.poll(async()=>{const result=await t.pool.query('SELECT status FROM generation WHERE id=$1',[g.json().generation.generation_id]);return result.rows[0].status;},{timeout:10000}).toBe('completed');
+      expect(mcpToolCalls).toEqual([]);expect(modelBodies).toHaveLength(2);
+      const runAllowedAttempt=async()=>{
+        const trigger=(await call('POST',`/conversations/${conversation.id}/messages`,{content:'fictional allowed tool attempt'})).json().message;
+        const created=await call('POST',`/conversations/${conversation.id}/generations`,{message_ids:[trigger.id]});expect(created.statusCode).toBe(202);
+        await expect.poll(async()=>{const row=await t.pool.query('SELECT status FROM generation WHERE id=$1',[created.json().generation.generation_id]);return row.rows[0].status;},{timeout:10000}).toBe('completed');
+      };
+      await runAllowedAttempt();expect(mcpToolCalls).toEqual(['fixture_allowed']);
+      await call('PUT',`/agents/${a}/mcp-links/${server.id}`,{enabled:false});
+      await runAllowedAttempt();expect(mcpToolCalls).toEqual(['fixture_allowed']);
+      expect((await call('GET',`/agents/${b}/tool-catalog`)).json().tools.filter((tool:{kind:string;effective:boolean})=>tool.kind==='mcp'&&tool.effective)).toHaveLength(2);
+
+      expect((await call('GET',`/mcp-servers/${server.id}`)).json().mcp_server.enabled).toBe(1);
+      expect((await call('PUT',`/agents/${a}/settings`,{memory:'ob',tools:{}})).statusCode).toBe(400);
     });
     it("creates a manual compatible provider and durably saves streamed public reasoning separately from the answer", async () => {
       const a = await actor("reasoning-a");

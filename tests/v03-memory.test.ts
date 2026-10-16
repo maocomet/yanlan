@@ -51,21 +51,30 @@ const url = resolveTestDatabaseUrl();
         modeConfig: { mode: "auto" },
         toolDeclarations: [],
       });
-    it("starts empty, enables three stable empty profile slots, and keeps settings isolated", async () => {
+    it("starts empty, enables three fixed slots and an independent intimacy preference, and keeps settings isolated", async () => {
       expect(await s.list(a)).toEqual([]);
       await s.saveSettings(a, {
         memory: "managed",
         tools: { web_search: false },
       });
-      await s.ensureFixed(a);
+      await Promise.all([s.ensureFixed(a),s.ensureFixed(a)]);
       const rows = await s.list(a);
-      expect(rows).toHaveLength(3);
-      expect(rows.every((m) => m.fixed_slot && m.content === "")).toBe(true);
+      expect(rows).toHaveLength(4);
+      expect(await s.anchors(a)).toHaveLength(4);expect(await s.anchors(b)).toEqual([]);
+      expect(rows.filter(m=>m.fixed_slot)).toHaveLength(3);
+      expect(rows.every(m=>m.content==='')).toBe(true);
+      expect(rows.find(m=>m.keywords.includes('__yanlan_intimacy_preferences'))).toMatchObject({fixed_slot:null,section:'INTIMACY',read_policy:'ALWAYS'});
       expect((await s.settings(b)).memory).toBe("off");
       expect(await recall(a, "虚构问题")).toMatchObject({
         status: "empty",
         items: [],
       });
+    });
+    it("treats stored legacy OB settings as off without deleting their stored configuration",async()=>{
+      await t.pool.query('INSERT INTO agent_settings_v03(agent_id,config) VALUES($1,$2::jsonb)',[a,JSON.stringify({memory:'ob',tools:{legacy_tool:false}})]);
+      expect(await s.settings(a)).toEqual({memory:'off',tools:{legacy_tool:false}});
+      expect((await recall(a,'fictional')).status).toBe('disabled');
+      expect((await t.pool.query('SELECT config FROM agent_settings_v03 WHERE agent_id=$1',[a])).rows[0].config.memory).toBe('ob');
     });
     it("ALWAYS / RECALL / MANUAL are distinct; snapshots do not change after later edits", async () => {
       await s.saveSettings(a, { memory: "managed", tools: {} });
@@ -127,7 +136,7 @@ const url = resolveTestDatabaseUrl();
     });
     it("fixed slots cannot be deleted or reclassified; clear keeps their identity", async () => {
       await s.ensureFixed(a);
-      const fixed = (await s.list(a))[0]!;
+      const fixed = (await s.list(a)).find(m=>m.fixed_slot)!;
       await expect(s.mutate(a, "delete", { id: fixed.id })).rejects.toThrow();
       await s.mutate(a, "update", {
         id: fixed.id,

@@ -98,6 +98,8 @@ import {
   createWebSearchHandler,
   LIST_AVATAR_GALLERY_TOOL_NAME,
   resolveAgentTools,
+  extractCachedTools,
+  computeConflictedToolNames,
   SET_MY_AVATAR_TOOL_NAME,
   ToolRegistry,
   UnifiedToolExecutor,
@@ -131,7 +133,6 @@ import { registerToolCallRoutes } from '../routes/tool-call.js';
 import { registerToolApprovalRoutes } from '../routes/tool-approval.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
-import { MemoryRecallService } from '../memory-recall/index.js';
 import { CcSessionCoordinator } from '../cc-worker/index.js';
 import type { ExternalRuntimeControlEvent } from '../external/adapter.js';
 import { SyncService } from '../sync/sync-service.js';
@@ -615,16 +616,77 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const managedMemory = new ManagedMemoryService(opts.db);
     registerManagedMemoryRoutes(app, managedMemory);
     registerV03ModelRoutes(app, opts.db);
-    app.get('/api/v1/agents/:agentId/tool-catalog', async req => {
-      requireSession(req);const id=(req.params as {agentId:string}).agentId;await managedMemory.settings(id);
-      const tools=await resolveAgentTools(id,{mcpLinkRepo,mcpServerRepo,searchConfigRepo});
-      return {tools:[...tools,...MEMORY_DECLARATIONS].map(t=>({name:t.name,kind:t.tool_kind??'builtin',server_id:t.mcp_server_id??null,read_only:t.read_only_hint??false}))};
+    app.get("/api/v1/agents/:agentId/tool-catalog", async (req) => {
+      requireSession(req);
+      const id = (req.params as { agentId: string }).agentId;
+      const settings = await managedMemory.settings(id);
+      const current = await resolveAgentTools(id, {
+        mcpLinkRepo,
+        mcpServerRepo,
+        searchConfigRepo,
+      });
+      const servers = await mcpServerRepo.listAll();
+      const conflicts = computeConflictedToolNames(
+        servers.filter((s) => s.enabled === 1),
+      );
+      const linked = new Set(await mcpLinkRepo.listEnabledServerIds(id));
+      const local = [
+        ...current.filter((t) => t.tool_kind !== "mcp"),
+        ...MEMORY_DECLARATIONS,
+      ];
+      const tools = local.map((t) => ({
+        name: t.name,
+        description: t.description ?? "",
+        kind: "builtin",
+        server_id: null as string | null,
+        read_only: t.read_only_hint ?? false,
+        available:
+          (!t.name.startsWith("memory_") && !t.name.startsWith("social_")) ||
+          settings.memory === "managed",
+        unavailable_reason:
+          (t.name.startsWith("memory_") || t.name.startsWith("social_")) &&
+          settings.memory !== "managed"
+            ? "记忆未启用"
+            : "",
+        effective:
+          settings.tools[t.name] !== false &&
+          (!(t.name.startsWith("memory_") || t.name.startsWith("social_")) ||
+            settings.memory === "managed"),
+      }));
+      for (const server of servers)
+        for (const tool of extractCachedTools(server.cachedTools, server.id)) {
+          const available =
+            server.enabled === 1 &&
+            !conflicts.has(tool.name) &&
+            tool.name !== "breath_search";
+          tools.push({
+            name: tool.name,
+            description: tool.description ?? "",
+            kind: "mcp",
+            server_id: server.id,
+            read_only: tool.read_only_hint ?? false,
+            available,
+            unavailable_reason:
+              tool.name === "breath_search"
+                ? "旧 OB 召回已移除"
+                : server.enabled !== 1
+                  ? "全局连接已停用"
+                  : conflicts.has(tool.name)
+                    ? "工具名称冲突或占用内置名称"
+                    : "",
+            effective:
+              available &&
+              linked.has(server.id) &&
+              settings.tools[tool.name] !== false,
+          });
+        }
+      return { tools };
     });
     const resolveTools = async (agentId: string) => {
       const settings = await managedMemory.settings(agentId);
       const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
-      return tools.filter(tool => settings.tools[tool.name] !== false && (settings.memory === 'ob' || tool.name !== 'breath_search'));
+      return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
     const mcpLinkRepo = new AgentMCPLinkRepository(opts.db);
     const mcpServerRepo = new MCPServerRepository(opts.db);
@@ -839,7 +901,6 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
-    const obMemoryRecall = runtimeToolExecutor ? new MemoryRecallService(runtimeToolExecutor) : undefined;
     const generationCreateService = new GenerationCreateService({
       tx,
       conversationRepo,
@@ -856,13 +917,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       attachmentLinkRepoFactory: (client) => new GenerationAttachmentLinkRepository(client),
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
       toolSetResolver: resolveTools,
-      // Gate 7：只通过同一 UnifiedToolExecutor/MCP Bridge 调 breath_search；未装配 Secret/Bridge 时
-      // memoryRecall 保持 undefined，绝不让浏览器或 CC 直连 OB。
-      memoryRecall: { recall: async (request) => {
-        const mode = (await managedMemory.settings(request.agentId)).memory;
-        if (mode === 'managed' || mode === 'off' || runtimeToolExecutor === undefined) return managedMemory.recall(request);
-        return obMemoryRecall!.recall(request);
-      } },
+      // Only the managed memory system is active; legacy OB data and services are untouched.
+      memoryRecall: { recall: request => managedMemory.recall(request) },
       ccSessionBindingRepo,
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),

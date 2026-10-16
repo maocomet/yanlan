@@ -91,12 +91,13 @@ export class ManagedMemoryService {
     const r = await this.db.execute(
       sql`SELECT config FROM agent_settings_v03 WHERE agent_id=${agentId}`,
     );
-    return (r.rows[0]?.config as AgentSettings) ?? { memory: "off", tools: {} };
+    const config=(r.rows[0]?.config as AgentSettings) ?? { memory: "off", tools: {} };
+    return {...config,memory:config.memory==='managed'?'managed':'off'};
   }
   async saveSettings(agentId: string, raw: unknown): Promise<AgentSettings> {
     await this.agent(agentId);
     const o = object(raw);
-    if (!["off", "managed", "ob"].includes(String(o.memory)))
+    if (!["off", "managed"].includes(String(o.memory)))
       fail("记忆模式非法");
     const tools = object(o.tools ?? {});
     if (
@@ -120,6 +121,11 @@ export class ManagedMemoryService {
     );
     if (!r.rows.length)
       throw new AppError("not_found", { message: "助手不存在或已停用" });
+  }
+  async anchors(agentId:string):Promise<MemoryRecord[]> {
+    await this.agent(agentId);
+    const rows=await this.db.execute(sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND deleted_at IS NULL AND (fixed_slot IS NOT NULL OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb)) ORDER BY id`);
+    return rows.rows as unknown as MemoryRecord[];
   }
   async list(agentId: string, query = ""): Promise<MemoryRecord[]> {
     await this.agent(agentId);
@@ -160,7 +166,13 @@ export class ManagedMemoryService {
       await this.db.execute(
         sql`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy,fixed_slot) VALUES(${ulid()},${agentId},'LINK',${section},'NORMAL',${section},'','[]'::jsonb,'ALWAYS',${section}) ON CONFLICT(agent_id,fixed_slot) DO NOTHING`,
       );
+    // A separate ordinary ALWAYS item, not a fourth fixed_slot (the database permits three).
+    await this.db.transaction(async db=>{
+      await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agentId} FOR UPDATE`);
+      await db.execute(sql`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) SELECT ${ulid()},${agentId},'LINK','INTIMACY','NORMAL','亲密偏好','','["__yanlan_intimacy_preferences"]'::jsonb,'ALWAYS' WHERE NOT EXISTS (SELECT 1 FROM managed_memory WHERE agent_id=${agentId} AND deleted_at IS NULL AND section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb)`);
+    });
   }
+
   async mutate(
     agentId: string,
     action: string,

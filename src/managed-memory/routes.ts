@@ -31,6 +31,10 @@ export function registerManagedMemoryRoutes(
       ),
     };
   });
+  app.get(base + "/memories/anchors",async req=>{
+    requireSession(req);
+    return {memories:await service.anchors(params(req.params).agentId)};
+  });
   app.get(base + "/memories/:id", async (req) => {
     requireSession(req);
     const p = params(req.params);
