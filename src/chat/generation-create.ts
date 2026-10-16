@@ -87,7 +87,7 @@ export interface GenerationCreateDeps {
    */
   toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
   /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
-  memoryRecall?: MemoryRecallService;
+  memoryRecall?: Pick<MemoryRecallService, 'recall'>;
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;

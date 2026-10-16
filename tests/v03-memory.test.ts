@@ -1,0 +1,48 @@
+import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
+import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+import { ManagedMemoryService, registerMemoryTools } from '../src/managed-memory/service.js';
+import { ActorRepository } from '../src/repository/index.js';
+import { ToolRegistry } from '../src/tools/registry.js';
+import { UnifiedToolExecutor } from '../src/tools/executor.js';
+const url=resolveTestDatabaseUrl();
+(url?describe:describe.skip)('v0.3 managed memory PostgreSQL ownership and lifecycle',()=>{
+ let t:TestDb,s:ManagedMemoryService,a:string,b:string;
+ beforeAll(async()=>{t=await createTestDb(url!);s=new ManagedMemoryService(t.db);});
+ beforeEach(async()=>{await t.truncateAll();a=(await new ActorRepository(t.db).create({slug:'fictional-a',name:'虚构助手甲'})).id;b=(await new ActorRepository(t.db).create({slug:'fictional-b',name:'虚构助手乙'})).id;});
+ afterAll(async()=>{await t?.pool.end();});
+ const recall=(id:string,q:string)=>s.recall({agentId:id,conversationId:'fictional-conversation',triggerText:q,modeConfig:{mode:'auto'},toolDeclarations:[]});
+ it('starts empty, enables three stable empty profile slots, and keeps settings isolated',async()=>{
+  expect(await s.list(a)).toEqual([]);await s.saveSettings(a,{memory:'managed',tools:{web_search:false}});await s.ensureFixed(a);
+  const rows=await s.list(a);expect(rows).toHaveLength(3);expect(rows.every(m=>m.fixed_slot&&m.content==='')).toBe(true);expect((await s.settings(b)).memory).toBe('off');expect(await recall(a,'虚构问题')).toMatchObject({status:'empty',items:[]});
+ });
+ it('ALWAYS / RECALL / MANUAL are distinct; snapshots do not change after later edits',async()=>{
+  await s.saveSettings(a,{memory:'managed',tools:{}});
+  const always=await s.mutate(a,'create',{title:'虚构约定',content:'ALWAYS fixture',section:'AGREEMENTS',read_policy:'ALWAYS'}) as {id:string};
+  await s.mutate(a,'create',{title:'虚构星星',content:'RECALL fixture',keywords:['北极星']});
+  await s.mutate(a,'create',{title:'手动',content:'MANUAL fixture',read_policy:'MANUAL'});
+  const first=await recall(a,'北极星');expect(first.items.map(x=>x.content)).toEqual(expect.arrayContaining(['ALWAYS fixture','RECALL fixture']));expect(first.items.some(x=>x.content==='MANUAL fixture')).toBe(false);
+  expect((await recall(a,'其他')).items.map(x=>x.content)).toEqual(['ALWAYS fixture']);
+  await s.mutate(a,'update',{id:always.id,content:'changed'});expect(first.items.some(x=>x.content==='ALWAYS fixture')).toBe(true);
+  expect((await recall(b,'北极星')).items).toEqual([]);
+ });
+ it('rejects cross-assistant get, update, append, delete and opinion mutation',async()=>{
+  const m=await s.mutate(a,'create',{title:'秘密测试',content:'fictional',read_policy:'ALWAYS'}) as {id:string};
+  await expect(s.get(b,m.id)).rejects.toThrow();for(const action of ['update','append','delete','change_opinion'])await expect(s.mutate(b,action,{id:m.id,content:'intrusion',new_content:'intrusion',reason:'invalid'})).rejects.toThrow();expect((await s.get(a,m.id)).content).toBe('fictional');
+ });
+ it('fixed slots cannot be deleted or reclassified; clear keeps their identity',async()=>{
+  await s.ensureFixed(a);const fixed=(await s.list(a))[0]!;await expect(s.mutate(a,'delete',{id:fixed.id})).rejects.toThrow();await s.mutate(a,'update',{id:fixed.id,content:'profile fixture',title:'change',read_policy:'MANUAL'});expect(await s.get(a,fixed.id)).toMatchObject({title:fixed.title,read_policy:'ALWAYS'});await s.mutate(a,'clear',{id:fixed.id});expect(await s.get(a,fixed.id)).toMatchObject({id:fixed.id,content:''});
+ });
+ it('appends are timestamped; opinions require reasons and retain recent revisions',async()=>{
+  const m=await s.mutate(a,'create',{title:'观点',content:'old',section:'AI_OPINIONS',read_policy:'ALWAYS'}) as {id:string};await s.mutate(a,'append',{id:m.id,content:'supplement'});await expect(s.mutate(a,'update',{id:m.id,content:'silent'})).rejects.toThrow();await expect(s.mutate(a,'change_opinion',{id:m.id,new_content:'new',reason:''})).rejects.toThrow();for(let n=0;n<4;n++)await s.mutate(a,'change_opinion',{id:m.id,new_content:'view '+n,reason:'fictional evidence '+n});const detail=await s.get(a,m.id);expect(detail.content).toBe('view 3');expect(detail.appends).toHaveLength(1);expect(detail.revisions).toHaveLength(3);const count=await t.pool.query('SELECT count(*)::int AS n FROM memory_revision_v03');expect(count.rows[0].n).toBe(4);
+ });
+ it('social event keyword recalls its person and event, and foreign ownership is rejected',async()=>{
+  await s.saveSettings(a,{memory:'managed',tools:{}});const p=await s.social(a,'person_create',{owner:'ASSISTANT',name:'虚构人物',aliases:['fictional friend'],opinion:'fictional opinion'}) as {id:string};await s.social(a,'event_create',{person_id:p.id,title:'虚构事件',content:'fictional event content',keywords:['灯塔']});const r=await recall(a,'灯塔');expect(r.items.map(x=>x.content).join(' ')).toContain('虚构人物');expect(r.items.map(x=>x.content).join(' ')).toContain('fictional event content');await expect(s.social(b,'person_get',{id:p.id})).rejects.toThrow();await expect(s.social(b,'event_create',{person_id:p.id,title:'bad',content:'bad'})).rejects.toThrow();await s.social(a,'person_delete',{id:p.id});expect((await recall(a,'灯塔')).items).toEqual([]);
+ });
+ it('tool path enforces current agent and memory enablement',async()=>{
+  const registry=new ToolRegistry();registerMemoryTools(registry,s);const executor=new UnifiedToolExecutor({registry});const call={toolCallId:'fictional-tool',toolName:'memory_create',toolKind:'builtin' as const,arguments:{title:'工具测试',content:'tool fixture',read_policy:'ALWAYS'}};
+  expect((await executor.execute(call,{agentId:a})).status).toBe('failed');await s.saveSettings(a,{memory:'managed',tools:{}});expect((await executor.execute(call,{agentId:a})).status).toBe('completed');expect(await s.list(b)).toEqual([]);
+ });
+ it('rejects empty RECALL keywords and invalid classifications',async()=>{
+  await expect(s.mutate(a,'create',{title:'bad',content:'bad'})).rejects.toThrow();await expect(s.mutate(a,'create',{title:'bad',content:'bad',section:'AI_SOCIAL',read_policy:'ALWAYS'})).rejects.toThrow();
+ });
+});

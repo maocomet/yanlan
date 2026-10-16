@@ -30,7 +30,7 @@ export interface MemoryRecallSnapshot {
   query: string | null;
   normalizedQuery: string | null;
   queryHash: string | null;
-  toolName: 'breath_search';
+  toolName: 'breath_search' | 'managed_memory';
   toolVersion: string;
   bridgeVersion: string;
   requestedAt: string;
