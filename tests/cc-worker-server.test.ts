@@ -129,7 +129,9 @@ describe('CC Worker local IPC server', () => {
       { type: 'event', value: { type: 'result', result: 'final answer' } },
       { type: 'exit', code: 0 },
     ]);
-    const server = new CcWorkerServer({ adapter, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true, maxActiveProcesses: 2 });
+    let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+    const gated={run:(req:Parameters<typeof adapter.run>[0])=>{const handle=adapter.run(req);return {...handle,events:{async *[Symbol.asyncIterator](){await gate;yield* handle.events;}}};}};
+    const server = new CcWorkerServer({ adapter:gated, serviceToken: 'local-service-token-123', version: 'test', dependencyReady: async () => true, maxActiveProcesses: 2 });
     servers.push(server);
     const socket = localSocket(`yanlan-generate-${process.pid}-${Date.now()}`);
     await server.listen(socket);
@@ -142,6 +144,7 @@ describe('CC Worker local IPC server', () => {
     await vi.waitFor(() => expect(adapter.requests).toHaveLength(1));
     const locked = await request(socket, '/v1/generate', 'POST', { ...body, generation_id: G2 });
     expect(locked.status).toBe(409);
+    release();
     const response = await first;
     expect(response.status).toBe(200);
     expect(response.body).toContain('"cc_session_id":"session-42"');

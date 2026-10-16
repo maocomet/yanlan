@@ -257,6 +257,22 @@ export class GenerationLifecycleSink {
         await this.persistAndPublish('message.started', started);
         return;
       }
+      case 'reasoning.delta': {
+        const p = payload as TextDeltaPayload;
+        const seq = await this.deps.tx.tx(async (client) => {
+          const gen = await new GenerationRepository(client).lockById(this.genId);
+          if (!gen || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return null;
+          const delta = p.delta.slice(0, 32_768);
+          const previous = await client.execute(sql`SELECT length(reasoning) AS length FROM message WHERE id=${p.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming'`);
+          const bounded = delta.slice(0, Math.max(0, 262144 - Number(previous.rows[0]?.length ?? 262144)));
+          if (!bounded) return null;
+          const row = await client.execute(sql`UPDATE message SET reasoning = reasoning || ${bounded} WHERE id = ${p.message_id} AND conversation_id = ${this.deps.gen.conversationId} AND status = 'streaming' RETURNING id`);
+          if (row.rowCount !== 1) return null;
+          return {seq:(await new GenerationEventRepository(client).appendNext(this.genId, 'reasoning.delta', { ...p, delta: bounded })).seq,delta:bounded};
+        });
+        if (seq !== null) this.deps.bus.publish(this.genId, { id: seq.seq, event: 'reasoning.delta', data: { ...p, delta: seq.delta } });
+        return;
+      }
       case 'text.delta':
         this.deltaCoalescer.append((payload as TextDeltaPayload).message_id, (payload as TextDeltaPayload).delta);
         return;

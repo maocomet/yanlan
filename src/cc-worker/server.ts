@@ -160,6 +160,12 @@ export class CcWorkerServer {
             if (started) continue;
             started = true;
             this.sse(res, 'started', { generation_id: generationId, provider: 'claude-code', ...mapped.data });
+          } else if (mapped.type === 'reasoning.delta') {
+            if (!messageStarted) {
+              messageStarted = true;
+              this.sse(res, 'message.started', { generation_id: generationId, external_message_id: externalMessageId, seq_in_generation: 1 });
+            }
+            this.sse(res, 'reasoning.delta', { generation_id: generationId, external_message_id: externalMessageId, delta: mapped.delta });
           } else if (mapped.type === 'text.delta') {
             if (!messageStarted) {
               messageStarted = true;
@@ -253,6 +259,7 @@ class WorkerRequestError extends Error {
 export type MappedCcEvent =
   | { type: 'started'; data: Record<string, unknown> }
   | { type: 'text.delta'; delta: string }
+  | { type: 'reasoning.delta'; delta: string }
   | { type: 'result'; content: string }
   | { type: 'runtime.error' };
 
@@ -273,6 +280,9 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
   if (event.type !== 'stream_event') return [];
   const inner = object(raw.event);
   const delta = object(inner?.delta);
+  if (inner?.type === 'content_block_delta' && delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+    return [{ type: 'reasoning.delta', delta: delta.thinking.slice(0, 32768) }];
+  }
   if (inner?.type === 'content_block_delta' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
     return [{ type: 'text.delta', delta: delta.text }];
   }

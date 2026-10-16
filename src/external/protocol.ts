@@ -117,6 +117,7 @@ export type ExternalSseEventType =
   | 'started'
   | 'message.started'
   | 'text.delta'
+  | 'reasoning.delta'
   | 'tool.call'
   | 'message.completed'
   | 'done'

@@ -626,6 +626,13 @@ export class ExternalRuntimeAdapter {
         });
         break;
       }
+      case 'reasoning.delta': {
+        const d = data as { external_message_id?: unknown; delta?: unknown };
+        if (typeof d.external_message_id !== 'string' || typeof d.delta !== 'string') throw new ExternalRuntimeError('invalid_runtime_response', 'invalid public reasoning event');
+        const local = this.mapMessage(d.external_message_id, ctx);
+        await ctx.sink('reasoning.delta', { generation_id: g, message_id: local, delta: d.delta.slice(0, 32768) });
+        break;
+      }
       case 'text.delta': {
         const d = data as Partial<ExternalTextDeltaEvent>;
         if (typeof d.external_message_id !== 'string' || typeof d.delta !== 'string') {

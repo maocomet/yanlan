@@ -83,11 +83,11 @@ describe('CC Worker NDJSON protocol', () => {
     expect(JSON.stringify(summary)).not.toContain('private');
   });
 
-  it('maps only public-safe text and final state, never thinking/tool input/unknown content', () => {
+  it('maps public text and visible thinking separately, never opaque signatures/tool input/unknown content', () => {
     const text = classifyCcEvent({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hello' } } });
     expect(mapCcProtocolEvent(text)).toEqual([{ type: 'text.delta', delta: 'hello' }]);
     for (const raw of [
-      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hidden' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'opaque' } } },
       { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"token":"x"}' } } },
       { type: 'assistant', message: { content: [{ type: 'tool_use', input: { token: 'x' } }] } },
       { type: 'future', body: 'private' },

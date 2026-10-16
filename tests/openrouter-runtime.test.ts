@@ -606,7 +606,7 @@ describe('5.8 · OpenRouter Runtime（fake 端点）', () => {
       providerEndpointPolicy: trustedEndpoint('http://127.0.0.1'),
     });
     expect(registry.has('openrouter')).toBe(true);
-    expect(registry.registered()).toEqual(['external', 'openrouter']);
+    expect(registry.registered()).toEqual(['external', 'openai-compatible', 'openrouter']);
 
     const m = await startMock({ defaultScenario: 'normal' });
     const rt = await registry.get('openrouter', {

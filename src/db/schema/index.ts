@@ -1,6 +1,8 @@
 import {
   type AnyPgColumn,
   boolean,
+  bigint,
+  foreignKey,
   check,
   customType,
   index,
@@ -160,6 +162,7 @@ export const message = pgTable(
     role: text('role').notNull().default('user'),
     contentType: text('content_type').notNull().default('text'),
     content: text('content').notNull().default(''),
+    reasoning: text('reasoning').notNull().default(''),
     status: text('status').notNull().default('complete'),
     editedAt: timestamp('edited_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
@@ -283,7 +286,7 @@ export const providerConnection = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
   (t) => [
-    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek')`),
+    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek','openai-compatible')`),
     check('provider_connection_status_check', sql`${t.status} in ('untested','ok','error')`),
     check('provider_connection_enabled_check', sql`${t.enabled} in (0,1)`),
   ],
@@ -342,7 +345,7 @@ export const runtimeConfig = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
-    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek')`),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible')`),
   ],
 );
 
@@ -786,3 +789,20 @@ export const ccGenerationRun = pgTable(
     check('cc_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted','interrupted')`),
   ],
 );
+
+// v0.3: additive managed memory tables. Raw SQL migrations preserve historical bytes.
+export const agentSettingsV03 = pgTable('agent_settings_v03', {
+  agentId: text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'cascade'}),
+  config: jsonb('config').notNull().default(sql`'{"memory":"off","tools":{}}'::jsonb`),
+  updatedAt: timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+});
+export const managedMemory = pgTable('managed_memory', {
+  id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),
+  space:text('space').notNull(),section:text('section').notNull(),type:text('type').notNull(),title:text('title').notNull(),content:text('content').notNull().default(''),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),readPolicy:text('read_policy').notNull(),fixedSlot:text('fixed_slot'),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true}),
+},t=>[uniqueIndex('managed_memory_agent_id_fixed_slot_key').on(t.agentId,t.fixedSlot),uniqueIndex('managed_memory_id_agent_id_key').on(t.id,t.agentId),index('managed_memory_agent').on(t.agentId,t.updatedAt),check('managed_memory_space_check',sql`${t.space} in ('LINK','EXISTENCE','DAILY')`),check('managed_memory_section_check',sql`${t.section} in ('AI_PROFILE','USER_PROFILE','ANNIVERSARIES','AGREEMENTS','INTIMACY','AI_OPINIONS','USER_OPINIONS','DAILY')`),check('managed_memory_type_check',sql`${t.type} in ('NORMAL','OPINION')`),check('managed_memory_read_policy_check',sql`${t.readPolicy} in ('ALWAYS','RECALL','MANUAL')`),check('managed_memory_check',sql`${t.fixedSlot} is null or (${t.fixedSlot}=${t.section} and ${t.readPolicy}='ALWAYS' and ${t.type}='NORMAL')`),check('managed_memory_check1',sql`${t.readPolicy}<>'RECALL' or jsonb_array_length(${t.keywords})>0`)]);
+export const memoryAppendV03=pgTable('memory_append_v03',{id:text('id').primaryKey(),memoryId:text('memory_id').notNull().references(()=>managedMemory.id,{onDelete:'restrict'}),content:text('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()});
+export const memoryRevisionV03=pgTable('memory_revision_v03',{id:text('id').primaryKey(),memoryId:text('memory_id').notNull().references(()=>managedMemory.id,{onDelete:'restrict'}),oldContent:text('old_content').notNull(),newContent:text('new_content').notNull(),reason:text('reason').notNull(),source:text('source').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[check('memory_revision_v03_reason_check',sql`length(trim(${t.reason}))>0`)]);
+export const memoryMutationV03=pgTable('memory_mutation_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),memoryId:text('memory_id').notNull(),action:text('action').notNull(),beforeState:jsonb('before_state').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()});
+export const socialPersonV03=pgTable('social_person_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),owner:text('owner').notNull(),data:jsonb('data').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[uniqueIndex('social_person_v03_id_agent_id_key').on(t.id,t.agentId),check('social_person_v03_owner_check',sql`${t.owner} in ('ASSISTANT','USER')`)]);
+export const socialEventV03=pgTable('social_event_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),personId:text('person_id').notNull(),title:text('title').notNull(),content:text('content').notNull(),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),occurredAt:bigint('occurred_at',{mode:'number'}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({columns:[t.personId,t.agentId],foreignColumns:[socialPersonV03.id,socialPersonV03.agentId]}).onDelete('restrict')]);
+export const mcpHeadersV03=pgTable('mcp_headers_v03',{serverId:text('server_id').primaryKey().references(()=>mcpServer.id,{onDelete:'cascade'}),ciphertext:text('ciphertext').notNull(),names:jsonb('names').notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});

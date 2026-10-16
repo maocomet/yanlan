@@ -62,6 +62,7 @@ function midStreamErrorText(errorObj: unknown): string | undefined {
 
 /** OpenRouterRuntime 构造选项。 */
 export interface OpenRouterRuntimeOptions {
+  runtimeIdentity?: 'openrouter' | 'openai-compatible';
   /** Provider API Key（真实 Secret；仅构造时持有，绝不落库 / 日志 / 错误体）。 */
   apiKey: string;
   /** base_url（兼容含/不含尾部斜杠）；缺省 OPENROUTER_DEFAULT_BASE_URL。 */
@@ -197,7 +198,7 @@ interface OpenRouterRoundResult {
  * 流中 aborted → 中断读取并产出唯一 `generation.aborted`。
  */
 export class OpenRouterRuntime implements ChatRuntime {
-  readonly runtimeType = 'openrouter';
+  readonly runtimeType: 'openrouter' | 'openai-compatible';
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly model?: string;
@@ -222,6 +223,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     if (apiKey === '') {
       throw new ChatRuntimeError('runtime_unavailable', 'OpenRouter apiKey 为空');
     }
+    this.runtimeType = options.runtimeIdentity ?? 'openrouter';
     this.apiKey = apiKey;
     // Low-level constructor receives an already-trusted endpoint. Production uses the snapshot factory above.
     this.baseUrl = (options.baseUrl ?? OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -463,6 +465,9 @@ export class OpenRouterRuntime implements ChatRuntime {
       throw new ChatRuntimeError('invalid_runtime_response', 'OpenRouter 响应不是合法 JSON');
     }
     const parsed = data as Partial<OpenRouterChatResponse>;
+    const publicFields = parsed.choices?.[0]?.message as { reasoning_content?: unknown; reasoning?: unknown } | undefined;
+    const publicValue = publicFields?.reasoning_content ?? publicFields?.reasoning;
+    const reasoning = typeof publicValue === 'string' ? publicValue.slice(0, 262144) : '';
     const content = parsed.choices?.[0]?.message?.content ?? '';
     const usage = normalizeOpenRouterUsage(parsed.usage);
     // Backend 分配本地 canonical message_id（OpenRouter 只拥有外部 completion id）。
@@ -474,12 +479,13 @@ export class OpenRouterRuntime implements ChatRuntime {
         generation_id: g,
         agent_id: req.agentId,
         conversation_id: req.conversationId,
-        runtime_type: 'openrouter',
-        provider: 'openrouter',
+        runtime_type: this.runtimeType,
+        provider: this.runtimeType,
         model: req.model,
         started_at: new Date().toISOString(),
       });
       await deps.sink('message.started', { generation_id: g, message_id: localMessageId, seq_in_generation: 1 });
+      if (reasoning) await deps.sink('reasoning.delta', { generation_id: g, message_id: localMessageId, delta: reasoning });
       if (content !== '') {
         await deps.sink('text.delta', { generation_id: g, message_id: localMessageId, delta: content });
       }
@@ -739,8 +745,8 @@ export class OpenRouterRuntime implements ChatRuntime {
         generation_id: ctx.generationId,
         agent_id: ctx.req.agentId,
         conversation_id: ctx.req.conversationId,
-        runtime_type: 'openrouter',
-        provider: 'openrouter',
+        runtime_type: this.runtimeType,
+        provider: this.runtimeType,
         model: ctx.req.model,
         started_at: new Date().toISOString(),
       });
@@ -783,6 +789,12 @@ export class OpenRouterRuntime implements ChatRuntime {
       return true;
     }
     const choice = chunk.choices?.[0];
+    const publicReasoning = (choice?.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined);
+    const reasoning = publicReasoning?.reasoning_content ?? publicReasoning?.reasoning;
+    if (typeof reasoning === 'string' && reasoning !== '') {
+      if (state.messageId === undefined) state.messageId = await this.emitMessageStart(ctx);
+      await ctx.sink('reasoning.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: reasoning.slice(0, 32768) });
+    }
     const deltaContent = choice?.delta?.content;
     if (typeof deltaContent === 'string' && deltaContent !== '') {
       if (state.messageId === undefined) {

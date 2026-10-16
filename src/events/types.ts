@@ -8,6 +8,7 @@ export const CHAT_EVENT_TYPES = [
   'generation.started',
   'message.started',
   'text.delta',
+  'reasoning.delta',
   'message.completed',
   'tool.started',
   'tool.completed',
@@ -158,6 +159,7 @@ export interface ChatEventPayloadMap {
   'generation.started': GenerationStartedPayload;
   'message.started': MessageStartedPayload;
   'text.delta': TextDeltaPayload;
+  'reasoning.delta': TextDeltaPayload;
   'message.completed': MessageCompletedPayload;
   'tool.started': ToolStartedPayload;
   'tool.completed': ToolCompletedPayload;

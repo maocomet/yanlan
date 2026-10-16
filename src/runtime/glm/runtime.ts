@@ -458,6 +458,9 @@ export class GlmRuntime implements ChatRuntime {
       throw new ChatRuntimeError('invalid_runtime_response', 'GLM 响应不是合法 JSON');
     }
     const parsed = data as Partial<GlmChatResponse>;
+    const publicFields = parsed.choices?.[0]?.message as { reasoning_content?: unknown; reasoning?: unknown } | undefined;
+    const publicValue = publicFields?.reasoning_content ?? publicFields?.reasoning;
+    const reasoning = typeof publicValue === 'string' ? publicValue.slice(0, 262144) : '';
     const content = parsed.choices?.[0]?.message?.content ?? '';
     const usage = normalizeGlmUsage(parsed.usage);
     // Backend 分配本地 canonical message_id（GLM 只拥有外部 completion id）。
@@ -475,6 +478,7 @@ export class GlmRuntime implements ChatRuntime {
         started_at: new Date().toISOString(),
       });
       await deps.sink('message.started', { generation_id: g, message_id: localMessageId, seq_in_generation: 1 });
+      if (reasoning) await deps.sink('reasoning.delta', { generation_id: g, message_id: localMessageId, delta: reasoning });
       if (content !== '') {
         await deps.sink('text.delta', { generation_id: g, message_id: localMessageId, delta: content });
       }
@@ -773,6 +777,12 @@ export class GlmRuntime implements ChatRuntime {
     const choice = chunk.choices?.[0];
     // GLM 特有：推理模型在 delta 中先给 `reasoning_content` 再给 `content`。
     // **推理过程不泄漏给客户端**（顺序书 §5.9 "不实现 Provider 特有协议泄漏给客户端"）——只消费 content。
+    const publicReasoning = (choice?.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined);
+    const reasoning = publicReasoning?.reasoning_content ?? publicReasoning?.reasoning;
+    if (typeof reasoning === 'string' && reasoning !== '') {
+      if (state.messageId === undefined) state.messageId = await this.emitMessageStart(ctx);
+      await ctx.sink('reasoning.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: reasoning.slice(0, 32768) });
+    }
     const deltaContent = choice?.delta?.content;
     if (typeof deltaContent === 'string' && deltaContent !== '') {
       if (state.messageId === undefined) {

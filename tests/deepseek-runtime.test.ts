@@ -170,7 +170,7 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
     expect(result.messageIds).toEqual([started.message_id]);
   });
 
-  it('A2. reasoning_content 隐藏：推理过程不泄漏给客户端 / SSE，只消费 content（§3.2 ⑥）', async () => {
+  it('A2. official reasoning_content uses a separate public reasoning channel, never answer text', async () => {
     const m = await startMock({ defaultScenario: 'reasoning' });
     const rt = makeRuntime(m.baseUrl);
     const sink = new CaptureSink();
@@ -180,7 +180,8 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
     const deltas = sink.payloads('text.delta').map((p) => p.delta).join('');
     expect(deltas).toBe('你好，我是 DeepSeek。');
     // 推理过程绝不进入任何事件 payload / 结果 content
-    expect(JSON.stringify(sink.events)).not.toContain('推理过程');
+    expect(sink.payloads('reasoning.delta').map(p=>p.delta).join('')).toContain('推理过程');
+    expect(deltas).not.toContain('推理过程');
     expect(JSON.stringify(sink.events)).not.toContain('reasoning_content');
     expect(result.messageIds).toHaveLength(1);
 

@@ -99,6 +99,34 @@
       "when": 1789717492847,
       "tag": "0013_cheerful_forgotten_one",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1792108800000,
+      "tag": "0014_yanlan_v03_reasoning",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1792108801000,
+      "tag": "0015_managed_memory",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1792108802000,
+      "tag": "0016_compatible_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1792108803000,
+      "tag": "0017_mcp_headers",
+      "breakpoints": true
     }
   ]
 }

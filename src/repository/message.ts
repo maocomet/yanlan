@@ -51,6 +51,7 @@ export class MessageRepository extends BaseRepository {
         role: input.role ?? 'user',
         contentType: input.contentType ?? 'text',
         content: input.content ?? '',
+        reasoning: input.reasoning ?? '',
         status: input.status ?? 'complete',
         editedAt: input.editedAt,
         createdAt: input.createdAt ?? ts,
@@ -183,7 +184,7 @@ export class MessageRepository extends BaseRepository {
   /** 更新消息内容/状态（编辑、流式落库等由上层决定）。 */
   async update(
     id: string,
-    patch: Partial<Pick<MessageNew, 'content' | 'status' | 'editedAt' | 'deletedAt'>>,
+    patch: Partial<Pick<MessageNew, 'content' | 'reasoning' | 'status' | 'editedAt' | 'deletedAt'>>,
   ): Promise<MessageRow | undefined> {
     const [row] = await this.db.update(message).set(patch).where(eq(message.id, id)).returning();
     return row;

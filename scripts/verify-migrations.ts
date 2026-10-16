@@ -33,7 +33,7 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（与 tests/schema.test.ts 的 33 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 33;
+const TABLE_COUNT = 42;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -46,6 +46,7 @@ const KEY_TABLES = [
   'user_account', 'device_session', 'user_preferences', 'sync_tombstone',
   // Gate 7：CC conversation/session mapping + per-generation audit
   'cc_session_binding', 'cc_generation_run',
+  'agent_settings_v03', 'managed_memory', 'memory_append_v03', 'memory_revision_v03', 'memory_mutation_v03', 'social_person_v03', 'social_event_v03', 'mcp_headers_v03',
 ];
 const KEY_INDEXES = [
   'ai_actor_slug_uq',
@@ -79,6 +80,10 @@ const KEY_INDEXES = [
   'cc_generation_run_conversation_created_idx',
 ];
 const KEY_CHECKS = [
+  'managed_memory.managed_memory_space_check',
+  'managed_memory.managed_memory_read_policy_check',
+  'memory_revision_v03.memory_revision_v03_reason_check',
+  'social_person_v03.social_person_v03_owner_check',
   'ai_actor.ai_actor_kind_check',
   'agent_profile.agent_profile_last_edited_by_check',
   'avatar_asset.avatar_asset_status_check',
@@ -239,7 +244,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 14) throw new Error(`migration journal 应有 14 项（0000~0013），实际 ${entries.length}`);
+  if (entries.length !== 18) throw new Error(`migration journal 应有 18 项（0000~0017），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -247,7 +252,7 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[13]?.tag.startsWith('0013_')) throw new Error('migration journal 最后一项必须是 0013');
+  if (!entries[17]?.tag.startsWith('0017_')) throw new Error('migration journal 最后一项必须是 0017');
   console.log('[journal] 0000~0013 连续，SQL 文件均存在');
 }
 

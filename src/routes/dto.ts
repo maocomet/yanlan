@@ -47,6 +47,7 @@ export function toMessageDto(row: MessageRow, attachments: AttachmentAssetRow[] 
     role: row.role,
     content_type: row.contentType,
     content: row.content,
+    reasoning: row.reasoning ?? '',
     status: row.status,
     // v0.2 Gate 3b：消息附件元数据数组（不含字节；无附件 → []）。旧字段全部保留（向后兼容加法）。
     attachments: attachments.map(toAttachmentSummaryDto),
