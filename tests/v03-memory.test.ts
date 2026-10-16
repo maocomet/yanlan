@@ -177,6 +177,88 @@ const url = resolveTestDatabaseUrl();
       );
       expect(count.rows[0].n).toBe(4);
     });
+    it("opinion updates validate recall metadata atomically and retain revision reasons", async () => {
+      const created = (await s.mutate(a, "create", {
+        title: "fixture opinion",
+        content: "old",
+        section: "AI_OPINIONS",
+        read_policy: "ALWAYS",
+      })) as { id: string };
+      await expect(
+        s.mutate(a, "change_opinion", {
+          id: created.id,
+          new_content: "bad",
+          reason: "fixture",
+          read_policy: "RECALL",
+          keywords: [],
+        }),
+      ).rejects.toThrow();
+      expect((await s.get(a, created.id)).content).toBe("old");
+      await s.mutate(a, "change_opinion", {
+        id: created.id,
+        new_content: "new",
+        reason: "fictional evidence",
+        title: "new title",
+        read_policy: "RECALL",
+        keywords: ["fictional"],
+      });
+      expect(await s.get(a, created.id)).toMatchObject({
+        content: "new",
+        title: "new title",
+        read_policy: "RECALL",
+        keywords: ["fictional"],
+        revisions: [expect.objectContaining({ reason: "fictional evidence" })],
+      });
+    });
+    it("recalls old fixed and matching memories beyond the management list page", async () => {
+      await s.saveSettings(a, { memory: "managed", tools: {} });
+      const fixed = (await s.list(a)).find(
+        (m) => m.fixed_slot === "AI_PROFILE",
+      )!;
+      await s.mutate(a, "update", {
+        id: fixed.id,
+        content: "fixed continuity fixture",
+      });
+      const old = (await s.mutate(a, "create", {
+        title: "historical searchable fixture",
+        content: "needle historical fixture",
+        read_policy: "RECALL",
+        keywords: ["needle"],
+      })) as { id: string };
+      await t.pool.query(
+        "INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) SELECT 'v03-bulk-'||g,$1,'DAILY','DAILY','NORMAL','new fixture','irrelevant','[\"other\"]'::jsonb,'RECALL' FROM generate_series(1,501) g",
+        [a],
+      );
+      expect((await s.list(a, "needle")).map((m) => m.id)).toContain(old.id);
+      const snapshot = await recall(a, "needle");
+      expect(snapshot.items.map((i) => i.content)).toEqual(
+        expect.arrayContaining([
+          "fixed continuity fixture",
+          "needle historical fixture",
+        ]),
+      );
+    });
+    it("social optional fields can be cleared and malformed values are rejected", async () => {
+      const p = (await s.social(a, "person_create", {
+        name: "fictional",
+        contact: "fictional contact",
+      })) as { id: string };
+      await s.social(a, "person_update", {
+        id: p.id,
+        name: "renamed fixture",
+        contact: "",
+        opinion: "",
+        met_how: "",
+        first_impression: "",
+      });
+      expect(
+        ((await s.social(a, "person_get", { id: p.id })) as { data: unknown })
+          .data,
+      ).toMatchObject({ name: "renamed fixture", contact: "" });
+      await expect(
+        s.social(a, "person_update", { id: p.id, contact: { bad: true } }),
+      ).rejects.toThrow();
+    });
     it("social event keyword recalls its person and event, and foreign ownership is rejected", async () => {
       await s.saveSettings(a, { memory: "managed", tools: {} });
       const p = (await s.social(a, "person_create", {

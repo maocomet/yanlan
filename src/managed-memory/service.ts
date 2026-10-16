@@ -48,6 +48,12 @@ const text = (v: unknown, max = 20000): string =>
   typeof v === "string" && v.trim().length > 0 && v.length <= max
     ? v.trim()
     : fail("文本为空或超出长度限制");
+const optionalText = (v: unknown, max = 2000): string =>
+  v === undefined
+    ? ""
+    : typeof v === "string" && v.length <= max
+      ? v.trim()
+      : fail("文本参数类型或长度非法");
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, unknown>)
@@ -117,26 +123,13 @@ export class ManagedMemoryService {
   async list(agentId: string, query = ""): Promise<MemoryRecord[]> {
     await this.agent(agentId);
     if (query.length > 200) fail("查询过长");
+    const needle = query.toLowerCase();
     const r = await this.db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND deleted_at IS NULL ORDER BY updated_at DESC,id LIMIT 500`,
+      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND m.deleted_at IS NULL AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
     );
-    const rows = r.rows as unknown as MemoryRecord[];
-    const needle = query.toLocaleLowerCase();
-    if (!needle) return rows;
-    const appends = await this.db.execute(
-      sql`SELECT a.memory_id,a.content FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${agentId} AND m.deleted_at IS NULL`,
-    );
-    return rows.filter((m) =>
-      [
-        m.title,
-        m.content,
-        ...m.keywords,
-        ...appends.rows
-          .filter((a) => a.memory_id === m.id)
-          .map((a) => String(a.content)),
-      ].some((v) => v.toLocaleLowerCase().includes(needle)),
-    );
+    return r.rows as unknown as MemoryRecord[];
   }
+
   async get(
     agentId: string,
     id: string,
@@ -206,11 +199,19 @@ export class ManagedMemoryService {
         if (old.type !== "OPINION") fail("只允许通过观点修订工具修改观点");
         const content = text(o.new_content);
         const reason = text(o.reason, 2000);
+        const title = text(o.title ?? old.title, 200);
+        const keys = keywords(o.keywords ?? old.keywords);
+        const policy = String(o.read_policy ?? old.read_policy);
+        if (
+          !["ALWAYS", "RECALL", "MANUAL"].includes(policy) ||
+          (policy === "RECALL" && !keys.length)
+        )
+          fail("读取规则或关键词非法");
         await db.execute(
           sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${content},${reason},'user_or_tool')`,
         );
         await db.execute(
-          sql`UPDATE managed_memory SET content=${content} WHERE id=${id} AND agent_id=${agentId}`,
+          sql`UPDATE managed_memory SET content=${content},title=${title},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy} WHERE id=${id} AND agent_id=${agentId}`,
         );
       } else if (action === "update") {
         if (old.type === "OPINION") fail("观点必须提供修订原因");
@@ -260,18 +261,16 @@ export class ManagedMemoryService {
     const o = object(raw);
     return this.db.transaction(async (db) => {
       if (action === "person_search" || action === "event_search") {
+        const q = optionalText(o.query, 200).toLowerCase();
         const r =
           action === "person_search"
             ? await db.execute(
-                sql`SELECT * FROM social_person_v03 WHERE agent_id=${agentId} AND deleted_at IS NULL ORDER BY id LIMIT 200`,
+                sql`SELECT * FROM social_person_v03 WHERE agent_id=${agentId} AND deleted_at IS NULL AND (${q}='' OR position(${q} in lower(data::text))>0) ORDER BY id LIMIT 200`,
               )
             : await db.execute(
-                sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY e.id LIMIT 200`,
+                sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND (${q}='' OR position(${q} in lower(e.id||' '||e.title||' '||e.content||' '||e.keywords::text))>0) ORDER BY e.id LIMIT 200`,
               );
-        const q = String(o.query ?? "").toLowerCase();
-        return r.rows.filter(
-          (row) => !q || JSON.stringify(row).toLowerCase().includes(q),
-        );
+        return r.rows;
       }
       const event = action.startsWith("event_");
       if (action === "person_create") {
@@ -281,16 +280,10 @@ export class ManagedMemoryService {
         const data = {
           name: text(o.name, 100),
           aliases: keywords(o.aliases ?? []),
-          first_impression:
-            typeof o.first_impression === "string"
-              ? o.first_impression.slice(0, 2000)
-              : "",
-          opinion:
-            typeof o.opinion === "string" ? o.opinion.slice(0, 2000) : "",
-          met_how:
-            typeof o.met_how === "string" ? o.met_how.slice(0, 2000) : "",
-          contact:
-            typeof o.contact === "string" ? o.contact.slice(0, 2000) : "",
+          first_impression: optionalText(o.first_impression),
+          opinion: optionalText(o.opinion),
+          met_how: optionalText(o.met_how),
+          contact: optionalText(o.contact),
         };
         const r = await db.execute(
           sql`INSERT INTO social_person_v03(id,agent_id,owner,data) VALUES(${id},${agentId},${owner},${JSON.stringify(data)}::jsonb) RETURNING *`,
@@ -346,7 +339,7 @@ export class ManagedMemoryService {
           "contact",
         ])
           if (o[k] !== undefined)
-            data[k] = text(o[k], k === "name" ? 100 : 2000);
+            data[k] = k === "name" ? text(o[k], 100) : optionalText(o[k]);
         if (o.aliases !== undefined) data.aliases = keywords(o.aliases);
         await db.execute(
           sql`UPDATE social_person_v03 SET data=${JSON.stringify(data)}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
@@ -388,10 +381,10 @@ export class ManagedMemoryService {
     };
     if (config.memory !== "managed") return snapshot;
     await this.ensureFixed(req.agentId);
-    const memories = await this.list(req.agentId);
-    const candidates: Array<{ id: string; content: string }> = memories
-      .filter((m) => m.read_policy === "ALWAYS" && m.content)
-      .sort((a, b) => a.id.localeCompare(b.id));
+    const recallRows = await this.db.execute(
+      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND (read_policy='ALWAYS' OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
+    );
+    const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
       sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL ORDER BY a.created_at,a.id`,
     );
@@ -408,19 +401,26 @@ export class ManagedMemoryService {
         .join("");
       if (suffix) memory.content += suffix;
     }
+    const candidates: Array<{ id: string; content: string }> = memories
+      .filter((m) => m.read_policy === "ALWAYS" && m.content)
+      .sort(
+        (a, b) =>
+          (a.fixed_slot ? 0 : 1) - (b.fixed_slot ? 0 : 1) ||
+          a.id.localeCompare(b.id),
+      );
     let count = 0;
     let recallBudget = 4000;
     const needle = q.toLowerCase();
-    const people = (await this.social(
-      req.agentId,
-      "person_search",
-      {},
-    )) as Array<{ id: string; data: Record<string, unknown> }>;
-    const events = (await this.social(
-      req.agentId,
-      "event_search",
-      {},
-    )) as Array<{
+    const people = (
+      await this.db.execute(
+        sql`SELECT id,data FROM social_person_v03 WHERE agent_id=${req.agentId} AND deleted_at IS NULL ORDER BY id`,
+      )
+    ).rows as Array<{ id: string; data: Record<string, unknown> }>;
+    const events = (
+      await this.db.execute(
+        sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY e.id`,
+      )
+    ).rows as Array<{
       id: string;
       person_id: string;
       title: string;
@@ -556,7 +556,7 @@ export function registerMemoryTools(
       if (Object.keys(o).some((k) => !(k in properties))) fail("未知工具参数");
       const result =
         name === "memory_search"
-          ? await service.list(id, String(o.query ?? ""))
+          ? await service.list(id, optionalText(o.query, 200))
           : name === "memory_get"
             ? await service.get(id, text(o.id, 100))
             : name.startsWith("social_")
