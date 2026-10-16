@@ -7,7 +7,7 @@
  */
 
 /** 当前已接入模型发现解析器的 Provider。 */
-export type ProviderDiscoveryKind = 'openrouter' | 'glm' | 'deepseek';
+export type ProviderDiscoveryKind = 'openrouter' | 'glm' | 'deepseek' | 'openai-compatible';
 
 /**
  * 规范化模型 DTO（内部 camelCase）。

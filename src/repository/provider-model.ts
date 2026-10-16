@@ -132,6 +132,7 @@ export class ProviderModelRepository extends BaseRepository {
         and(
           eq(providerModel.providerConnectionId, connectionId),
           eq(providerModel.available, 1),
+          sql`coalesce(${providerModel.rawMetadata}->>'source','') <> 'manual'`,
           // 无返回模型（空列表）→ 全部置不可用；否则排除本次观测到的 model_id
           seenModelIds.length === 0 ? undefined : notInArray(providerModel.modelId, seenModelIds),
         ),

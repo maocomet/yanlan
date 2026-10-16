@@ -1,3 +1,4 @@
+import { publicProviderFetch } from '../network/public-fetch.js';
 import { AppError } from '../errors/AppError.js';
 import { DEFAULT_MODEL_DISCOVERY_TTL_SECONDS } from '../config/index.js';
 import {
@@ -28,6 +29,8 @@ export const DEEPSEEK_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.deepseek;
 
 function defaultBaseUrlFor(provider: string): string {
   switch (provider) {
+    case 'openai-compatible':
+      return '';
     case 'openrouter':
       return OPENROUTER_DEFAULT_BASE_URL;
     case 'glm':
@@ -214,13 +217,14 @@ export class ProviderModelDiscoveryService {
 
     try {
       const { status, parsed } = await fetchModelsJson(url, apiKey, {
-        fetchImpl: this.deps.fetchImpl,
+        fetchImpl: this.deps.fetchImpl ?? (conn.provider === 'openai-compatible' ? publicProviderFetch : undefined),
         timeoutMs: this.deps.timeoutMs,
         maxResponseBytes: this.deps.maxResponseBytes,
       });
       const now = new Date();
       const normalized = parseModelsByProvider(conn.provider, parsed);
-      const inputs = normalized.map(normalizedToUpsertInput);
+      const manualModels = (await this.deps.repo.listByConnectionId(connectionId)).filter(row => (row.rawMetadata as {source?:string}|null)?.source === 'manual');
+      const inputs = normalized.filter(model=>!manualModels.some(row=>row.modelId===model.id)).map(normalizedToUpsertInput);
       await this.deps.repo.upsertMany(connectionId, inputs, now);
       // 本次未返回的模型软标记不可用（不清空列表 / 不硬删，Gate 0 R1）
       await this.deps.repo.markMissingUnavailable(connectionId, inputs.map((i) => i.modelId), now);

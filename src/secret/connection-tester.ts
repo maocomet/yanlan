@@ -1,3 +1,4 @@
+import { publicProviderFetch } from '../network/public-fetch.js';
 /** Provider 连接测试（5.7）：只读、无生成成本。 */
 export const CONNECTION_TEST_TIMEOUT_MS = 10_000;
 /** OpenRouter 默认 base_url（5.7 实际接入 provider=openrouter）。 */
@@ -47,6 +48,7 @@ export async function testProviderConnection(
   apiKey: string,
   deps: ConnectionTesterDeps = {},
 ): Promise<ConnectionTestResult> {
+  if (connection.provider === 'openai-compatible') return testModelsEndpoint('openai-compatible', connection.baseUrl, apiKey, {...deps, fetchImpl: deps.fetchImpl ?? publicProviderFetch});
   if (connection.provider === 'openrouter') {
     return testModelsEndpoint('openrouter', connection.baseUrl, apiKey, deps);
   }
@@ -110,7 +112,7 @@ async function testGlmCapabilityProbe(
 }
 
 async function testModelsEndpoint(
-  provider: 'openrouter' | 'deepseek',
+  provider: 'openrouter' | 'deepseek' | 'openai-compatible',
   baseUrl: string | null,
   apiKey: string,
   deps: ConnectionTesterDeps,

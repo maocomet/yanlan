@@ -22,7 +22,7 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
-  runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek';
+  runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible';
   model: string;
   params: Record<string, unknown>;
   capabilities: Record<string, unknown>;

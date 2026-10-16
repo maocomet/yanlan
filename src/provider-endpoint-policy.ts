@@ -1,3 +1,5 @@
+import { normalizePublicBaseUrl } from './network/public-fetch.js';
+
 /** Strict v0.2 Provider endpoint policy. External runtimes are intentionally out of scope. */
 export const PROVIDER_CANONICAL_BASE_URLS = {
   openrouter: 'https://openrouter.ai/api/v1',
@@ -28,6 +30,7 @@ function acceptedValues(provider: OfficialProvider): readonly string[] {
 /** Production policy: official origins only; DeepSeek `/v1` is the sole legacy alias. */
 export const strictProviderEndpointPolicy: ProviderEndpointPolicy = {
   normalize(provider, baseUrl) {
+    if (provider === 'openai-compatible') { try { return normalizePublicBaseUrl(baseUrl); } catch { throw new ProviderEndpointPolicyError(); } }
     if (!(provider in PROVIDER_CANONICAL_BASE_URLS)) throw new ProviderEndpointPolicyError();
     const typedProvider = provider as OfficialProvider;
     const canonical = PROVIDER_CANONICAL_BASE_URLS[typedProvider];

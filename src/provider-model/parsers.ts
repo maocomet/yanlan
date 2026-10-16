@@ -184,6 +184,8 @@ export function parseModelsByProvider(provider: string, parsed: unknown): Normal
   switch (provider) {
     case 'openrouter':
       return parseOpenRouterModels(parsed);
+    case 'openai-compatible':
+      return parseDeepSeekModels(parsed);
     case 'deepseek':
       return parseDeepSeekModels(parsed);
     case 'glm':

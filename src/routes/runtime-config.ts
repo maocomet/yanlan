@@ -30,7 +30,7 @@ export interface RuntimeConfigRouteDeps {
   syncNotifier?: GlobalEventBus;
 }
 
-const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek'] as const;
+const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek', 'openai-compatible'] as const;
 type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**
@@ -141,7 +141,7 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         // 任务书 §2.2：保存 runtime_config 时校验 model_id 在该 connection 下存在且 available。
         // 管理员显式使用未知自定义模型需打开 ALLOW_CUSTOM_MODELS（单独开关，缺省关）；开关关闭时
         // 未知 / 已不可用模型 → 400 validation_error（fail-closed，防止前端用显示名或停用模型）。
-        if (!deps.allowCustomModels) {
+        if (!deps.allowCustomModels && runtimeType !== 'openai-compatible') {
           const pm = await deps.providerModelRepo.findByConnectionAndModel(conn.id, model);
           if (pm === undefined || pm.available === 0) {
             throw new AppError('validation_error', {

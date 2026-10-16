@@ -13,7 +13,7 @@ import type { ChatRuntime } from './interface.js';
  * 支持测试注入 fake runtime。
  */
 
-export const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek'] as const;
+export const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek', 'openai-compatible'] as const;
 export type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**
