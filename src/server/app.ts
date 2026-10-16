@@ -1,4 +1,10 @@
+import { requireSession } from '../routes/session-guard.js';
+import { McpCustomHeaderService, registerCustomHeaderRoutes } from '../mcp/custom-headers.js';
 import multipart from '@fastify/multipart';
+import { registerV03ModelRoutes } from '../routes/v03-models.js';
+import { createCompatibleRuntime } from '../runtime/openai-compatible/runtime.js';
+import { ManagedMemoryService, MEMORY_DECLARATIONS, registerMemoryTools } from '../managed-memory/service.js';
+import { registerManagedMemoryRoutes } from '../managed-memory/routes.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AuthService } from '../auth/auth-service.js';
 import { DeviceSessionService } from '../auth/device-session.js';
@@ -234,6 +240,7 @@ export function createSnapshotRuntimeRegistry(
       opts.resolveExternalTokenByRef,
     );
   });
+  if (opts.resolveOpenRouterApiKey !== undefined) registry.register('openai-compatible', config => createCompatibleRuntime(config as OpenRouterSnapshotInput, opts.resolveOpenRouterApiKey!));
   if (opts.resolveOpenRouterApiKey !== undefined) {
     registry.register('openrouter', (config) => {
       const snapshot = config as OpenRouterSnapshotInput | undefined;
@@ -605,6 +612,20 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
+    const managedMemory = new ManagedMemoryService(opts.db);
+    registerManagedMemoryRoutes(app, managedMemory);
+    registerV03ModelRoutes(app, opts.db);
+    app.get('/api/v1/agents/:agentId/tool-catalog', async req => {
+      requireSession(req);const id=(req.params as {agentId:string}).agentId;await managedMemory.settings(id);
+      const tools=await resolveAgentTools(id,{mcpLinkRepo,mcpServerRepo,searchConfigRepo});
+      return {tools:[...tools,...MEMORY_DECLARATIONS].map(t=>({name:t.name,kind:t.tool_kind??'builtin',server_id:t.mcp_server_id??null,read_only:t.read_only_hint??false}))};
+    });
+    const resolveTools = async (agentId: string) => {
+      const settings = await managedMemory.settings(agentId);
+      const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
+      if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
+      return tools.filter(tool => settings.tools[tool.name] !== false && (settings.memory === 'ob' || tool.name !== 'breath_search'));
+    };
     const mcpLinkRepo = new AgentMCPLinkRepository(opts.db);
     const mcpServerRepo = new MCPServerRepository(opts.db);
     // 6.2 ToolRegistry（内存注册表）——web_search（6.3）与 MCP handler（6.5）共享；提升作用域供
@@ -694,10 +715,19 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.3：注册内置 web_search；6.5：MCP handler 经 MCPToolDiscoveryService 动态注册到同一 registry。
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
-      runtimeToolExecutor = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
+      registerMemoryTools(toolRegistry, managedMemory);
+      const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
+      // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
+      runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
+        const allowed = ctx?.agentId ? await resolveTools(ctx.agentId) : [];
+        if (!allowed.some(d => d.name === call.toolName && (d.mcp_server_id ?? undefined) === call.mcpServerId)) return { status: 'failed', error: { code: call.toolKind === 'mcp' ? 'mcp_error' : call.toolName === 'web_search' ? 'search_error' : 'tool_error', message: '当前助手未获授权使用此工具' } };
+        return delegate.execute(call, ctx);
+      } };
       // 6.4/6.5：MCP Server Secret persistence service（连接测试 + 工具执行 fail-closed 解析 token）+
       // McpClientService（tools/list / tools/call + session）+ MCPToolDiscoveryService（发现 / 缓存 /
       // Registry 映射 / 同名冲突 fail-closed / 启动水合）。
+      const customHeaders = new McpCustomHeaderService(opts.db, opts.secretStore, id => mcpClientService.clearSession(id));
+      registerCustomHeaderRoutes(app, customHeaders);
       mcpOauth = new McpOAuthService(
         mcpServerRepo,
         opts.secretStore,
@@ -756,10 +786,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         },
       );
       mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
+        resolveHeaders: id => customHeaders.resolve(id),
         fetchImpl: opts.mcpServerFetch,
         timeoutMs: opts.mcpServerTestTimeoutMs,
       }, mcpOauth);
       const mcpClientService = new McpClientService({
+        resolveHeaders: id => customHeaders.resolve(id),
         fetchImpl: opts.mcpServerFetch,
         timeoutMs: opts.mcpServerTestTimeoutMs,
       });
@@ -807,6 +839,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
+    const obMemoryRecall = runtimeToolExecutor ? new MemoryRecallService(runtimeToolExecutor) : undefined;
     const generationCreateService = new GenerationCreateService({
       tx,
       conversationRepo,
@@ -822,10 +855,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // Gate 4a：事务内 generation_attachment_link 冻结工厂（附件快照与 generation 原子落库/回滚）。
       attachmentLinkRepoFactory: (client) => new GenerationAttachmentLinkRepository(client),
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
-      toolSetResolver: (agentId) => resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo }),
+      toolSetResolver: resolveTools,
       // Gate 7：只通过同一 UnifiedToolExecutor/MCP Bridge 调 breath_search；未装配 Secret/Bridge 时
       // memoryRecall 保持 undefined，绝不让浏览器或 CC 直连 OB。
-      memoryRecall: runtimeToolExecutor === undefined ? undefined : new MemoryRecallService(runtimeToolExecutor),
+      memoryRecall: { recall: async (request) => {
+        const mode = (await managedMemory.settings(request.agentId)).memory;
+        if (mode === 'managed' || mode === 'off' || runtimeToolExecutor === undefined) return managedMemory.recall(request);
+        return obMemoryRecall!.recall(request);
+      } },
       ccSessionBindingRepo,
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),

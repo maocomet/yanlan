@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MEMORY_TOOL_NAMES } from '../managed-memory/service.js';
 import { redactDeep } from '../secret/redact.js';
 import type { NormalizedToolCall, RuntimeToolDeclaration } from '../runtime/types.js';
 import { ulid } from '../types/ulid.js';
@@ -71,7 +72,7 @@ export class PrivateToolRuntimeService {
     if (context.tools.filter((tool) => tool.name === request.toolName).length !== 1) {
       throw new PrivateToolRuntimeError('tool_conflict', 'tool name is ambiguous', 409);
     }
-    if (declaration.read_only_hint !== true
+    if (declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)
       && (request.toolName !== SET_AVATAR_APPROVAL_TOOL
         || (declaration.tool_kind ?? 'builtin') !== 'builtin'
         || this.options.approvals === undefined)) {
@@ -90,7 +91,7 @@ export class PrivateToolRuntimeService {
   ): Promise<BridgeToolCallResult> {
     let approvalId: string | undefined;
     const originalFingerprint = requestFingerprint(request);
-    if (declaration.read_only_hint !== true) {
+    if (declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)) {
       try {
         approvalId = await this.options.approvals!.authorize({
           generationId: request.generationId,
@@ -222,4 +223,10 @@ function anySignal(signals: AbortSignal[]): AbortSignal {
     signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
   return controller.signal;
+}
+
+// Managed memory writes have assistant-scoped, live backend grants and audited soft mutations.
+// No arbitrary MCP or builtin write gains this exception.
+function isManagedMemoryTool(tool: RuntimeToolDeclaration): boolean {
+  return tool.tool_kind === 'builtin' && tool.mcp_server_id === undefined && MEMORY_TOOL_NAMES.includes(tool.name);
 }

@@ -703,12 +703,15 @@ export class ExternalRuntimeAdapter {
     const g = ctx.generationId;
     const localToolCallId = ulid();
     ctx.toolCallMap.set(call.externalToolCallId, localToolCallId);
+    const declaration = ctx.req.tools?.find(tool => tool.name === call.toolName);
 
     await ctx.sink('tool.started', {
       generation_id: g,
       tool_call_id: localToolCallId,
       tool_name: call.toolName,
       arguments: call.args,
+      ...(declaration?.tool_kind ? { tool_kind: declaration.tool_kind } : {}),
+      ...(declaration?.mcp_server_id ? { mcp_server_id: declaration.mcp_server_id } : {}),
     });
 
     let result: NormalizedToolResult;
@@ -719,7 +722,9 @@ export class ExternalRuntimeAdapter {
           externalToolCallId: call.externalToolCallId,
           toolName: call.toolName,
           arguments: call.args,
-        });
+          toolKind: declaration?.tool_kind,
+          mcpServerId: declaration?.mcp_server_id,
+        }, { agentId: ctx.req.agentId });
       } catch {
         result = { status: 'failed', error: { code: 'tool_error', message: 'tool executor threw' } };
       }
