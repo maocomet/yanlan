@@ -1,8 +1,8 @@
 {
   "name": "yanlan-backend",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "檐岚 Yanlan — 多 AI 聊天前端 · Backend v0.1",
+  "description": "檐岚 Yanlan — 星空多助手 AI 聊天系统 · Backend v0.3",
   "type": "module",
   "engines": {
     "node": ">=22"

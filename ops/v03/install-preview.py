@@ -48,6 +48,7 @@ if metadata("SELECT count(*) FROM pg_roles WHERE rolname='yanlan-v03'")=='0':met
 db='yanlan_v03_preview_test'
 if metadata(f"SELECT count(*) FROM pg_database WHERE datname='{db}'")!='0':raise SystemExit('STOP: preview database already exists; preserve it and deploy updates separately')
 pg(['createdb','--owner=yanlan-v03',db])
+pg(['psql','-X','-q','-d','postgres','-c',f'REVOKE CONNECT,TEMPORARY ON DATABASE {db} FROM PUBLIC'])
 url=f'postgresql:///{db}?host=/run/postgresql&user=postgres&options=-c%20role%3Dyanlan-v03'
 pg([str(runtime/'node/bin/node'),str(release/'dist/scripts/migrate.js')],env={**os.environ,'DATABASE_URL':url},cwd=release,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 # Copy only the existing login's password/recovery hashes through an OS pipe. No values enter logs or agent output.
@@ -68,6 +69,7 @@ User=yanlan-v03
 Group=yanlan-v03
 WorkingDirectory={root}/current
 EnvironmentFile={conf}/runtime.env
+Environment=BUILD_ID={sha}
 Environment=NODE_ENV=production HOST=127.0.0.1 PORT=4503 COOKIE_SECURE=true
 Environment=DATABASE_URL=postgresql:///{db}?host=/run/postgresql&user=yanlan-v03
 Environment=YANLAN_ATTACHMENT_DIR=/var/lib/yanlan-v03/attachments AVATAR_DATA_DIR=/var/lib/yanlan-v03/avatars
