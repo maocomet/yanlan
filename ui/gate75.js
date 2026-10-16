@@ -56,6 +56,7 @@
     form._optionsReady = false; form.model.innerHTML = '<option value="">正在加载模型…</option>';
     const choice = form._runtimeChoices?.find((c) => c.value === form.runtime.value);
     let models = (choice?.models || []).map((id) => ({ id, tools: choice?.tools === true }));
+    if(choice?.adapter==='claude-code') models=(await api('/claude-code/models')).models.map(m=>({id:m.id,label:m.display_name+' · 未验证',tools:choice.tools===true}));
     if (choice && choice.type !== 'external') {
       const data = await api(`/provider-connections/${encodeURIComponent(choice.id)}/models`);
       const trustworthy = choice.status === 'ok' || (choice.status === 'untested' && data.stale === false && data.refresh_error === undefined);
@@ -63,7 +64,7 @@
     }
     if (selected && !models.some((m) => m.id === selected)) models.push({ id: selected, tools: choice?.tools === true || choice?.type === 'deepseek' });
     form._modelTools = new Map(models.map((m) => [m.id, m.tools === true]));
-    form.model.innerHTML = models.length ? models.map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('') : '<option value="">后端未提供可用模型</option>';
+    form.model.innerHTML = models.length ? models.map((m) => `<option value="${esc(m.id)}">${esc(m.label||m.id)}</option>`).join('') : '<option value="">后端未提供可用模型</option>';
     if (selected) form.model.value = selected;
     form._optionsReady = true;
   }

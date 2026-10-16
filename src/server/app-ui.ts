@@ -19,6 +19,9 @@ const MIME_TYPES = new Map<string, string>([
 
 const TOP_LEVEL_FILES = new Set([
   'v6.html',
+  'constellation.css',
+  'constellation.js',
+  'manage.js',
   'richtext.js',
   'app.js',
   'gate75.js',

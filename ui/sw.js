@@ -1,9 +1,12 @@
 'use strict';
 
-const SHELL_VERSION = 'yanlan-app-shell-v0.2.0-8';
+const SHELL_VERSION = 'yanlan-app-shell-v0.3.0';
 const CACHE_PREFIX = 'yanlan-app-shell-';
-const VERSION = '0.2.0-8';
+const VERSION = '0.3.0';
 const APP_SHELL = [
+  '/app/constellation.css?v=0.3.0',
+  '/app/constellation.js?v=0.3.0',
+  '/app/manage.js?v=0.3.0',
   `/app/?v=${VERSION}`,
   `/app/app.js?v=${VERSION}`,
   `/app/gate75.js?v=${VERSION}`,
@@ -54,7 +57,7 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         if (!response.ok) throw new Error(`navigation failed: ${response.status}`);
         return response;
-      } catch (_) {
+      } catch {
         const cache = await caches.open(SHELL_VERSION);
         return (await cache.match(`/app/?v=${VERSION}`)) || Response.error();
       }

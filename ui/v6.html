@@ -2,25 +2,25 @@
 <html lang="zh">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<title>檐岚</title>
-<meta name="theme-color" content="#f7f9fc">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=yes">
+<title>檐岚 · 星空</title>
+<meta name="theme-color" content="#090e20">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.2.0-4">
-<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.2.0-4">
-<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.2.0-4">
-<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.2.0-4">
-<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.2.0-4">
-<script src="vendor/lucide/lucide.min.js?v=0.2.0-4"></script>
-<script src="vendor/markdown-it/markdown-it.min.js?v=0.2.0-4"></script>
-<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.2.0-4"></script>
-<script src="vendor/dompurify/purify.min.js?v=0.2.0-4"></script>
-<script src="vendor/highlight/highlight.min.js?v=0.2.0-4"></script>
-<script src="vendor/katex/katex.min.js?v=0.2.0-4"></script>
-<script src="vendor/katex/contrib/mhchem.min.js?v=0.2.0-4"></script>
-<script src="vendor/katex/contrib/auto-render.min.js?v=0.2.0-4"></script>
-<script src="richtext.js?v=0.2.0-4"></script>
+<link rel="stylesheet" href="vendor/fonts/lxgw-wenkai/400.css?v=0.3.0">
+<link rel="stylesheet" href="vendor/fonts/ma-shan-zheng/400.css?v=0.3.0">
+<link rel="stylesheet" href="vendor/fonts/zcool-kuaile/400.css?v=0.3.0">
+<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.3.0">
+<link rel="stylesheet" href="vendor/highlight/github.min.css?v=0.3.0">
+<script src="vendor/lucide/lucide.min.js?v=0.3.0"></script>
+<script src="vendor/markdown-it/markdown-it.min.js?v=0.3.0"></script>
+<script src="vendor/markdown-it/markdown-it-task-lists.min.js?v=0.3.0"></script>
+<script src="vendor/dompurify/purify.min.js?v=0.3.0"></script>
+<script src="vendor/highlight/highlight.min.js?v=0.3.0"></script>
+<script src="vendor/katex/katex.min.js?v=0.3.0"></script>
+<script src="vendor/katex/contrib/mhchem.min.js?v=0.3.0"></script>
+<script src="vendor/katex/contrib/auto-render.min.js?v=0.3.0"></script>
+<script src="richtext.js?v=0.3.0"></script>
 <style>
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;background:linear-gradient(145deg,#edf4fb 0%,#f8eef3 52%,#f7f5ee 100%);font-family:var(--font,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
@@ -413,13 +413,14 @@ textarea.msg-input::placeholder{color:var(--t2)}
 @keyframes spark-orbit{0%{transform:rotate(0) scale(1)}50%{transform:rotate(190deg) scale(.9)}100%{transform:rotate(360deg) scale(1)}}
 @keyframes spark-writing{0%,100%{transform:translate(0,0) rotate(0)}20%{transform:translate(-8px,3px) rotate(-8deg)}45%{transform:translate(7px,-2px) rotate(7deg)}70%{transform:translate(-5px,2px) rotate(-5deg)}}
 </style>
+<link rel="stylesheet" href="constellation.css?v=0.3.0">
 </head>
 <body>
 <div class="app" id="app">
 
 <!-- ══ OPENING / GESTURE LOCK ══ -->
 <div class="lock-screen" id="lockScreen" aria-label="手势密码解锁">
-  <div class="lock-sub sr-only" id="lockSub" aria-live="polite">绘制一个至少连接 4 个点的手势密码</div>
+  <div class="lock-brand" aria-hidden="true">✧<br><span>檐岚</span></div><div class="lock-sub" id="lockSub" aria-live="polite">绘制一个至少连接 4 个点的手势密码</div>
   <div class="pattern-wrap" id="patternWrap">
     <svg class="pattern-svg" viewBox="0 0 270 270" aria-hidden="true"><polyline class="pattern-line" id="patternLine" points=""></polyline></svg>
     <div class="pattern-grid" id="patternGrid">
@@ -732,25 +733,117 @@ const FONTS=[
 // ── THEMES ──
 /* UI 主题只控制强调色；页面与聊天背景由 BACKGROUNDS 单独控制。 */
 const THEMES = [
-  { id:'peach',    name:'蜜桃',   color:'#f0d5cd', accent:'#b77d70' },
-  { id:'sakura',   name:'樱花',   color:'#efd4df', accent:'#b5758e' },
-  { id:'honey',    name:'蜂蜜',   color:'#f2e3b9', accent:'#a98948' },
-  { id:'lavender', name:'薰衣草', color:'#ddd8f1', accent:'#8278b2' },
-  { id:'sky',      name:'晴空',   color:'#d5e6f4', accent:'#6d91b3' },
-  { id:'mint',     name:'薄荷',   color:'#d5ebe3', accent:'#659681' },
-  { id:'cream',    name:'奶油',   color:'#ebe4d8', accent:'#8d7c6d' },
+  {
+    "id": "sky",
+    "name": "星河",
+    "color": "#a8c9fa",
+    "accent": "#a8c9fa"
+  },
+  {
+    "id": "lavender",
+    "name": "星云",
+    "color": "#c9b5ee",
+    "accent": "#b9a8ed"
+  },
+  {
+    "id": "peach",
+    "name": "暮星",
+    "color": "#d3a9c1",
+    "accent": "#d3a9c1"
+  },
+  {
+    "id": "sakura",
+    "name": "极光",
+    "color": "#e6bbd8",
+    "accent": "#c7a6e5"
+  },
+  {
+    "id": "honey",
+    "name": "星尘",
+    "color": "#e0c9a0",
+    "accent": "#d4bd91"
+  },
+  {
+    "id": "mint",
+    "name": "远航",
+    "color": "#a1d6cc",
+    "accent": "#8acabe"
+  },
+  {
+    "id": "cream",
+    "name": "月光",
+    "color": "#c4ccdc",
+    "accent": "#b6c4e3"
+  }
 ];
 const BACKGROUNDS = [
-  { id:'cloud',    name:'云白', color:'#edf2f7', page:'#f7f9fc', chrome:'rgba(251,252,254,.96)', chat:'linear-gradient(155deg,#fbfcfe,#f2f5f9,#edf2f7)' },
-  { id:'peach',    name:'桃雾', color:'#f5ddd5', page:'#fff9f6', chrome:'rgba(255,252,250,.96)', chat:'linear-gradient(155deg,#fffaf7,#f8e8e2,#f3edf1)' },
-  { id:'sakura',   name:'樱雪', color:'#f2dce5', page:'#fff9fb', chrome:'rgba(255,252,253,.96)', chat:'linear-gradient(155deg,#fffafd,#f8e8ef,#f2edf6)' },
-  { id:'honey',    name:'奶油', color:'#f3e7c7', page:'#fffdf7', chrome:'rgba(255,254,250,.96)', chat:'linear-gradient(155deg,#fffef9,#f8f1dc,#f5f2e9)' },
-  { id:'lavender', name:'浅紫', color:'#e1ddf1', page:'#fbfaff', chrome:'rgba(253,252,255,.96)', chat:'linear-gradient(155deg,#fdfcff,#efecf8,#f3f4fb)' },
-  { id:'sky',      name:'晴空', color:'#dbeaf5', page:'#f8fcff', chrome:'rgba(252,254,255,.96)', chat:'linear-gradient(155deg,#fbfdff,#eaf4fb,#f1f7fb)' },
-  { id:'mint',     name:'薄荷', color:'#dceee7', page:'#f8fdfa', chrome:'rgba(252,255,253,.96)', chat:'linear-gradient(155deg,#fbfffd,#e9f5f0,#f3f8f6)' },
+  {
+    "id": "cloud",
+    "name": "深空",
+    "color": "#182240",
+    "page": "#090e20",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "linear-gradient(150deg,#090e20,#111a31)"
+  },
+  {
+    "id": "sky",
+    "name": "星河",
+    "color": "#a8c9fa",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "lavender",
+    "name": "星云",
+    "color": "#c9b5ee",
+    "page": "#111026",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "peach",
+    "name": "暮星",
+    "color": "#d3a9c1",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "sakura",
+    "name": "极光",
+    "color": "#e6bbd8",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "honey",
+    "name": "星尘",
+    "color": "#e0c9a0",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "mint",
+    "name": "远航",
+    "color": "#a1d6cc",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  },
+  {
+    "id": "cream",
+    "name": "月光",
+    "color": "#c4ccdc",
+    "page": "#0b1224",
+    "chrome": "rgba(14,21,41,.96)",
+    "chat": "radial-gradient(ellipse at 80% 10%,#34428830,transparent 55%),linear-gradient(150deg,#0b1123,#11182e)"
+  }
 ];
-let curTheme = localStorage.getItem('yl.theme') || 'peach';
-let curBackground = localStorage.getItem('yl.background') || 'peach';
+let curTheme = localStorage.getItem('yl.theme') || 'sky';
+let curBackground = localStorage.getItem('yl.background') || 'sky';
 let curBubble = localStorage.getItem('yl.bubble') || 'qq';
 let curFont = localStorage.getItem('yl.font') || 'system';
 
@@ -759,9 +852,9 @@ function applyTheme(id) {
   document.documentElement.style.setProperty('--a', t.accent);
   document.documentElement.style.setProperty('--al', t.color);
   document.documentElement.style.setProperty('--a2', t.accent+'22');
-  document.documentElement.style.setProperty('--bai', t.color+'70');
-  document.documentElement.style.setProperty('--bu', t.color+'e8');
-  document.documentElement.style.setProperty('--but', '#51454a');
+  document.documentElement.style.setProperty('--bai', '#141f37f0');
+  document.documentElement.style.setProperty('--bu', '#304373f0');
+  document.documentElement.style.setProperty('--but', '#f2f4ff');
   curTheme = id; localStorage.setItem('yl.theme', id);
   document.querySelectorAll('#themePresetRow .theme-dot').forEach(d=>d.classList.toggle('sel',d.dataset.id===id));
 }
@@ -1115,7 +1208,7 @@ document.querySelectorAll('.tab-item').forEach(item=>{
 // ── CHAT LIST ──
 function renderChatList(){
   const list=document.getElementById('chatList');list.innerHTML='';
-  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>还没有联系人</b><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
+  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><span class="empty-orbit" aria-hidden="true">✧</span><b>让对话，在星空相遇</b><p>为你的第一位助手，点亮一颗星。</p><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
   AGENTS.forEach(a=>{
     const item=document.createElement('div');item.className='chat-item';
     const pending=a.configuration_state!=='ready';item.classList.toggle('pending',pending);
@@ -1128,7 +1221,7 @@ function renderChatList(){
 // ── CONTACTS (compact card with inline model + MCP accordion) ──
 function renderContacts(){
   const list=document.getElementById('contactsList');list.innerHTML='';
-  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><b>联系人还是空的</b><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
+  if(!AGENTS.length){list.innerHTML='<div class="empty-state"><span class="empty-orbit" aria-hidden="true">✧</span><b>每一位助手，一颗独特的星</b><p>提示词、记忆与工具，都由你独立安排。</p><button class="set-btn" data-create-agent style="margin-top:12px">创建第一个助手</button></div>';list.querySelector('[data-create-agent]').addEventListener('click',()=>window.YanlanGate75?.openCreate());return;}
   AGENTS.forEach(a=>{
     const card=document.createElement('div');card.className='agent-card';
     const mcpLabel=a.mcps.length?a.mcps.join(' · '):'无';
@@ -1337,7 +1430,7 @@ function createMessageElement(message,streaming=false){
   const meta=document.createElement('div');meta.className='msg-meta';meta.textContent=streaming?'正在回复…':formatTime(message.created_at);stack.appendChild(meta);
   const avatar=document.createElement('div');avatar.className='av av-sm';if(user){avatar.style.background='linear-gradient(135deg,#efd6dc,#cfa5af)';if(MY_AVATAR_URL){const img=document.createElement('img');img.src=MY_AVATAR_URL;img.alt='';avatar.appendChild(img);}else avatar.textContent='猫';article.append(stack,avatar);}else{avatar.style.background=curAgent?.grad||'var(--a)';if(curAgent?.avatarUrl){const img=document.createElement('img');img.src=curAgent.avatarUrl;avatar.appendChild(img);}else avatar.textContent=curAgent?.emoji||'AI';article.append(avatar,stack);}
   const target={article,stack,bubble,meta,rawContent:String(message.content??''),lastRenderAt:0,renderTimer:0,renderRaf:0,streaming:Boolean(streaming),deleted:Boolean(message.deleted_at)};article.__messageTarget=target;
-  if(message.id)messageElements.set(message.id,target);renderMessageTarget(target);return article;
+  if(message.id)messageElements.set(message.id,target);setVisibleReasoning(target,message.reasoning||'');renderMessageTarget(target);return article;
 }
 function renderMessages(messages){
   const list=document.getElementById('msgList');disposeMessageElements();list.innerHTML='';chatAutoFollow=true;
@@ -1378,10 +1471,16 @@ function clearToolApprovals(){for(const id of [...TOOL_APPROVAL_CARDS.keys()])cl
 function ensureAssistantMessage(id){
   if(messageElements.has(id))return messageElements.get(id);const message={id,role:'assistant',content:'',created_at:new Date().toISOString()};const element=createMessageElement(message,true);document.getElementById('msgList').appendChild(element);document.getElementById('typingWrap').style.display='none';return messageElements.get(id);
 }
+function setVisibleReasoning(target,text){
+  if(!text)return;target.stack.querySelector('.v03-reasoning-unavailable')?.remove();let block=target.stack.querySelector('.v03-reasoning');
+  if(!block){block=document.createElement('details');block.className='v03-reasoning';const summary=document.createElement('summary');summary.textContent='✧ 模型公开思考 / 摘要';const pre=document.createElement('pre');block.append(summary,pre);target.stack.prepend(block);}
+  block.querySelector('pre').textContent=text;target.reasoning=text;
+}
 function handleGenerationEvent(event,data){
   if(event==='message.started'){ensureAssistantMessage(data.message_id);scrollChat();}
+  else if(event==='reasoning.delta'){const target=ensureAssistantMessage(data.message_id);setVisibleReasoning(target,(target.reasoning||'')+String(data.delta??''));}
   else if(event==='text.delta'){const target=ensureAssistantMessage(data.message_id);target.rawContent+=String(data.delta??'');target.streaming=true;scheduleMessageRender(target);}
-  else if(event==='message.completed'){const target=ensureAssistantMessage(data.message_id);const raw=typeof data.content==='string'?data.content:target.rawContent;setMessageRawContent(target,raw,{final:true});target.meta.textContent='刚刚';scrollChat();}
+  else if(event==='message.completed'){const target=ensureAssistantMessage(data.message_id);const raw=typeof data.content==='string'?data.content:target.rawContent;setMessageRawContent(target,raw,{final:true});target.meta.textContent='刚刚';if(!target.reasoning&&!target.stack.querySelector('.v03-reasoning-unavailable')){const hint=document.createElement('small');hint.className='v03-reasoning-unavailable v03-hint';hint.textContent='本次未提供公开思考或摘要';target.stack.append(hint);}scrollChat();}
   else if(event==='tool.started'){showGenerationUi(true,`正在使用 ${data.tool_name||'工具'}…`);}
   else if(event==='tool.completed'){showGenerationUi(true,data.status==='completed'?`${data.tool_name||'工具'} 已完成`:`${data.tool_name||'工具'} 执行失败`);}
   else if(event==='tool.approval_required'){showGenerationUi(true,'等待头像修改确认…');void showToolApproval(data);}
@@ -1496,6 +1595,7 @@ document.getElementById('galleryUpload')?.addEventListener('change',async functi
   renderContacts();
   if(window.lucide) lucide.createIcons();
 })();
+window.YanlanV03Host=Object.freeze({api,agents:()=>AGENTS,reload:()=>bootstrapBackend(true)});
 window.YanlanGate75Host=Object.freeze({
   reload:()=>bootstrapBackend(true),
   openAgentById:async(id,conversationId)=>{await bootstrapBackend(true);const agent=AGENTS.find(item=>item.id===id);if(!agent)throw new Error('新助手同步后仍不可见');const conversation=(CONVS[id]||[]).find(item=>item.id===conversationId)||null;return openChat(agent,conversation);},
@@ -1504,7 +1604,9 @@ window.YanlanGate75Host=Object.freeze({
 });
 window.YanlanToolApprovals=Object.freeze({show:showToolApproval,recover:recoverToolApprovals,clear:clearToolApprovals,size:()=>TOOL_APPROVAL_CARDS.size});
 </script>
-<script src="app.js?v=0.2.0-8"></script>
-<script src="gate75.js?v=0.2.0-8"></script>
+<script src="app.js?v=0.3.0"></script>
+<script src="gate75.js?v=0.3.0"></script>
+<script src="constellation.js?v=0.3.0"></script>
+<script src="manage.js?v=0.3.0"></script>
 </body>
 </html>
