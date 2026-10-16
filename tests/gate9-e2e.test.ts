@@ -383,6 +383,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
 
       await seedProfile(agentId, '你是檐岚，一个友好的 AI 助手。');
       await seedOpenRouterConfig(agentId, server.baseUrl);
+      const complete=await app.inject({method:'POST',url:`/api/v1/agents/${agentId}/configuration/complete`,headers:AUTH,payload:{}});expect(complete.statusCode).toBe(200);
 
       // HTTP：创建会话
       const convRes = await app.inject({

@@ -76,7 +76,7 @@ const app = buildApp({
     throw new Error("browser tests do not call external MCP");
   },
   modelDiscoveryFetch: async () => {
-    throw new Error("browser tests do not call external Providers");
+    return Response.json({data:[{id:"fictional-auto-model"}]});
   },
 });
 await app.listen({ host: "127.0.0.1", port: 0 });
@@ -154,6 +154,7 @@ try {
         .fill("fictional-model");
       await page.getByRole("button", { name: "保存模型", exact: true }).click();
       await page.getByText("模型已保存，实际可用性仍待聊天验证。").waitFor();
+      await page.getByRole('button',{name:'读取模型列表',exact:true}).click();await page.getByText('fictional-auto-model',{exact:false}).first().waitFor();
       await page.getByRole("button", { name: "关闭工作台" }).click();
       await page.evaluate(() => window.YanlanGate75.openCreate());
       const wizard = page.locator("#g75Form");

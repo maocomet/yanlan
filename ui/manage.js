@@ -15,6 +15,23 @@
           "'": "&#39;",
         })[c],
     );
+  const names = {
+    AI_PROFILE: "助手固定资料",
+    USER_PROFILE: "你的固定资料",
+    ANNIVERSARIES: "纪念日",
+    AGREEMENTS: "约定",
+    INTIMACY: "亲密关系",
+    AI_OPINIONS: "助手观点",
+    USER_OPINIONS: "用户观点",
+    DAILY: "日常记忆",
+    ALWAYS: "始终读取",
+    RECALL: "关键词召回",
+    MANUAL: "仅手动读取",
+    off: "关闭",
+    managed: "檐岚新记忆",
+    ob: "旧 OB 隔离兼容",
+  };
+  const label = (v) => names[v] || v;
   const enc = encodeURIComponent;
   let panel,
     content,
@@ -26,12 +43,28 @@
     const el = panel?.querySelector("[data-error]");
     if (el) el.textContent = e.message || "操作未完成";
   }
-  let busy=false;
+  let busy = false;
   function action(fn) {
-    return async e=>{
-      e?.preventDefault();if(busy)return;busy=true;
-      const current=panel;const controls=[...current.querySelectorAll('button,[data-agents],[data-server]')].filter(el=>!el.disabled);for(const el of controls)el.disabled=true;current.setAttribute('aria-busy','true');
-      try{current.querySelector('[data-error]').textContent='';await fn(e);}catch(x){error(x);}finally{busy=false;for(const el of controls)if(el.isConnected)el.disabled=false;if(current.isConnected)current.removeAttribute('aria-busy');}
+    return async (e) => {
+      e?.preventDefault();
+      if (busy) return;
+      busy = true;
+      const current = panel;
+      const controls = [
+        ...current.querySelectorAll("button,[data-agents],[data-server]"),
+      ].filter((el) => !el.disabled);
+      for (const el of controls) el.disabled = true;
+      current.setAttribute("aria-busy", "true");
+      try {
+        current.querySelector("[data-error]").textContent = "";
+        await fn(e);
+      } catch (x) {
+        error(x);
+      } finally {
+        busy = false;
+        for (const el of controls) if (el.isConnected) el.disabled = false;
+        if (current.isConnected) current.removeAttribute("aria-busy");
+      }
     };
   }
   function field(label, name, value = "", type = "text") {
@@ -171,7 +204,7 @@
         .filter((x) => x.enabled)
         .map((x) => x.mcp_server_id),
     );
-    content.innerHTML = `<form data-assistant>${field("助手名称", "name", a.name)}${area("系统提示词", "prompt", p.system_prompt || "")}<label>运行连接<select name="runtime">${choices.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join("")}</select></label>${field("默认模型 ID", "model", r.model || "")}<datalist id="v03Models"></datalist><p class="v03-hint" data-model-hint>显示名称与实际模型 ID 分开；未验证不会冒充可用。</p>${field("温度（留空采用默认）", "temperature", r.params?.temperature ?? "", "number")}${field("最长回复 Token 数（留空采用默认）", "max_tokens", r.params?.max_tokens ?? "", "number")}<label><input type=checkbox name=allow_tools ${r.capabilities?.tools ? "checked" : ""}> 允许此助手使用已授权工具</label><label><input type=checkbox name=allow_stream ${r.params?.stream!==false?"checked":""}> 实时流式回复（不支持时关闭）</label><details><summary>高级模型参数与能力</summary>${area("额外参数（JSON）", "params", json(r.params))}${area("额外能力（JSON）", "capabilities", json(r.capabilities))}</details><label>记忆系统<select name="memory"><option value="off">关闭</option><option value="managed">檐岚新记忆 · ALWAYS / RECALL</option><option value="ob">旧 OB · 隔离兼容模式</option></select></label><h2>MCP Server 授权</h2><p class="v03-hint">连接是共享资源，下列勾选只授权当前助手。</p>${(mcps.mcp_servers || []).map((m) => `<label><input type="checkbox" name="server" value="${esc(m.id)}" ${active.has(m.id) ? "checked" : ""} ${!m.enabled ? "disabled" : ""}> ${esc(m.name)} · ${esc(m.status)}</label>`).join("")}<h2>工具权限</h2>${(catalog.tools || []).map((t) => `<label><input type="checkbox" name="tool" value="${esc(t.name)}" ${cfg.tools[t.name] !== false ? "checked" : ""}> ${esc(t.name)}</label>`).join("")}<div class="v03-actions"><button type="submit" class="action">保存当前助手</button>${button("头像与创建向导", "data-avatar")}</div><p class="v03-hint">逐项保存失败时会提示；其他助手配置不受影响。</p></form>`;
+    content.innerHTML = `<form data-assistant>${field("助手名称", "name", a.name)}${area("系统提示词", "prompt", p.system_prompt || "")}<label>运行连接<select name="runtime">${choices.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join("")}</select></label>${field("默认模型 ID", "model", r.model || "")}<datalist id="v03Models"></datalist><p class="v03-hint" data-model-hint>显示名称与实际模型 ID 分开；未验证不会冒充可用。</p>${field("温度（留空采用默认）", "temperature", r.params?.temperature ?? "", "number")}${field("最长回复 Token 数（留空采用默认）", "max_tokens", r.params?.max_tokens ?? "", "number")}<label><input type=checkbox name=allow_tools ${r.capabilities?.tools ? "checked" : ""}> 允许此助手使用已授权工具</label><label><input type=checkbox name=allow_stream ${r.params?.stream !== false ? "checked" : ""}> 实时流式回复（不支持时关闭）</label><details><summary>高级模型参数与能力</summary>${area("额外参数（JSON）", "params", json(r.params))}${area("额外能力（JSON）", "capabilities", json(r.capabilities))}</details><label>记忆系统<select name="memory"><option value="off">关闭</option><option value="managed">檐岚新记忆 · ALWAYS / RECALL</option><option value="ob">旧 OB · 隔离兼容模式</option></select></label><h2>MCP Server 授权</h2><p class="v03-hint">连接是共享资源，下列勾选只授权当前助手。</p>${(mcps.mcp_servers || []).map((m) => `<label><input type="checkbox" name="server" value="${esc(m.id)}" ${active.has(m.id) ? "checked" : ""} ${!m.enabled ? "disabled" : ""}> ${esc(m.name)} · ${esc(m.status)}</label>`).join("")}<h2>工具权限</h2>${(catalog.tools || []).map((t) => `<label><input type="checkbox" name="tool" value="${esc(t.name)}" ${cfg.tools[t.name] !== false ? "checked" : ""}> ${esc(t.name)}</label>`).join("")}<div class="v03-actions"><button type="submit" class="action">保存当前助手</button>${button("头像与创建向导", "data-avatar")}</div><p class="v03-hint">逐项保存失败时会提示；其他助手配置不受影响。</p></form>`;
     const form = content.querySelector("form");
     form.elements.namedItem("runtime").value = r.provider_connection_id
       ? "p:" + r.provider_connection_id
@@ -247,7 +280,8 @@
           params[name] = value;
         } else delete params[name];
       }
-      capabilities.tools = form.elements.namedItem("allow_tools").checked;params.stream = form.elements.namedItem("allow_stream").checked;
+      capabilities.tools = form.elements.namedItem("allow_tools").checked;
+      params.stream = form.elements.namedItem("allow_stream").checked;
       if (c.adapter === "claude-code") params.adapter = "claude-code";
       await api(base, {
         method: "PATCH",
@@ -299,7 +333,7 @@
   async function memories() {
     const base = `/agents/${enc(agentId)}/memories`;
     const cfg = (await api(`/agents/${enc(agentId)}/settings`)).settings;
-    content.innerHTML = `<p class="v03-hint">当前模式：${esc(cfg.memory)}。固定资料始终读取；RECALL 只按关键词触发；删除保留后台审计，不影响其他助手。</p><form data-search>${field("搜索正文、标题和关键词", "query")}<button class="action">搜索</button></form><div data-memory-list></div><h2>写下一条新记忆</h2><form data-new>${field("标题", "title")}${area("内容", "content")}<label>分类<select name="section">${["DAILY", "AGREEMENTS", "INTIMACY", "AI_OPINIONS", "USER_OPINIONS"].map((s) => `<option>${s}</option>`).join("")}</select></label><label>读取规则<select name="read_policy"><option>RECALL</option><option>ALWAYS</option><option>MANUAL</option></select></label>${field("关键词（逗号分隔）", "keywords")}<button class="action">创建记忆</button></form>`;
+    content.innerHTML = `<p class="v03-hint">当前模式：${esc(label(cfg.memory))}。固定资料始终读取；RECALL 只按关键词触发；删除保留后台审计，不影响其他助手。</p><form data-search>${field("搜索正文、标题和关键词", "query")}<button class="action">搜索</button></form><div data-memory-list></div><h2>写下一条新记忆</h2><form data-new>${field("标题", "title")}${area("内容", "content")}<label>分类<select name="section">${["DAILY", "AGREEMENTS", "INTIMACY", "AI_OPINIONS", "USER_OPINIONS"].map((s) => `<option value="${s}">${label(s)}</option>`).join("")}</select></label><label>读取规则<select name="read_policy"><option value="RECALL">关键词召回</option><option value="ALWAYS">始终读取</option><option value="MANUAL">仅手动读取</option></select></label>${field("关键词（逗号分隔）", "keywords")}<button class="action">创建记忆</button></form>`;
     const list = async (query = "") => {
       const rows = (await api(base + "?query=" + enc(query))).memories || [];
       const wrap = content.querySelector("[data-memory-list]");
@@ -309,10 +343,10 @@
       for (const m of rows) {
         const card = document.createElement("article");
         card.className = "v03-card";
-        card.innerHTML = `<strong>${esc(m.title)}</strong><p class="v03-hint">${esc(m.section)} · ${esc(m.read_policy)}</p><p style="white-space:pre-wrap">${esc(m.content)}</p><div class="v03-actions">${button("查看与编辑", "data-edit")}</div>`;
+        card.innerHTML = `<strong>${esc(m.fixed_slot ? label(m.fixed_slot) : m.title)}</strong><p class="v03-hint">${esc(label(m.section))} · ${esc(label(m.read_policy))}</p><p style="white-space:pre-wrap">${esc(m.content)}</p><div class="v03-actions">${button("查看与编辑", "data-edit")}</div>`;
         card.querySelector("[data-edit]").onclick = action(async () => {
           const detail = (await api(base + "/" + enc(m.id))).memory;
-          card.innerHTML = `<h2>${esc(m.title)}</h2><form>${!m.fixed_slot ? field("标题", "edit-title", m.title) + field("关键词（逗号分隔）", "edit-keywords", m.keywords.join("，")) + "<label>读取规则<select name=edit-policy>" + ["ALWAYS", "RECALL", "MANUAL"].map((p) => "<option " + (p === m.read_policy ? "selected" : "") + ">" + p + "</option>").join("") + "</select></label>" : ""}${area("记忆正文", "body", detail.content)}${area("追加内容", "append")} ${m.type === "OPINION" ? area("观点变更原因（必填）", "reason") : ""}<div class="v03-actions"><button class="action">${m.type === "OPINION" ? "修订观点" : "保存正文"}</button>${button("追加", "data-append")}${button(m.fixed_slot ? "清空固定资料" : "删除这条记忆", "data-delete")}</div></form><details><summary>追加记录与最近三次观点修订</summary><pre style="white-space:pre-wrap">${esc(json({ appends: detail.appends, revisions: detail.revisions }))}</pre></details>`;
+          card.innerHTML = `<h2>${esc(m.fixed_slot ? label(m.fixed_slot) : m.title)}</h2><form>${!m.fixed_slot ? field("标题", "edit-title", m.title) + field("关键词（逗号分隔）", "edit-keywords", m.keywords.join("，")) + "<label>读取规则<select name=edit-policy>" + ["ALWAYS", "RECALL", "MANUAL"].map((p) => "<option value=" + p + " " + (p === m.read_policy ? "selected" : "") + ">" + label(p) + "</option>").join("") + "</select></label>" : ""}${area("记忆正文", "body", detail.content)}${area("追加内容", "append")} ${m.type === "OPINION" ? area("观点变更原因（必填）", "reason") : ""}<div class="v03-actions"><button class="action">${m.type === "OPINION" ? "修订观点" : "保存正文"}</button>${button("追加", "data-append")}${button(m.fixed_slot ? "清空固定资料" : "删除这条记忆", "data-delete")}</div></form><details><summary>追加记录与最近三次观点修订</summary><pre style="white-space:pre-wrap">${esc(json({ appends: detail.appends, revisions: detail.revisions }))}</pre></details>`;
           const f = card.querySelector("form");
           f.onsubmit = action(async () => {
             await api(
@@ -325,6 +359,13 @@
                         id: m.id,
                         new_content: f.elements.namedItem("body").value,
                         reason: f.elements.namedItem("reason").value,
+                        title: f.elements.namedItem("edit-title").value,
+                        keywords: f.elements
+                          .namedItem("edit-keywords")
+                          .value.split(/[,，]/)
+                          .map((x) => x.trim())
+                          .filter(Boolean),
+                        read_policy: f.elements.namedItem("edit-policy").value,
                       }
                     : {
                         id: m.id,
@@ -502,8 +543,19 @@
     for (const p of connections) {
       const c = document.createElement("article");
       c.className = "v03-card";
-      c.innerHTML = `<strong>${esc(p.name)}</strong><p class="v03-hint">${esc(p.provider)} · ${esc(p.status)}</p><div class="v03-actions">${button("读取模型列表", "data-models")}${button("连接测试（不发聊天请求）", "data-test")}${p.provider === "openai-compatible" ? button("手动添加模型", "data-manual") : ""}</div><div data-model-list></div><details><summary>修改连接</summary><form data-edit-provider>${field("名称","name",p.name)}${field("Base URL","url",p.base_url||"","url")}<label><input type=checkbox name=enabled ${p.enabled?"checked":""}>启用此连接</label><button class="action">保存连接修改</button><p class="v03-hint">更换 API Key 请创建新连接，再为助手选择新连接；旧快照会保留原凭据版本。</p></form></details>`;
-      c.querySelector('[data-edit-provider]').onsubmit=action(async e=>{const f=e.target;await api('/provider-connections/'+enc(p.id),{method:'PATCH',body:{name:f.elements.namedItem('name').value,base_url:f.elements.namedItem('url').value,enabled:f.elements.namedItem('enabled').checked}});await render();});
+      c.innerHTML = `<strong>${esc(p.name)}</strong><p class="v03-hint">${esc(p.provider)} · ${esc(p.status)}</p><div class="v03-actions">${button("读取模型列表", "data-models")}${button("连接测试（不发聊天请求）", "data-test")}${p.provider === "openai-compatible" ? button("手动添加模型", "data-manual") : ""}</div><div data-model-list></div><details><summary>修改连接</summary><form data-edit-provider>${field("名称", "name", p.name)}${field("Base URL", "url", p.base_url || "", "url")}<label><input type=checkbox name=enabled ${p.enabled ? "checked" : ""}>启用此连接</label><button class="action">保存连接修改</button><p class="v03-hint">更换 API Key 请创建新连接，再为助手选择新连接；旧快照会保留原凭据版本。</p></form></details>`;
+      c.querySelector("[data-edit-provider]").onsubmit = action(async (e) => {
+        const f = e.target;
+        await api("/provider-connections/" + enc(p.id), {
+          method: "PATCH",
+          body: {
+            name: f.elements.namedItem("name").value,
+            base_url: f.elements.namedItem("url").value,
+            enabled: f.elements.namedItem("enabled").checked,
+          },
+        });
+        await render();
+      });
       c.querySelector("[data-test]").onclick = action(async () => {
         await api("/provider-connections/" + enc(p.id) + "/test", {
           method: "POST",
@@ -512,7 +564,7 @@
       });
       c.querySelector("[data-models]").onclick = action(async () => {
         const result = await api(
-          "/provider-connections/" + enc(p.id) + "/models/refresh",
+          "/provider-connections/" + enc(p.id) + "/models:refresh",
           { method: "POST" },
         );
         c.querySelector("[data-model-list]").textContent =
@@ -585,7 +637,21 @@
       await render();
     });
     if (!selectedServer) return;
-    const current=servers.find(s=>s.id===selectedServer);const connection=document.createElement('details');connection.innerHTML=`<summary>修改当前 MCP 连接</summary><form>${field('名称','name',current.name)}${field('服务器 URL','url',current.url,'url')}<button class="action">保存连接修改</button></form>`;content.querySelector('[data-header-editor]').before(connection);connection.querySelector('form').onsubmit=action(async e=>{const f=e.target;await api('/mcp-servers/'+enc(selectedServer),{method:'PATCH',body:{name:f.elements.namedItem('name').value,url:f.elements.namedItem('url').value}});await render();});
+    const current = servers.find((s) => s.id === selectedServer);
+    const connection = document.createElement("details");
+    connection.innerHTML = `<summary>修改当前 MCP 连接</summary><form>${field("名称", "name", current.name)}${field("服务器 URL", "url", current.url, "url")}<button class="action">保存连接修改</button></form>`;
+    content.querySelector("[data-header-editor]").before(connection);
+    connection.querySelector("form").onsubmit = action(async (e) => {
+      const f = e.target;
+      await api("/mcp-servers/" + enc(selectedServer), {
+        method: "PATCH",
+        body: {
+          name: f.elements.namedItem("name").value,
+          url: f.elements.namedItem("url").value,
+        },
+      });
+      await render();
+    });
     const headers =
       (await api("/mcp-servers/" + enc(selectedServer) + "/headers")).headers ||
       [];

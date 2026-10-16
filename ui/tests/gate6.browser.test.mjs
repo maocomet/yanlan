@@ -85,6 +85,7 @@ try {
     if (path === '/provider-connections' && method === 'POST') { const body = request.postDataJSON(); const connection = { id: `pc${mock.connections.length + 1}`, provider: body.provider, name: body.name, status: 'untested', enabled: true }; mock.connections.push(connection); return json(route, 201, { provider_connection: connection }); }
     if (/\/provider-connections\/[^/]+\/models:refresh$/.test(path)) { mock.modelRefreshCalls += 1; if (mock.modelRefreshError) return json(route, mock.modelRefreshError, { error: { code: mock.modelRefreshError === 429 ? 'rate_limit' : 'timeout', message: 'refresh failed' } }); return json(route, 200, { models: [{ id: 'deepseek-chat', display_name: 'DeepSeek Chat', context_length: 64000, input_modalities: ['text'], output_modalities: ['text'], supports_streaming: true, supports_tools: true, available: true }, { id: 'deepseek-vision', display_name: 'DeepSeek Vision', context_length: null, input_modalities: ['text', 'image'], output_modalities: ['text'], supports_streaming: null, supports_tools: false, available: true }], refreshed_at: new Date().toISOString(), stale: false }); }
     if (/\/provider-connections\/[^/]+\/models$/.test(path)) return json(route, 200, { models: [{ id: 'deepseek-chat', model: 'deepseek-chat', supports_tools: false, available: true }], fetched_at: new Date().toISOString(), stale: false, next_cursor: null });
+    if (path === '/claude-code/models') return json(route,200,{models:[{id:'claude-sonnet-4-5-20250929',display_name:'Claude Sonnet 4.5',availability:'unverified'},{id:'claude-sonnet-4-6',display_name:'Claude Sonnet 4.6',availability:'unverified'}]});
     if (path === '/external-runtimes') return json(route, method === 'GET' ? 200 : 201, method === 'GET' ? { external_runtimes: [{ id: 'cc1', name: 'Claude Code', status: 'ok', enabled: true, capabilities: { adapter: 'claude-code', models: ['sonnet'], tools: true } }] } : { external_runtime: { id: 'e1', name: 'runtime', status: 'unknown', enabled: true } });
     if (path === '/mcp-servers') return json(route, 200, { mcp_servers: [{ id: 'mcp-ro', name: '只读记忆', enabled: true, status: 'connected', read_only: true }] });
     if (path === '/agents' && method === 'POST') { mock.agentCreateCalls += 1; mock.agentCreateKeys.push(request.headers()['idempotency-key']); const body = request.postDataJSON(); const agent = { id: `a${mock.agents.length + 1}`, slug: body.slug, name: body.name, kind: 'ai', status: 'active', configuration_state: 'pending' }; mock.agents.push(agent); return json(route, 201, { agent, profile: { agent_id: agent.id, tagline: body.tagline, about: body.about, system_prompt: body.system_prompt, user_managed: { configuration_state: 'pending' } }, configuration: { state: 'pending' } }); }
@@ -170,10 +171,11 @@ try {
   passed('DeepSeek key is write-only; save invokes real models:refresh and renders backend capabilities');
 
   assert.equal(mock.connections[0].status, 'untested'); await page.evaluate(() => bootstrapBackend(true));
-  mock.connectionLoadFailures = 1; await page.evaluate(() => document.querySelector('[data-create-agent]').click());
+  // Keep the fixture unavailable until the failed wizard is closed; background sync must not consume a one-request fault.
+  mock.connectionLoadFailures = Infinity; await page.evaluate(() => document.querySelector('[data-create-agent]').click());
   await page.waitForFunction(() => document.querySelector('#g75Form .g75-error')?.textContent.includes('加载失败'));
   await page.fill('#g75Form [name=name]', '陈旧选项不得提交'); await page.click('#g75Form [type=submit]');
-  assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]');
+  assert.equal(mock.agentCreateCalls, 0); await page.click('#gate75AgentScreen [data-close]'); mock.connectionLoadFailures=0;
   passed('assistant wizard clears stale options and refuses submit after backend capability loading failure');
   mock.connections.push({ id: 'pc-dirty', provider: 'openrouter', name: '历史非法地址', status: 'ok', enabled: true, base_url: null, endpoint_valid: false });
   await page.waitForSelector('[data-create-agent]', { state: 'attached' }); await page.evaluate(() => document.querySelector('[data-create-agent]').click()); await page.waitForSelector('#gate75AgentScreen.open');
@@ -225,11 +227,11 @@ try {
   await page.evaluate(() => YanlanGate75.openEdit('a1'));
   await page.waitForFunction(() => document.querySelector('#g75Title')?.textContent === '编辑助手');
   await page.selectOption('#g75Form [name=runtime]', 'external:cc1');
-  await page.waitForFunction(() => document.querySelector('#g75Form [name=model]')?.value === 'sonnet');
+  await page.waitForFunction(() => document.querySelector('#g75Form [name=model]')?.value === 'claude-sonnet-4-5-20250929');
   await page.uncheck('#g75Form [name=mcp][value="mcp-ro"]');
   await page.click('#g75Form [type=submit]');
   await page.waitForSelector('#gate75AgentScreen', { state: 'hidden' });
-  assert.deepEqual(mock.runtimePuts.at(-1).body, { runtime_type: 'external', model: 'sonnet', params: { memory_recall: { mode: 'off' }, adapter: 'claude-code' }, capabilities: { tools: true }, external_runtime_config_id: 'cc1' });
+  assert.deepEqual(mock.runtimePuts.at(-1).body, { runtime_type: 'external', model: 'claude-sonnet-4-5-20250929', params: { memory_recall: { mode: 'off' }, adapter: 'claude-code' }, capabilities: { tools: true }, external_runtime_config_id: 'cc1' });
   assert.equal(mock.conversations.length, 0);
   passed('tools-capable Claude runtime keeps built-in avatar tools enabled without an optional MCP');
 
@@ -352,7 +354,7 @@ try {
   const swPage = await context.newPage(); swPage.on('pageerror', (error) => errors.push(`swPage: ${error.message}`));
   await swPage.goto(`${origin}/app/`); await swPage.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const fallbackResponse = await swPage.goto(`${origin}/app/navigation-503`, { waitUntil: 'domcontentloaded' });
-  assert.equal(fallbackResponse.status(), 200); assert.equal(await swPage.title(), '檐岚');
+  assert.equal(fallbackResponse.status(), 200); assert.equal(await swPage.title(), '檐岚 · 星空');
   await swPage.close();
   passed('Service Worker treats app navigation HTTP 5xx as network failure and returns cached shell');
 
@@ -416,6 +418,8 @@ try {
 
   mock.attachmentByteStatus.thumbnail = 404; await page.fill('input[name="username"]', 'cat'); await page.fill('input[name="password"]', '1234567890y'); await page.click('#sessionForm button[type="submit"]'); await page.waitForFunction(() => YanlanGate6.state.authenticated);
 
+  // Finish the login bootstrap before starting a distinct SSE retry scenario.
+  await page.waitForFunction(()=>YanlanGate6.state.syncAbort!==null);
   await page.evaluate(() => YanlanGate6.stopSync()); await page.waitForTimeout(50);
   mock.syncEventStatus = 401; mock.syncEventCalls = 0; mock.refreshCalls = 0; mock.refreshStatus = 200;
   await page.evaluate(() => { YanlanGate6.state.refreshAttempted = false; YanlanGate6.state.attachmentBlobs.set('sync-retry-private', 'blob:sync-retry-private'); document.getElementById('msgList').innerHTML = '<article>sync retry private</article>'; YanlanGate6.startSync(); });

@@ -209,8 +209,8 @@ try {
     return { output, background: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() };
   });
   assert.deepEqual(fonts.output, { zcool: true, wenkai: true, mashan: true });
-  assert.equal(fonts.background, '#f7f9fc');
-  passed('Light theme and three local Chinese fonts');
+  assert.equal(fonts.background, '#090e20');
+  passed('Constellation theme and three local Chinese fonts');
 
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = await page.evaluate(() => {
