@@ -42,6 +42,8 @@ export interface MemoryRecallSnapshot {
   contextTruncated: boolean;
   /** Exact backend-only reference submitted to ContextAssembler/runtime; never returned by public DTO. */
   renderedReference?: string;
+  /** Managed memory prompt sections, frozen once; absent on historical/OB snapshots. */
+  promptSections?: { always: string; recall: string };
   failureCode?: string;
 }
 

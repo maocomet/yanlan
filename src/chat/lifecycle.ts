@@ -765,11 +765,14 @@ export class GenerationLifecycleService {
       }),
       params: snapshot.cc === undefined ? snapshot.params : { ...snapshot.params, cc_session: snapshot.cc },
     };
-    // Gate 7：只从 Generation 冻结快照注入，retry/restart 不重读 OB。作为 user-role 的独立
-    // untrusted reference 数据置于真实历史前，绝不拼入 system/developer/persona。
+    // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
+    // user trigger as in RikkaHub. Historical/OB snapshots keep their existing transport shape.
     if (snapshot.memory_recall !== undefined) {
       const reference = snapshot.memory_recall.renderedReference;
-      if (reference !== undefined) {
+      if (reference !== undefined && snapshot.memory_recall.promptSections!==undefined) {
+        const trigger=request.messages.findLast(message=>message.role==='user'&&message.isTrigger);
+        if(trigger){trigger.content+=reference;if(trigger.parts)trigger.parts.push({type:'text',text:reference});}
+      } else if (reference !== undefined) {
         request.messages.unshift({
             messageId: `memory-reference:${gen.id}`,
             role: 'user',

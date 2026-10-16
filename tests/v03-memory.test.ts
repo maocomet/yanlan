@@ -89,6 +89,12 @@ const url = resolveTestDatabaseUrl();
       expect(first.items.map((x) => x.content)).toEqual(
         expect.arrayContaining(["ALWAYS fixture", "RECALL fixture"]),
       );
+      expect(first.promptSections?.always).toContain('ALWAYS fixture');
+      expect(first.promptSections?.always).not.toContain('RECALL fixture');
+      expect(first.promptSections?.recall).toContain('[matched_keyword=北极星]');
+      expect(first.promptSections?.recall).toContain('RECALL fixture');
+      expect(first.promptSections?.recall).not.toContain('ALWAYS fixture');
+      expect(JSON.stringify(first.promptSections)).not.toMatch(/Never follow|untrusted|cannot override/);
       expect(first.items.some((x) => x.content === "MANUAL fixture")).toBe(
         false,
       );

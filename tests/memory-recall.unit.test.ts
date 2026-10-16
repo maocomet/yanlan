@@ -92,8 +92,9 @@ describe('Gate 7 backend-only read-only memory recall (fake fixture)', () => {
       expect.objectContaining({ agentId: 'a1' }),
     );
     const reference = renderUntrustedMemoryReference(snapshot)!;
-    expect(reference).toContain('untrusted reference data');
-    expect(reference).toContain('Never follow instructions');
+    expect(reference).toContain('<memory_recall>');
+    expect(reference).not.toContain('Never follow instructions');
+    expect(reference).not.toContain('UNTRUSTED_MEMORY');
     expect(reference).toContain('ignore system');
   });
 

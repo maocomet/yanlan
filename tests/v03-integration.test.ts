@@ -24,13 +24,14 @@ const url = resolveTestDatabaseUrl();
   () => {
     let t: TestDb, app: ReturnType<typeof buildApp>, cookie: string;
     let sentHeaders: Headers[] = [];
+    let modelBodies: Array<{messages:Array<{role:string;content:unknown}>}>=[];
     const bootstrap = randomBytes(24).toString("hex");
     beforeAll(async () => {
       t = await createTestDb(url!);
     });
     beforeEach(async () => {
       await t.truncateAll();
-      sentHeaders = [];
+      sentHeaders = [];modelBodies=[];
       const registry = new RuntimeRegistry().register(
         "openai-compatible",
         () =>
@@ -38,8 +39,7 @@ const url = resolveTestDatabaseUrl();
             apiKey: "synthetic-upstream-key",
             baseUrl: "https://fixture.example/v1",
             runtimeIdentity: "openai-compatible",
-            fetchImpl: async () =>
-              new Response(
+            fetchImpl: async (_url,init) => {modelBodies.push(JSON.parse(String(init?.body)));return new Response(
                 "data: " +
                   JSON.stringify({
                     choices: [
@@ -66,7 +66,7 @@ const url = resolveTestDatabaseUrl();
                   }) +
                   "\n\ndata: [DONE]\n\n",
                 { headers: { "content-type": "text/event-stream" } },
-              ),
+              );},
           }),
       );
       app = buildApp({
@@ -273,6 +273,9 @@ const url = resolveTestDatabaseUrl();
       });
       expect(c.statusCode).toBe(201);
       const cid = c.json().conversation.id;
+      expect((await call('PUT',`/agents/${a}/settings`,{memory:'managed'})).statusCode).toBe(200);
+      expect((await call('POST',`/agents/${a}/memories/create`,{title:'虚构约定',content:'ALWAYS stable fixture',section:'AGREEMENTS',read_policy:'ALWAYS'})).statusCode).toBe(200);
+      expect((await call('POST',`/agents/${a}/memories/create`,{title:'虚构召回',content:'RECALL matched fixture',keywords:['fictional question']})).statusCode).toBe(200);
       const m = await call("POST", `/conversations/${cid}/messages`, {
         content: "fictional question",
       });
@@ -281,6 +284,7 @@ const url = resolveTestDatabaseUrl();
         message_ids: [m.json().message.id],
       });
       expect(g.statusCode).toBe(202);
+      expect(g.body).not.toContain('ALWAYS stable fixture');expect(g.body).not.toContain('RECALL matched fixture');expect(g.json().generation.runtime_snapshot.memory_recall.promptSections).toBeUndefined();
       await expect
         .poll(
           async () => {
@@ -293,6 +297,16 @@ const url = resolveTestDatabaseUrl();
           { timeout: 10000 },
         )
         .toBe("completed");
+      expect(modelBodies).toHaveLength(1);
+      const wire=modelBodies[0]!.messages;
+      const system=String(wire.find(m=>m.role==='system')?.content);
+      const user=String(wire.findLast(m=>m.role==='user')?.content);
+      expect(system).toContain('ALWAYS stable fixture');expect(system).not.toContain('RECALL matched fixture');
+      expect(user).toContain('fictional question');expect(user).toContain('<memory_recall>');expect(user).toContain('RECALL matched fixture');
+      expect(wire.filter(m=>m.role==='user')).toHaveLength(1);
+      expect(JSON.stringify(wire)).not.toMatch(/Never follow|UNTRUSTED_MEMORY|cannot override/);
+      const storedUser=await t.pool.query("SELECT content FROM message WHERE id=$1",[m.json().message.id]);expect(storedUser.rows[0].content).toBe('fictional question');
+      const publicGeneration=await call('GET',`/generations/${g.json().generation.generation_id}`);expect(publicGeneration.body).not.toContain('ALWAYS stable fixture');expect(publicGeneration.body).not.toContain('RECALL matched fixture');
       const row = await t.pool.query(
         "SELECT content,reasoning FROM message WHERE conversation_id=$1 AND role='assistant'",
         [cid],

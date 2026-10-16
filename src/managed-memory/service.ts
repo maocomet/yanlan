@@ -1,3 +1,4 @@
+import { buildAlwaysMemoryPrompt, buildRecallMemoryPrompt, type RecallPromptEntry } from "./prompts.js";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { Database, DbClient } from "../db/db.js";
@@ -401,7 +402,7 @@ export class ManagedMemoryService {
         .join("");
       if (suffix) memory.content += suffix;
     }
-    const candidates: Array<{ id: string; content: string }> = memories
+    const candidates: Array<RecallPromptEntry & { policy?: string }> = memories
       .filter((m) => m.read_policy === "ALWAYS" && m.content)
       .sort(
         (a, b) =>
@@ -426,8 +427,9 @@ export class ManagedMemoryService {
       title: string;
       content: string;
       keywords: string[];
+    occurred_at?: string | number | null;
     }>;
-    const recalled: Array<{ id: string; content: string }> = [];
+    const recalled: RecallPromptEntry[] = [];
     for (const p of people) {
       const hits = events.filter(
         (e) =>
@@ -447,16 +449,17 @@ export class ManagedMemoryService {
         continue;
       recalled.push({
         id: p.id,
-        content: JSON.stringify(p.data).slice(0, hits.length ? 1500 : 4000),
+        personId: p.id,matchedKeyword: String(names.find(n=>typeof n==='string'&&needle.includes(n.toLowerCase()))??hits[0]?.keywords.find(k=>needle.includes(k.toLowerCase()))??''),
+        content: ['人物：'+p.data.name,Array.isArray(p.data.aliases)&&p.data.aliases.length?'别名：'+p.data.aliases.join('、'):'',...Object.entries({first_impression:'第一印象',opinion:'对人物的看法',met_how:'认识方式',contact:'联系方式'}).flatMap(([key,label])=>p.data[key]?[label+'：'+p.data[key]]:[])].filter(Boolean).join('\n').slice(0,hits.length?1500:4000),
       });
       for (const e of hits)
-        recalled.push({ id: e.id, content: e.title + "\n" + e.content });
+        recalled.push({ id: e.id,personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase())), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
     }
     for (const m of memories
       .filter((m) => m.read_policy === "RECALL")
       .sort((a, b) => a.id.localeCompare(b.id)))
       if (m.keywords.some((k) => needle.includes(k.toLowerCase())))
-        recalled.push({ id: m.id, content: m.content });
+        recalled.push({ id: m.id,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase())), content: m.content });
     for (const item of recalled) {
       if (count >= 5 || recallBudget <= 0) {
         snapshot.truncated = true;
@@ -465,8 +468,9 @@ export class ManagedMemoryService {
       const content = item.content.slice(0, recallBudget);
       recallBudget -= content.length;
       count++;
-      candidates.push({ ...item, content });
+      candidates.push({ ...item, content, policy: "RECALL" });
     }
+    const alwaysPromptItems: RecallPromptEntry[]=[];const recallPromptItems: RecallPromptEntry[]=[];
     let budget = 12000;
     for (const item of candidates) {
       const content = item.content.slice(0, Math.min(4000, budget));
@@ -477,6 +481,7 @@ export class ManagedMemoryService {
       const truncated = content.length < item.content.length;
       budget -= content.length;
       snapshot.truncated ||= truncated;
+      (item.policy==='RECALL'?recallPromptItems:alwaysPromptItems).push({...item,content});
       snapshot.items.push({
         id: item.id,
         content,
@@ -484,6 +489,7 @@ export class ManagedMemoryService {
         truncated,
       });
     }
+    snapshot.promptSections={always:buildAlwaysMemoryPrompt(alwaysPromptItems),recall:buildRecallMemoryPrompt(recallPromptItems)};
     snapshot.status = snapshot.items.length ? "completed" : "empty";
     return snapshot;
   }
@@ -528,12 +534,31 @@ const properties = {
   read_policy: { type: "string", enum: ["ALWAYS", "RECALL", "MANUAL"] },
   keywords: { type: "array", items: { type: "string" } },
 };
+const memoryToolDescriptions: Record<string,string>={
+  memory_search:"查询或浏览当前助手的记忆。自动召回未找到相关内容时可查询，再用 memory_get 读取指定条目。",
+  memory_get:"读取一条完整记忆，包括追加记录和观点修订。",
+  memory_create:"创建非固定记忆，分类决定其空间和类型；固定资料使用 memory_update。RECALL 需要关键词。不要存储密码、Token、凭证或高度敏感个人资料。",
+  memory_update:"更新普通记忆；固定资料只更新内容，观点使用 memory_change_opinion。",
+  memory_append:"追加补充记录，时间由服务器记录。",
+  memory_delete:"删除非固定记忆；固定资料使用 memory_clear。",
+  memory_clear:"清空固定资料内容，保留槽位。",
+  memory_change_opinion:"修订观点，填写 new_content 和 reason；保留修订记录。",
+  social_person_search:"按姓名或别名查询人物。",
+  social_person_get:"读取人物详情和事件。",
+  social_person_create:"创建人物，owner 区分助手认识的人和用户认识的人；未知可选资料可省略。",
+  social_person_update:"更新人物资料，空值可清除可选资料。",
+  social_person_delete:"删除人物及其关联事件。",
+  social_event_create:"为 person_id 对应人物创建事件。",
+  social_event_update:"修改人物事件。",
+  social_event_delete:"删除人物事件。",
+  social_event_search:"查询人物事件。",
+};
 export const MEMORY_DECLARATIONS: RuntimeToolDeclaration[] =
   MEMORY_TOOL_NAMES.map((name) => ({
     name,
     tool_kind: "builtin",
     read_only_hint: name.endsWith("_search") || name.endsWith("_get"),
-    description: `${name}: operate only on the current assistant's memory. Fixed slots cannot be deleted. Opinion changes require a reason. Timestamps are assigned by the server.`,
+    description: memoryToolDescriptions[name]!,
     parameters: { type: "object", properties, additionalProperties: false },
   }));
 export function registerMemoryTools(

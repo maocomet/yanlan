@@ -215,6 +215,7 @@ export class GenerationCreateService {
           toolDeclarations,
         });
     if (memoryRecall !== undefined) {
+      if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
       const fitted = this.deps.assembler.includeMemoryReference(
         assembled,
         renderUntrustedMemoryReference(memoryRecall),

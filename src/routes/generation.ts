@@ -34,6 +34,12 @@ export interface GenerationRouteDeps {
   toolCallRepo?: ToolCallRepository;
 }
 
+/** Preserve the existing public persona field without exposing appended memory bodies. */
+function publicSystemPrompt(prompt: string, snapshot: GenerationCreateResult['runtimeSnapshot']): string {
+  const suffix=snapshot.memory_recall?.promptSections?.always;
+  return suffix&&prompt.endsWith(suffix)?prompt.slice(0,-suffix.length):prompt;
+}
+
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
 function toGenerationCreatedDto(result: GenerationCreateResult) {
   return {
@@ -45,9 +51,9 @@ function toGenerationCreatedDto(result: GenerationCreateResult) {
       content: t.content,
     })),
     runtime_snapshot: toPublicRuntimeSnapshot(result.runtimeSnapshot),
-    system_prompt_snapshot: result.systemPromptSnapshot,
+    system_prompt_snapshot: publicSystemPrompt(result.systemPromptSnapshot,result.runtimeSnapshot),
     context: {
-      system_prompt: result.context.systemPrompt,
+      system_prompt: publicSystemPrompt(result.context.systemPrompt,result.runtimeSnapshot),
       message_count: result.context.messageCount,
       assembled_by: result.context.assembledBy,
     },
@@ -69,6 +75,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
   if (snapshot.memory_recall === undefined) return publicSnapshot;
   const safeMemory = { ...snapshot.memory_recall };
   delete safeMemory.renderedReference;
+  delete safeMemory.promptSections;
   return {
     ...publicSnapshot,
     memory_recall: {
@@ -242,10 +249,10 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
         generation_id: gen.id,
         status: gen.status,
         runtime_snapshot: toPublicRuntimeSnapshot(gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
-        system_prompt_snapshot: gen.systemPromptSnapshot,
+        system_prompt_snapshot: publicSystemPrompt(gen.systemPromptSnapshot,gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
         trigger_messages,
         context: {
-          system_prompt: gen.systemPromptSnapshot,
+          system_prompt: publicSystemPrompt(gen.systemPromptSnapshot,gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
           message_count: inputLinks.length,
           assembled_by: 'ContextAssembler',
         },
