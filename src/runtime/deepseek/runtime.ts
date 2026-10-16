@@ -233,7 +233,7 @@ interface DeepSeekRoundResult {
  * DeepSeek 特有处理（§3.2）：
  * - **参数白名单映射**：只映射官方契约明确支持的参数，未知参数不得整包透传；
  * - **模型 ID 动态**：来自 Gate 1 动态发现（runtime 不硬编码模型清单；旧名仅作默认值）；
- * - `delta.reasoning_content`（推理过程）**不泄漏给客户端**——只消费 `delta.content` 作为可见答复；
+ * - 公开 `delta.reasoning_content` 单独映射为 reasoning.delta，正文只消费 delta.content；
  * - 推理参数（thinking / reasoning_effort）按当前官方契约白名单透传；已知非推理旧模型配置
  *   这些参数 → 本地返回清楚错误（不静默丢参数）；
  * - 流式请求带 `stream_options.include_usage`（OpenAI 兼容，DeepSeek 官方支持）；
@@ -527,6 +527,7 @@ export class DeepSeekRuntime implements ChatRuntime {
       externalMessageId: parsed.id ?? '',
       messageId: localMessageId,
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage,
     };
   }

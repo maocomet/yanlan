@@ -193,7 +193,7 @@ interface GlmRoundResult {
  * 流中 aborted → 中断读取并产出唯一 `generation.aborted`。
  *
  * GLM 特有处理（5.9）：
- * - `delta.reasoning_content`（推理过程）**不泄漏给客户端**——只消费 `delta.content` 作为可见答复；
+ * - 公开 `delta.reasoning_content` 单独映射为 reasoning.delta，正文只消费 delta.content；
  * - `finish_reason='sensitive'`（内容安全拦截）/ `'error'` → 终态 `provider_error`（部分 delta 保留）；
  * - 流式末 chunk 携带官方 `usage`（原生返回，**无需 `stream_options`**；GLM 对未知参数校验严格，
  *   不发送 OpenAI `stream_options`）；
@@ -503,6 +503,7 @@ export class GlmRuntime implements ChatRuntime {
       externalMessageId: parsed.id ?? '',
       messageId: localMessageId,
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage,
     };
   }

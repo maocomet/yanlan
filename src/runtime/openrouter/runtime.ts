@@ -510,6 +510,7 @@ export class OpenRouterRuntime implements ChatRuntime {
       externalMessageId: parsed.id ?? '',
       messageId: localMessageId,
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage,
     };
   }
@@ -676,7 +677,7 @@ export class OpenRouterRuntime implements ChatRuntime {
 
   /** 运行级健康状态：配置存在即 ok（不发起网络探测）。 */
   async status(): Promise<RuntimeHealthStatus> {
-    return { status: 'ok', service: 'openrouter' };
+    return { status: 'ok', service: this.runtimeType };
   }
 
   /** 运行级 usage 查询：无独立端点；per-generation usage 在 stream/generate 结果中。返回 unavailable（不伪造）。 */

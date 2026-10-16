@@ -267,6 +267,8 @@ export interface NormalizedGenerateResult {
   /** 本地 canonical message_id（Runtime/Adapter 代表 Backend 分配；Provider/External 只拥有 external id）。 */
   messageId: string;
   content: string;
+  /** Public provider reasoning/summary, separate from the final answer. */
+  reasoning?: string;
   usage: NormalizedUsage;
 }
 
