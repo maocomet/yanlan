@@ -17,7 +17,7 @@ for user,home in [('yanlan-v03','/var/lib/yanlan-v03'),('yanlan-v03-cc','/var/li
   run(args+[user])
 for directory,user in [('/var/lib/yanlan-v03','yanlan-v03'),('/var/lib/yanlan-v03/attachments','yanlan-v03'),('/var/lib/yanlan-v03/avatars','yanlan-v03'),('/var/lib/yanlan-v03-cc','yanlan-v03-cc'),('/var/lib/yanlan-v03-cc/home','yanlan-v03-cc'),('/var/lib/yanlan-v03-cc/config','yanlan-v03-cc'),('/var/lib/yanlan-v03-cc/workspace','yanlan-v03-cc'),('/var/lib/yanlan-v03-cc/private','yanlan-v03-cc')]:
  run(['install','-d','-m','0700','-o',user,'-g','yanlan-v03',directory])
-conf=pathlib.Path('/etc/yanlan-v03');conf.mkdir(mode=0o750,exist_ok=True)
+conf=pathlib.Path('/etc/yanlan-v03');conf.mkdir(mode=0o750,exist_ok=True);conf.chmod(0o750)
 env=conf/'runtime.env'
 if not env.exists():
  env.write_text('SECRET_MASTER_KEY='+base64.b64encode(secrets.token_bytes(32)).decode()+'\nAUTH_TOKEN='+secrets.token_urlsafe(48)+'\nCC_SERVICE_TOKEN='+secrets.token_urlsafe(48)+'\nYANLAN_TOOL_RUNTIME_TOKEN='+secrets.token_urlsafe(48)+'\n')
