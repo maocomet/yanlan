@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Only task-owned preview units/configuration; never changes production entry."""
-import pathlib,subprocess,os
+import pathlib,subprocess,os,runpy
 if os.geteuid()!=0:raise SystemExit('root required')
 root=pathlib.Path('/opt/yanlan-v03')
 if (root/'OWNED_BY_TASK').read_text().strip()!='yanlan-v03-20261016':raise SystemExit('unknown ownership')
@@ -41,6 +41,7 @@ WantedBy=timers.target
 for file in [unit,timer,worker,backend]:file.chmod(0o644)
 subprocess.run(['install','-d','-m','0700','/var/backups/yanlan-v03'],check=True)
 subprocess.run(['systemctl','daemon-reload'],check=True)
+runpy.run_path(str(pathlib.Path(__file__).parent/'fix-backup-runner.py'),run_name='__main__')
 subprocess.run(['systemctl','enable','--now',timer.name],check=True)
 # Restart only the new preview pair; no old services or production routes are changed.
 subprocess.run(['systemctl','restart','yanlan-v03-preview.service','yanlan-v03-worker-preview.service'],check=True)

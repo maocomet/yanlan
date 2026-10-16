@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Root-only task-owned backups. No retention deletion; no credential/data output."""
-import os,pathlib,subprocess,datetime,json,hashlib,sys
+import os,pathlib,subprocess,datetime,json,hashlib,sys,shutil,time
 if os.geteuid()!=0:raise SystemExit('root required')
 if pathlib.Path('/opt/yanlan-v03/OWNED_BY_TASK').read_text().strip()!='yanlan-v03-20261016':raise SystemExit('unknown ownership')
 os.umask(0o077)
 stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 base=pathlib.Path('/var/backups/yanlan-v03')/stamp;base.mkdir(parents=True,mode=0o700,exist_ok=False)
 def run(args,**kwargs):return subprocess.run(args,check=True,stderr=subprocess.DEVNULL,**kwargs)
-def pg(args,**kwargs):return run(['runuser','-u','postgres','--',*args],**kwargs)
+def pg(args,**kwargs):return run(args,user='postgres',group='postgres',extra_groups=[],env={**os.environ,'PGHOST':'/run/postgresql','PGPASSFILE':'/dev/null','PGCONNECT_TIMEOUT':'5'},**kwargs)
 dump=base/'database.dump'
-with dump.open('wb') as stream:pg(['pg_dump','-Fc','--lock-wait-timeout=5s','yanlan_v03_preview_test'],stdout=stream)
-with dump.open('rb') as stream:pg(['pg_restore','--list'],stdin=stream,stdout=subprocess.DEVNULL)
+if '--staged-dump' in sys.argv:
+ staged=pathlib.Path('/var/lib/yanlan-v03-db-backup/current.dump')
+ if not staged.is_file() or time.time()-staged.stat().st_mtime>300:raise SystemExit('fresh task-owned database export required')
+ shutil.copyfile(staged,dump)
+else:
+ with dump.open('wb') as stream:pg(['pg_dump','-Fc','--lock-wait-timeout=5s','yanlan_v03_preview_test'],stdout=stream)
+with dump.open('rb') as stream:run(['pg_restore','--list'],stdin=stream,stdout=subprocess.DEVNULL)
 archive=base/'private-files.tar.gz'
 paths=['var/lib/yanlan-v03/attachments','var/lib/yanlan-v03/avatars','var/lib/yanlan-v03-cc','etc/yanlan-v03','etc/systemd/system/yanlan-v03-preview.service','etc/systemd/system/yanlan-v03-worker-preview.service']
 run(['tar','-C','/','-czf',str(archive),*paths],stdout=subprocess.DEVNULL)
