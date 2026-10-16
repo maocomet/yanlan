@@ -70,7 +70,7 @@ export class McpServerSecretService {
   constructor(
     private readonly repo: MCPServerRepository,
     private readonly secretStore: SecretStore,
-    private readonly clientDeps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+    private readonly clientDeps: { fetchImpl?: typeof fetch; timeoutMs?: number; resolveHeaders?: (serverId:string)=>Promise<Record<string,string>> } = {},
     private readonly oauth?: McpOAuthService,
   ) {}
 
@@ -252,6 +252,7 @@ export class McpServerSecretService {
     }
     try {
       await mcpInitialize({
+        headers: await this.clientDeps.resolveHeaders?.(id),
         url: server.url,
         authToken: server.authType === 'none' ? undefined : authToken,
         timeoutMs: this.clientDeps.timeoutMs ?? MCP_INITIALIZE_TIMEOUT_MS,

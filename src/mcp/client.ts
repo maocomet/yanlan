@@ -59,6 +59,7 @@ export interface McpInitializeResult {
 export interface McpInitializeParams {
   url: string;
   authToken?: string;
+  headers?: Record<string,string>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   /** 测试注入自定义 AbortSignal（连接测试超时/取消用）。 */
@@ -98,6 +99,7 @@ export interface McpRequestParams {
   method: 'initialize' | 'tools/list' | 'tools/call';
   params?: unknown;
   authToken?: string;
+  headers?: Record<string,string>;
   sessionId?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -133,8 +135,7 @@ function parseRpcResult(raw: string): unknown {
   }
   const rpc = data as { result?: unknown; error?: { code?: unknown; message?: unknown } };
   if (rpc.error !== undefined) {
-    const msg = typeof rpc.error.message === 'string' ? rpc.error.message : 'MCP 返回错误';
-    throw new McpError(msg, 'mcp_error');
+    throw new McpError('MCP 服务器返回协议错误', 'mcp_error');
   }
   if (rpc.result === undefined) {
     throw new McpError('MCP 响应缺少 result', 'invalid_response');
@@ -163,6 +164,7 @@ export async function mcpRequest(params: McpRequestParams): Promise<McpRequestRe
   const fetchImpl = params.fetchImpl ?? fetch;
 
   const headers: Record<string, string> = {
+    ...params.headers,
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
     'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
@@ -234,6 +236,7 @@ export async function mcpInitialize(params: McpInitializeParams): Promise<McpIni
     url: params.url,
     method: 'initialize',
     authToken: params.authToken,
+    headers: params.headers,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
     fetchImpl: params.fetchImpl,
@@ -250,6 +253,7 @@ export interface McpServerEndpoint {
 }
 
 export interface McpClientServiceOptions {
+  resolveHeaders?: (serverId:string)=>Promise<Record<string,string>>;
   fetchImpl?: typeof fetch;
   /** 单次 JSON-RPC 请求超时（ms）；缺省 MCP_TOOL_TIMEOUT_MS（30s）。 */
   timeoutMs?: number;
@@ -269,6 +273,7 @@ export interface McpClientServiceOptions {
 export class McpClientService {
   private readonly sessions = new Map<string, { sessionId?: string; protocolVersion?: string }>();
   private readonly opts: {
+    resolveHeaders?: (serverId:string)=>Promise<Record<string,string>>;
     fetchImpl?: typeof fetch;
     timeoutMs: number;
     maxPages: number;
@@ -278,6 +283,7 @@ export class McpClientService {
   constructor(opts: McpClientServiceOptions = {}) {
     this.opts = {
       fetchImpl: opts.fetchImpl,
+      resolveHeaders: opts.resolveHeaders,
       timeoutMs: opts.timeoutMs ?? MCP_TOOL_TIMEOUT_MS,
       maxPages: opts.maxPages ?? MCP_LIST_TOOLS_MAX_PAGES,
       maxTools: opts.maxTools ?? MCP_LIST_TOOLS_MAX_ITEMS,
@@ -307,6 +313,7 @@ export class McpClientService {
       url: server.url,
       method: 'initialize',
       authToken,
+      headers: await this.opts.resolveHeaders?.(server.id),
       signal,
       timeoutMs: this.opts.timeoutMs,
       fetchImpl: this.opts.fetchImpl,
@@ -347,6 +354,7 @@ export class McpClientService {
           method: 'tools/list',
           params,
           authToken,
+      headers: await this.opts.resolveHeaders?.(server.id),
           sessionId,
           signal,
           timeoutMs: this.opts.timeoutMs,
@@ -396,6 +404,7 @@ export class McpClientService {
         method: 'tools/call',
         params,
         authToken,
+      headers: await this.opts.resolveHeaders?.(server.id),
         sessionId,
         signal,
         timeoutMs: this.opts.timeoutMs,
