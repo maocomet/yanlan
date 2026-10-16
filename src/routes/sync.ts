@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import { AppError } from '../errors/AppError.js';
 import { SYNC_UPDATED_EVENT } from '../events/types.js';
 import type { SyncService } from '../sync/sync-service.js';
 import { GlobalEventBus } from '../sse/global-bus.js';

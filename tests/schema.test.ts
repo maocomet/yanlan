@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as schema from '../src/db/schema/index.js';
 
-const TABLE_COUNT = 33;
+const TABLE_COUNT = 41;
 const KEY_TABLES = [
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
@@ -14,6 +14,7 @@ const KEY_TABLES = [
   'user_account', 'device_session', 'user_preferences', 'sync_tombstone',
   // Gate 7：Claude Code session mapping / generation audit
   'cc_session_binding', 'cc_generation_run',
+  'agent_settings_v03','managed_memory','memory_append_v03','memory_revision_v03','memory_mutation_v03','social_person_v03','social_event_v03','mcp_headers_v03',
 ];
 
 const DRIZZLE_NAME = Symbol.for('drizzle:Name');

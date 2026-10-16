@@ -52,6 +52,8 @@ import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/tes
 import { createMockMcpServer, type MockMcpServer } from './helpers/mcp-mock.js';
 import { createMockOpenRouterServer, type MockOpenRouterServer } from './helpers/openrouter-mock.js';
 
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
+
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
@@ -199,7 +201,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
 
   async function seedOpenRouter(agent: ActorRow, baseUrl: string): Promise<void> {
     const secretStore = new InMemorySecretStore(KEY_B64);
-    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore);
+    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({ provider: 'openrouter', name: fakeSlug('or'), baseUrl, apiKey: OPENROUTER_KEY });
     await new RuntimeConfigRepository(t.db).create({
       agentId: agent.id,
@@ -237,6 +239,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
 
   function makeApp() {
     return buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(),
       db: t.db,
       logger: false,
@@ -383,6 +386,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
     ]);
     const conv = await seedConversation(agent.id);
     const snapshotApp = buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(),
       db: t.db,
       logger: false,

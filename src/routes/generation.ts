@@ -57,7 +57,9 @@ function toGenerationCreatedDto(result: GenerationCreateResult) {
 /** 召回正文只供后端执行/retry；前端只见审计 metadata/hash，避免同步面扩大记忆内容。 */
 function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapshot']): GenerationCreateResult['runtimeSnapshot'] {
   const publicCc = snapshot.cc === undefined ? undefined : (() => {
-    const { requestedSessionId: _requested, forkedFromSessionId: _forked, ...safe } = snapshot.cc;
+    const safe = { ...snapshot.cc };
+    delete safe.requestedSessionId;
+    delete safe.forkedFromSessionId;
     return safe;
   })();
   const publicSnapshot = {
@@ -65,12 +67,13 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
   if (snapshot.memory_recall === undefined) return publicSnapshot;
-  const { renderedReference: _reference, ...safeMemory } = snapshot.memory_recall;
+  const safeMemory = { ...snapshot.memory_recall };
+  delete safeMemory.renderedReference;
   return {
     ...publicSnapshot,
     memory_recall: {
       ...safeMemory,
-      items: snapshot.memory_recall.items.map(({ content: _content, ...item }) => ({ ...item, content: '[redacted]' })),
+      items: snapshot.memory_recall.items.map(item => ({ ...item, content: '[redacted]' })),
     },
   };
 }

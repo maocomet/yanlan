@@ -34,6 +34,8 @@ import { createMockGlmServer, type MockGlmServer } from './helpers/glm-mock.js';
  * - **GLM 连接测试（5.9 接入）**：provider=glm 创建 + POST /:id/test（fake `GET /models`）→ ok / error。
  */
 
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
+
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
@@ -102,7 +104,7 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
     // 5.7 Secret persistence adapter（GLM 复用同一 adapter，仅 provider 参数不同）：encrypt → BYTEA 落库 → key_ref 唯一
     const secretStore = new InMemorySecretStore(KEY_B64);
     const connRepo = new ProviderConnectionRepository(t.db);
-    const svc = new ProviderConnectionSecretService(connRepo, secretStore);
+    const svc = new ProviderConnectionSecretService(connRepo, secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({
       provider: 'glm',
       name: 'glm-test',
@@ -136,6 +138,7 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
 
   async function makeApp() {
     return buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(),
       db: t.db,
       logger: false,

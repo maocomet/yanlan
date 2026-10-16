@@ -31,7 +31,7 @@
     if (!/^[a-z][a-z\d+.-]*:/i.test(url)) return true;
     try {
       return SAFE_SCHEMES.has(new URL(url, global.location?.href || 'https://local.invalid/').protocol);
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -106,7 +106,7 @@
       if (language && global.hljs?.getLanguage(language)) {
         try {
           code = global.hljs.highlight(token.content, { language, ignoreIllegals: true }).value;
-        } catch (_) {
+        } catch {
           code = md.utils.escapeHtml(token.content);
         }
       }

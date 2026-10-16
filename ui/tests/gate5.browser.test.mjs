@@ -21,7 +21,7 @@ const server = createServer(async (request, response) => {
     const body = await readFile(file);
     response.writeHead(200, { 'content-type': mime.get(extname(file)) || 'application/octet-stream' });
     response.end(body);
-  } catch (_) {
+  } catch {
     response.writeHead(404, { 'content-type': 'application/json' });
     response.end('{"error":"not found"}');
   }
