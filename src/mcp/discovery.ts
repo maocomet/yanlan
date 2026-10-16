@@ -111,6 +111,9 @@ export class MCPToolDiscoveryService {
       });
     }
     let authToken: string | undefined;
+    const endpoint = { id: serverId, url: server.url };
+    this.deps.client.clearSession(serverId);
+    try {
     if (server.authType !== 'none') {
       try {
         authToken = await this.deps.secretService.getDecryptedAuthToken(server);
@@ -118,9 +121,6 @@ export class MCPToolDiscoveryService {
         throw new AppError('provider_unconfigured', { message: '存储的 MCP auth_token 解密失败（fail-closed）' });
       }
     }
-    const endpoint = { id: serverId, url: server.url };
-    this.deps.client.clearSession(serverId);
-    try {
       let tools: McpToolDefinition[];
       try {
         tools = await this.deps.client.listTools(endpoint, authToken);

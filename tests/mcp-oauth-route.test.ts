@@ -117,7 +117,7 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
     const summaries = attempts
       .map((response) => ({ code: response.statusCode, status: response.json().refresh?.status ?? null }))
       .sort((a, b) => a.code - b.code);
-    expect(summaries).toEqual([{ code: 200, status: 'error' }, { code: 500, status: null }]);
+    expect(summaries).toEqual([{ code: 200, status: 'error' }, { code: 200, status: 'error' }]);
     // 成功返回的 refresh route 按既有 Gate 6 契约 bump；invalid_grant 状态转换只额外 bump 一次。
     expect(seq(instance)).toBe(before + summaries.filter((item) => item.code === 200).length + 1);
     expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({ authTokenRef: null, authTokenCiphertext: null, status: 'error' });
