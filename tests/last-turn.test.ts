@@ -23,6 +23,10 @@ import {
   ProviderConnectionRepository,
   GenerationRepository,
   GenerationMessageLinkRepository,
+  GenerationAttachmentLinkRepository,
+  UserAccountRepository,
+  AttachmentAssetRepository,
+  MessageAttachmentRepository,
 } from '../src/repository/index.js';
 const url = resolveTestDatabaseUrl(),
   AUTH = { authorization: 'Bearer fictional-test-token' };
@@ -168,6 +172,71 @@ describe('API last turn (isolated DB, fake executor, no model calls)', () => {
       )
     ).map((l) => l.contentSnapshot);
   }
+  it.each([
+    ["openai-compatible", "https://example.com/v1"],
+    ["openrouter", "https://openrouter.ai/api/v1"],
+    ["deepseek", "https://api.deepseek.com"],
+    ["glm", "https://open.bigmodel.cn/api/paas/v4"],
+  ])(
+    "creates %s API generation with unreadable image/file placeholders",
+    async (kind, baseUrl) => {
+      await t.db.execute(
+        sql`UPDATE provider_connection SET provider=${kind},base_url=${baseUrl} WHERE id=${provider}`,
+      );
+      await t.db.execute(
+        sql`UPDATE runtime_config SET runtime_type=${kind} WHERE agent_id=${pid}`,
+      );
+      const user = await new UserAccountRepository(t.db).create({
+        username: "attachment-test",
+        passwordHash: "fictional",
+      });
+      for (const [ordinal, name, mime, type] of [
+        [0, "fictional.png", "image/png", "image"],
+        [
+          1,
+          "fictional.docx",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "document",
+        ],
+      ] as const) {
+        const asset = await new AttachmentAssetRepository(t.db).create({
+          ownerUserId: user.id,
+          storageKey: crypto.randomUUID(),
+          originalName: name,
+          mimeType: mime,
+          sizeBytes: 10,
+          sha256: "b".repeat(64),
+          kind: type,
+          status: "ready",
+        });
+        await new MessageAttachmentRepository(t.db).create({
+          messageId: mid,
+          attachmentId: asset.id,
+          ordinal,
+          role: "user",
+        });
+      }
+      const gid = await gen();
+      expect(await inputs(gid)).toEqual(["original"]);
+      const links = await new GenerationAttachmentLinkRepository(
+        t.db,
+      ).listByGeneration(gid);
+      expect(links).toHaveLength(2);
+      for (const link of links) {
+        expect(link.snapshot).toMatchObject({
+          message_id: mid,
+          content_part: {
+            type: "derived_text",
+            source: "placeholder",
+            metadata: { processing_mode: "placeholder" },
+          },
+        });
+        const snapshot = link.snapshot as { content_part: { text: string } };
+        expect(snapshot.content_part.text).toContain("未提供附件内容");
+      }
+      expect(scheduled).toHaveBeenCalledTimes(1);
+    },
+  );
   it('edits a completed last user message regardless of age, preserves revisions/generations and rebuilds snapshot', async () => {
     const old = await gen(),
       reply = await finish(old);
