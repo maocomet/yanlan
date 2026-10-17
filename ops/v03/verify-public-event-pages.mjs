@@ -29,7 +29,7 @@ try{
  actorId=(await new repo.ActorRepository(db).create({slug:'fictional-event-probe-'+ulid(),name:'temporary fictional event probe'})).id;
  conversationId=(await new repo.ConversationRepository(db).create({agentId:actorId})).id;
  const generations=new repo.GenerationRepository(db),events=new repo.GenerationEventRepository(db);
- generationId=(await generations.create({conversationId,runtimeSnapshot:{runtime_type:'deepseek'},systemPromptSnapshot:'',status:'running'})).id;
+ generationId=(await generations.create({conversationId,runtimeSnapshot:{runtime_type:'external'},systemPromptSnapshot:'',status:'running'})).id;
  const recovery=await fetch(origin+`/api/v1/conversations/${conversationId}/generation-state`,{headers:{cookie:'yanlan_session='+cookie},signal:AbortSignal.timeout(15000)});
  assert.equal(recovery.status,200);
  assert.deepEqual((await recovery.json()).active_generation,{generation_id:generationId,status:'running'});
