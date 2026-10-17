@@ -56,7 +56,12 @@
   function report(e) {
     ui?.notice(e.message || "操作未完成，请重试");
   }
+  let usageTracker, lastTurnUI;
+  const turns = new Map();
   function privateClear() {
+    usageTracker?.stop();
+    lastTurnUI?.clear();
+    turns.clear();
     authenticated = false;
     sessionEpoch++;
     preferences = null;
@@ -442,10 +447,40 @@
     );
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
+    const partner = state.partners.find((p) => p.id === c.partner);
+    let turn = { supported: false, hidden_message_ids: [] };
+    if (partner?._runtime?.runtime_type !== "external") {
+      try {
+        turn = await api("/conversations/" + enc(cid) + "/last-turn");
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    turns.set(cid, turn);
+    const hidden = new Set(turn.hidden_message_ids || []);
     c.messages = rows
-      .filter((m) => !m.deleted_at)
+      .filter((m) => !m.deleted_at && !hidden.has(m.id))
       .sort((a, b) => a.conversation_seq - b.conversation_seq)
       .map(mapMessage);
+    const active = turn.versions?.find(
+      (v) =>
+        v.generation_id === turn.selected_generation_id &&
+        ["pending", "running", "streaming"].includes(v.status),
+    );
+    if (ui && active && !flows.has(cid)) {
+      const f = {
+        cid,
+        id: active.generation_id,
+        lastSeq: 0,
+        phase: "running",
+        reading: false,
+      };
+      flows.set(cid, f);
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id });
+      void follow(f).catch(report);
+    }
   }
   async function loadModels(r) {
     if (!r || !r.enabled) return;
@@ -768,14 +803,19 @@
     void Promise.resolve().then(fn).catch(report);
     return true;
   }
-  function profileAvatar() {
+  function profileAvatar(pid = null) {
+    const owner = pid
+      ? state.partners.find((p) => p.id === pid)
+      : state.profile;
     return ui.showSheet(
-      "我的头像",
-      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-id="${esc(a.id)}" aria-label="选择${esc(a.label)}" aria-pressed="${state.profile.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("") || '<p class="fineprint">图库还没有图片，可以上传一张。</p>'}</div><label class="avatar-upload">从设备上传头像<input type="file" data-live-avatar-target="profile" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label><p class="fineprint">图片将上传到 CC 的登录保护图库。选择后同步保存为你的头像。</p>`,
+      pid ? "伙伴头像" : "我的头像",
+      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-owner="${esc(pid || "")}" data-id="${esc(a.id)}" aria-label="选择${esc(a.label)}" aria-pressed="${owner.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("") || '<p class="fineprint">图库还没有图片，可以上传一张。</p>'}</div><label class="avatar-upload">从设备上传头像<input type="file" data-live-avatar-target="${esc(pid || "profile")}" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label><p class="fineprint">选择后保存到${pid ? "当前伙伴" : "你的"}头像，图片也会保留在图库。</p>`,
       "avatar-card",
     );
   }
+
   function action(a, id, b) {
+    if (a === "last-turn-edit") return handled(() => lastTurnUI.edit());
     const p = state.partners.find((p) => p.id === ui.route().pid);
     if (
       (a === "choose-avatar" && b.dataset.target === "profile") ||
@@ -845,22 +885,16 @@
         ui.render();
       });
     if (a === "choose-avatar" && b.dataset.target === "partner")
-      return handled(() =>
-        ui.showSheet(
-          "伙伴头像",
-          '<p>当前后端尚未提供用户直接指定助手图片的接口；这里不模拟保存。</p><form class="form" data-form="live-emoji"><label>备用头像表情<input name="emoji" maxlength="32" value="' +
-            esc(p.emoji) +
-            '"></label><button class="primary">保存备用表情</button></form>',
-          "avatar-card",
-        ),
-      );
+      return handled(() => profileAvatar(p.id));
     if (a === "pick-avatar")
       return handled(async () => {
-        await api("/me/avatar", {
+        const pid = b.dataset.owner;
+        await api(pid ? "/agents/" + enc(pid) + "/avatar" : "/me/avatar", {
           method: "PUT",
           body: { avatar_asset_id: id },
         });
-        state.profile.avatar = id;
+        if (pid) await loadPartner(pid);
+        else state.profile.avatar = id;
         await ui.closeSheet();
         ui.render();
       });
@@ -1137,20 +1171,17 @@
     }
   }
   async function avatarUpload(input, target) {
-    if (
-      target?.kind !== "profile" &&
-      input.dataset.liveAvatarTarget !== "profile"
-    ) {
-      report(new Error("助手图片需要现有助手选图流程，暂不支持这里直接修改"));
-      return;
-    }
+    const owner =
+      input.dataset.liveAvatarTarget ||
+      (target?.kind === "profile" ? "profile" : target?.id);
+    if (!owner) return;
     const file = input.files?.[0];
     if (!file) return;
     if (
       !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-      file.size > 4 * 1024 * 1024
+      file.size > 2 * 1024 * 1024
     ) {
-      report(new Error("请选择 4MB 以内的 PNG、JPEG 或 WebP"));
+      report(new Error("请选择 2MB 以内的 PNG、JPEG 或 WebP"));
       return;
     }
     input.disabled = true;
@@ -1171,10 +1202,15 @@
           },
         })
       ).avatar_asset;
-      await api("/me/avatar", {
-        method: "PUT",
-        body: { avatar_asset_id: a.id },
-      });
+      await api(
+        owner === "profile"
+          ? "/me/avatar"
+          : "/agents/" + enc(owner) + "/avatar",
+        {
+          method: "PUT",
+          body: { avatar_asset_id: a.id },
+        },
+      );
       await loadResources();
       await ui.closeSheet();
       ui.render();
@@ -1202,6 +1238,10 @@
   async function send(content) {
     const cid = ui.route().cid;
     if (!cid || flows.has(cid)) return;
+    if (lastTurnUI?.busy.has(cid)) {
+      ui.notice("请等待这一轮修改保存完成");
+      return;
+    }
     const list = uploads.get(cid) || [];
     if (!content && !list.length) return;
     const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
@@ -1249,6 +1289,7 @@
       uploads.delete(cid);
       flow.id = r.generation.generation_id;
       flow.phase = "running";
+      await loadChat(cid).catch(report);
       attempt = null;
       ui.setGeneration({ cid, id: flow.id });
       ui.render();
@@ -1266,6 +1307,56 @@
           : "发送未确认，草稿已保留",
       );
       report(e);
+    }
+  }
+  async function regenerateTurn(cid, body, key) {
+    const prior = flows.get(cid);
+    if (prior && !prior.id) throw new Error("消息正在提交，请稍后再编辑");
+    // Reserve the composer while the backend verifies and aborts the old generation.
+    const reservation = {
+      cid,
+      id: null,
+      lastSeq: 0,
+      phase: "sending",
+      cancel: false,
+    };
+    prior?.controller?.abort();
+    flows.set(cid, reservation);
+    ui.setGeneration({ cid });
+    ui.render();
+    try {
+      const result = await api(
+        "/conversations/" + enc(cid) + "/last-turn/generate",
+        { method: "POST", headers: { "Idempotency-Key": key }, body },
+      );
+      prior?.controller?.abort();
+      reservation.id = result.generation.generation_id;
+      reservation.phase = "running";
+      await loadChat(cid).catch(report);
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id: reservation.id });
+      void savePreferences({ active: { [cid]: reservation.id } }).catch(report);
+      if (reservation.cancel) await stopFlow(reservation);
+      if (flows.get(cid) === reservation)
+        void follow(reservation).catch(report);
+    } catch (error) {
+      if (flows.get(cid) === reservation) flows.delete(cid);
+      // Reload authoritative state. Do not create another message or generation on error.
+      await loadChat(cid).catch(() => {});
+      if (prior?.id) {
+        const snapshot = await api("/generations/" + enc(prior.id)).catch(
+          () => null,
+        );
+        if (snapshot && !terminal.has(snapshot.generation.status)) {
+          const restored = { ...prior, reading: false, controller: null };
+          flows.set(cid, restored);
+          void follow(restored).catch(report);
+        }
+      }
+      if (ui.route().cid === cid)
+        ui.setGeneration(
+          flows.has(cid) ? { cid, id: flows.get(cid).id } : null,
+        );
+      throw error;
     }
   }
   async function stopFlow(f) {
@@ -1296,9 +1387,11 @@
     if (!terminal.has(snapshot.status)) {
       return false;
     }
+    if (flows.get(f.cid) !== f) return true;
     f.controller?.abort();
     flows.delete(f.cid);
     await loadChat(f.cid);
+    if (flows.has(f.cid)) return true;
     if (ui.route().cid === f.cid) {
       ui.setGeneration(null);
       ui.render();
@@ -1312,6 +1405,7 @@
     return true;
   }
   function processEvent(f, event, data, id) {
+    if (flows.get(f.cid) !== f) return;
     if (id && Number(id) <= f.lastSeq) return;
     if (id) f.lastSeq = Number(id);
     const c = state.conversations.find((c) => c.id === f.cid);
@@ -1355,7 +1449,7 @@
     if (event === "tool.approval_required")
       ui.showSheet(
         "助手申请更换头像",
-        `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
+        `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow_once">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
       );
   }
   async function follow(f) {
@@ -1428,13 +1522,17 @@
   async function rendered(route) {
     if (!authenticated) return;
     const p = state.partners.find((p) => p.id === route.pid),
-      root = document.querySelector("#app main");
+      root =
+        document.querySelector("#app main") ||
+        document.querySelector("#app .conversation");
     document.querySelector(".prototype-note").textContent =
       "檐岚 · CC 真实后端验收 · 正式域名未切换";
     if (route.page === "home") {
       const time = document.querySelector(".home-time");
       if (time)
-        time.innerHTML = "今天也在檐岚 <small>使用时长暂未接入统计</small>";
+        time.innerHTML =
+          usageTracker?.label() ||
+          "今天在檐岚 <small>正在读取使用时长…</small>";
     }
     if (route.page === "settings") {
       root.insertAdjacentHTML(
@@ -1524,6 +1622,7 @@
     }
 
     if (route.page === "chat") {
+      lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
       if (f) ui.setGeneration({ cid: f.cid, id: f.id });
       const note = document.querySelector(".composer-note");
@@ -1608,6 +1707,23 @@
   }
   function attach(host) {
     ui = host;
+    usageTracker = new window.YanlanDiaryUsage({
+      api,
+      changed: () => {
+        const target = document.querySelector(".home-time");
+        if (target) target.innerHTML = usageTracker.label();
+      },
+    });
+    usageTracker.start();
+    lastTurnUI = new window.YanlanLastTurnUI({
+      ui,
+      api,
+      reload: loadChat,
+      generate: regenerateTurn,
+      active: (cid) => flows.has(cid),
+      canEdit: (cid) => !flows.get(cid) || !!flows.get(cid).id,
+      current: () => ({ cid: ui.route().cid, turn: turns.get(ui.route().cid) }),
+    });
     window.YanlanV03Host = {
       api,
       agents: () => state.partners.map((p) => ({ id: p.id, name: p.name })),
@@ -1616,7 +1732,18 @@
         ui.render();
       },
     };
-    for (const [cid, id] of Object.entries(prefs().active || {})) {
+    const active = { ...(prefs().active || {}) };
+    for (const [cid, turn] of turns) {
+      const selected = turn.versions?.find(
+        (v) => v.generation_id === turn.selected_generation_id,
+      );
+      if (
+        selected &&
+        ["pending", "running", "streaming"].includes(selected.status)
+      )
+        active[cid] = selected.generation_id;
+    }
+    for (const [cid, id] of Object.entries(active)) {
       if (!id || !state.conversations.some((c) => c.id === cid)) continue;
       const f = { cid, id, lastSeq: 0, phase: "running" };
       flows.set(cid, f);

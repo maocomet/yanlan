@@ -86,6 +86,9 @@ const fixture = () => ({
   ],
   pref: null,
   generations: new Map(),
+  selected: {},
+  turnVersions: {},
+  agentAvatars: {},
   idempotency: new Map(),
   calls: [],
   headers: [],
@@ -156,6 +159,10 @@ const backend = http.createServer(async (req, res) => {
     logged = false;
     return answer(res, 200, {});
   }
+  if (path === "/me/usage/today")
+    return answer(res, 200, { usage: { seconds: 125, timezone: "UTC" } });
+  if (path === "/me/usage/heartbeat")
+    return answer(res, 200, { recorded: true });
   if (path === "/me/preferences") {
     if (req.method === "PUT") {
       if (data.pref && req.headers["if-match"] !== `"v${data.pref.version}"`)
@@ -224,7 +231,11 @@ const backend = http.createServer(async (req, res) => {
       if (req.method === "PUT") data.settings[id] = input;
       return answer(res, 200, { settings: data.settings[id] });
     }
-    if (suffix === "/avatar") return answer(res, 200, { avatar: null });
+    if (suffix === "/avatar") {
+      if (req.method === "PUT")
+        data.agentAvatars[id] = { avatar_asset_id: input.avatar_asset_id };
+      return answer(res, 200, { avatar: data.agentAvatars[id] || null });
+    }
     if (suffix === "/tool-catalog")
       return answer(res, 200, {
         tools: [
@@ -390,6 +401,39 @@ const backend = http.createServer(async (req, res) => {
     data.messages[conversation.id] = [];
     return answer(res, 201, { conversation });
   }
+  m = path.match(/^\/conversations\/([^/]+)\/last-turn(?:\/(select))?$/);
+  if (m) {
+    const cid = m[1],
+      user = data.messages[cid].filter((x) => x.role === "user").at(-1);
+    const versions = [...data.generations.values()].filter(
+      (g) => g.cid === cid && g.messageId === user?.id,
+    );
+    if (m[2] === "select") {
+      if (input.expected_version !== (data.turnVersions[user.id] || 0))
+        return answer(res, 409, { error: { code: "version_conflict" } });
+      const target = versions.find((g) => g.id === input.generation_id);
+      user.content = target.userContent;
+      data.selected[user.id] = target.id;
+      data.turnVersions[user.id]++;
+      return answer(res, 200, { selected_generation_id: target.id });
+    }
+    return answer(res, 200, {
+      supported: true,
+      message_id: user?.id || null,
+      content: user?.content || "",
+      version: data.turnVersions[user?.id] || 0,
+      selected_generation_id: data.selected[user?.id] || null,
+      versions: versions.map((g) => ({
+        generation_id: g.id,
+        status: g.status,
+        user_content: g.userContent,
+        output_message_ids: [g.output.id],
+      })),
+      hidden_message_ids: [...data.generations.values()]
+        .filter((g) => g.cid === cid && data.selected[g.messageId] !== g.id)
+        .map((g) => g.output.id),
+    });
+  }
   m = path.match(/^\/conversations\/([^/]+)\/messages$/);
   if (m) {
     const cid = m[1];
@@ -416,7 +460,9 @@ const backend = http.createServer(async (req, res) => {
     }
     return answer(res, 201, { message });
   }
-  m = path.match(/^\/conversations\/([^/]+)\/generations$/);
+  m = path.match(
+    /^\/conversations\/([^/]+)\/(?:generations|last-turn\/generate)$/,
+  );
   if (m) {
     const cid = m[1],
       key = "gen:" + req.headers["idempotency-key"];
@@ -424,6 +470,26 @@ const backend = http.createServer(async (req, res) => {
       return answer(res, 202, {
         generation: { generation_id: data.idempotency.get(key) },
       });
+    if (path.endsWith("/last-turn/generate")) {
+      if (input.content === "fixture-fail-edit")
+        return answer(res, 422, {
+          error: { code: "validation_error", user_message: "虚构的保存失败" },
+        });
+      const user = data.messages[cid].filter((x) => x.role === "user").at(-1);
+      if (
+        user.id !== input.message_id ||
+        input.expected_content !== user.content ||
+        input.expected_version !== (data.turnVersions[user.id] || 0)
+      )
+        return answer(res, 409, { error: { code: "version_conflict" } });
+      for (const g of data.generations.values())
+        if (g.cid === cid && g.status === "running") {
+          g.status = "aborted";
+          g.push("generation.aborted", {});
+        }
+      if (input.content !== undefined) user.content = input.content;
+      input.message_ids = [user.id];
+    }
     const id = "g" + next++,
       output = {
         id: "out" + next++,
@@ -432,7 +498,19 @@ const backend = http.createServer(async (req, res) => {
         reasoning: "",
         conversation_seq: data.messages[cid].length + 1,
       },
-      g = { id, cid, status: "running", events: [], output };
+      g = {
+        id,
+        cid,
+        status: "running",
+        events: [],
+        output,
+        messageId: input.message_ids[0],
+        userContent: data.messages[cid].find(
+          (x) => x.id === input.message_ids[0],
+        ).content,
+      };
+    data.selected[g.messageId] = id;
+    data.turnVersions[g.messageId] = (data.turnVersions[g.messageId] || 0) + 1;
     data.messages[cid].push(output);
     data.generations.set(id, g);
     data.idempotency.set(key, id);
@@ -470,7 +548,12 @@ const backend = http.createServer(async (req, res) => {
             g.push("generation.completed", {});
           }
         },
-        (slow ? 1000 : 200) * (i + 1),
+        (g.userContent === "edit-while-running-fixture"
+          ? 10000
+          : slow
+            ? 1000
+            : 200) *
+          (i + 1),
       );
       timers.add(t);
     });
@@ -638,6 +721,124 @@ try {
     "reasoning from stream is visible",
     await p.locator(".thought").last().isVisible(),
   );
+  const firstUser = p.locator("article.message.user").last();
+  await firstUser.click({ button: "right" });
+  await p.locator("dialog [data-action=last-turn-edit]").click();
+  await p.locator("[data-last-turn-editor] textarea").fill("fixture-fail-edit");
+  await p.getByRole("button", { name: "保存并重新生成" }).click();
+  await p.waitForFunction(
+    () =>
+      document.querySelector("[data-last-turn-editor] button")?.textContent ===
+      "保存并重新生成",
+  );
+  check(
+    "failed edit keeps inline draft and original server text",
+    (await p.locator("[data-last-turn-editor] textarea").inputValue()) ===
+      "fixture-fail-edit" &&
+      data.messages.c1.find((m) => m.role === "user").content ===
+        "first-live-protocol-message",
+  );
+  await p
+    .locator("[data-last-turn-editor] textarea")
+    .fill("edited-live-last-turn");
+  for (const width of [320, 390, 768, 1280]) {
+    await p.setViewportSize({ width, height: 844 });
+    check(
+      "inline editor fits " + width,
+      await p.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth &&
+          document
+            .querySelector("[data-last-turn-editor] textarea")
+            .getBoundingClientRect().right <= innerWidth,
+      ),
+    );
+  }
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.screenshot({ path: "/tmp/yanlan-features-inline-edit.png" });
+
+  const beforeEdit = data.generations.size;
+  await p.locator("[data-last-turn-editor]").evaluate((form) => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  await p.locator("[data-last-turn-editor]").waitFor({ state: "detached" });
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "inline last-user edit persists through backend and preserves old message count",
+    data.messages.c1.filter((m) => m.role === "user").length === 1 &&
+      data.messages.c1.find((m) => m.role === "user").content ===
+        "edited-live-last-turn",
+  );
+  check(
+    "repeated inline submit creates one generation",
+    data.generations.size === beforeEdit + 1,
+  );
+  check(
+    "latest reply hides obsolete version",
+    (await p.locator("article.message.assistant").count()) === 2 &&
+      (await p.locator(".reply-versions small").innerText()) === "2/2",
+  );
+  await p.locator(".reply-versions button").first().click();
+  await p.waitForFunction(
+    () =>
+      document.querySelector("article.message.user .message-text")
+        ?.textContent === "first-live-protocol-message",
+  );
+  check(
+    "version switch restores associated user text",
+    data.messages.c1.find((m) => m.role === "user").content ===
+      "first-live-protocol-message",
+  );
+  await p.reload();
+  await p.locator(".conversation").waitFor();
+  check(
+    "refresh restores selected reply version",
+    (await p.locator(".reply-versions small").innerText()) === "1/2",
+  );
+  await p.locator(".reply-versions button").nth(1).click();
+  await p.waitForFunction(
+    () =>
+      document.querySelector("article.message.user .message-text")
+        ?.textContent === "edited-live-last-turn",
+  );
+  await p.screenshot({ path: "/tmp/yanlan-features-last-turn.png" });
+  const point = await p.locator("article.message.user").last().boundingBox();
+  await p.mouse.move(point.x + point.width / 2, point.y + point.height / 2);
+  await p.mouse.down();
+  await p.waitForTimeout(620);
+  await p.mouse.up();
+  check(
+    "long press opens last-user editing entry",
+    await p.locator("dialog [data-action=last-turn-edit]").isVisible(),
+  );
+  await p.locator("dialog [data-close]").click();
+  await p.locator("dialog[open]").waitFor({ state: "detached" });
+  await p
+    .getByLabel("消息", { exact: true })
+    .fill("edit-while-running-fixture");
+  await click("send");
+  await p.getByLabel("停止生成", { exact: true }).waitFor();
+  await p.waitForFunction(() =>
+    document.querySelector(".composer-note")?.textContent.includes("正在回复"),
+  );
+  const generatingBeforeEdit = [...data.generations.values()].at(-1);
+  await p.locator("article.message.user").last().click({ button: "right" });
+  await p.locator("dialog [data-action=last-turn-edit]").click();
+  await p
+    .locator("[data-last-turn-editor] textarea")
+    .fill("edited while generating");
+  await p.getByRole("button", { name: "保存并重新生成" }).click();
+  await p.locator("[data-last-turn-editor]").waitFor({ state: "detached" });
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "editing during streaming aborts old reply and displays new version",
+    generatingBeforeEdit.status === "aborted" &&
+      data.messages.c1.filter((m) => m.role === "user").at(-1).content ===
+        "edited while generating",
+  );
   await p.getByLabel("消息", { exact: true }).fill("slow-reply");
   await click("send");
   await p.getByLabel("停止生成", { exact: true }).waitFor();
@@ -658,6 +859,28 @@ try {
   );
   await nav("partners");
   await p.locator("[data-action=partner][data-id=a1]").first().click();
+  data.avatars.push({
+    id: "fictional-gallery-avatar",
+    original_name: "fictional.png",
+  });
+  await click("basic");
+  await p.locator(".basic-avatar button").click();
+  // Re-read gallery comes from entering the partner through current resources.
+  await p.locator("dialog [data-close]").click();
+  await nav("partners");
+  await p.locator("[data-action=partner][data-id=a1]").first().click();
+  await click("basic");
+  await p.locator(".basic-avatar button").click();
+  await p.locator("dialog [data-action=pick-avatar]").first().click();
+  await p.locator("dialog[open]").waitFor({ state: "detached" });
+  check(
+    "manual partner avatar saves without changing another partner or user",
+    data.agentAvatars.a1?.avatar_asset_id === "fictional-gallery-avatar" &&
+      !data.agentAvatars.a2 &&
+      !data.me,
+  );
+  await p.locator("header [data-action=back]").click();
+  await p.locator("[data-action=prompt]").waitFor();
   await click("prompt");
   await p.locator("[name=prompt]").fill("只属于第一个伙伴的新提示词");
   await p.getByRole("button", { name: "保存提示词" }).click();
@@ -753,6 +976,11 @@ try {
   await p.screenshot({ path: "/tmp/yanlan-diary-unified-memory.png" });
   await p.locator(".memory-scene [data-live-home]").click();
   await p.waitForURL("**/#home");
+  await nav("home");
+  check(
+    "home displays backend daily usage",
+    (await p.locator(".home-time").innerText()).includes("2 分钟"),
+  );
   await nav("settings");
   await click("servers");
   await p.locator("[data-action=server]").click();

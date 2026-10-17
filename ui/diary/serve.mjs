@@ -126,7 +126,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         )
         .replace(
           "檐岚日记本 · 独立交互原型 · 全部为示例数据",
@@ -140,7 +140,14 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       return;
     }
     if (
-      ["/live.js", "/live.css", "/resources.js", "/memory.css", "/usage.js"].includes(name)
+      [
+        "/live.js",
+        "/live.css",
+        "/resources.js",
+        "/memory.css",
+        "/usage.js",
+        "/last-turn.js",
+      ].includes(name)
     )
       file = path.join(root, name.slice(1));
     else if (

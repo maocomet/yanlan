@@ -2255,7 +2255,8 @@
             hydrateChat();
           }
           if (article) {
-            renderChatText(article.querySelector(".message-text"), m.text);
+            if (!article.querySelector('[data-last-turn-editor]'))
+              renderChatText(article.querySelector(".message-text"), m.text);
             const thought = article.querySelector(".thought");
             if (thought) thought.textContent = m.thought || "";
           }

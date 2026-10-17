@@ -90,3 +90,35 @@ body[data-mode="live"] .composer-note {
   color: var(--muted);
   font-size: 11px;
 }
+.last-turn-editor textarea {
+  width: 100%;
+  min-height: 90px;
+  resize: vertical;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  line-height: 1.8;
+  padding: 8px 0;
+}
+.last-turn-editor .actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.last-turn-editor button,
+.reply-versions button {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.reply-versions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--muted);
+  margin: 8px 0 0;
+}
+.reply-versions small {
+  font-size: 11px;
+}
