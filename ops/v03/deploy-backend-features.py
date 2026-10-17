@@ -62,6 +62,7 @@ def main():
     if os.geteuid() != 0:
         raise RuntimeError('normal sudo approval required')
     os.umask(0o077)
+    os.environ['GIT_OPTIONAL_LOCKS'] = '0'  # Never rewrite the developer-owned index as root.
     if (ROOT / 'OWNED_BY_TASK').read_text().strip() != 'yanlan-v03-20261016':
         raise RuntimeError('unknown ownership')
     if run(['git', '-C', str(SOURCE), 'status', '--porcelain']).stdout.strip():
