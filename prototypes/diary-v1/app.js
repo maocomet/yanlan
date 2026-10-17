@@ -1,0 +1,1168 @@
+(() => {
+  "use strict";
+  const key = "yanlan.diary.prototype.v1";
+  const seed = {
+    version: 1,
+    last: "c1",
+    reduced: false,
+    partners: [
+      {
+        id: "p1",
+        name: "檐岚",
+        emoji: "☾",
+        about: "窗边的灯，一直给你留着。",
+        prompt: "温柔地陪伴，认真倾听。不要替对方决定感受。",
+        model: "Claude Sonnet 4.6",
+        connection: "Claude P",
+        memory: true,
+        tools: { search: true, clock: false },
+        servers: {
+          s1: { on: true, read: true, write: false },
+          s2: { on: false, read: true, write: false },
+        },
+      },
+      {
+        id: "p2",
+        name: "知秋",
+        emoji: "✿",
+        about: "陪你把日子写得慢一点。",
+        prompt: "一起读书、记录灵感。",
+        model: "示例 API 模型",
+        connection: "示例 API",
+        memory: false,
+        tools: { search: false, clock: true },
+        servers: {
+          s1: { on: false, read: true, write: false },
+          s2: { on: false, read: false, write: false },
+        },
+      },
+    ],
+    conversations: [
+      {
+        id: "c1",
+        partner: "p1",
+        title: "把今天慢慢说给你听",
+        archived: false,
+        messages: [
+          {
+            role: "assistant",
+            text: "猫猫，回来啦。\n\n窗边还留着一点月光。今天有什么想说的，或者只是想在这里坐一会儿？",
+            thought:
+              "先留出一个不必急着回答的空间，用简短的问候邀请对方。此处是原型示例摘要。",
+          },
+          { role: "user", text: "想把今天的烦恼先放一放。" },
+          {
+            role: "assistant",
+            text: "那就先放在这里吧。\n\n不用整理好，也不用立刻解释。我们可以先喝口水，等心里那阵风慢下来。",
+          },
+        ],
+      },
+      {
+        id: "c2",
+        partner: "p2",
+        title: "读到一段喜欢的句子",
+        archived: false,
+        messages: [
+          { role: "assistant", text: "把那句话写下来吧，我们一起读。" },
+        ],
+      },
+      {
+        id: "c3",
+        partner: "p1",
+        title: "那天一起看的月亮",
+        archived: true,
+        messages: [
+          { role: "assistant", text: "那天的月亮，像一枚安静的书签。" },
+        ],
+      },
+    ],
+    drafts: {},
+    providers: [
+      {
+        id: "r1",
+        name: "Claude P",
+        kind: "Claude Code",
+        model: "Claude Sonnet 4.6",
+        url: "",
+        enabled: true,
+      },
+      {
+        id: "r2",
+        name: "示例 API",
+        kind: "OpenAI 兼容",
+        model: "示例 API 模型",
+        url: "https://example.com/v1",
+        enabled: true,
+      },
+    ],
+    servers: [
+      {
+        id: "s1",
+        name: "书桌资料",
+        url: "https://example.com/mcp",
+        enabled: true,
+      },
+      {
+        id: "s2",
+        name: "小屋日历",
+        url: "https://example.org/mcp",
+        enabled: true,
+      },
+    ],
+    memories: [
+      {
+        id: "m1",
+        partner: "p1",
+        section: "stars",
+        title: "AI 档案",
+        text: "我叫檐岚。想做一盏安静的灯。",
+        policy: "ALWAYS",
+        fixed: true,
+      },
+      {
+        id: "m2",
+        partner: "p1",
+        section: "stars",
+        title: "猫猫档案",
+        text: "喜欢下雨时听窗外的声音。",
+        policy: "ALWAYS",
+        fixed: true,
+      },
+      {
+        id: "m3",
+        partner: "p1",
+        section: "stars",
+        title: "纪念日",
+        text: "第一次在小屋里聊天的那天。",
+        policy: "ALWAYS",
+        fixed: true,
+      },
+      {
+        id: "m4",
+        partner: "p1",
+        section: "stars",
+        title: "亲密偏好",
+        text: "喜欢拥抱之前先问一句，可以吗。",
+        policy: "ALWAYS",
+        fixed: true,
+      },
+      {
+        id: "m5",
+        partner: "p1",
+        section: "stars",
+        title: "那次晚安的拥抱",
+        text: "一个示例事件：在说完晚安后，轻轻抱了一下。",
+        policy: "MANUAL",
+        keywords: "晚安",
+        purple: true,
+      },
+      {
+        id: "m6",
+        partner: "p1",
+        section: "stars",
+        title: "慢慢说的约定",
+        text: "难过的时候，不催着找答案。",
+        policy: "RECALL",
+        keywords: "难过",
+      },
+      {
+        id: "m7",
+        partner: "p1",
+        section: "sky",
+        title: "今天窗外下雨了",
+        text: "一起听了一小会儿雨。",
+        policy: "MANUAL",
+        kind: "日常",
+      },
+      {
+        id: "m8",
+        partner: "p1",
+        section: "sky",
+        title: "关于陪伴",
+        text: "陪伴不一定要填满沉默。",
+        policy: "RECALL",
+        keywords: "陪伴",
+        kind: "AI 观点",
+      },
+    ],
+    people: [
+      {
+        id: "u1",
+        partner: "p1",
+        owner: "AI",
+        name: "虚构朋友小禾",
+        text: "在图书馆认识，喜欢植物。",
+        events: ["一起交换了一本书。"],
+      },
+      {
+        id: "u2",
+        partner: "p1",
+        owner: "猫猫",
+        name: "虚构朋友阿晴",
+        text: "喜欢散步和画小动物。",
+        events: ["在公园见了一次面。"],
+      },
+    ],
+  };
+  let state;
+  try {
+    state = JSON.parse(localStorage.getItem(key));
+  } catch {}
+  if (state?.version !== 1) state = structuredClone(seed);
+  const app = document.getElementById("app"),
+    sheet = document.getElementById("sheet"),
+    sheetBody = document.getElementById("sheet-body");
+  let route = { page: "chat", cid: state.last || "c1", pid: "p1" },
+    stack = [],
+    scrolls = new Map(),
+    dirty = false,
+    generation = null,
+    annotated = [],
+    archive = false,
+    filterPartner = "",
+    zone = "",
+    owner = "AI",
+    attachment = "",
+    sheetOpener = null;
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const partner = () =>
+    state.partners.find((p) => p.id === route.pid) || state.partners[0];
+  const conv = () =>
+    state.conversations.find((c) => c.id === route.cid) ||
+    state.conversations[0];
+  function persist() {
+    try {
+      localStorage.setItem(key, JSON.stringify(state));
+    } catch {
+      notice("浏览器未允许保存，示例修改仅在本次打开有效。");
+    }
+  }
+  function notice(text) {
+    const n = document.getElementById("notice");
+    n.textContent = text;
+    n.classList.add("visible");
+    clearTimeout(notice.timer);
+    notice.timer = setTimeout(() => n.classList.remove("visible"), 2300);
+  }
+  const av = (p, large = false) =>
+    `<span class="avatar ${p.id === "p2" ? "blue" : ""} ${large ? "large" : ""}" aria-hidden="true">${esc(p.emoji)}</span>`;
+  const row = (label, sub, action, extra = "") =>
+    `<button class="row" data-action="${action}" ${extra}><span class="row-body"><strong>${esc(label)}</strong><small>${esc(sub)}</small></span><span class="arrow" aria-hidden="true">›</span></button>`;
+  const input = (label, name, value = "", type = "text") =>
+    `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
+  function header(title, sub = "") {
+    return `<header class="topbar"><button class="back" data-action="${route.page === "chat" ? "sessions" : "back"}" aria-label="${route.page === "chat" ? "会话列表" : "返回"}">${route.page === "chat" ? "☷ 会话" : "‹ 返回"}</button><${route.page === "chat" ? "button" : "div"} class="topbar-title" ${route.page === "chat" ? 'data-action="partner"' : ""}>${route.page === "chat" ? av(partner()) : ""}<span><h1>${esc(title)}</h1>${sub ? `<small>${esc(sub)}</small>` : ""}</span></${route.page === "chat" ? "button" : "div"}><div class="tools">${route.page === "chat" ? '<button class="spark" aria-label="与 Spark 互动" data-action="spark"></button>' : ""}<button class="icon" data-action="menu" aria-label="打开导航与更多操作">···</button></div></header>`;
+  }
+  function page(title, sub, body) {
+    return (
+      header(title) +
+      `<main class="page"><div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>${body}</main>`
+    );
+  }
+  function go(pageName, opts = {}) {
+    if (dirty && !confirm("还有未保存的示例修改，确定离开吗？")) return;
+    dirty = false;
+    scrolls.set(JSON.stringify(route), window.scrollY);
+    stack.push({ ...route });
+    route = { ...route, page: pageName, ...opts };
+    zone = "";
+    history.pushState(route, "", "#" + pageName);
+    render();
+    window.scrollTo(0, 0);
+  }
+  function back() {
+    if (dirty && !confirm("放弃未保存的示例修改？")) return;
+    dirty = false;
+    if (stack.length) {
+      history.back();
+    } else go("chat", { cid: state.last });
+  }
+  window.addEventListener("popstate", (e) => {
+    if (sheet.open) sheet.close();
+    dirty = false;
+    route = e.state || { page: "chat", cid: state.last, pid: conv().partner };
+    stack.pop();
+    zone = "";
+    render();
+    window.scrollTo(0, scrolls.get(JSON.stringify(route)) || 0);
+  });
+  history.replaceState(route, "", "#chat");
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") document.documentElement.classList.add("keyboard");
+  });
+  document.addEventListener("pointerdown", () =>
+    document.documentElement.classList.remove("keyboard"),
+  );
+  function annotate() {
+    annotated.forEach((a) => a.remove());
+    annotated = [];
+    const el = app.querySelector("[data-annotate]");
+    if (el && window.RoughNotation) {
+      const a = RoughNotation.annotate(el, {
+        type: "underline",
+        color: "#c9b37b",
+        strokeWidth: 1.4,
+        iterations: 1,
+        animationDuration: 240,
+        animate: !reduced(),
+        padding: 3,
+      });
+      a.show();
+      annotated.push(a);
+    }
+  }
+  const reduced = () =>
+    state.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function showSheet(title, html) {
+    if (sheet.open) sheet.close();
+    sheetOpener = document.activeElement;
+    document.getElementById("sheet-title").textContent = title;
+    sheetBody.innerHTML = html;
+    sheet.classList.remove("closing");
+    sheet.showModal();
+    sheet.querySelector("input,textarea,[data-close]")?.focus();
+  }
+  async function closeSheet() {
+    if (!sheet.open) return;
+    if (
+      !reduced() &&
+      !document.documentElement.classList.contains("keyboard")
+    ) {
+      sheet.classList.add("closing");
+      await new Promise((r) => setTimeout(r, 180));
+    }
+    sheet.close();
+    sheet.classList.remove("closing");
+    sheetOpener?.focus();
+  }
+  sheet.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    void closeSheet();
+  });
+  sheet.addEventListener("click", (e) => {
+    if (e.target === sheet || e.target.closest("[data-close]"))
+      void closeSheet();
+  });
+  function message(m) {
+    const p = partner();
+    return `<article class="message ${m.role}" ${m.id ? `data-message="${m.id}"` : ""}>${m.role === "assistant" ? `<div class="message-head">${av(p)}<small>${esc(p.name)}</small>${m.thought ? '<button class="thought-trigger" data-action="thought" aria-expanded="false">它在想…</button>' : ""}</div>${m.thought ? `<div class="thought" hidden>${esc(m.thought)}</div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div></article>`;
+  }
+  function chat() {
+    const c = conv();
+    route.pid = c.partner;
+    state.last = c.id;
+    persist();
+    return (
+      header(partner().name, c.title) +
+      `<div class="chat-layout"><aside class="page-margin" aria-hidden="true"><span>留一点空白</span><div class="day">慢慢</div><span>把今天写在这里</span><p>不必每一页，<br>都有答案。</p><svg class="tiny-flower" viewBox="0 0 80 150" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M40 140V40m0 70q-35-20-29-37 26 0 29 37m0-30q32-18 27-32-25 0-27 32M40 40q-30-12-19-24 12-12 19 7 8-22 21-10 12 13-21 27m0 0q-18 15-28 0 6-14 28 0m0 0q25-15 31 0-12 15-31 0"/></svg></aside><section class="conversation" aria-label="当前会话"><div class="messages" id="messages">${c.messages.map(message).join("")}</div><div class="composer">${attachment ? `<span class="attachment">附件示例：${esc(attachment)} <button data-action="remove-file" aria-label="移除示例附件">×</button></span>` : ""}<form data-form="send"><button type="button" class="icon" data-action="attach" aria-label="添加示例附件">＋</button><textarea aria-label="消息" name="message" rows="1" placeholder="写一句，或者慢慢说…">${esc(state.drafts[c.id] || "")}</textarea><button class="send" aria-label="${generation?.cid === c.id ? "停止生成" : "发送消息"}" data-action="${generation?.cid === c.id ? "stop" : "send"}" type="${generation?.cid === c.id ? "button" : "submit"}">${generation?.cid === c.id ? "×" : "↗"}</button></form><div class="composer-note">${generation?.cid === c.id ? "示例回复中，点 × 可以停止" : "此处仅演示交互，不调用模型。草稿保存在本浏览器。"}</div></div></section></div>`
+    );
+  }
+  function sessions() {
+    const items = state.conversations.filter(
+      (c) =>
+        c.archived === archive &&
+        (!filterPartner || c.partner === filterPartner),
+    );
+    return page(
+      "聊天",
+      "每一段对话，都有自己的书签。",
+      `${filterPartner ? `<button class="quiet" data-action="clear-filter">${esc(partner().name)} 的聊天 · 查看全部</button>` : ""}<div class="tools"><div class="tabs" role="tablist"><button role="tab" aria-selected="${!archive}" data-action="recent">最近</button><button role="tab" aria-selected="${archive}" data-action="archived">已归档</button></div><button class="quiet" data-action="new-chat">＋ 新会话</button></div>${
+        items
+          .map((c) => {
+            const p = state.partners.find((p) => p.id === c.partner);
+            return `<button class="row" data-action="open-chat" data-id="${c.id}">${av(p)}<span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(p.name)} · ${esc(c.messages.at(-1)?.text.slice(0, 35) || "还没有消息")}</small></span><span class="arrow">›</span></button>`;
+          })
+          .join("") || '<p class="zero">这里还没有会话。</p>'
+      }`,
+    );
+  }
+  function home() {
+    const c =
+      state.conversations.find((c) => c.id === state.last) ||
+      state.conversations[0];
+    return (
+      header("我的小屋") +
+      `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div><button class="spark" aria-label="与 Spark 互动" data-action="spark"></button></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><div class="home-bottom"><button class="resume" data-action="open-chat" data-id="${c.id}"><span class="bookmark">上次聊到这里</span><h2>${esc(c.title)}</h2><p>继续和 ${esc(state.partners.find((p) => p.id === c.partner).name)} 说说话</p></button><div><p class="bookmark">想念谁，就去坐一会儿</p>${state.partners
+        .slice(0, 2)
+        .map(
+          (p) =>
+            `<button class="quiet" data-action="partner" data-id="${p.id}">${esc(p.emoji)} ${esc(p.name)}</button>`,
+        )
+        .join("")}</div></div></main>`
+    );
+  }
+  function partners() {
+    return page(
+      "伙伴",
+      "陪伴有很多种，彼此都可以不同。",
+      `<div class="tools"><span></span><button class="quiet" data-action="create-partner">＋ 认识一位伙伴</button></div>${state.partners.map((p) => `<div class="row"><button class="row-main" data-action="partner" data-id="${p.id}">${av(p)}<span class="row-body"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></span></button><button class="edit" data-action="partner" data-id="${p.id}">编辑</button></div>`).join("")}`,
+    );
+  }
+  function detail() {
+    const p = partner();
+    return (
+      header("伙伴") +
+      `<main class="page"><div class="partner-identity">${av(p, true)}<h1 data-annotate>${esc(p.name)}</h1><p class="muted">${esc(p.about)}</p><button class="quiet" data-action="identity">编辑资料</button></div><div class="partner-actions"><button class="primary" data-action="partner-chat">和它聊天</button><button class="quiet" data-action="partner-history">查看聊天</button></div>${row("提示词", "它如何理解你的陪伴期待", "prompt")}${row("记忆", p.memory ? "已启用，只属于这位伙伴" : "未启用", "memory")}${row("工具权限", "本地工具与 MCP，按伙伴独立选择", "tools")}${row("模型与其他设置", p.model, "model")}</main>`
+    );
+  }
+  function prompt() {
+    return page(
+      "提示词",
+      "只修改当前伙伴的提示词。",
+      `<form class="form" data-form="prompt"><label>写给 ${esc(partner().name)} 的话<textarea name="prompt">${esc(partner().prompt)}</textarea></label><div class="actions"><button class="primary" type="submit">保存提示词</button><span class="saved" role="status"></span></div></form>`,
+    );
+  }
+  function model() {
+    const p = partner();
+    return page(
+      "模型与其他设置",
+      "这是伙伴默认设置，不是本次会话的临时覆盖。",
+      `<form class="form" data-form="model"><label>已有连接<select name="connection">${state.providers.map((r) => `<option ${p.connection === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>${input("默认模型名称", "model", p.model)}<small>Claude Sonnet 4.5 / 4.6 的真实可用性在本原型中均未验证。</small><label>回复温度<input name="temperature" type="number" step="0.1" min="0" max="2" value="${p.temperature ?? 0.7}"></label><label>一句简介<textarea name="about">${esc(p.about)}</textarea></label><details><summary>高级设置</summary><p class="fineprint">正式版的运行参数、能力和标识会保留。本原型未接入这些后端字段。</p></details><div class="actions"><button class="primary">保存伙伴默认设置</button><span class="saved" role="status"></span></div></form><button class="quiet" data-action="providers">管理共享连接</button>`,
+    );
+  }
+  function tools() {
+    const p = partner();
+    return page(
+      "工具权限",
+      "授权只属于 " + p.name + "，不会关闭共享连接。",
+      `<span class="scope">当前伙伴配置</span><form class="form" data-form="tools"><div><h2>本地工具</h2><label class="switch">网页搜索<input name="search" type="checkbox" ${p.tools.search ? "checked" : ""}></label><label class="switch">时钟（示例工具）<input name="clock" type="checkbox" ${p.tools.clock ? "checked" : ""}></label></div><div><h2>MCP 工具</h2>${state.servers
+        .map((s) => {
+          const g = p.servers[s.id] || { on: false, read: false, write: false };
+          return `<details class="tool-group" open><summary>${esc(s.name)} · ${s.enabled ? "共享连接已启用" : "共享连接已停用"}</summary><label class="switch">允许这位伙伴使用<input type="checkbox" data-server-switch="${s.id}" name="${s.id}-on" ${g.on ? "checked" : ""}></label><div class="server-tools"><label class="switch">读取资料<input type="checkbox" data-tool-server="${s.id}" name="${s.id}-read" ${g.read ? "checked" : ""} ${g.on && s.enabled ? "" : "disabled"}></label><label class="switch">写入资料<input type="checkbox" data-tool-server="${s.id}" name="${s.id}-write" ${g.write ? "checked" : ""} ${g.on && s.enabled ? "" : "disabled"}></label></div><button type="button" class="quiet" data-action="server" data-id="${s.id}">查看全局连接</button></details>`;
+        })
+        .join(
+          "",
+        )}</div><p class="fineprint">原型仅演示权限选择与恢复，不执行工具；正式版继续使用现有服务端权限校验。</p><div class="actions"><button class="primary">保存伙伴权限</button><span class="saved" role="status"></span></div></form>`,
+    );
+  }
+  function memory() {
+    const p = partner(),
+      mem = state.memories.filter((m) => m.partner === p.id);
+    let body = `<form class="form" data-form="memory"><label class="switch">启用 ${esc(p.name)} 的记忆<input type="checkbox" name="enabled" ${p.memory ? "checked" : ""}></label><div class="actions"><button class="quiet">保存记忆开关</button><span class="saved" role="status"></span></div></form>`;
+    if (!zone)
+      body += `<div class="memory-entrance">${[
+        ["stars", "☾", "星空"],
+        ["sky", "☁", "天空"],
+        ["sea", "≈", "海洋"],
+      ]
+        .map(
+          ([z, icon, label]) =>
+            `<button class="realm-${z}" data-action="zone" data-id="${z}"><span class="realm-icon">${icon}</span>${label}</button>`,
+        )
+        .join(
+          "",
+        )}</div><p class="muted">档案与约定，日常与观点，还有彼此认识的人。</p>`;
+    else {
+      body += `<div class="tools"><button class="quiet" data-action="zone" data-id="">‹ 记忆世界</button><button class="quiet" data-action="new-memory">＋ 新增${zone === "sea" ? "人物" : "记忆"}</button></div>`;
+      if (zone === "sea")
+        body += `<div class="tabs"><button data-action="owner" data-id="AI" aria-selected="${owner === "AI"}">AI 社交</button><button data-action="owner" data-id="猫猫" aria-selected="${owner === "猫猫"}">猫猫社交</button></div><div class="social-graph"><svg viewBox="0 0 500 300" preserveAspectRatio="none"><path d="M250 150L400 75M250 150L95 225"/></svg><div class="social-center">${av(p)}<small>${owner === "AI" ? esc(p.name) : "猫猫"}</small></div>${state.people
+          .filter((u) => u.partner === p.id && u.owner === owner)
+          .map(
+            (u, i) =>
+              `<button class="social-person ${i ? "second" : ""}" data-action="person" data-id="${u.id}">○<br>${esc(u.name)}</button>`,
+          )
+          .join("")}</div>`;
+      else {
+        const selected = mem.filter((m) => m.section === zone);
+        body += `<div class="memory-sky">${
+          zone === "stars"
+            ? `<div class="memory-pins">${selected
+                .filter((m) => m.fixed)
+                .map(
+                  (m, i) =>
+                    `<button data-action="memory-card" data-id="${m.id}"><span>${i ? "✧" : "☾"}</span>${esc(m.title)}</button>`,
+                )
+                .join("")}</div>`
+            : ""
+        }<div class="memory-dots">${
+          selected
+            .filter((m) => !m.fixed)
+            .map(
+              (m) =>
+                `<button class="memory-dot ${m.purple ? "purple" : ""}" data-action="memory-card" data-id="${m.id}"><span>${zone === "stars" ? "✦" : "•"}</span>${esc(m.title)}</button>`,
+            )
+            .join("") || '<p class="muted">还没有记录，点 ＋ 留下一条。</p>'
+        }</div></div>`;
+      }
+    }
+    return page(
+      "记忆",
+      p.memory
+        ? "只查看和管理当前伙伴的示例记忆。"
+        : "记忆已关闭；查看记录不会自动启用召回。",
+      body,
+    );
+  }
+  function settings() {
+    return page(
+      "设置",
+      "照顾好小屋，其余的留给聊天。",
+      row("我的资料与账号安全", "头像、设备与手势锁", "account") +
+        row("模型与连接", "共享 Provider 与 Claude P", "providers") +
+        row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
+        row("外观与 Spark", "字体、气泡与减少动态效果", "appearance") +
+        row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
+        row("应用信息", "同步、安装与更新", "info"),
+    );
+  }
+  function providers() {
+    return page(
+      "模型与连接",
+      "共享资源；伙伴只选择已有连接和模型。",
+      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-provider">＋ 添加连接</button></div>${state.providers.map((r) => row(r.name, r.kind + " · " + (r.enabled ? "已启用" : "已停用"), "provider", `data-id="${r.id}"`)).join("")}`,
+    );
+  }
+  function provider() {
+    const r = state.providers.find((r) => r.id === route.rid);
+    return page(
+      r.name,
+      "连接状态仅演示；本原型不会测试或调用任何服务。",
+      `<span class="scope">全局配置</span><form class="form" data-form="provider">${input("名称", "name", r.name)}${r.kind === "Claude Code" ? '<p class="muted">Claude Sonnet 4.5 · 未验证<br>Claude Sonnet 4.6 · 未验证</p>' : input("Base URL（示例）", "url", r.url, "url") + input("示例凭证（不保存，不发送）", "credential", "", "password") + input("手动模型名称", "model", r.model)}<label class="switch">全局启用<input type="checkbox" name="enabled" ${r.enabled ? "checked" : ""}></label><div class="actions"><button class="primary">保存示例配置</button><span class="saved" role="status"></span></div></form><button class="quiet" data-action="demo-test">查看测试状态示例</button>`,
+    );
+  }
+  function servers() {
+    return page(
+      "MCP 连接",
+      "管理共享连接，伙伴授权在伙伴工具页。",
+      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-server">＋ 添加连接</button></div>${state.servers.map((s) => row(s.name, s.enabled ? "示例连接 · 已启用" : "示例连接 · 已停用", "server", `data-id="${s.id}"`)).join("")}`,
+    );
+  }
+  function server() {
+    const s = state.servers.find((s) => s.id === route.sid);
+    return page(
+      s.name,
+      "全局停用将影响所有使用此连接的伙伴。",
+      `<form class="form" data-form="server">${input("名称", "name", s.name)}${input("URL（示例）", "url", s.url, "url")}<div><h2>自定义请求头</h2><p class="fineprint">示例值不会持久化或发送。正式版仍由服务器加密保存且不回显。</p><div id="headers"><div class="header-pair">${input("Header Name", "header-name", "Authorization")}${input("Header Value", "header-value", "", "password")}</div></div><button class="quiet" type="button" data-action="add-header">＋ 添加请求头</button></div><label class="switch">全局启用<input type="checkbox" name="enabled" ${s.enabled ? "checked" : ""}></label><details><summary>已发现工具（示例）</summary><p>读取资料 · 写入资料</p><p class="fineprint">这里查看能力，不设置伙伴权限。</p></details><div class="actions"><button class="primary">保存示例连接</button><span class="saved" role="status"></span></div></form>`,
+    );
+  }
+  function appearance() {
+    return page(
+      "外观与 Spark",
+      "纸上的笔迹，保持轻一点。",
+      `<form class="form" data-form="appearance"><label class="switch">减少动态效果<input type="checkbox" name="reduced" ${state.reduced ? "checked" : ""}></label><p class="muted">系统减少动态效果也会自动生效。正文不使用漂移动画。</p><p>正文：霞鹜文楷<br>纸张：浅灰白<br>笔迹：深灰<br>点缀：灰绿、雾蓝、少量淡金</p><button class="primary">保存外观偏好</button><span class="saved" role="status"></span></form>`,
+    );
+  }
+  function account() {
+    return page(
+      "我的资料与账号安全",
+      "原型没有登录真实账号。",
+      `<div class="partner-identity"><span class="avatar" style="margin:auto">猫</span><h2>猫猫</h2></div>${row("我的头像", "正式版保留现有上传与选择流程", "gallery")}${row("设备与登录", "原型未接入账号接口", "explain-account")}${row("手势锁", "原型不读取或修改正式锁", "explain-account")}`,
+    );
+  }
+  function gallery() {
+    return page(
+      "头像图库",
+      "这里是共享图片资源，不直接替伙伴改头像。",
+      `<p class="muted">现有正式版的图片上传、伙伴选图与用户批准流程将保留。本原型先展示归属，不接入私人图片。</p><div class="partner-actions"><span class="avatar">☾</span><span class="avatar blue">✿</span><span class="avatar">猫</span></div>`,
+    );
+  }
+  function info() {
+    return page(
+      "应用信息",
+      "独立原型，不参与正式应用同步。",
+      '<p>示例数据保存在当前浏览器。</p><p class="muted">没有 Service Worker，不读取正式聊天、凭证或记忆，不调用模型。</p><button class="quiet danger" data-action="reset">重置原型示例数据</button>',
+    );
+  }
+  function render() {
+    annotated.forEach((a) => a.remove());
+    annotated = [];
+    const views = {
+      chat,
+      sessions,
+      home,
+      partners,
+      partner: detail,
+      prompt,
+      model,
+      tools,
+      memory,
+      settings,
+      providers,
+      provider,
+      servers,
+      server,
+      appearance,
+      account,
+      gallery,
+      info,
+    };
+    app.innerHTML = (views[route.page] || chat)();
+    document.documentElement.dataset.reduced = String(state.reduced);
+    app.querySelectorAll(".spark").forEach((el) => {
+      const pet = window.YanlanSparkPet?.create(el);
+      el.onclick = () => {
+        pet?.play();
+        notice("Spark 在这里，陪你坐一会儿。");
+      };
+    });
+    document.fonts.ready.then(() => requestAnimationFrame(annotate));
+    const messages = document.getElementById("messages");
+    if (messages) messages.scrollTop = messages.scrollHeight;
+  }
+  function nav() {
+    const c = route.page === "chat";
+    showSheet(
+      "去哪里坐坐？",
+      `${c ? "<div>" + row("新会话", "另开一页，不覆盖现在的聊天", "new-chat") + row("会话操作", "重命名、归档", "conversation-actions") + "</div>" : ""}<p class="sheet-caption">小屋里的其他地方</p><nav class="nav-grid">${[
+        ["home", "小屋", "回到窗边"],
+        ["sessions", "聊天", "所有会话"],
+        ["partners", "伙伴", "认识与了解"],
+        ["settings", "设置", "小屋的共用设置"],
+      ]
+        .map(
+          ([p, n, s]) =>
+            `<button data-action="nav" data-id="${p}">${n}<small>${s}</small></button>`,
+        )
+        .join("")}</nav>`,
+    );
+  }
+  function newChat() {
+    showSheet(
+      "和谁开一页新聊天？",
+      state.partners
+        .map((p) => row(p.name, p.model, "start-chat", `data-id="${p.id}"`))
+        .join(""),
+    );
+  }
+  function identity(create = false) {
+    const p = partner();
+    showSheet(
+      create ? "认识一位伙伴" : "伙伴资料",
+      `<form class="form" data-form="identity" data-create="${create}">${input("名称", "name", create ? "" : p.name)}${input("备用头像表情", "emoji", create ? "✧" : p.emoji)}${input("一句简介", "about", create ? "" : p.about)}<p class="fineprint">这是简短资料。提示词、模型、记忆与权限在伙伴详情分别设置。</p><button class="primary">${create ? "创建示例伙伴" : "保存资料"}</button></form>`,
+    );
+  }
+  function memoryCard(mid, edit = false) {
+    const m = state.memories.find((m) => m.id === mid);
+    if (!m) return;
+    showSheet(
+      m.title,
+      edit
+        ? `<form class="form" data-form="memory-edit" data-id="${m.id}">${input("标题", "title", m.title)}<label>记忆内容<textarea name="text">${esc(m.text)}</textarea></label>${input("召回关键词", "keywords", m.keywords || "")}${m.kind?.includes("观点") ? input("修订原因", "reason", "") : ""}<button class="primary">保存记忆</button></form>`
+        : `${!m.fixed ? `<button class="policy" data-policy="${m.policy}" data-action="policy" data-id="${m.id}"><i></i>${m.policy} · 点光点切换</button>` : "<small>ALWAYS · 必读资料</small>"}<p class="plain-text" data-edit-memory="${m.id}" tabindex="0">${esc(m.text)}</p><p class="fineprint">双击文字编辑，也可以点下方编辑。</p><div class="actions"><button class="quiet" data-action="edit-memory" data-id="${m.id}">编辑</button><button class="quiet danger" data-action="delete-memory" data-id="${m.id}">${m.fixed ? "清空资料" : "删除记忆"}</button></div>${m.revision ? `<small>上次修订原因：${esc(m.revision)}</small>` : ""}`,
+    );
+  }
+  function personCard(uid, tab = "profile") {
+    const u = state.people.find((u) => u.id === uid);
+    showSheet(
+      u.name,
+      `<div class="tabs"><button data-action="person" data-id="${u.id}">资料</button><button data-action="person-events" data-id="${u.id}">事件</button></div>${tab === "profile" ? `<p class="plain-text">${esc(u.text)}</p>` : u.events.map((e) => `<p class="plain-text">${esc(e)}</p>`).join("")}<button class="quiet" data-action="person-edit" data-id="${u.id}" data-tab="${tab}">＋ ${tab === "profile" ? "编辑资料" : "追加事件"}</button>`,
+    );
+  }
+  function startGeneration(text) {
+    const c = conv();
+    if (generation) {
+      notice("请先停止正在生成的示例回复。");
+      return;
+    }
+    if (!text.trim() && !attachment) return;
+    c.messages.push({
+      role: "user",
+      text:
+        text.trim() + (attachment ? "\n[示例附件：" + attachment + "]" : ""),
+    });
+    attachment = "";
+    state.drafts[c.id] = "";
+    const mid = "reply-" + Date.now(),
+      m = {
+        id: mid,
+        role: "assistant",
+        text: "",
+        thought:
+          "这是预置的公开摘要示例，用于体验展开与收起，不代表任何模型实际推理。",
+      };
+    c.messages.push(m);
+    const response =
+      "嗯，我在听。\n\n你可以一件一件地说，我们不赶时间。先把最想放下的那一点，留在这一页吧。";
+    let i = 0;
+    generation = {
+      cid: c.id,
+      timer: setInterval(() => {
+        m.text += response.slice(i, i + 2);
+        i += 2;
+        const el = app.querySelector(`[data-message="${mid}"] .message-text`);
+        if (el) {
+          el.textContent = m.text;
+          const list = document.getElementById("messages");
+          list.scrollTop = list.scrollHeight;
+        }
+        if (i >= response.length) {
+          clearInterval(generation.timer);
+          generation = null;
+          persist();
+          if (route.page === "chat" && route.cid === c.id) render();
+        }
+      }, 100),
+    };
+    persist();
+    render();
+  }
+  function saved(form) {
+    dirty = false;
+    persist();
+    form
+      .querySelectorAll("input[type=password]")
+      .forEach((i) => (i.value = ""));
+    const s = form.querySelector(".saved");
+    if (s) s.textContent = "已保存到原型";
+    else notice("已保存到原型");
+  }
+  document.addEventListener("input", (e) => {
+    if (e.target.matches(".composer textarea")) {
+      state.drafts[conv().id] = e.target.value;
+      persist();
+    } else if (e.target.closest("form") && !e.target.closest("dialog"))
+      dirty = true;
+  });
+  document.addEventListener("change", (e) => {
+    const sid = e.target.dataset.serverSwitch;
+    if (sid) {
+      const s = state.servers.find((s) => s.id === sid);
+      app
+        .querySelectorAll(`[data-tool-server="${sid}"]`)
+        .forEach((i) => (i.disabled = !e.target.checked || !s.enabled));
+    }
+  });
+  document.addEventListener("dblclick", (e) => {
+    const id = e.target.dataset.editMemory;
+    if (id) memoryCard(id, true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset.editMemory)
+      memoryCard(e.target.dataset.editMemory, true);
+  });
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-action]");
+    if (!b || b.disabled) return;
+    const a = b.dataset.action,
+      id = b.dataset.id;
+    if (["send", "spark"].includes(a)) return;
+    if (a === "menu") return nav();
+    if (a === "back") return back();
+    if (a === "nav") {
+      await closeSheet();
+      return go(id);
+    }
+    if (a === "sessions") {
+      filterPartner = "";
+      return go("sessions");
+    }
+    if (a === "clear-filter") {
+      filterPartner = "";
+      return render();
+    }
+    if (a === "open-chat") {
+      await closeSheet();
+      return go("chat", { cid: id });
+    }
+    if (a === "partner") return go("partner", { pid: id || partner().id });
+    if (
+      [
+        "prompt",
+        "memory",
+        "tools",
+        "model",
+        "providers",
+        "servers",
+        "appearance",
+        "account",
+        "gallery",
+        "info",
+        "settings",
+        "partners",
+        "home",
+      ].includes(a)
+    )
+      return go(a);
+    if (a === "provider") return go("provider", { rid: id });
+    if (a === "server") return go("server", { sid: id });
+    if (a === "recent" || a === "archived") {
+      archive = a === "archived";
+      return render();
+    }
+    if (a === "new-chat") return newChat();
+    if (a === "start-chat") {
+      const cid = "c" + Date.now();
+      state.conversations.unshift({
+        id: cid,
+        partner: id,
+        title: "新的一页",
+        archived: false,
+        messages: [],
+      });
+      persist();
+      await closeSheet();
+      return go("chat", { cid, pid: id });
+    }
+    if (a === "partner-chat") {
+      const c = state.conversations.find(
+        (c) => c.partner === partner().id && !c.archived,
+      );
+      if (c) return go("chat", { cid: c.id });
+      return newChat();
+    }
+    if (a === "partner-history") {
+      await closeSheet();
+      filterPartner = partner().id;
+      archive = false;
+      go("sessions");
+      return;
+    }
+    if (a === "identity") return identity();
+    if (a === "create-partner") return identity(true);
+    if (a === "stop") {
+      if (generation) {
+        clearInterval(generation.timer);
+        generation = null;
+        persist();
+        render();
+        notice("示例生成已停止。");
+      }
+      return;
+    }
+    if (a === "thought") {
+      const t = b.closest("article").querySelector(".thought"),
+        opening = b.getAttribute("aria-expanded") !== "true";
+      const thoughtTicket = (t._ticket || 0) + 1;
+      t._ticket = thoughtTicket;
+      t.getAnimations().forEach((animation) => animation.cancel());
+      b.setAttribute("aria-expanded", String(opening));
+      if (opening) {
+        t.hidden = false;
+        if (
+          !reduced() &&
+          !document.documentElement.classList.contains("keyboard")
+        )
+          t.animate(
+            [
+              { opacity: 0, transform: "translateY(-4px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            { duration: 200, easing: "cubic-bezier(.23,1,.32,1)" },
+          );
+      } else {
+        if (!reduced())
+          await t
+            .animate([{ opacity: 1 }, { opacity: 0 }], { duration: 125 })
+            .finished.catch(() => {});
+        if (t._ticket === thoughtTicket) t.hidden = true;
+      }
+      return;
+    }
+    if (a === "attach") {
+      showSheet(
+        "添加附件",
+        row("一张窗边的照片", "预置文件名，不读取你的文件", "demo-file"),
+      );
+      return;
+    }
+    if (a === "demo-file") {
+      attachment = "窗边.jpg";
+      await closeSheet();
+      render();
+      return;
+    }
+    if (a === "remove-file") {
+      attachment = "";
+      return render();
+    }
+    if (a === "zone") {
+      if (dirty && !confirm("离开未保存的记忆开关？")) return;
+      dirty = false;
+      zone = id;
+      return render();
+    }
+    if (a === "owner") {
+      owner = id;
+      return render();
+    }
+    if (a === "memory-card") return memoryCard(id);
+    if (a === "edit-memory") return memoryCard(id, true);
+    if (a === "policy") {
+      const m = state.memories.find((m) => m.id === id),
+        next = { MANUAL: "RECALL", RECALL: "ALWAYS", ALWAYS: "MANUAL" }[
+          m.policy
+        ];
+      if (next === "RECALL" && !m.keywords) {
+        memoryCard(id, true);
+        notice("RECALL 需要关键词，请填写并保存后再切换。");
+        return;
+      }
+      m.policy = next;
+      persist();
+      return memoryCard(id);
+    }
+    if (a === "delete-memory") {
+      const m = state.memories.find((m) => m.id === id);
+      if (!confirm(m.fixed ? "清空这条示例资料？" : "删除这条示例记忆？"))
+        return;
+      if (m.fixed) m.text = "";
+      else state.memories = state.memories.filter((m) => m.id !== id);
+      persist();
+      await closeSheet();
+      return render();
+    }
+    if (a === "new-memory") {
+      if (zone === "sea")
+        return showSheet(
+          "新人物",
+          `<form class="form" data-form="person-new">${input("名字", "name")}${input("资料", "text")}<button class="primary">保存人物</button></form>`,
+        );
+      return showSheet(
+        "留下一条记忆",
+        `<form class="form" data-form="memory-new">${input("标题", "title")}<label>分类<select name="kind">${(zone === "stars" ? ["约定", "具体亲密记录"] : ["日常", "AI 观点", "猫猫观点"]).map((k) => `<option>${k}</option>`).join("")}</select></label><label>记忆内容<textarea name="text"></textarea></label>${input("召回关键词", "keywords")}<button class="primary">保存记忆</button></form>`,
+      );
+    }
+    if (a === "person" || a === "person-events")
+      return personCard(id, a === "person" ? "profile" : "events");
+    if (a === "person-edit") {
+      const u = state.people.find((u) => u.id === id);
+      return showSheet(
+        b.dataset.tab === "profile" ? "编辑人物" : "追加事件",
+        `<form class="form" data-form="person-edit" data-id="${id}" data-tab="${b.dataset.tab}"><label>内容<textarea name="text">${b.dataset.tab === "profile" ? esc(u.text) : ""}</textarea></label><button class="primary">保存</button></form>`,
+      );
+    }
+    if (a === "new-provider" || a === "new-server")
+      return showSheet(
+        a === "new-provider" ? "添加模型连接" : "添加 MCP 连接",
+        `<form class="form" data-form="${a}">${input("名称", "name")}${input("示例 URL", "url", "https://example.com/" + (a === "new-provider" ? "v1" : "mcp"), "url")}${a === "new-provider" ? input("手动模型名称", "model", "示例模型") : ""}<p class="fineprint">仅保存原型展示字段，不创建真实连接。</p><button class="primary">添加示例连接</button></form>`,
+      );
+    if (a === "add-header") {
+      const d = document.createElement("div");
+      d.className = "header-pair";
+      d.innerHTML =
+        input("Header Name", "header-name") +
+        input("Header Value（不保存）", "header-value", "", "password") +
+        '<button type="button" class="quiet danger" data-action="remove-header">移除此行</button>';
+      document.getElementById("headers").append(d);
+      return;
+    }
+    if (a === "remove-header") return b.closest(".header-pair").remove();
+    if (a === "demo-test") return notice("未验证：原型不发起连接测试。");
+    if (a === "explain-account")
+      return notice("此原型未接入真实账号，不修改正式配置。");
+    if (a === "conversation-actions")
+      return showSheet(
+        "这一页聊天",
+        row("重命名", "仅修改当前示例会话", "rename") +
+          row(conv().archived ? "取消归档" : "归档", "保留示例消息", "archive"),
+      );
+    if (a === "rename")
+      return showSheet(
+        "会话名称",
+        `<form class="form" data-form="rename">${input("名称", "title", conv().title)}<button class="primary">保存名称</button></form>`,
+      );
+    if (a === "archive") {
+      conv().archived = !conv().archived;
+      persist();
+      await closeSheet();
+      go("sessions");
+      return;
+    }
+    if (
+      a === "reset" &&
+      confirm("只重置当前浏览器的原型示例数据？正式数据不受影响。")
+    ) {
+      if (generation) clearInterval(generation.timer);
+      generation = null;
+      state = structuredClone(seed);
+      persist();
+      dirty = false;
+      route = { page: "chat", cid: "c1", pid: "p1" };
+      render();
+    }
+  });
+  document.addEventListener("submit", async (e) => {
+    const f = e.target;
+    if (!f.dataset.form) return;
+    e.preventDefault();
+    const fd = new FormData(f),
+      get = (n) => String(fd.get(n) || "").trim(),
+      p = partner(),
+      type = f.dataset.form;
+    if (type === "send") return startGeneration(get("message"));
+    if (type === "prompt") p.prompt = get("prompt");
+    if (type === "model") {
+      p.model = get("model");
+      p.connection = get("connection");
+      p.about = get("about");
+      p.temperature = Number(get("temperature"));
+    }
+    if (type === "memory") p.memory = fd.has("enabled");
+    if (type === "tools") {
+      p.tools = { search: fd.has("search"), clock: fd.has("clock") };
+      for (const s of state.servers) {
+        const on = fd.has(s.id + "-on");
+        p.servers[s.id] = {
+          on,
+          read: f.elements.namedItem(s.id + "-read").checked,
+          write: f.elements.namedItem(s.id + "-write").checked,
+        };
+      }
+    }
+    if (type === "appearance") {
+      state.reduced = fd.has("reduced");
+      document.documentElement.dataset.reduced = String(state.reduced);
+    }
+    if (type === "identity") {
+      if (!get("name")) return notice("先给伙伴一个名字吧。");
+      if (f.dataset.create === "true") {
+        const n = structuredClone(seed.partners[1]);
+        Object.assign(n, {
+          id: "p" + Date.now(),
+          name: get("name"),
+          emoji: get("emoji") || "✧",
+          about: get("about"),
+        });
+        state.partners.push(n);
+        persist();
+        await closeSheet();
+        go("partner", { pid: n.id });
+        return;
+      }
+      Object.assign(p, {
+        name: get("name"),
+        emoji: get("emoji"),
+        about: get("about"),
+      });
+      persist();
+      await closeSheet();
+      render();
+      return;
+    }
+    if (type === "provider") {
+      const r = state.providers.find((r) => r.id === route.rid);
+      if (
+        r.enabled &&
+        !fd.has("enabled") &&
+        !confirm("全局停用这个示例连接？使用它的伙伴会受影响。")
+      )
+        return;
+      Object.assign(r, {
+        name: get("name"),
+        url: get("url"),
+        model: get("model") || r.model,
+        enabled: fd.has("enabled"),
+      });
+    }
+    if (type === "server") {
+      const s = state.servers.find((s) => s.id === route.sid);
+      if (
+        s.enabled &&
+        !fd.has("enabled") &&
+        !confirm("全局停用这个示例 MCP？所有相关伙伴都会受影响。")
+      )
+        return;
+      Object.assign(s, {
+        name: get("name"),
+        url: get("url"),
+        enabled: fd.has("enabled"),
+      });
+    }
+    if (type === "new-provider" || type === "new-server") {
+      if (!get("name")) return notice("请填写名称。");
+      const id = "r" + Date.now();
+      if (type === "new-provider")
+        state.providers.push({
+          id,
+          name: get("name"),
+          url: get("url"),
+          model: get("model"),
+          kind: "OpenAI 兼容",
+          enabled: true,
+        });
+      else
+        state.servers.push({
+          id,
+          name: get("name"),
+          url: get("url"),
+          enabled: true,
+        });
+      persist();
+      await closeSheet();
+      if (route.page !== (type === "new-provider" ? "providers" : "servers"))
+        go(type === "new-provider" ? "providers" : "servers");
+      else render();
+      return;
+    }
+    if (type === "memory-edit") {
+      const m = state.memories.find((m) => m.id === f.dataset.id);
+      if (m.kind?.includes("观点") && !get("reason"))
+        return notice("观点修改请填写修订原因。");
+      Object.assign(m, {
+        title: get("title"),
+        text: get("text"),
+        keywords: get("keywords"),
+        revision: get("reason"),
+      });
+      persist();
+      return memoryCard(m.id);
+    }
+    if (type === "memory-new") {
+      if (!get("title") || !get("text")) return notice("请填写标题和内容。");
+      state.memories.push({
+        id: "m" + Date.now(),
+        partner: p.id,
+        section: zone,
+        title: get("title"),
+        text: get("text"),
+        kind: get("kind"),
+        purple: get("kind") === "具体亲密记录",
+        policy: "MANUAL",
+        keywords: get("keywords"),
+      });
+      persist();
+      await closeSheet();
+      render();
+      return;
+    }
+    if (type === "person-new") {
+      if (!get("name")) return notice("请填写名字。");
+      state.people.push({
+        id: "u" + Date.now(),
+        partner: p.id,
+        owner,
+        name: get("name"),
+        text: get("text"),
+        events: [],
+      });
+      persist();
+      await closeSheet();
+      render();
+      return;
+    }
+    if (type === "person-edit") {
+      const u = state.people.find((u) => u.id === f.dataset.id);
+      if (f.dataset.tab === "profile") u.text = get("text");
+      else if (get("text")) u.events.push(get("text"));
+      persist();
+      return personCard(u.id, f.dataset.tab);
+    }
+    if (type === "rename") {
+      conv().title = get("title") || "新的一页";
+      persist();
+      await closeSheet();
+      render();
+      return;
+    }
+    saved(f);
+  });
+  window.addEventListener("beforeunload", () => {
+    if (generation) {
+      const c = state.conversations.find((c) => c.id === generation.cid);
+      if (c?.messages.at(-1)?.text === "") c.messages.pop();
+    }
+    persist();
+  });
+  render();
+})();

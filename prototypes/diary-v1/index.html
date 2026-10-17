@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f5f5f2" />
+    <link rel="icon" href="room.svg" />
+    <title>檐岚 · 纸上的小屋</title>
+    <link rel="stylesheet" href="/fonts/400.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="prototype-note">檐岚日记本 · 独立交互原型 · 全部为示例数据</div>
+    <div id="app"></div>
+    <dialog id="sheet" aria-labelledby="sheet-title">
+      <div class="sheet-head">
+        <h2 id="sheet-title"></h2>
+        <button class="icon" data-close aria-label="关闭">×</button>
+      </div>
+      <div id="sheet-body"></div>
+    </dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <script src="vendor/rough-notation.js"></script>
+    <script src="/spark-pet.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
