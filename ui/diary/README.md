@@ -40,3 +40,5 @@ node ui/diary/browser.test.mjs
 回退：回到原验收入口或独立原型即可；本次没有数据库迁移，也不回滚或删除通过正常 API 保存的数据。如需停用新入口，只操作 `yanlan-diary-connected.service` 和 `yanlan-diary-connected-tunnel.service`，保留旧入口、后端和所有持久数据。正式域名切换仍等待用户最终确认。
 
 当前自动化结果：联网入口 **38/38** 检查通过（含实际 HTTP 代理 + 虚构后端状态 + 浏览器），独立原型 **143/143** 回归通过，既有前端认证/静态资源与 MCP Header/模型 ID 契约 **14/14** 通过，lint/typecheck 通过。日志分别为 `/tmp/yanlan-diary-live-browser-delivery.log`、`/tmp/yanlan-diary-live-demo-final.log`、`/tmp/yanlan-diary-live-contracts.log`、`/tmp/yanlan-diary-live-lint-delivery.log`、`/tmp/yanlan-diary-live-typecheck.log`。真实 CC 后端 `readyz` 为 200，但未使用真实凭据自动登录或发模型请求；公网入口和部署结果另记录到交付报告。
+
+接线后的补充修复：快速导航采用递增序号，迟到的旧页面请求不能覆盖新页面；退出/失效后丢弃上一会话的读取结果，渲染时从当前伙伴和会话重新确定工具目录、生成状态。新增慢响应导航与并发 401 回归后，联网入口最终为 **40/40** 检查通过，日志 `/tmp/yanlan-diary-live-browser-final-race.log`。`ops/diary/update-preview.py` 只更新本任务的前端 unit 并保留旧 release，不重启隧道或后端。

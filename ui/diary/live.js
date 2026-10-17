@@ -59,6 +59,8 @@
   function privateClear() {
     authenticated = false;
     sessionEpoch++;
+    preferences = null;
+    remembered = "";
     sessionStorage.removeItem("yanlan.diary.live.drafts.v1");
     for (const f of flows.values()) f.controller?.abort();
     flows.clear();
@@ -117,8 +119,10 @@
         )
         .finally(() => (refreshPromise = null));
       if (await refreshPromise) return request(path, options, false);
-      privateClear();
-      void loginScreen().then(() => location.reload());
+      if (authenticated) {
+        privateClear();
+        void loginScreen().then(() => location.reload());
+      }
       throw new Error("登录已失效，请重新登录");
     }
     const data =
@@ -223,6 +227,7 @@
     });
   }
   async function loadResources() {
+    const epoch = sessionEpoch;
     const [agents, connections, externals, servers, avatars, me, pref] =
       await Promise.all([
         all("/agents", "agents"),
@@ -233,6 +238,8 @@
         api("/me/avatar"),
         api("/me/preferences"),
       ]);
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
     preferences = pref.preferences;
     state.profile = {
       name: prefs().profile?.name || "猫猫",
@@ -300,6 +307,7 @@
         : state.conversations[0]?.id || "";
   }
   async function loadPartner(id) {
+    const epoch = sessionEpoch;
     const p = state.partners.find((p) => p.id === id);
     if (!p) return;
     const base = "/agents/" + enc(id);
@@ -310,6 +318,8 @@
       api(base + "/mcp-links"),
       api(base + "/avatar"),
     ]);
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
     const r = d.runtime_config,
       provider =
         r &&
@@ -403,10 +413,13 @@
     };
   }
   async function loadConversations(id) {
+    const epoch = sessionEpoch;
     const rows = await all(
       "/conversations?agent_id=" + enc(id),
       "conversations",
     );
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
     const mapped = rows
       .filter((c) => !c.deleted_at)
       .map((c) =>
@@ -420,12 +433,15 @@
       .concat(mapped);
   }
   async function loadChat(cid) {
+    const epoch = sessionEpoch;
     const c = state.conversations.find((c) => c.id === cid);
     if (!c) return;
     const rows = await all(
       "/conversations/" + enc(cid) + "/messages",
       "messages",
     );
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
     c.messages = rows
       .filter((m) => !m.deleted_at)
       .sort((a, b) => a.conversation_seq - b.conversation_seq)
@@ -514,7 +530,6 @@
     )
       await loadPartner(next.pid);
     if (page === "basic") {
-      const p = state.partners.find((p) => p.id === next.pid);
       for (const r of state.providers)
         if (r.enabled) {
           try {
@@ -523,23 +538,10 @@
             r.models = [];
           }
         }
-      if (p) {
-        localCatalog.splice(
-          0,
-          localCatalog.length,
-          ...p._locals.map((t) => ({
-            id: t.name,
-            name: t.name,
-            tools: [{ id: t.name, name: t.name }],
-          })),
-        );
-      }
     }
     if (page === "history") await loadConversations(next.pid);
     if (page === "chat") {
       await loadChat(next.cid);
-      const active = flows.get(next.cid);
-      ui.setGeneration(active ? { cid: next.cid, id: active.id } : null);
     }
   }
   async function bootstrap() {
@@ -568,6 +570,23 @@
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (state.last) await loadChat(state.last);
     return state;
+  }
+  function committed(route) {
+    const p = state.partners.find((p) => p.id === route.pid);
+    if (p?._locals)
+      localCatalog.splice(
+        0,
+        localCatalog.length,
+        ...p._locals.map((t) => ({
+          id: t.name,
+          name: t.name,
+          tools: [{ id: t.name, name: t.name }],
+        })),
+      );
+    if (route.page === "chat") {
+      const f = flows.get(route.cid);
+      ui.setGeneration(f ? { cid: f.cid, id: f.id } : null);
+    }
   }
   function initialRoute() {
     const c = state.conversations.find((c) => c.id === state.last);
@@ -1687,6 +1706,7 @@
     state,
     localCatalog,
     beforeNavigate,
+    committed,
     rendered,
     modelsFor: (r) => r?.models || [],
     opened,

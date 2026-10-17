@@ -310,6 +310,7 @@
       `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
+  let navigationEpoch = 0;
   async function go(pageName, opts = {}) {
     if (
       dirty &&
@@ -320,18 +321,21 @@
       )
     )
       return;
+    const ticket = ++navigationEpoch,
+      destination = { ...route, page: pageName, ...opts };
     if (live) {
       try {
-        await live.beforeNavigate(pageName, { ...route, ...opts });
+        await live.beforeNavigate(pageName, destination);
       } catch (error) {
         notice(error.message);
         return;
       }
     }
+    if (ticket !== navigationEpoch) return;
     dirty = false;
     scrolls.set(JSON.stringify(route), window.scrollY);
     stack.push({ ...route });
-    route = { ...route, page: pageName, ...opts };
+    route = destination;
     zone = "";
     if (pageName === "chat") markOpened();
     history.pushState(route, "", "#" + pageName);
@@ -352,16 +356,23 @@
   window.addEventListener("popstate", async (e) => {
     if (sheet.open) sheet.close();
     dirty = false;
-    route = e.state || { page: "chat", cid: state.last, pid: conv().partner };
+    const ticket = ++navigationEpoch,
+      destination =
+        e.state ||
+        (live
+          ? live.initialRoute()
+          : { page: "chat", cid: state.last, pid: conv().partner });
     stack.pop();
     if (live) {
       try {
-        await live.beforeNavigate(route.page, route);
+        await live.beforeNavigate(destination.page, destination);
       } catch (error) {
         notice(error.message);
         return;
       }
     }
+    if (ticket !== navigationEpoch) return;
+    route = destination;
     zone = "";
     if (route.page === "chat") markOpened();
     render();
@@ -1352,6 +1363,7 @@
     modeCleanup = null;
   function render() {
     if (live && !live.isAuthenticated()) return;
+    if (live) live.committed(route);
     const previousList = document.getElementById("messages"),
       previousScroll = previousList?.scrollTop || 0,
       previousCid = previousList?.dataset.cid;

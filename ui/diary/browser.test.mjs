@@ -96,6 +96,7 @@ const fixture = () => ({
 const data = fixture();
 let logged = false,
   next = 1;
+let delayNextAgent = false;
 const timers = new Set();
 function answer(res, status, obj, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", ...headers });
@@ -196,6 +197,10 @@ const backend = http.createServer(async (req, res) => {
       p = data.agents.find((a) => a.id === id);
     if (!p) return answer(res, 404, { error: { code: "not_found" } });
     if (!suffix) {
+      if (id === "a1" && req.method === "GET" && delayNextAgent) {
+        delayNextAgent = false;
+        await new Promise((r) => setTimeout(r, 400));
+      }
       if (req.method === "PATCH") Object.assign(p, input);
       return answer(res, 200, {
         agent: p,
@@ -821,6 +826,15 @@ try {
     (await p.locator(".message-text").last().innerText()).replace(/\s/g, "") ===
       "这是真实协议的模拟回复",
   );
+  await nav("partners");
+  delayNextAgent = true;
+  await p.locator("[data-action=partner][data-id=a1]").first().click();
+  await click("home");
+  await p.waitForTimeout(550);
+  check(
+    "late navigation response cannot replace newer page",
+    (await p.locator(".home").isVisible()) && p.url().endsWith("#home"),
+  );
   check(
     "session cookie is not readable by JavaScript",
     await p.evaluate(() => !document.cookie.includes("yanlan_session")),
@@ -839,6 +853,18 @@ try {
   check(
     "unauthenticated proxy request cannot read agents",
     protectedResponse.status === 401,
+  );
+  await p.locator("[name=username]").fill("fixture-user");
+  await p.locator("[name=password]").fill("fixture-password");
+  await p.locator("#live-login button").click();
+  await p.locator(".conversation").waitFor();
+  logged = false;
+  await click("sessions");
+  await p.locator("#live-login").waitFor();
+  check(
+    "concurrent expired-session reads return to one cleared login",
+    (await p.locator("#live-login").count()) === 1 &&
+      (await p.locator(".message-text").count()) === 0,
   );
   check("no browser errors", errors.length === 0);
   console.log(
