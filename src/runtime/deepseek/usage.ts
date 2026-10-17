@@ -17,6 +17,7 @@ import type { NormalizedUsage } from '../types.js';
 /** DeepSeek usage 对象（OpenAI 兼容 shape）。 */
 export interface DeepSeekUsage {
   prompt_tokens?: number;
+  prompt_cache_hit_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
   /** 推理 token 位于 completion_tokens_details 内（deepseek-reasoner 返回）。 */
@@ -91,7 +92,7 @@ export function normalizeDeepSeekUsage(usage: DeepSeekUsage | undefined): Normal
     outputTokens: usage.completion_tokens ?? null,
     totalTokens: usage.total_tokens ?? null,
     reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? null,
-    cacheReadTokens: usage.prompt_tokens_details?.cached_tokens ?? null,
+    cacheReadTokens: usage.prompt_cache_hit_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? null,
     cacheCreationTokens: null,
     accuracy: 'official',
     derivedFields: [],

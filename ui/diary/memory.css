@@ -715,3 +715,14 @@ html[data-reduced="true"] .relationship-stars * {
 .memory-text {
   touch-action: manipulation;
 }
+/* Two paper pages move together, with a strict halfway commit threshold. */
+.ocean-carousel{position:relative;width:100%;overflow:hidden;touch-action:pan-y;margin:auto;max-width:640px}
+.ocean-strip{display:flex;width:200%;will-change:transform}
+.ocean-strip>.relationship-stars{width:50%;flex:0 0 50%;max-width:none;margin:0}
+.relationship-stars{background:none;border-radius:0;min-height:360px;height:min(64dvh,600px)}
+.relationship-stars .star-dust{fill:#858a8b;opacity:.3}
+.relationship-person span{background:#8f9693;box-shadow:0 0 7px 2px #b7bca82b}
+.relationship-person.selected span,.relationship-person:focus-visible span{background:#baa05e;box-shadow:0 0 10px 3px #ceb77544;outline-color:#baa05e}
+.relationship-stars .memory-empty{color:var(--muted)}
+.memory-scene[data-zone=sea] [data-world]{display:flex;flex-direction:column;justify-content:center;min-height:calc(100dvh - 105px)}
+@media(prefers-reduced-motion:reduce){.ocean-strip{transition:none!important}}

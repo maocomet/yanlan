@@ -273,8 +273,9 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       includeDeleted: true,
     });
     const attachments = await loadAttachmentsByMessages(deps, page.items);
+    const usage = await deps.messageRepo.usageForMessages(page.items.map(m=>m.id));
     return {
-      messages: page.items.map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
+      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id)})),
       next_cursor: page.next_cursor,
     };
   });

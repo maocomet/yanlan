@@ -14,6 +14,7 @@
     }
     bind(root, turn, cid) {
       if (!turn?.supported || !turn.message_id) return;
+      root.querySelectorAll(".reply-versions").forEach((n) => n.remove());
       const article = [...root.querySelectorAll("article.message.user")].find(
         (n) => n.dataset.message === turn.message_id,
       );
@@ -99,12 +100,28 @@
           blocked || index >= versions.length - 1,
         );
       }
-      add("重新生成", () => void this.generate(cid, turn), this.busy.has(cid));
+      add("", () => void this.generate(cid, turn), this.busy.has(cid));
+      const regenerate = nav.lastElementChild;
+      regenerate.setAttribute("aria-label", "重新生成");
+      regenerate.title = "重新生成";
+      regenerate.className = "regenerate-icon";
+      regenerate.innerHTML =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5 M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/></svg>';
       const selected = versions[index],
-        target = [...root.querySelectorAll("article.message")].find((n) =>
-          selected?.output_message_ids?.includes(n.dataset.message),
-        );
-      (target || root.querySelector("#messages") || root).append(nav);
+        target = [...root.querySelectorAll("article.message")]
+          .reverse()
+          .find((n) =>
+            selected?.output_message_ids?.includes(n.dataset.message),
+          );
+      if (target) {
+        let footer = target.querySelector(".reply-footer");
+        if (!footer) {
+          footer = document.createElement("div");
+          footer.className = "reply-footer";
+          target.append(footer);
+        }
+        footer.append(nav);
+      } else (root.querySelector("#messages") || root).append(nav);
     }
     async edit() {
       const { cid, turn } = this.host.current();

@@ -109,5 +109,118 @@
     };
     return points;
   }
-  window.YanlanRelationshipStars = Object.freeze({ mount, layout });
+  function mountPager(
+    viewport,
+    people,
+    { owner = "ASSISTANT", onSelect = () => {}, onChange = () => {} } = {},
+  ) {
+    viewport.classList.add("ocean-carousel");
+    viewport.innerHTML = '<div class="ocean-strip"></div>';
+    const strip = viewport.firstElementChild,
+      panes = {};
+    let index = owner === "USER" ? 1 : 0,
+      drag = null,
+      suppress = false,
+      settling = false;
+    const place = (x, animated = false) => {
+      strip.style.transition =
+        animated && !matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "transform 300ms cubic-bezier(.22,.8,.28,1)"
+          : "none";
+      strip.style.transform = `translate3d(${x}px,0,0)`;
+    };
+    const position = () => -(1 - index) * viewport.clientWidth;
+    function select(next) {
+      if (settling) return;
+      const changed = next !== index;
+      index = next;
+      settling = true;
+      place(position(), true);
+      for (const [key, pane] of Object.entries(panes))
+        pane.inert = (key === "USER" ? 1 : 0) !== index;
+      setTimeout(() => {
+        settling = false;
+        if (changed) onChange(index === 1 ? "USER" : "ASSISTANT");
+      }, 310);
+    }
+    for (const key of ["USER", "ASSISTANT"]) {
+      const pane = document.createElement("div");
+      pane.className = "ocean-graph";
+      strip.append(pane);
+      panes[key] = pane;
+      mount(
+        pane,
+        people.filter((p) => p.owner === key),
+        {
+          owner: key,
+          onSelect,
+          onSwipe: (direction) => select(direction === "right" ? 1 : 0),
+        },
+      );
+      pane.inert = key !== owner;
+    }
+    place(position());
+    viewport.onpointerdown = (e) => {
+      if (e.button !== 0 || settling) return;
+      drag = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        moving: false,
+        origin: position(),
+      };
+    };
+    viewport.onpointermove = (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x,
+        dy = e.clientY - drag.y;
+      if (!drag.moving) {
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+          drag = null;
+          return;
+        }
+        if (Math.abs(dx) < 8) return;
+        drag.moving = true;
+        viewport.setPointerCapture(e.pointerId);
+        suppress = true;
+      }
+      place(Math.max(-viewport.clientWidth, Math.min(0, drag.origin + dx)));
+    };
+    viewport.onpointerup = (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x,
+        moving = drag.moving;
+      drag = null;
+      if (!moving) return;
+      const next =
+        index === 0 && dx > viewport.clientWidth / 2
+          ? 1
+          : index === 1 && dx < -viewport.clientWidth / 2
+            ? 0
+            : index;
+      select(next);
+      setTimeout(() => (suppress = false), 350);
+    };
+    viewport.onpointercancel = () => {
+      drag = null;
+      place(position(), true);
+      setTimeout(() => (suppress = false), 350);
+    };
+    viewport.addEventListener(
+      "click",
+      (e) => {
+        if (suppress) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true,
+    );
+    const observer = new ResizeObserver(() => {
+      if (!drag && !settling) place(position());
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }
+  window.YanlanRelationshipStars = Object.freeze({ mount, layout, mountPager });
 })();

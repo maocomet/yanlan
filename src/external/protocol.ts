@@ -52,6 +52,7 @@ export interface ExternalGenerateRequest {
 export interface ExternalUsage {
   input_tokens?: number | null;
   output_tokens?: number | null;
+  cache_read_tokens?: number | null;
   total_tokens?: number | null;
   accuracy?: 'official' | 'estimated' | 'unavailable' | string;
   derived_fields?: string[];

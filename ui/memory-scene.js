@@ -38,9 +38,12 @@
     anchors = [],
     query = "",
     people = [];
+  let oceanCleanup = null;
   const base = () => `/agents/${enc(id)}`;
   function clearPrivateState() {
     epoch++;
+    oceanCleanup?.();
+    oceanCleanup = null;
     cardEpoch++;
     panel?.remove();
     card?.remove();
@@ -110,6 +113,8 @@
   }
   async function navigate(next) {
     if (busy) return;
+    oceanCleanup?.();
+    oceanCleanup = null;
     card?.remove();
     card = null;
     zone = next;
@@ -539,30 +544,34 @@
   }
   async function ocean(world, ticket) {
     if (ticket !== epoch) return;
+    oceanCleanup?.();
     const selected = people.filter((p) => p.owner === owner),
-      limit = 12,
-      visible = selected.slice(pageIndex * limit, (pageIndex + 1) * limit);
-    world.innerHTML = `<div class="ocean-graph" data-graph></div><div class="ocean-paging">${pageIndex ? '<button type="button" data-prev>上一页</button>' : ""}${selected.length > (pageIndex + 1) * limit ? '<button type="button" data-next>下一页</button>' : ""}</div>`;
-    const graph = world.querySelector("[data-graph]");
-    window.YanlanRelationshipStars.mount(graph, visible, {
+      limit = 12;
+    const shown = people
+      .filter((p) => p.owner !== owner)
+      .slice(0, 12)
+      .concat(selected.slice(pageIndex * limit, (pageIndex + 1) * limit));
+    world.innerHTML = `<div data-ocean-pager></div><div class="ocean-paging">${pageIndex ? '<button type="button" data-prev>上一页</button>' : ""}${selected.length > (pageIndex + 1) * limit ? '<button type="button" data-next>下一页</button>' : ""}</div>`;
+    const viewport = world.querySelector("[data-ocean-pager]");
+    oceanCleanup = window.YanlanRelationshipStars.mountPager(viewport, shown, {
       owner,
       onSelect: (p) => void personCard(p.id),
-      onSwipe: (direction) => {
-        const next = direction === "right" ? "USER" : "ASSISTANT";
-        if (owner !== next) {
-          owner = next;
-          pageIndex = 0;
-          void ocean(world, ticket).then(() =>
-            world.querySelector("[data-graph]")?.focus({ preventScroll: true }),
-          );
-        }
+      onChange: (next) => {
+        if (ticket !== epoch) return;
+        owner = next;
+        pageIndex = 0;
+        void ocean(world, ticket).then(() =>
+          world
+            .querySelector(".relationship-stars:not([inert])")
+            ?.focus({ preventScroll: true }),
+        );
       },
     });
     if (!selected.length) {
       const note = document.createElement("p");
       note.className = "memory-empty";
       note.textContent = "还没有认识的人，点 ＋ 添加。";
-      graph.append(note);
+      viewport.querySelector(".relationship-stars:not([inert])").append(note);
     }
     world.querySelector("[data-prev]")?.addEventListener("click", () => {
       pageIndex--;

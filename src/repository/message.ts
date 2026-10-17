@@ -204,6 +204,39 @@ export class MessageRepository extends BaseRepository {
     await this.db.update(message).set({ status: 'error' }).where(and(eq(message.id, id), eq(message.status, 'streaming')));
   }
 
+  /** Public generation-level usage on the final output only; never duplicate tool-round totals. */
+  async usageForMessages(
+    ids: string[],
+  ): Promise<
+    Map<
+      string,
+      { generation_id: string; usage: Record<string, unknown> | null }
+    >
+  > {
+    if (!ids.length) return new Map();
+    const rows = await this.db
+      .execute(sql`SELECT DISTINCT ON (l.message_id) l.message_id,g.id AS generation_id,
+      CASE WHEN u.generation_id IS NULL THEN NULL ELSE jsonb_build_object('input_tokens',u.input_tokens,'output_tokens',u.output_tokens,'cache_read_tokens',u.cache_read_tokens,'accuracy',u.accuracy,'estimated_fields',u.estimated_fields,'derived_fields',u.derived_fields) END AS usage
+      FROM generation_message_link l JOIN generation g ON g.id=l.generation_id
+      JOIN message m ON m.id=l.message_id AND m.conversation_id=g.conversation_id
+      LEFT JOIN generation_usage u ON u.generation_id=g.id
+      WHERE l.direction='output' AND m.author_kind='ai' AND l.message_id IN (${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`,`,
+      )})
+      AND NOT EXISTS(SELECT 1 FROM generation_message_link later WHERE later.generation_id=g.id AND later.direction='output' AND later.seq_in_generation>l.seq_in_generation)
+      ORDER BY l.message_id,g.created_at DESC,g.id DESC`);
+    return new Map(
+      rows.rows.map((row) => [
+        String(row.message_id),
+        {
+          generation_id: String(row.generation_id),
+          usage: row.usage as Record<string, unknown> | null,
+        },
+      ]),
+    );
+  }
+
   /** 硬删除（仅测试/运维；FK CASCADE 会连带 revision / generation_message_link）。 */
   async delete(id: string): Promise<boolean> {
     const [row] = await this.db.delete(message).where(eq(message.id, id)).returning({ id: message.id });

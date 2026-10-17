@@ -1,3 +1,5 @@
+import { publicResultUsage } from './public-usage.js';
+import type { ExternalUsage } from '../external/protocol.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { CcProcessHandle, CcRunRequest, CcRuntimeAdapter } from './adapter.js';
@@ -137,6 +139,7 @@ export class CcWorkerServer {
     let messageStarted = false;
     let text = '';
     let finalResult = '';
+    let resultUsage:ExternalUsage|undefined;
     let protocolError = false;
     const seenProtocolEvents = new Set<string>();
     const externalMessageId = `cc:${generationId}`;
@@ -175,6 +178,7 @@ export class CcWorkerServer {
             this.sse(res, 'text.delta', { generation_id: generationId, external_message_id: externalMessageId, delta: mapped.delta });
           } else if (mapped.type === 'result') {
             finalResult = mapped.content;
+            resultUsage = mapped.usage;
           } else if (mapped.type === 'runtime.error') {
             protocolError = true;
           }
@@ -186,7 +190,7 @@ export class CcWorkerServer {
         if (!started) this.sse(res, 'started', { generation_id: generationId, provider: 'claude-code', cc_session_id: completion.sessionId });
         if (!messageStarted) this.sse(res, 'message.started', { generation_id: generationId, external_message_id: externalMessageId, seq_in_generation: 1 });
         this.sse(res, 'message.completed', { generation_id: generationId, external_message_id: externalMessageId, role: 'assistant', content: text, seq: 1 });
-        this.sse(res, 'done', { generation_id: generationId, status: 'completed', external_message_ids: [externalMessageId] });
+        this.sse(res, 'done', { generation_id: generationId, status: 'completed', external_message_ids: [externalMessageId], ...(resultUsage?{usage:resultUsage}:{}) });
       } else if (completion.state === 'aborted') {
         this.sse(res, 'aborted', { generation_id: generationId, status: 'aborted' });
       } else {
@@ -260,7 +264,7 @@ export type MappedCcEvent =
   | { type: 'started'; data: Record<string, unknown> }
   | { type: 'text.delta'; delta: string }
   | { type: 'reasoning.delta'; delta: string }
-  | { type: 'result'; content: string }
+  | { type: 'result'; content: string; usage?:ExternalUsage }
   | { type: 'runtime.error' };
 
 /** Maps only public-safe output; thinking and unknown events never become Yanlan text.delta. */
@@ -275,7 +279,7 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
   }
   if (event.type === 'result') {
     if (raw.is_error === true || raw.subtype === 'error' || raw.subtype === 'failed') return [{ type: 'runtime.error' }];
-    if (typeof raw.result === 'string') return [{ type: 'result', content: raw.result }];
+    if (typeof raw.result === 'string') return [{ type: 'result', content: raw.result, ...(publicResultUsage(raw.usage)?{usage:publicResultUsage(raw.usage)}:{}) }];
   }
   if (event.type !== 'stream_event') return [];
   const inner = object(raw.event);

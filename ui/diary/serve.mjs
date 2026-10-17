@@ -8,6 +8,7 @@ const root = path.dirname(fileURLToPath(import.meta.url)),
 const vendor = new Set([
   "richtext.js",
   "paper-stream.js",
+  "reply-usage.js",
   "relationship-stars.js",
   "star-save.js",
   "vendor/markdown-it/markdown-it.min.js",
@@ -28,7 +29,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     throw new Error("invalid loopback port");
   return http.createServer(async (req, res) => {
     const headers = {
-      "cache-control": "no-store",
+      "cache-control": "no-store, no-transform",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "content-security-policy": csp,
@@ -67,6 +68,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         },
         (reply) => {
           res.writeHead(reply.statusCode, { ...reply.headers, ...headers });
+          res.flushHeaders();
           reply.pipe(res);
           reply.on("error", () => res.destroy());
         },

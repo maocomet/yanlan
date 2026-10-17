@@ -407,6 +407,8 @@
       role: m.role,
       text: m.content || "",
       thought: m.reasoning || "",
+      usage: m.usage,
+      generationId: m.generation_id,
       attachments: m.attachments || [],
       seq: m.conversation_seq,
     };
@@ -1486,13 +1488,57 @@
         `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow_once">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
       );
   }
+  async function pollEvents(f) {
+    let failures = 0;
+    while (flows.get(f.cid) === f) {
+      try {
+        const page = await api(
+          "/generations/" +
+            enc(f.id) +
+            "/events?after_seq=" +
+            f.lastSeq +
+            "&limit=100",
+        );
+        if (flows.get(f.cid) !== f) return;
+        for (const e of page.events)
+          processEvent(f, e.type, e.payload, String(e.seq));
+        failures = 0;
+        if (!page.has_more && terminal.has(page.status)) {
+          await finish(f);
+          return;
+        }
+        if (page.has_more) continue;
+      } catch (error) {
+        if (++failures >= 4) {
+          if (ui.route().cid === f.cid)
+            ui.setGeneration({ cid: f.cid, id: f.id, paused: true });
+          pendingStatus("增量连接中断；可停止或重新进入恢复");
+          throw error;
+        }
+      }
+      await new Promise((r) =>
+        setTimeout(r, failures ? Math.min(3000, failures * 750) : 750),
+      );
+    }
+  }
   async function follow(f) {
     if (!f?.id || f.reading) return;
     f.reading = true;
     try {
+      if (location.hostname.endsWith(".trycloudflare.com") || f.polling) {
+        await pollEvents(f);
+        return;
+      }
       for (let tries = 0; tries < 4 && flows.get(f.cid) === f; tries++) {
         if (await finish(f)) return;
         f.controller = new AbortController();
+        let received = false;
+        const watchdog = setTimeout(() => {
+          if (!received) {
+            f.polling = true;
+            f.controller?.abort();
+          }
+        }, 3500);
         try {
           const r = await fetch(
             "/api/v1/generations/" + enc(f.id) + "/stream",
@@ -1514,6 +1560,8 @@
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            received = true;
+            clearTimeout(watchdog);
             buffer += decoder.decode(value, { stream: true });
             buffer = buffer.replace(/\r\n/g, "\n");
             let end;
@@ -1540,7 +1588,13 @@
             }
           }
         } catch (e) {
-          if (e.name === "AbortError") return;
+          if (e.name === "AbortError" && !f.polling) return;
+        } finally {
+          clearTimeout(watchdog);
+        }
+        if (f.polling) {
+          await pollEvents(f);
+          return;
         }
         if (await finish(f)) return;
         pendingStatus("回复连接中断，正在按事件序号恢复…");
@@ -1657,6 +1711,14 @@
     }
 
     if (route.page === "chat") {
+      for (const m of state.conversations.find((c) => c.id === route.cid)
+        ?.messages || []) {
+        if (m.role !== "assistant" || !m.generationId) continue;
+        const article = [...root.querySelectorAll("article.message")].find(
+          (n) => n.dataset.message === m.id,
+        );
+        if (article) window.YanlanReplyUsage.footer(article, m.usage);
+      }
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
       if (f) ui.setGeneration({ cid: f.cid, id: f.id });

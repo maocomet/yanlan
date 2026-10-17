@@ -112,6 +112,7 @@ function normalizeUsage(u: ExternalUsage | undefined): NormalizedUsage {
   return {
     inputTokens: u.input_tokens ?? null,
     outputTokens: u.output_tokens ?? null,
+    cacheReadTokens: typeof u.cache_read_tokens === "number" && Number.isSafeInteger(u.cache_read_tokens) && u.cache_read_tokens >= 0 ? u.cache_read_tokens : null,
     totalTokens: u.total_tokens ?? null,
     accuracy,
     derivedFields: u.derived_fields ?? [],
