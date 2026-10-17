@@ -262,6 +262,8 @@
   const input = (label, name, value = "", type = "text") =>
     `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
   function header(title, sub = "") {
+    if (route.page === "chat")
+      return `<header class="topbar chat-header"><button class="back" data-action="sessions" aria-label="会话列表">☷ 会话</button><button class="topbar-title" data-action="partner" aria-label="查看当前伙伴"><h1>${esc(title)}</h1></button><button class="icon chat-menu" data-action="menu" aria-label="打开导航与更多操作">···</button></header>`;
     return `<header class="topbar"><button class="back" data-action="${route.page === "chat" ? "sessions" : "back"}" aria-label="${route.page === "chat" ? "会话列表" : "返回"}">${route.page === "chat" ? "☷ 会话" : "‹ 返回"}</button><${route.page === "chat" ? "button" : "div"} class="topbar-title" ${route.page === "chat" ? 'data-action="partner"' : ""}>${route.page === "chat" ? av(partner()) : ""}<span><h1>${esc(title)}</h1>${sub ? `<small>${esc(sub)}</small>` : ""}</span></${route.page === "chat" ? "button" : "div"}><div class="tools"><button class="icon" data-action="menu" aria-label="打开导航与更多操作">···</button></div></header>`;
   }
   function page(title, sub, body) {
@@ -463,9 +465,115 @@
     if (e.target === sheet || e.target.closest("[data-close]"))
       void closeSheet();
   });
-  function message(m) {
-    const p = partner();
-    return `<article class="message ${m.role}" ${m.id ? `data-message="${m.id}"` : ""}>${m.role === "assistant" ? `<div class="message-head">${av(p)}<small>${esc(p.name)}</small>${m.thought ? '<button class="thought-trigger" data-action="thought" aria-expanded="false">它在想…</button>' : ""}</div>${m.thought ? `<div class="thought" hidden>${esc(m.thought)}</div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div></article>`;
+  const expandedThoughts = new Set();
+  let chatFollow = true;
+  const thoughtObservers = [];
+  function renderChatText(element, raw) {
+    if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw);
+    else element.textContent = raw;
+  }
+  function fitComposer(input) {
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+    input.style.overflowY = input.scrollHeight > 140 ? "auto" : "hidden";
+  }
+  function keepThoughtVisible(shell) {
+    const list = document.getElementById("messages");
+    if (!list || !shell.isConnected) return;
+    const box = shell.getBoundingClientRect(),
+      viewport = list.getBoundingClientRect(),
+      message = shell.closest("article").getBoundingClientRect();
+    const overflow = box.bottom - viewport.bottom + 16;
+    if (overflow > 0) {
+      const delta = Math.min(
+        overflow,
+        Math.max(0, message.top - viewport.top - 12),
+      );
+      if (delta > 0)
+        list.scrollTo({
+          top: list.scrollTop + delta,
+          behavior: reduced() ? "instant" : "smooth",
+        });
+    }
+  }
+  function animateThought(shell, open, scroll = true) {
+    const start = shell.hidden ? 0 : shell.getBoundingClientRect().height;
+    const opacity = shell.hidden ? 0 : Number(getComputedStyle(shell).opacity);
+    const ticket = (shell._ticket || 0) + 1;
+    shell._ticket = ticket;
+    shell.getAnimations().forEach((a) => a.cancel());
+    shell.hidden = false;
+    shell.inert = !open;
+    shell.setAttribute("aria-hidden", String(!open));
+    const content = shell.querySelector(".thought"),
+      target = open ? content.getBoundingClientRect().height : 0;
+    const finish = () => {
+      if (shell._ticket !== ticket) return;
+      shell.style.height = open ? "auto" : "0px";
+      shell.style.opacity = open ? "1" : "0";
+      shell.hidden = !open;
+      if (open && scroll) keepThoughtVisible(shell);
+    };
+    if (reduced() || document.documentElement.classList.contains("keyboard")) {
+      finish();
+      return;
+    }
+    // Height is limited to this accordion so nearby text moves continuously instead of teleporting.
+    shell.style.height = start + "px";
+    shell.style.opacity = String(opacity);
+    const animation = shell.animate(
+      [
+        {
+          height: start + "px",
+          opacity,
+          transform: open ? "translateY(-3px)" : "translateY(0)",
+        },
+        {
+          height: target + "px",
+          opacity: open ? 1 : 0,
+          transform: open ? "translateY(0)" : "translateY(-3px)",
+        },
+      ],
+      { duration: 300, easing: "cubic-bezier(.23,1,.32,1)", fill: "forwards" },
+    );
+    animation.finished
+      .then(() => {
+        finish();
+        animation.cancel();
+      })
+      .catch(() => {});
+  }
+  function hydrateChat() {
+    const c = conv();
+    app.querySelectorAll(".message.assistant").forEach((article) => {
+      const m = c.messages[Number(article.dataset.index)];
+      renderChatText(article.querySelector(".message-text"), m.text);
+      const shell = article.querySelector(".thought-shell");
+      if (shell) {
+        const content = shell.querySelector(".thought");
+        renderChatText(content, m.thought);
+        const observer = new ResizeObserver(() => {
+          if (
+            !shell.hidden &&
+            article
+              .querySelector(".thought-trigger")
+              .getAttribute("aria-expanded") === "true" &&
+            shell.getAnimations().length
+          )
+            animateThought(shell, true);
+        });
+        observer.observe(content);
+        thoughtObservers.push(observer);
+      }
+    });
+    fitComposer(app.querySelector(".composer textarea"));
+  }
+  function message(m, index) {
+    const id = m.id || `${conv().id}-${index}`,
+      thoughtId = "thought-" + id,
+      open = expandedThoughts.has(id);
+    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}">${m.role === "assistant" ? `<div class="message-head">${av(partner())}${m.thought ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${m.thought ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought)}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div></article>`;
   }
   function chat() {
     const c = conv();
@@ -473,8 +581,8 @@
     state.last = c.id;
     persist();
     return (
-      header(partner().name, c.title) +
-      `<div class="chat-layout"><aside class="page-margin" aria-hidden="true"><span>留一点空白</span><div class="day">慢慢</div><span>把今天写在这里</span><p>不必每一页，<br>都有答案。</p><svg class="tiny-flower" viewBox="0 0 80 150" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M40 140V40m0 70q-35-20-29-37 26 0 29 37m0-30q32-18 27-32-25 0-27 32M40 40q-30-12-19-24 12-12 19 7 8-22 21-10 12 13-21 27m0 0q-18 15-28 0 6-14 28 0m0 0q25-15 31 0-12 15-31 0"/></svg></aside><section class="conversation" aria-label="当前会话"><div class="messages" id="messages">${c.messages.map(message).join("")}</div><div class="composer">${attachment ? `<span class="attachment">附件示例：${esc(attachment)} <button data-action="remove-file" aria-label="移除示例附件">×</button></span>` : ""}<form data-form="send"><button type="button" class="icon" data-action="attach" aria-label="添加示例附件">＋</button><textarea aria-label="消息" name="message" rows="1" placeholder="写一句，或者慢慢说…">${esc(state.drafts[c.id] || "")}</textarea><button class="send" aria-label="${generation?.cid === c.id ? "停止生成" : "发送消息"}" data-action="${generation?.cid === c.id ? "stop" : "send"}" type="${generation?.cid === c.id ? "button" : "submit"}">${generation?.cid === c.id ? "×" : "↗"}</button></form><div class="composer-note">${generation?.cid === c.id ? "示例回复中，点 × 可以停止" : "此处仅演示交互，不调用模型。草稿保存在本浏览器。"}</div></div></section></div>`
+      header(partner().name) +
+      `<div class="chat-layout"><aside class="page-margin" aria-hidden="true"><span>留一点空白</span><div class="day">慢慢</div><span>把今天写在这里</span><p>不必每一页，<br>都有答案。</p><svg class="tiny-flower" viewBox="0 0 80 150" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M40 140V40m0 70q-35-20-29-37 26 0 29 37m0-30q32-18 27-32-25 0-27 32M40 40q-30-12-19-24 12-12 19 7 8-22 21-10 12 13-21 27m0 0q-18 15-28 0 6-14 28 0m0 0q25-15 31 0-12 15-31 0"/></svg></aside><section class="conversation" aria-label="当前会话"><div class="messages" id="messages" data-cid="${c.id}">${c.messages.map(message).join("")}</div><div class="composer">${attachment ? `<span class="attachment">附件示例：${esc(attachment)} <button data-action="remove-file" aria-label="移除示例附件">×</button></span>` : ""}<form data-form="send"><button type="button" class="icon" data-action="attach" aria-label="添加示例附件">＋</button><textarea aria-label="消息" name="message" rows="1" placeholder="写一句，或者慢慢说…">${esc(state.drafts[c.id] || "")}</textarea><button class="send" aria-label="${generation?.cid === c.id ? "停止生成" : "发送消息"}" data-action="${generation?.cid === c.id ? "stop" : "send"}" type="${generation?.cid === c.id ? "button" : "submit"}">${generation?.cid === c.id ? "×" : "↗"}</button></form><div class="composer-note">${generation?.cid === c.id ? "示例回复中，点 × 可以停止" : "此处仅演示交互，不调用模型。草稿保存在本浏览器。"}</div></div></section></div>`
     );
   }
   function sessions() {
@@ -846,6 +954,10 @@
   }
   let carouselCleanup = null;
   function render() {
+    const previousList = document.getElementById("messages"),
+      previousScroll = previousList?.scrollTop || 0,
+      previousCid = previousList?.dataset.cid;
+    thoughtObservers.splice(0).forEach((observer) => observer.disconnect());
     carouselCleanup?.();
     carouselCleanup = null;
     annotated.forEach((a) => a.remove());
@@ -875,7 +987,24 @@
     setupCarousel();
     document.fonts.ready.then(() => requestAnimationFrame(annotate));
     const messages = document.getElementById("messages");
-    if (messages) messages.scrollTop = messages.scrollHeight;
+    if (messages) {
+      hydrateChat();
+      if (previousCid === route.cid && !chatFollow)
+        messages.scrollTop = previousScroll;
+      else {
+        messages.scrollTop = messages.scrollHeight;
+        chatFollow = true;
+      }
+      messages.addEventListener(
+        "scroll",
+        () => {
+          chatFollow =
+            messages.scrollHeight - messages.scrollTop - messages.clientHeight <
+            56;
+        },
+        { passive: true },
+      );
+    }
   }
   function nav() {
     const c = route.page === "chat";
@@ -933,6 +1062,7 @@
       return;
     }
     if (!text.trim() && !attachment) return;
+    chatFollow = true;
     c.messages.push({
       role: "user",
       text:
@@ -959,9 +1089,10 @@
         i += 2;
         const el = app.querySelector(`[data-message="${mid}"] .message-text`);
         if (el) {
-          el.textContent = m.text;
+          const follow = chatFollow;
+          renderChatText(el, m.text);
           const list = document.getElementById("messages");
-          list.scrollTop = list.scrollHeight;
+          if (follow) list.scrollTop = list.scrollHeight;
         }
         if (i >= response.length) {
           clearInterval(generation.timer);
@@ -986,6 +1117,7 @@
   }
   document.addEventListener("input", (e) => {
     if (e.target.matches(".composer textarea")) {
+      fitComposer(e.target);
       state.drafts[conv().id] = e.target.value;
       persist();
     } else if (e.target.closest("form") && !e.target.closest("dialog"))
@@ -1061,6 +1193,20 @@
     true,
   );
   document.addEventListener("click", async (e) => {
+    const copy = e.target.closest("[data-copy-code]");
+    if (copy) {
+      const code = copy.closest(".code-block")?.querySelector("code");
+      try {
+        await navigator.clipboard.writeText(code?.textContent || "");
+        copy.textContent = "已复制";
+        setTimeout(() => {
+          if (copy.isConnected) copy.textContent = "复制";
+        }, 1200);
+      } catch {
+        notice("复制失败，请长按选择代码。");
+      }
+      return;
+    }
     const b = e.target.closest("[data-action]");
     if (!b || b.disabled) return;
     const a = b.dataset.action,
@@ -1150,32 +1296,15 @@
       return;
     }
     if (a === "thought") {
-      const t = b.closest("article").querySelector(".thought"),
+      const article = b.closest("article"),
+        shell = article.querySelector(".thought-shell"),
         opening = b.getAttribute("aria-expanded") !== "true";
-      const thoughtTicket = (t._ticket || 0) + 1;
-      t._ticket = thoughtTicket;
-      t.getAnimations().forEach((animation) => animation.cancel());
       b.setAttribute("aria-expanded", String(opening));
       if (opening) {
-        t.hidden = false;
-        if (
-          !reduced() &&
-          !document.documentElement.classList.contains("keyboard")
-        )
-          t.animate(
-            [
-              { opacity: 0, transform: "translateY(-4px)" },
-              { opacity: 1, transform: "translateY(0)" },
-            ],
-            { duration: 200, easing: "cubic-bezier(.23,1,.32,1)" },
-          );
-      } else {
-        if (!reduced())
-          await t
-            .animate([{ opacity: 1 }, { opacity: 0 }], { duration: 125 })
-            .finished.catch(() => {});
-        if (t._ticket === thoughtTicket) t.hidden = true;
-      }
+        expandedThoughts.add(article.dataset.message);
+        chatFollow = false;
+      } else expandedThoughts.delete(article.dataset.message);
+      animateThought(shell, opening);
       return;
     }
     if (a === "attach") {

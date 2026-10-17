@@ -4,6 +4,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(root, "../..");
+const sharedAssets = new Set([
+  "/shared/richtext.js",
+  "/shared/vendor/markdown-it/markdown-it.min.js",
+  "/shared/vendor/markdown-it/markdown-it-task-lists.min.js",
+  "/shared/vendor/dompurify/purify.min.js",
+  "/shared/vendor/highlight/highlight.min.js",
+  "/shared/vendor/highlight/github.min.css",
+  "/shared/vendor/katex/katex.min.js",
+  "/shared/vendor/katex/katex.min.css",
+  "/shared/vendor/katex/contrib/mhchem.min.js",
+  "/shared/vendor/katex/contrib/auto-render.min.js",
+]);
+
 export function makeServer() {
   return http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -29,6 +42,13 @@ export function makeServer() {
     }
     if (name === "/spark-pet.js")
       file = path.join(repo, "ui/spark-demo/dist-pet/spark-pet.js");
+    else if (
+      sharedAssets.has(name) ||
+      /^\/shared\/vendor\/katex\/fonts\/KaTeX_[a-zA-Z0-9_-]+\.(woff2?|ttf)$/.test(
+        name,
+      )
+    )
+      file = path.join(repo, "ui", name.slice("/shared/".length));
     else if (/^\/fonts\/(400\.css|files\/[a-zA-Z0-9-]+\.woff2)$/.test(name))
       file = path.join(repo, "ui/vendor/fonts/lxgw-wenkai", name.slice(7));
     else if (
@@ -56,6 +76,8 @@ export function makeServer() {
           ".js": "text/javascript; charset=utf-8",
           ".svg": "image/svg+xml",
           ".woff2": "font/woff2",
+          ".woff": "font/woff",
+          ".ttf": "font/ttf",
         }[path.extname(file)] || "application/octet-stream";
       res.writeHead(200, {
         "content-type": type,

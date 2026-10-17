@@ -26,6 +26,11 @@ try {
   );
   const denied = await fetch(base + "/../../package.json");
   check("server refuses non-prototype files", denied.status === 404);
+  const sharedDenied = await fetch(base + "/shared/config/load.js");
+  check(
+    "shared assets remain explicitly restricted",
+    sharedDenied.status === 404,
+  );
   const write = await fetch(base + "/app.js", {
     method: "POST",
     body: "fixture",
@@ -72,10 +77,172 @@ try {
     await page.locator(".conversation").isVisible(),
   );
   check(
+    "chat header is 50px",
+    Math.abs((await page.locator(".chat-header").boundingBox()).height - 50) <
+      1,
+  );
+  check(
+    "header has no avatar or subtitle",
+    (await page.locator(".chat-header .avatar,.chat-header small").count()) ===
+      0,
+  );
+  check(
+    "assistant names are not repeated beside avatars",
+    (await page.locator(".message-head small").count()) === 0,
+  );
+  check(
+    "header name is physically centered",
+    await page.locator(".chat-header h1").evaluate((el) => {
+      const a = el.getBoundingClientRect(),
+        b = el.closest("header").getBoundingClientRect();
+      return Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) < 1;
+    }),
+  );
+  check(
+    "AI body is 16px with compact paragraphs",
+    await page
+      .locator(".message.assistant .message-text")
+      .first()
+      .evaluate((el) => {
+        const css = getComputedStyle(el),
+          p = el.querySelector("p");
+        return (
+          css.fontSize === "16px" &&
+          Number.parseFloat(css.lineHeight) <= 28.8 &&
+          Number.parseFloat(getComputedStyle(p).marginBottom) <= 2
+        );
+      }),
+  );
+  check(
+    "composer has no top divider or rectangle",
+    await page.locator(".composer").evaluate((el) => {
+      const css = getComputedStyle(el),
+        input = getComputedStyle(el.querySelector("textarea"));
+      return (
+        css.borderTopWidth === "0px" &&
+        input.borderTopWidth === "0px" &&
+        input.borderLeftWidth === "0px" &&
+        input.borderRightWidth === "0px"
+      );
+    }),
+  );
+  check(
+    "only composer bottom stroke is present",
+    await page
+      .locator(".composer form")
+      .evaluate((el) =>
+        getComputedStyle(el, "::after").backgroundImage.includes("svg"),
+      ),
+  );
+  check(
+    "user bubble corners are soft",
+    await page
+      .locator(".message.user .message-text")
+      .first()
+      .evaluate((el) => {
+        const c = getComputedStyle(el);
+        return (
+          Number.parseFloat(c.borderTopLeftRadius) >= 18 &&
+          Number.parseFloat(c.borderTopRightRadius) >= 18 &&
+          Number.parseFloat(c.borderBottomRightRadius) >= 18 &&
+          c.borderTopWidth === "0px"
+        );
+      }),
+  );
+  const field = page.getByLabel("消息", { exact: true });
+  const oneLine = (await field.boundingBox()).height;
+  await field.fill("第一行\n第二行\n第三行\n第四行");
+  check(
+    "composer grows with multiline input",
+    (await field.boundingBox()).height > oneLine + 40,
+  );
+  await field.fill("");
+  check(
+    "same existing safe Markdown renderer is used",
+    await page.evaluate(() => YanlanRichText.versions.markdownIt === "14.1.0"),
+  );
+  const markdownChecks = await page.evaluate(() => {
+    const fixture = document.createElement("div");
+    fixture.className = "message-text";
+    document.querySelector(".messages").append(fixture);
+    YanlanRichText.renderInto(
+      fixture,
+      "第一段\n普通换行\n\n**第二段**\n\n```js\nconst sky = 1;\n```\n\n$E=mc^2$\n\n<script>window.__unsafe=true</script>",
+    );
+    const result = {
+      paragraphs: fixture.querySelectorAll("p").length,
+      bold: !!fixture.querySelector("strong"),
+      code: !!fixture.querySelector("pre code"),
+      math: !!fixture.querySelector(".katex"),
+      safe: !fixture.querySelector("script") && !window.__unsafe,
+      gap: Number.parseFloat(
+        getComputedStyle(fixture.querySelector("p")).marginBottom,
+      ),
+    };
+    fixture.remove();
+    return result;
+  });
+  check(
+    "Markdown, code, math and safe fallback work",
+    markdownChecks.paragraphs >= 2 &&
+      markdownChecks.bold &&
+      markdownChecks.code &&
+      markdownChecks.math &&
+      markdownChecks.safe &&
+      markdownChecks.gap <= 2,
+  );
+  check(
     "no permanent bottom tabs",
     (await page.locator(".tab-bar").count()) === 0,
   );
+  check(
+    "thought entry is at reply top right",
+    await page
+      .locator(".thought-trigger")
+      .first()
+      .evaluate((el) => {
+        const a = el.getBoundingClientRect(),
+          r = el.closest("article").getBoundingClientRect();
+        return Math.abs(a.right - r.right) < 2;
+      }),
+  );
   await page.locator("[data-action=thought]").first().click();
+  check(
+    "thought uses 300ms accordion animation",
+    await page
+      .locator(".thought-shell")
+      .first()
+      .evaluate((el) =>
+        el.getAnimations().some((a) => a.effect.getTiming().duration === 300),
+      ),
+  );
+  await page.waitForTimeout(330);
+  check(
+    "thought has no colored border",
+    await page
+      .locator(".thought")
+      .first()
+      .evaluate((el) => {
+        const s = getComputedStyle(el);
+        return s.borderLeftWidth === "0px" && s.borderTopWidth === "0px";
+      }),
+  );
+  const thoughtBefore = (
+    await page.locator(".thought-shell").first().boundingBox()
+  ).height;
+  await page
+    .locator(".thought")
+    .first()
+    .evaluate((el) =>
+      el.append(
+        document.createTextNode("\n" + "公开摘要流式更新测试。".repeat(12)),
+      ),
+    );
+  check(
+    "expanded thought accommodates new content",
+    (await page.locator(".thought-shell").first().boundingBox()).height >
+      thoughtBefore,
+  );
   check(
     "public summary expands",
     await page.locator(".thought").first().isVisible(),
@@ -86,6 +253,18 @@ try {
     "public summary collapses",
     !(await page.locator(".thought").first().isVisible()),
   );
+  const trigger = page.locator("[data-action=thought]").first();
+  await trigger.click();
+  await trigger.click();
+  await trigger.click();
+  await page.waitForTimeout(350);
+  check(
+    "rapid thought toggles end in matching state",
+    (await page.locator(".thought-shell").first().isVisible()) &&
+      (await trigger.getAttribute("aria-expanded")) === "true",
+  );
+  await trigger.click();
+  await page.locator(".thought-shell").first().waitFor({ state: "hidden" });
   const spark = page.locator("#floatingSpark");
   const initialSpark = await spark.boundingBox();
   await page.evaluate(
@@ -126,8 +305,38 @@ try {
   await page.getByLabel("消息", { exact: true }).fill("这是虚构的原型测试");
   await click("send");
   await page.getByLabel("停止生成", { exact: true }).waitFor();
-  await page.waitForTimeout(250);
+  await page
+    .locator(".message.assistant")
+    .last()
+    .locator(".thought-trigger")
+    .click();
+  await page.waitForTimeout(330);
+  check(
+    "streamed answer uses the same Markdown paragraph layout",
+    await page
+      .locator(".message.assistant")
+      .last()
+      .locator(".message-text")
+      .evaluate(
+        (el) =>
+          !!el.querySelector("p") && getComputedStyle(el).fontSize === "16px",
+      ),
+  );
+
   await page.getByLabel("停止生成", { exact: true }).click();
+  check(
+    "stopping preserves expanded public summary",
+    (await page
+      .locator(".message.assistant")
+      .last()
+      .locator(".thought-trigger")
+      .getAttribute("aria-expanded")) === "true" &&
+      (await page
+        .locator(".message.assistant")
+        .last()
+        .locator(".thought-shell")
+        .isVisible()),
+  );
   check(
     "stop halts simulated generation",
     await page.getByLabel("发送消息", { exact: true }).isVisible(),
@@ -145,6 +354,9 @@ try {
     "draft preserved through navigation",
     (await page.getByLabel("消息", { exact: true }).inputValue()) ===
       "没有丢失的示例草稿",
+  );
+  await page.waitForFunction(
+    () => getComputedStyle(document.getElementById("notice")).opacity === "0",
   );
   await page.screenshot({
     path: new URL("./screenshots/phone-chat.png", import.meta.url).pathname,
