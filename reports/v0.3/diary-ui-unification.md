@@ -35,3 +35,13 @@
 - 日志：`/tmp/yanlan-diary-unified-{browser,demo,contracts,lint,typecheck}.log`。
 
 所有浏览器数据均为虚构。真实账号登录后调用模型/工具仍待人工验收。
+
+## 已部署验证
+
+前端代码提交：`35b54ce8baa268dd8e8a3ac509bfd64e940058f3`，已推送 `codex/yanlan-diary-live-v1`。不可变 release 为 `/home/codexdev/workspaces/yanlan-diary-live-releases/35b54ce8baa268dd8e8a3ac509bfd64e940058f3`，前一版 `4f0d455eefb55648dfe92ab17f891cce41ae7f75` 保留。
+
+同一验收地址：**https://mods-buffalo-hometown-field.trycloudflare.com/**。
+
+公网资源 SHA-256 与已提交源码一致；旧 `/legacy/manage.js`、`/legacy/constellation.css` 返回 404。未登录 session/agents 返回 401，外源写入返回 403，后端 readyz 200；登录页在 320/390/768/1280 宽度无横向溢出、无浏览器错误。没有使用真实账号自动登录，模型请求数为 0。证据：`/tmp/yanlan-diary-unified-public.log`。
+
+更新只重启 `yanlan-diary-connected.service`；隧道未重启。Yanlan 后端/Worker 与 RikkaHub Gateway/Worker 的 ActiveState、MainPID、启动时间在部署前后逐字相同，证据为 `/tmp/yanlan-diary-unified-services-{before,after}.txt`。正式域名未切换。
