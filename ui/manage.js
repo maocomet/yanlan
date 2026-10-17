@@ -545,14 +545,14 @@
       await render();
     });
   }
-  async function providers(target=content,embedded=false) {
+  async function providers(target=content,embedded=false,onlyId=null) {
     let localBusy=false;const bindAction=embedded?(fn=>async e=>{e?.preventDefault();if(localBusy)return;localBusy=true;const controls=[...target.querySelectorAll('button,input,select')].filter(el=>!el.disabled);controls.forEach(el=>el.disabled=true);try{await fn(e);}catch(error){window.showToast?.(error.message);}finally{localBusy=false;controls.forEach(el=>{if(el.isConnected)el.disabled=false;});}}):action;
     const connections =
       (await api("/provider-connections")).provider_connections || [];
     if(!target?.isConnected||(embedded&&!window.YanlanGate6?.state.authenticated))return;
     target.innerHTML = `<p class="v03-hint">共享连接的 API Key 仅写入服务器加密存储，保存后不会回显。兼容服务只允许公开 HTTPS 域名。</p><div data-providers></div><h2>添加兼容提供商</h2><form data-provider>${field("名称", "name")}${field("Base URL，例如 https://api.example.com/v1", "url", "", "url")}${field("API Key", "key", "", "password")}<button class="action">加密保存连接</button></form>`;
     if(embedded){target.querySelector('[data-provider]').hidden=true;target.querySelector('h2').hidden=true;}
-    for (const p of connections.filter(p=>!embedded||p.provider==='openai-compatible')) {
+    for (const p of connections.filter(p=>onlyId?p.id===onlyId:(!embedded||p.provider==='openai-compatible'))) {
       const c = document.createElement("article");
       c.className = "v03-card";
       c.innerHTML = `<strong>${esc(p.name)}</strong><p class="v03-hint">${esc(p.provider)} · ${esc(p.status)}</p><div class="v03-actions">${button("读取模型列表", "data-models")}${button("连接测试（不发聊天请求）", "data-test")}${p.provider === "openai-compatible" ? button("手动添加模型", "data-manual") : ""}</div><div data-model-list></div><details><summary>修改连接</summary><form data-edit-provider>${field("名称", "name", p.name)}${field("Base URL", "url", p.base_url || "", "url")}<label><input type=checkbox name=enabled ${p.enabled ? "checked" : ""}>启用此连接</label><button class="action">保存连接修改</button><p class="v03-hint">更换 API Key 请创建新连接，再为助手选择新连接；旧快照会保留原凭据版本。</p></form></details>`;
@@ -566,13 +566,13 @@
             enabled: f.elements.namedItem("enabled").checked,
           },
         });
-        await providers(target,embedded);
+        await providers(target,embedded,onlyId);
       });
       c.querySelector("[data-test]").onclick = bindAction(async () => {
         await api("/provider-connections/" + enc(p.id) + "/test", {
           method: "POST",
         });
-        await providers(target,embedded);
+        await providers(target,embedded,onlyId);
       });
       c.querySelector("[data-models]").onclick = bindAction(async () => {
         const result = await api(
@@ -619,7 +619,7 @@
       } finally {
         f.elements.namedItem("key").value = "";
       }
-      await providers(target,embedded);
+      await providers(target,embedded,onlyId);
     });
   }
   async function mcps() {

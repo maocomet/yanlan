@@ -1,0 +1,860 @@
+import http from "node:http";
+import assert from "node:assert/strict";
+import { chromium } from "@playwright/test";
+import { makeConnectedServer } from "./serve.mjs";
+const checked = [];
+const check = (name, value) => {
+  assert.ok(value, name);
+  checked.push(name);
+  console.log("PASS", name);
+};
+const fixture = () => ({
+  agents: [
+    {
+      id: "a1",
+      name: "真实接口测试伙伴",
+      status: "active",
+      configuration_state: "ready",
+    },
+    {
+      id: "a2",
+      name: "独立伙伴二",
+      status: "active",
+      configuration_state: "ready",
+    },
+  ],
+  profiles: {
+    a1: { system_prompt: "数据库接口测试提示词", avatar_emoji: "☾", about: "" },
+    a2: { system_prompt: "另一位伙伴", avatar_emoji: "✿", about: "" },
+  },
+  runtime: {
+    a1: {
+      runtime_type: "openai-compatible",
+      provider_connection_id: "p1",
+      model: "fixture-model",
+      params: { temperature: 0.6, stream: true, retained: "keep" },
+      capabilities: { tools: true },
+    },
+    a2: {
+      runtime_type: "openai-compatible",
+      provider_connection_id: "p1",
+      model: "fixture-model",
+      params: { stream: true },
+      capabilities: { tools: true },
+    },
+  },
+  settings: {
+    a1: { memory: "off", tools: { memory_query: false } },
+    a2: { memory: "off", tools: {} },
+  },
+  links: { a1: [{ mcp_server_id: "s1", enabled: 1 }], a2: [] },
+  conversations: [
+    { id: "c1", agent_id: "a1", title: "已有真实格式会话", status: "active" },
+    { id: "c2", agent_id: "a2", title: "另一位伙伴的会话", status: "active" },
+  ],
+  messages: {
+    c1: [
+      {
+        id: "m0",
+        role: "assistant",
+        content: "旧消息正文",
+        reasoning: "已有公开摘要",
+        conversation_seq: 1,
+      },
+    ],
+    c2: [],
+  },
+  connections: [
+    {
+      id: "p1",
+      name: "测试兼容提供商",
+      provider: "openai-compatible",
+      enabled: 1,
+      base_url: "https://example.com/v1",
+    },
+  ],
+  servers: [
+    {
+      id: "s1",
+      name: "MCP 测试服务器",
+      enabled: 1,
+      transport: "streamable-http",
+      auth_type: "none",
+      url: "https://example.com/mcp",
+      status: "ok",
+    },
+  ],
+  pref: null,
+  generations: new Map(),
+  idempotency: new Map(),
+  calls: [],
+  headers: [],
+  avatars: [],
+  me: null,
+  memories: [],
+});
+const data = fixture();
+let logged = false,
+  next = 1;
+const timers = new Set();
+function answer(res, status, obj, headers = {}) {
+  res.writeHead(status, { "content-type": "application/json", ...headers });
+  res.end(JSON.stringify(obj));
+}
+const backend = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://fixture");
+  const path = url.pathname.replace("/api/v1", "");
+  let body = "";
+  for await (const part of req) body += part;
+  let input;
+  try {
+    input = body ? JSON.parse(body) : {};
+  } catch {
+    input = {};
+  }
+  if (
+    !["GET", "HEAD"].includes(req.method) &&
+    req.headers.origin &&
+    new URL(req.headers.origin).host !== req.headers.host
+  )
+    return answer(res, 403, { error: { code: "forbidden" } });
+  data.calls.push({
+    path,
+    method: req.method,
+    key: req.headers["idempotency-key"],
+  });
+  if (path === "/auth/login") {
+    logged = true;
+    return answer(
+      res,
+      200,
+      { authenticated: true },
+      {
+        "set-cookie":
+          "yanlan_session=fixture-only; HttpOnly; SameSite=Strict; Path=/",
+      },
+    );
+  }
+  if (path === "/auth/status")
+    return answer(res, 200, { setup_required: false });
+  if (!logged || !req.headers.cookie?.includes("yanlan_session="))
+    return answer(res, 401, {
+      error: {
+        code: "session_invalid",
+        technical_details: { private: "never show" },
+      },
+    });
+  if (path === "/auth/refresh")
+    return answer(res, 200, { authenticated: true });
+  if (path === "/auth/session")
+    return answer(res, 200, {
+      authenticated: true,
+      device_id: "fixture-device",
+    });
+  if (path === "/auth/logout") {
+    logged = false;
+    return answer(res, 200, {});
+  }
+  if (path === "/me/preferences") {
+    if (req.method === "PUT") {
+      if (data.pref && req.headers["if-match"] !== `"v${data.pref.version}"`)
+        return answer(res, 409, { error: { code: "version_conflict" } });
+      const merge = (a, b) => {
+        for (const [k, v] of Object.entries(b)) {
+          if (v && typeof v === "object" && !Array.isArray(v))
+            a[k] = merge(a[k] && typeof a[k] === "object" ? a[k] : {}, v);
+          else a[k] = v;
+        }
+        return a;
+      };
+      data.pref = {
+        version: (data.pref?.version || 0) + 1,
+        data: merge(data.pref?.data || {}, input.data),
+      };
+    }
+    return answer(res, 200, { preferences: data.pref });
+  }
+  if (path === "/agents" && req.method === "GET")
+    return answer(res, 200, { agents: data.agents, next_cursor: null });
+  if (path === "/agents" && req.method === "POST") {
+    const id = "a" + (data.agents.length + 1),
+      agent = {
+        id,
+        name: input.name,
+        status: "active",
+        configuration_state: "pending",
+      };
+    data.agents.push(agent);
+    data.profiles[id] = { system_prompt: "", about: "", avatar_emoji: "" };
+    data.settings[id] = { memory: "off", tools: {} };
+    data.links[id] = [];
+    return answer(res, 201, { agent, profile: data.profiles[id] });
+  }
+  let m = path.match(/^\/agents\/([^/]+)(.*)$/);
+  if (m) {
+    const [, id, suffix] = m,
+      p = data.agents.find((a) => a.id === id);
+    if (!p) return answer(res, 404, { error: { code: "not_found" } });
+    if (!suffix) {
+      if (req.method === "PATCH") Object.assign(p, input);
+      return answer(res, 200, {
+        agent: p,
+        profile: data.profiles[id],
+        runtime_config: data.runtime[id] || null,
+      });
+    }
+    if (suffix === "/profile") {
+      Object.assign(data.profiles[id], input);
+      return answer(res, 200, { profile: data.profiles[id] });
+    }
+    if (suffix === "/runtime") {
+      data.runtime[id] = { ...input };
+      return answer(res, 200, { runtime_config: data.runtime[id] });
+    }
+    if (suffix === "/configuration/complete") {
+      p.configuration_state = "ready";
+      return answer(res, 200, { agent: p });
+    }
+    if (suffix === "/settings") {
+      if (req.method === "PUT") data.settings[id] = input;
+      return answer(res, 200, { settings: data.settings[id] });
+    }
+    if (suffix === "/avatar") return answer(res, 200, { avatar: null });
+    if (suffix === "/tool-catalog")
+      return answer(res, 200, {
+        tools: [
+          {
+            name: "web_search",
+            kind: "builtin",
+            available: true,
+            effective: data.settings[id].tools.web_search !== false,
+          },
+          { name: "set_my_avatar", kind: "builtin", available: true },
+          {
+            name: "memory_query",
+            kind: "builtin",
+            available: data.settings[id].memory === "managed",
+          },
+          { name: "read_notes", kind: "mcp", server_id: "s1", available: true },
+          {
+            name: "blocked_name",
+            kind: "mcp",
+            server_id: "s1",
+            available: false,
+            unavailable_reason: "工具名称冲突",
+          },
+        ],
+      });
+    if (suffix === "/mcp-links")
+      return answer(res, 200, { mcp_links: data.links[id] });
+    if (suffix === "/mcp-links/s1") {
+      data.links[id] = [{ mcp_server_id: "s1", enabled: input.enabled }];
+      return answer(res, 200, { mcp_link: data.links[id][0] });
+    }
+    if (suffix === "/memories" || suffix === "/memories/anchors")
+      return answer(res, 200, { memories: data.memories });
+    if (suffix === "/memories/create") {
+      const memory = {
+        id: "memory" + next++,
+        agent_id: id,
+        type: "LINK",
+        section: input.section,
+        title: input.title,
+        content: input.content,
+        keywords: input.keywords || [],
+        read_policy: input.read_policy || "MANUAL",
+        fixed_slot: null,
+      };
+      data.memories.push(memory);
+      return answer(res, 200, { memory });
+    }
+    if (suffix.startsWith("/social/")) return answer(res, 200, { result: [] });
+    if (suffix.startsWith("/memories/"))
+      return answer(res, 200, {
+        memory: data.memories.find((x) => x.id === suffix.split("/").at(-1)),
+      });
+  }
+  if (path === "/avatar-assets") {
+    if (req.method === "POST") {
+      const a = { id: "av" + next++, original_name: input.original_name };
+      data.avatars.push(a);
+      return answer(res, 201, { avatar_asset: a });
+    }
+    return answer(res, 200, { avatar_assets: data.avatars, next_cursor: null });
+  }
+  if (path === "/me/avatar") {
+    if (req.method === "PUT")
+      data.me = { avatar_asset_id: input.avatar_asset_id };
+    return answer(res, 200, { avatar: data.me });
+  }
+  if (path === "/provider-connections")
+    return answer(res, 200, { provider_connections: data.connections });
+  if (path === "/external-runtimes")
+    return answer(res, 200, { external_runtimes: [] });
+  if (path === "/claude-code/models")
+    return answer(res, 200, {
+      models: [
+        {
+          id: "claude-sonnet-4-5-20250929",
+          display_name: "Claude Sonnet 4.5",
+          availability: "unverified",
+        },
+        {
+          id: "claude-sonnet-4-6",
+          display_name: "Claude Sonnet 4.6",
+          availability: "unverified",
+        },
+      ],
+    });
+  if (
+    path === "/provider-connections/p1/models" ||
+    path === "/provider-connections/p1/models:refresh"
+  )
+    return answer(res, 200, {
+      models: [
+        { id: "fixture-model", display_name: "接口模型", available: true },
+        { id: "second-model", display_name: "第二个接口模型", available: true },
+        { id: "disabled-model", available: false },
+      ],
+      next_cursor: null,
+    });
+  if (path === "/mcp-servers/s1" && req.method === "PATCH") {
+    Object.assign(data.servers[0], input);
+    return answer(res, 200, { mcp_server: data.servers[0] });
+  }
+  if (path === "/mcp-servers")
+    return answer(res, 200, { mcp_servers: data.servers });
+  if (path === "/mcp-servers/s1/headers") {
+    if (req.method === "PUT") data.headers = input.headers;
+    return answer(res, 200, {
+      headers: data.headers.map((h) => ({ name: h.name, configured: true })),
+    });
+  }
+  if (path === "/conversations" && req.method === "GET")
+    return answer(res, 200, {
+      conversations: data.conversations.filter(
+        (c) => c.agent_id === url.searchParams.get("agent_id"),
+      ),
+      next_cursor: null,
+    });
+  if (path === "/conversations" && req.method === "POST") {
+    const conversation = {
+      id: "c" + next++,
+      agent_id: input.agent_id,
+      title: input.title,
+      status: "active",
+    };
+    data.conversations.push(conversation);
+    data.messages[conversation.id] = [];
+    return answer(res, 201, { conversation });
+  }
+  m = path.match(/^\/conversations\/([^/]+)\/messages$/);
+  if (m) {
+    const cid = m[1];
+    if (req.method === "GET")
+      return answer(res, 200, {
+        messages: [...data.messages[cid]].reverse(),
+        next_cursor: null,
+      });
+    const key = "message:" + req.headers["idempotency-key"];
+    if (data.idempotency.has(key))
+      return answer(res, 201, { message: data.idempotency.get(key) });
+    const message = {
+      id: "m" + next++,
+      role: "user",
+      content: input.content,
+      conversation_seq: data.messages[cid].length + 1,
+    };
+    data.messages[cid].push(message);
+    data.idempotency.set(key, message);
+    if (input.content === "cancel-before-generation") {
+      const t = setTimeout(() => answer(res, 201, { message }), 300);
+      timers.add(t);
+      return;
+    }
+    return answer(res, 201, { message });
+  }
+  m = path.match(/^\/conversations\/([^/]+)\/generations$/);
+  if (m) {
+    const cid = m[1],
+      key = "gen:" + req.headers["idempotency-key"];
+    if (data.idempotency.has(key))
+      return answer(res, 202, {
+        generation: { generation_id: data.idempotency.get(key) },
+      });
+    const id = "g" + next++,
+      output = {
+        id: "out" + next++,
+        role: "assistant",
+        content: "",
+        reasoning: "",
+        conversation_seq: data.messages[cid].length + 1,
+      },
+      g = { id, cid, status: "running", events: [], output };
+    data.messages[cid].push(output);
+    data.generations.set(id, g);
+    data.idempotency.set(key, id);
+    let sequence = 0;
+    g.push = (type, payload) => {
+      const event = {
+        seq: ++sequence,
+        type,
+        payload: { generation_id: id, ...payload },
+      };
+      g.events.push(event);
+      g.sinks?.forEach((s) => s(event));
+    };
+    g.push("message.started", { message_id: output.id });
+    const slow =
+      input.message_ids &&
+      data.messages[cid].find((x) => x.id === input.message_ids[0])?.content ===
+        "slow-reply";
+    const chunks = ["这是", "真实协议", "的模拟回复"];
+    chunks.forEach((chunk, i) => {
+      const t = setTimeout(
+        () => {
+          if (g.status !== "running") return;
+          output.content += chunk;
+          g.push("text.delta", { message_id: output.id, delta: chunk });
+          if (i === 0) {
+            output.reasoning = "接口提供的公开摘要";
+            g.push("reasoning.delta", {
+              message_id: output.id,
+              delta: output.reasoning,
+            });
+          }
+          if (i === 2) {
+            g.status = "completed";
+            g.push("generation.completed", {});
+          }
+        },
+        (slow ? 1000 : 200) * (i + 1),
+      );
+      timers.add(t);
+    });
+    return answer(res, 202, { generation: { generation_id: id } });
+  }
+  m = path.match(/^\/generations\/([^/]+)(.*)$/);
+  if (m) {
+    const g = data.generations.get(m[1]);
+    if (!g) return answer(res, 404, { error: { code: "not_found" } });
+    if (!m[2])
+      return answer(res, 200, {
+        generation: { generation_id: g.id, status: g.status, error: null },
+      });
+    if (m[2] === "/abort") {
+      g.status = "aborted";
+      g.push("generation.aborted", {});
+      return answer(res, 200, { generation: { status: g.status } });
+    }
+    if (m[2] === "/stream") {
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+      });
+      let after = Number(req.headers["last-event-id"] || 0);
+      const send = (e) => {
+        if (e.seq <= after) return;
+        after = e.seq;
+        const bytes = Buffer.from(
+          `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e.payload)}\n\n`,
+        );
+        res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
+        res.write(bytes.subarray(Math.floor(bytes.length / 2)));
+        if (e.type.startsWith("generation.")) res.end();
+      };
+      g.events.forEach(send);
+      g.sinks ??= new Set();
+      g.sinks.add(send);
+      res.on("close", () => g.sinks.delete(send));
+      return;
+    }
+  }
+  return answer(res, 404, {
+    error: { code: "not_found", user_message: "Fixture route missing" },
+  });
+});
+await new Promise((r) => backend.listen(0, "127.0.0.1", r));
+const server = makeConnectedServer({ backendPort: backend.address().port });
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const base = "http://127.0.0.1:" + server.address().port;
+const browser = await chromium.launch({
+  headless: true,
+  executablePath:
+    "/tmp/yanlan-v03-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
+});
+try {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 } }),
+    errors = [];
+  p.setDefaultTimeout(15000);
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("dialog", (d) => d.accept());
+  await p.goto(base);
+  await p.locator("#live-login").waitFor();
+  check(
+    "live entry requires login",
+    await p.getByRole("heading", { name: "回到小屋" }).isVisible(),
+  );
+  await p.locator("[name=username]").fill("fixture-user");
+  await p.locator("[name=password]").fill("fixture-password");
+  await p.locator("#live-login button").click();
+  await p.locator(".conversation").waitFor();
+  check(
+    "diary font preserved with legacy components",
+    await p.evaluate(() =>
+      getComputedStyle(document.body).fontFamily.includes("LXGW WenKai"),
+    ),
+  );
+  check(
+    "loads backend messages instead of sample records",
+    (await p.locator(".message-text").first().innerText()).includes(
+      "旧消息正文",
+    ) && !(await p.locator("body").innerText()).includes("窗边还留着一点月光"),
+  );
+  check(
+    "live state never stores credentials or mock records",
+    await p.evaluate(
+      () =>
+        !localStorage.getItem("yanlan.diary.prototype.v1") &&
+        !JSON.stringify(localStorage).includes("fixture-password"),
+    ),
+  );
+  check(
+    "same-origin proxy preserves CSRF rejection semantics",
+    await p.evaluate(async () => {
+      const r = await fetch("/api/v1/auth/session");
+      return r.status === 200;
+    }),
+  );
+  const csrf = await fetch(base + "/api/v1/agents", {
+    method: "POST",
+    headers: {
+      Origin: "https://cross-site.invalid",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ name: "must-not-create" }),
+  });
+  check(
+    "proxy retains Origin and Host for backend CSRF guard",
+    csrf.status === 403 && data.agents.length === 2,
+  );
+  const denied = await fetch(base + "/../../.env");
+  check(
+    "connected server refuses arbitrary filesystem paths",
+    denied.status === 404,
+  );
+  const click = async (a) =>
+    p.locator(`#app [data-action="${a}"]`).first().click();
+  const nav = async (id) => {
+    if (!(await p.locator(".home-carousel").count())) await click("home");
+    if (id === "home") return;
+    await p.locator(".home-carousel").evaluate((el, id) => {
+      const b = el.querySelector(`[data-shortcut=${id}]`);
+      el.scrollTo({
+        left: ([...el.children].indexOf(b) * el.clientWidth) / 3,
+        behavior: "instant",
+      });
+    }, id);
+    await p.waitForFunction(
+      (id) =>
+        document
+          .querySelector(`[data-shortcut=${id}]`)
+          .getAttribute("aria-current") === "true",
+      id,
+    );
+    await p.waitForTimeout(250);
+    await p.locator(`[data-shortcut=${id}]`).click();
+  };
+  await p
+    .getByLabel("消息", { exact: true })
+    .fill("first-live-protocol-message");
+  await click("send");
+  await p.getByLabel("停止生成", { exact: true }).waitFor();
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "real protocol writes message then generation",
+    data.messages.c1.filter((m) => m.role === "user").length === 1 &&
+      data.generations.size === 1,
+  );
+  check(
+    "SSE deltas are decoded and persisted rendering matches",
+    (await p.locator(".message-text").last().innerText()).includes(
+      "这是真实协议的模拟回复",
+    ),
+  );
+  await p.locator(".thought-trigger").last().click();
+  check(
+    "reasoning from stream is visible",
+    await p.locator(".thought").last().isVisible(),
+  );
+  await p.getByLabel("消息", { exact: true }).fill("slow-reply");
+  await click("send");
+  await p.getByLabel("停止生成", { exact: true }).waitFor();
+  await p.getByLabel("停止生成", { exact: true }).click();
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "X invokes backend abort",
+    data.calls.some((c) => c.path.endsWith("/abort")),
+  );
+  const before = data.generations.size;
+  await p.getByLabel("消息", { exact: true }).fill("cancel-before-generation");
+  await click("send");
+  await p.getByLabel("停止生成", { exact: true }).click();
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "stop while sending prevents model generation",
+    data.generations.size === before,
+  );
+  await nav("partners");
+  await p.locator("[data-action=partner][data-id=a1]").first().click();
+  await click("prompt");
+  await p.locator("[name=prompt]").fill("只属于第一个伙伴的新提示词");
+  await p.getByRole("button", { name: "保存提示词" }).click();
+  await p.waitForFunction(() =>
+    document.querySelector(".saved").textContent.includes("服务器"),
+  );
+  check(
+    "prompt saved through scoped API",
+    data.profiles.a1.system_prompt === "只属于第一个伙伴的新提示词" &&
+      data.profiles.a2.system_prompt === "另一位伙伴",
+  );
+  await click("back");
+  await p.waitForURL("**/#partner");
+  await click("basic");
+  await p.getByLabel("助手名字").fill("新名字");
+  await p.waitForFunction(
+    () =>
+      document.querySelector("#basic-status").textContent === "已保存到服务器",
+  );
+  check("inline name server persistence", data.agents[0].name === "新名字");
+  await p.locator("[data-action=picker][data-id=model]").click();
+  await p.locator("[data-action=choose-model][data-id=second-model]").click();
+  await p.waitForFunction(
+    () =>
+      document.querySelector(".picker-current") !== null &&
+      document.querySelector("#app").textContent.includes("second-model"),
+  );
+  check(
+    "runtime change retains unedited parameters",
+    data.runtime.a1.model === "second-model" &&
+      data.runtime.a1.params.retained === "keep",
+  );
+  await click("back");
+  await p.waitForURL("**/#partner");
+  await click("tools");
+  await p.locator("[data-action=partner-mcp-card]").click();
+  check(
+    "unavailable MCP tool disabled",
+    await p.locator("[name=s1-blocked_name]").isDisabled(),
+  );
+  await p.locator("[name=s1-read_notes]").uncheck();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".tool-options .inline-status")
+      .textContent.includes("服务器"),
+  );
+  check(
+    "MCP tool permission saved for one partner",
+    data.settings.a1.tools.read_notes === false &&
+      data.settings.a2.tools.read_notes === undefined,
+  );
+  await p.locator("dialog [data-close]").click();
+  await p.locator("dialog").waitFor({ state: "hidden" });
+  await p.locator("[name=s1-on]").uncheck();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".switch-save-status")
+      .textContent.includes("服务器"),
+  );
+  check(
+    "server switch changes only partner link",
+    data.links.a1[0].enabled === false && data.servers[0].enabled === 1,
+  );
+  await click("back");
+  await p.waitForURL("**/#partner");
+  await click("memory");
+  await p.getByRole("switch").check();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".switch-save-status")
+      .textContent.includes("服务器"),
+  );
+  check(
+    "memory gate and all memory tools enabled",
+    data.settings.a1.memory === "managed" &&
+      data.settings.a1.tools.memory_query === true &&
+      data.settings.a2.memory === "off",
+  );
+  await p.locator("[data-action=zone][data-id=stars]").click();
+  await p.locator(".memory-scene").waitFor();
+  check(
+    "memory scene reuses backend implementation",
+    (await p.locator(".memory-scene [data-live-home]").count()) === 1,
+  );
+  await p.locator(".memory-scene [data-live-home]").click();
+  await p.waitForURL("**/#home");
+  await nav("settings");
+  await click("servers");
+  await p.locator("[data-action=server]").click();
+  await p.locator("[data-header-editor]").waitFor();
+  check(
+    "global MCP editor loads real header fields",
+    (await p.locator("[name=header-name]").count()) === 1 &&
+      (await p.locator("[name=header-value]").count()) === 1,
+  );
+  await p.locator("[name=header-name]").fill("X-Fixture");
+  await p.locator("[name=header-value]").fill("fictional-header-value");
+  await p.getByRole("button", { name: "加密保存请求头" }).click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[name=header-value]")
+      ?.placeholder.includes("已保存"),
+  );
+  check(
+    "real MCP header save does not echo values",
+    data.headers[0].value === "fictional-header-value" &&
+      (await p.locator("[name=header-value]").inputValue()) === "",
+  );
+  await p.locator("[name=live-global-mcp]").uncheck();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-live-global-mcp] .switch-save-status")
+      .textContent.includes("服务器"),
+  );
+  check(
+    "global MCP setting uses global API not partner link",
+    data.servers[0].enabled === false && data.links.a1[0].enabled === false,
+  );
+  await p.locator(".v03-panel [data-live-home]").click();
+  await p.waitForURL("**/#home");
+  for (const width of [320, 390, 768, 1280]) {
+    await p.setViewportSize({ width, height: 844 });
+    check(
+      "connected layout fits " + width,
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+  }
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.screenshot({ path: "/tmp/yanlan-diary-live-home.png" });
+  await nav("partners");
+  await p.locator("[data-action=partner][data-id=a1]").first().click();
+  await click("partner-history");
+  check(
+    "history excludes other partner",
+    (await p.locator("[data-action=open-chat][data-id=c2]").count()) === 0,
+  );
+  await nav("partners");
+  await p.locator("[data-action=partner][data-id=a1]").first().click();
+  await click("model");
+  await p.locator("[name=about]").fill("未手动保存的文字");
+  await p.getByRole("switch", { name: "允许模型使用已授权工具" }).uncheck();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".switch-save-status")
+      .textContent.includes("服务器"),
+  );
+  check(
+    "runtime toggle does not save unrelated text draft",
+    data.runtime.a1.capabilities.tools === false &&
+      data.profiles.a1.about === "",
+  );
+  await nav("partners");
+  await click("create-partner");
+  await p.locator("dialog [name=name]").fill("新建联网伙伴");
+  await p.getByRole("button", { name: "创建伙伴" }).click();
+  await p.waitForURL("**/#basic");
+  const created = data.agents.at(-1);
+  check(
+    "new agent creation enters real configuration",
+    created.name === "新建联网伙伴" &&
+      created.configuration_state === "pending",
+  );
+  await p.locator("[data-action=picker][data-id=provider]").click();
+  await p.locator("[data-action=choose-provider]").first().click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".picker-current")
+      ?.textContent.includes("测试兼容提供商"),
+  );
+  check(
+    "choosing runtime completes pending agent configuration",
+    created.configuration_state === "ready" &&
+      data.runtime[created.id].model === "fixture-model",
+  );
+  await nav("chat");
+  await click("new-chat");
+  await p
+    .locator(`dialog [data-action=start-chat][data-id=${created.id}]`)
+    .click();
+  await p.waitForURL("**/#chat");
+  check(
+    "new conversation uses selected agent",
+    data.conversations.at(-1).agent_id === created.id,
+  );
+  await p.getByLabel("消息", { exact: true }).fill("保留但不发送的草稿");
+  await p.reload();
+  await p.locator(".conversation").waitFor();
+  check(
+    "live draft survives reload without extra sends",
+    (await p.getByLabel("消息", { exact: true }).inputValue()) ===
+      "保留但不发送的草稿",
+  );
+  await p.getByLabel("消息", { exact: true }).fill("slow-reply");
+  await click("send");
+  const waitUntil = async (fn) => {
+    const end = Date.now() + 5000;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error("Fixture condition timed out");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  const cid = data.conversations.at(-1).id;
+  await waitUntil(() => !!data.pref?.data?.diary_v1?.active?.[cid]);
+  await p.waitForTimeout(1100);
+  await p.reload();
+  await p.locator(".conversation").waitFor();
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "reload resumes stream without duplicating database prefix",
+    (await p.locator(".message-text").last().innerText()).replace(/\s/g, "") ===
+      "这是真实协议的模拟回复",
+  );
+  check(
+    "session cookie is not readable by JavaScript",
+    await p.evaluate(() => !document.cookie.includes("yanlan_session")),
+  );
+  await nav("settings");
+  await click("live-logout");
+  await p.locator("#live-login").waitFor();
+  check(
+    "logout clears private screens and session drafts",
+    !(await p.locator("body").innerText()).includes("旧消息正文") &&
+      (await p.evaluate(
+        () => !sessionStorage.getItem("yanlan.diary.live.drafts.v1"),
+      )),
+  );
+  const protectedResponse = await fetch(base + "/api/v1/agents");
+  check(
+    "unauthenticated proxy request cannot read agents",
+    protectedResponse.status === 401,
+  );
+  check("no browser errors", errors.length === 0);
+  console.log(
+    JSON.stringify(
+      { passed: checked.length, checks: checked, errors },
+      null,
+      2,
+    ),
+  );
+} finally {
+  await browser.close();
+  server.closeAllConnections();
+  backend.closeAllConnections();
+  await Promise.all([
+    new Promise((r) => server.close(r)),
+    new Promise((r) => backend.close(r)),
+  ]);
+  for (const t of timers) clearTimeout(t);
+}

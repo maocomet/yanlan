@@ -1,0 +1,1702 @@
+/* Real-backend transport for the diary renderer. No demo records or browser-held credentials. */
+(() => {
+  "use strict";
+  const enc = encodeURIComponent;
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const state = {
+    version: 1,
+    last: "",
+    partners: [],
+    conversations: [],
+    providers: [],
+    servers: [],
+    avatars: [],
+    memories: [],
+    people: [],
+    drafts: {},
+    profile: { name: "猫猫" },
+    reduced: false,
+  };
+  const localCatalog = [];
+  let ui,
+    authenticated = false,
+    refreshPromise = null,
+    preferences = null,
+    serial = Promise.resolve(),
+    nameTimer,
+    nameTask = null,
+    attempt = null;
+  let sessionEpoch = 0,
+    remembered = "";
+  const flows = new Map(),
+    uploads = new Map();
+  const terminal = new Set(["completed", "aborted", "failed", "cancelled"]);
+  const knownErrors = {
+    validation_error: "输入未通过后端校验",
+    version_conflict: "设置已被其他页面更新，请重新读取",
+    forbidden: "当前操作没有权限",
+    invalid_state: "当前配置或会话状态不允许此操作",
+    provider_unconfigured: "请先完成连接与模型配置",
+    generation_in_progress: "这个会话已有回复正在生成，请先恢复它",
+    rate_limit: "操作太频繁，请稍后再试",
+    session_invalid: "请重新登录",
+    authentication_error: "账号或密码不正确",
+  };
+  function report(e) {
+    ui?.notice(e.message || "操作未完成，请重试");
+  }
+  function privateClear() {
+    authenticated = false;
+    sessionEpoch++;
+    sessionStorage.removeItem("yanlan.diary.live.drafts.v1");
+    for (const f of flows.values()) f.controller?.abort();
+    flows.clear();
+    uploads.clear();
+    attempt = null;
+    nameTask = null;
+    clearTimeout(nameTimer);
+    window.YanlanV03?.clearPrivateState();
+    window.YanlanMemoryScene?.clearPrivateState();
+    for (const key of [
+      "partners",
+      "conversations",
+      "providers",
+      "servers",
+      "avatars",
+      "memories",
+      "people",
+    ])
+      state[key].length = 0;
+    state.drafts = {};
+    state.profile = { name: "猫猫" };
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  }
+  async function request(path, options = {}, retry = true) {
+    if (!path.startsWith("/") || path.startsWith("//"))
+      throw new Error("接口路径无效");
+    const headers = new Headers(options.headers || {});
+    headers.set("Accept", "application/json");
+    let body = options.body;
+    if (body !== undefined && !(body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch("/api/v1" + path, {
+        ...options,
+        body,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+      });
+    } catch {
+      throw new Error("网络连接中断，未确认保存结果；请重试同一次操作");
+    }
+    if (response.status === 401 && retry && !path.startsWith("/auth/")) {
+      refreshPromise ??= request(
+        "/auth/refresh",
+        { method: "POST", body: {} },
+        false,
+      )
+        .then(
+          () => true,
+          () => false,
+        )
+        .finally(() => (refreshPromise = null));
+      if (await refreshPromise) return request(path, options, false);
+      privateClear();
+      void loginScreen().then(() => location.reload());
+      throw new Error("登录已失效，请重新登录");
+    }
+    const data =
+      response.status === 204 ? {} : await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = data.error || {};
+      const e = new Error(
+        error.user_message ||
+          knownErrors[error.code] ||
+          `请求未完成（${response.status}）`,
+      );
+      e.code = error.code;
+      e.status = response.status;
+      e.requestId = error.request_id;
+      throw e;
+    }
+    return data;
+  }
+  const api = request;
+  async function all(path, key) {
+    let out = [],
+      cursor = null;
+    const seen = new Set();
+    do {
+      const r = await api(
+        path +
+          (path.includes("?") ? "&" : "?") +
+          "limit=100" +
+          (cursor ? "&cursor=" + enc(cursor) : ""),
+      );
+      out.push(...(r[key] || []));
+      cursor = r.next_cursor || null;
+      if (cursor && seen.has(cursor))
+        throw new Error("分页游标重复，请稍后重试");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return out;
+  }
+  function queue(fn) {
+    const epoch = sessionEpoch;
+    const task = serial
+      .catch(() => {})
+      .then(async () => {
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        const result = await fn();
+        if (epoch !== sessionEpoch) throw new Error("旧会话已结束");
+        return result;
+      });
+    serial = task;
+    return task;
+  }
+  async function savePreferences(patch) {
+    return queue(async () => {
+      const current = (await api("/me/preferences")).preferences;
+      const result = await api("/me/preferences", {
+        method: "PUT",
+        headers: current ? { "If-Match": `"v${current.version}"` } : {},
+        body: { data: { diary_v1: patch }, merge: true },
+      });
+      preferences = result.preferences;
+      return preferences;
+    });
+  }
+  function prefs() {
+    return preferences?.data?.diary_v1 || {};
+  }
+  async function loginScreen() {
+    document.body.dataset.auth = "login";
+    const root = document.getElementById("app");
+    return new Promise((resolve) => {
+      root.innerHTML =
+        '<main class="page login-page"><h1>回到小屋</h1><p>登录 CC 上的 Yanlan 验收环境</p><form class="form" id="live-login"><label>账号<span class="sketch-field"><input name="username" autocomplete="username" required></span></label><label>云端密码<span class="sketch-field"><input type="password" name="password" autocomplete="current-password" required></span></label><button class="primary">登录</button><p role="alert" data-login-error></p></form><p class="fineprint">这里连接真实验收数据，不会导入原型示例。正式域名尚未切换。</p></main>';
+      root.querySelector("form").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target,
+          button = f.querySelector("button");
+        if (button.disabled) return;
+        button.disabled = true;
+        f.querySelector("[data-login-error]").textContent = "";
+        try {
+          await api(
+            "/auth/login",
+            {
+              method: "POST",
+              body: {
+                username: f.elements.username.value.trim(),
+                password: f.elements.password.value,
+              },
+            },
+            false,
+          );
+          authenticated = true;
+          document.body.dataset.auth = "ready";
+          resolve();
+        } catch (error) {
+          f.querySelector("[data-login-error]").textContent = error.message;
+        } finally {
+          f.elements.password.value = "";
+          button.disabled = false;
+        }
+      };
+    });
+  }
+  async function loadResources() {
+    const [agents, connections, externals, servers, avatars, me, pref] =
+      await Promise.all([
+        all("/agents", "agents"),
+        api("/provider-connections"),
+        api("/external-runtimes"),
+        api("/mcp-servers"),
+        all("/avatar-assets", "avatar_assets"),
+        api("/me/avatar"),
+        api("/me/preferences"),
+      ]);
+    preferences = pref.preferences;
+    state.profile = {
+      name: prefs().profile?.name || "猫猫",
+      avatar: me.avatar?.avatar_asset_id,
+    };
+    state.reduced = !!prefs().reduced;
+    state.partnerMode = prefs().partnerMode || "single";
+    state.homeShortcut = prefs().homeShortcut || "chat";
+    state.avatars = avatars.map((a) => ({
+      id: a.id,
+      label: a.original_name || "头像",
+      src: "/api/v1/avatar-assets/" + enc(a.id) + "/content",
+    }));
+    state.providers = [
+      ...(connections.provider_connections || []).map((r) => ({
+        id: "p:" + r.id,
+        name: r.name,
+        kind: r.provider,
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+      ...(externals.external_runtimes || []).map((r) => ({
+        id: "e:" + r.id,
+        name: r.name,
+        kind:
+          r.capabilities?.adapter === "claude-code"
+            ? "Claude Code"
+            : "external",
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+    ];
+    state.servers = (servers.mcp_servers || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      enabled: !!s.enabled,
+      tools: [],
+      _raw: s,
+    }));
+    state.partners = agents
+      .filter((a) => a.status === "active")
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        emoji: a.name.slice(0, 1),
+        about: "",
+        prompt: "",
+        model: "尚未配置",
+        tools: {},
+        servers: {},
+        _agent: a,
+      }));
+    for (const p of state.partners) {
+      await loadPartner(p.id);
+      await loadConversations(p.id);
+    }
+    state.last =
+      prefs().last && state.conversations.some((c) => c.id === prefs().last)
+        ? prefs().last
+        : state.conversations[0]?.id || "";
+  }
+  async function loadPartner(id) {
+    const p = state.partners.find((p) => p.id === id);
+    if (!p) return;
+    const base = "/agents/" + enc(id);
+    const [d, catalog, settings, links, avatar] = await Promise.all([
+      api(base),
+      api(base + "/tool-catalog"),
+      api(base + "/settings"),
+      api(base + "/mcp-links"),
+      api(base + "/avatar"),
+    ]);
+    const r = d.runtime_config,
+      provider =
+        r &&
+        state.providers.find(
+          (c) =>
+            c.id ===
+            (r.provider_connection_id
+              ? "p:" + r.provider_connection_id
+              : "e:" + r.external_runtime_config_id),
+        );
+    Object.assign(p, {
+      name: d.agent.name,
+      emoji: d.profile?.avatar_emoji || d.agent.name.slice(0, 1),
+      avatar: avatar.avatar?.avatar_asset_id,
+      prompt: d.profile?.system_prompt || "",
+      about: d.profile?.about || "",
+      temperature: r?.params?.temperature,
+      model: r?.model || "尚未配置",
+      modelId: r?.model || "",
+      connection: provider?.name || "尚未选择",
+      connectionId: provider?.id || "",
+      memory: settings.settings.memory === "managed",
+      tools: {},
+      servers: {},
+      localGroups: {},
+      _agent: d.agent,
+      _runtime: r,
+      _profile: d.profile,
+      _settings: settings.settings,
+      _catalog: catalog.tools || [],
+    });
+    for (const t of p._catalog)
+      p.tools[t.name] = settings.settings.tools[t.name] !== false;
+    for (const s of state.servers) {
+      const tools = p._catalog.filter(
+        (t) => t.kind === "mcp" && t.server_id === s.id,
+      );
+      s.tools = tools.map((t) => ({
+        id: t.name,
+        name: t.name,
+        available: t.available,
+        reason: t.unavailable_reason,
+      }));
+      p.servers[s.id] = {
+        on: (links.mcp_links || []).some(
+          (l) => l.mcp_server_id === s.id && !!l.enabled,
+        ),
+      };
+      for (const t of tools)
+        p.servers[s.id][t.name] = settings.settings.tools[t.name] !== false;
+    }
+    const locals = p._catalog.filter(
+      (t) => t.kind === "builtin" && !/^(memory_|social_)/.test(t.name),
+    );
+    p._locals = locals;
+    for (const t of locals)
+      p.localGroups[t.name] = { on: settings.settings.tools[t.name] !== false };
+    if (ui?.route().pid === id)
+      localCatalog.splice(
+        0,
+        localCatalog.length,
+        ...locals.map((t) => ({
+          id: t.name,
+          name: t.name,
+          tools: [{ id: t.name, name: t.name }],
+        })),
+      );
+    return p;
+  }
+  function mapMessage(m) {
+    return {
+      id: m.id,
+      role: m.role,
+      text: m.content || "",
+      thought: m.reasoning || "",
+      attachments: m.attachments || [],
+      seq: m.conversation_seq,
+    };
+  }
+  function mapConversation(c, old) {
+    const meta = prefs().conversations?.[c.id] || {};
+    return {
+      ...old,
+      id: c.id,
+      partner: c.agent_id,
+      title: meta.title || c.title || "新的一页",
+      archived: !!meta.archived,
+      lastOpenedAt: meta.opened_at,
+      messages: old?.messages || [],
+      _raw: c,
+    };
+  }
+  async function loadConversations(id) {
+    const rows = await all(
+      "/conversations?agent_id=" + enc(id),
+      "conversations",
+    );
+    const mapped = rows
+      .filter((c) => !c.deleted_at)
+      .map((c) =>
+        mapConversation(
+          c,
+          state.conversations.find((old) => old.id === c.id),
+        ),
+      );
+    state.conversations = state.conversations
+      .filter((c) => c.partner !== id)
+      .concat(mapped);
+  }
+  async function loadChat(cid) {
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c) return;
+    const rows = await all(
+      "/conversations/" + enc(cid) + "/messages",
+      "messages",
+    );
+    c.messages = rows
+      .filter((m) => !m.deleted_at)
+      .sort((a, b) => a.conversation_seq - b.conversation_seq)
+      .map(mapMessage);
+  }
+  async function loadModels(r) {
+    if (!r || !r.enabled) return;
+    let rows;
+    if (r.kind === "Claude Code")
+      rows = (await api("/claude-code/models")).models || [];
+    else if (r.kind === "external") rows = [];
+    else
+      rows = await all(
+        "/provider-connections/" + enc(r._raw.id) + "/models",
+        "models",
+      );
+    r.models = rows.map((m) => ({
+      id: m.id || m.model,
+      name: m.display_name || m.model || m.id,
+      status:
+        m.availability === "unverified"
+          ? "未验证"
+          : m.available === false
+            ? "不可用"
+            : m.availability || "",
+      available: m.available !== false,
+      raw: m,
+    }));
+  }
+  function runtimeBody(p, r, model) {
+    const old = p._runtime || {};
+    return {
+      runtime_type: r.id.startsWith("e:") ? "external" : r._raw.provider,
+      ...(r.id.startsWith("e:")
+        ? { external_runtime_config_id: r._raw.id }
+        : { provider_connection_id: r._raw.id }),
+      model,
+      params: {
+        ...(old.params || {}),
+        ...(r.kind === "Claude Code" ? { adapter: "claude-code" } : {}),
+      },
+      capabilities: {
+        ...(old.capabilities || {}),
+        ...(r.kind === "Claude Code" ? { adapter: "claude-code" } : {}),
+      },
+    };
+  }
+  async function updateRuntime(p, changes = {}) {
+    const fresh = (await api("/agents/" + enc(p.id))).runtime_config;
+    if (!fresh) throw new Error("请先在基础信息选择连接和模型");
+    const body = {
+      runtime_type: fresh.runtime_type,
+      model: fresh.model,
+      params: fresh.params,
+      capabilities: fresh.capabilities,
+      ...(fresh.provider_connection_id
+        ? { provider_connection_id: fresh.provider_connection_id }
+        : { external_runtime_config_id: fresh.external_runtime_config_id }),
+      ...changes,
+    };
+    await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
+  }
+  async function beforeNavigate(page, next) {
+    await flushName();
+    await serial.catch(() => {});
+    window.YanlanMemoryScene?.clearPrivateState();
+    window.YanlanV03?.clearPrivateState();
+    if (
+      ["partners", "sessions", "settings", "providers", "servers"].includes(
+        page,
+      )
+    )
+      await loadResources();
+    if (
+      next.pid &&
+      [
+        "partner",
+        "basic",
+        "prompt",
+        "tools",
+        "local-tools",
+        "memory",
+        "model",
+        "history",
+      ].includes(page)
+    )
+      await loadPartner(next.pid);
+    if (page === "basic") {
+      const p = state.partners.find((p) => p.id === next.pid);
+      for (const r of state.providers)
+        if (r.enabled) {
+          try {
+            await loadModels(r);
+          } catch {
+            r.models = [];
+          }
+        }
+      if (p) {
+        localCatalog.splice(
+          0,
+          localCatalog.length,
+          ...p._locals.map((t) => ({
+            id: t.name,
+            name: t.name,
+            tools: [{ id: t.name, name: t.name }],
+          })),
+        );
+      }
+    }
+    if (page === "history") await loadConversations(next.pid);
+    if (page === "chat") {
+      await loadChat(next.cid);
+      const active = flows.get(next.cid);
+      ui.setGeneration(active ? { cid: next.cid, id: active.id } : null);
+    }
+  }
+  async function bootstrap() {
+    document.body.dataset.mode = "live";
+    try {
+      await api("/auth/session", {}, false);
+      authenticated = true;
+    } catch {
+      await loginScreen();
+    }
+    document.body.dataset.auth = "ready";
+    try {
+      await loadResources();
+    } catch (e) {
+      document.getElementById("app").innerHTML =
+        '<main class="page"><h1>暂时无法读取小屋</h1><p>请检查网络并刷新页面重试。</p></main>';
+      throw e;
+    }
+    try {
+      state.drafts = JSON.parse(
+        sessionStorage.getItem("yanlan.diary.live.drafts.v1") || "{}",
+      );
+    } catch {
+      state.drafts = {};
+    }
+    remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
+    if (state.last) await loadChat(state.last);
+    return state;
+  }
+  function initialRoute() {
+    const c = state.conversations.find((c) => c.id === state.last);
+    return {
+      page: c ? "chat" : "home",
+      cid: c?.id || "",
+      pid: c?.partner || state.partners[0]?.id || "",
+    };
+  }
+  function pendingStatus(text) {
+    const n = document.querySelector(".composer-note");
+    if (n) n.textContent = text;
+  }
+  function opened(cid) {
+    if (!cid || !authenticated) return;
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c) return;
+    const now = new Date().toISOString();
+    c.lastOpenedAt = now;
+    state.last = cid;
+    void savePreferences({
+      last: cid,
+      conversations: { [cid]: { opened_at: now } },
+    }).catch(report);
+  }
+  async function perform(fn, form) {
+    const controls = form
+      ? [...form.querySelectorAll("button,input,textarea,select")].filter(
+          (e) => !e.disabled,
+        )
+      : [];
+    if (form?.dataset.busy === "true") return;
+    if (form) form.dataset.busy = "true";
+    controls.forEach((e) => (e.disabled = true));
+    try {
+      await queue(fn);
+    } catch (e) {
+      report(e);
+      throw e;
+    } finally {
+      controls.forEach((e) => {
+        if (e.isConnected) e.disabled = false;
+      });
+      if (form) delete form.dataset.busy;
+    }
+  }
+  function nameInput(input, pid) {
+    clearTimeout(nameTimer);
+    if (!input.value.trim()) {
+      document.getElementById("basic-status").textContent = "名字不能为空";
+      nameTask = null;
+      return;
+    }
+    nameTask = { input, pid, value: input.value.trim() };
+    document.getElementById("basic-status").textContent = "等待保存…";
+    nameTimer = setTimeout(() => void flushName().catch(report), 350);
+  }
+  async function flushName() {
+    clearTimeout(nameTimer);
+    if (!nameTask) return;
+    const task = nameTask;
+    nameTask = null;
+    try {
+      await queue(async () => {
+        const d = await api("/agents/" + enc(task.pid), {
+          method: "PATCH",
+          body: { name: task.value },
+        });
+        const p = state.partners.find((p) => p.id === task.pid);
+        if (p) p.name = d.agent.name;
+      });
+      if (task.input.isConnected && task.input.value.trim() === task.value)
+        document.getElementById("basic-status").textContent = "已保存到服务器";
+    } catch (e) {
+      if (task.input.isConnected)
+        document.getElementById("basic-status").textContent = "未保存";
+      throw e;
+    }
+  }
+  async function saveGrants(pid, changes, memory) {
+    const base = "/agents/" + enc(pid);
+    const fresh = (await api(base + "/settings")).settings;
+    return api(base + "/settings", {
+      method: "PUT",
+      body: {
+        memory: memory ?? fresh.memory,
+        tools: { ...fresh.tools, ...changes },
+      },
+    });
+  }
+  async function switchChanged(input) {
+    const f = input.closest("form"),
+      type = f.dataset.form,
+      pid = f.dataset.pid || ui.route().pid,
+      desired = input.checked,
+      old = !desired;
+    input.disabled = true;
+    const status =
+      input.closest(".pencil-switch")?.querySelector(".switch-save-status") ||
+      f.querySelector(".inline-status");
+    if (status) status.textContent = "保存中…";
+    try {
+      if (type === "appearance") {
+        await savePreferences({ reduced: desired });
+        state.reduced = desired;
+        document.documentElement.dataset.reduced = String(desired);
+      } else
+        await queue(async () => {
+          const p = state.partners.find((p) => p.id === pid);
+          if (type === "memory") {
+            const names = p._catalog.filter((t) =>
+              /^(memory_|social_)/.test(t.name),
+            );
+            await saveGrants(
+              pid,
+              Object.fromEntries(names.map((t) => [t.name, true])),
+              desired ? "managed" : "off",
+            );
+          } else if (type === "tools" && input.dataset.serverSwitch)
+            await api(
+              "/agents/" +
+                enc(pid) +
+                "/mcp-links/" +
+                enc(input.dataset.serverSwitch),
+              { method: "PUT", body: { enabled: desired } },
+            );
+          else if (type === "tools" || type === "local-tools") {
+            const name = input.dataset.toolServer
+              ? input.name.slice(input.dataset.toolServer.length + 1)
+              : input.dataset.localGroup || input.name;
+            await saveGrants(pid, { [name]: desired });
+          } else if (type === "model") {
+            const r = p._runtime;
+            if (input.name === "allow_tools")
+              await updateRuntime(p, {
+                capabilities: { ...r.capabilities, tools: desired },
+              });
+            if (input.name === "stream")
+              await updateRuntime(p, {
+                params: { ...r.params, stream: desired },
+              });
+          } else if (type === "provider" || type === "server") {
+            const route = ui.route(),
+              item =
+                type === "server"
+                  ? state.servers.find((s) => s.id === route.sid)
+                  : state.providers.find((r) => r.id === route.rid);
+            if (
+              old &&
+              !desired &&
+              !confirm("全局停用会影响使用这个连接的所有伙伴，继续吗？")
+            ) {
+              input.checked = old;
+              return;
+            }
+            await api(
+              (type === "server"
+                ? "/mcp-servers/"
+                : item.id.startsWith("e:")
+                  ? "/external-runtimes/"
+                  : "/provider-connections/") + enc(item._raw.id),
+              { method: "PATCH", body: { enabled: desired } },
+            );
+            item.enabled = desired;
+          }
+          if (p) await loadPartner(pid);
+        });
+      if (status) status.textContent = "已保存到服务器";
+    } catch (e) {
+      input.checked = old;
+      if (status) status.textContent = "未保存";
+      report(e);
+    } finally {
+      input.disabled = false;
+      window.YanlanPencilSwitch.sync(input);
+    }
+  }
+  function handled(fn) {
+    void Promise.resolve().then(fn).catch(report);
+    return true;
+  }
+  function profileAvatar() {
+    return ui.showSheet(
+      "我的头像",
+      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-id="${esc(a.id)}" aria-label="选择${esc(a.label)}" aria-pressed="${state.profile.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("") || '<p class="fineprint">图库还没有图片，可以上传一张。</p>'}</div><label class="avatar-upload">从设备上传头像<input type="file" data-live-avatar-target="profile" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label><p class="fineprint">图片将上传到 CC 的登录保护图库。选择后同步保存为你的头像。</p>`,
+      "avatar-card",
+    );
+  }
+  function action(a, id, b) {
+    const p = state.partners.find((p) => p.id === ui.route().pid);
+    if (
+      (a === "choose-avatar" && b.dataset.target === "profile") ||
+      a === "profile-avatar"
+    )
+      return handled(profileAvatar);
+    if (a === "create-partner")
+      return handled(() =>
+        ui.showSheet(
+          "认识一位伙伴",
+          '<form class="form" data-form="identity" data-create="true"><label>伙伴名字<input name="name" maxlength="100" required></label><label>备用头像表情<input name="emoji" maxlength="32" value="☾"></label><label>一句简介<input name="about"></label><button class="primary">创建伙伴</button><p class="fineprint">创建后先选择提供商和模型，再开始聊天。</p></form>',
+        ),
+      );
+    if (a === "new-chat")
+      return handled(() =>
+        ui.showSheet(
+          "和谁开一页新聊天？",
+          state.partners
+            .map(
+              (p) =>
+                `<button class="row" data-action="start-chat" data-id="${esc(p.id)}">${esc(p.name)}</button>`,
+            )
+            .join("") || "<p>先到伙伴页添加一位伙伴，再选择连接和模型。</p>",
+        ),
+      );
+    if (a === "start-chat")
+      return handled(async () => {
+        const r = await api("/conversations", {
+          method: "POST",
+          headers: { "Idempotency-Key": crypto.randomUUID() },
+          body: { agent_id: id, title: "新的一页" },
+        });
+        state.conversations.unshift(mapConversation(r.conversation));
+        await ui.closeSheet();
+        await ui.go("chat", { cid: r.conversation.id, pid: id });
+      });
+    if (a === "choose-provider" || a === "choose-model")
+      return handled(async () => {
+        await flushName();
+        const r =
+          a === "choose-provider"
+            ? state.providers.find((r) => r.id === id)
+            : state.providers.find((r) => r.id === p.connectionId);
+        if (!r?.enabled) throw new Error("连接未启用");
+        if (!r.models.length) await loadModels(r);
+        const m =
+          a === "choose-provider"
+            ? r.models.find((m) => m.id === p.modelId) ||
+              r.models.find((m) => m.available !== false)
+            : r.models.find((m) => m.id === id);
+        if (!m || m.available === false)
+          throw new Error(
+            "没有可用的模型候选，请先在全局连接中手动添加或发现模型",
+          );
+        await perform(async () => {
+          await api("/agents/" + enc(p.id) + "/runtime", {
+            method: "PUT",
+            body: runtimeBody(p, r, m.id),
+          });
+          if (p._agent?.configuration_state !== "ready")
+            await api("/agents/" + enc(p.id) + "/configuration/complete", {
+              method: "POST",
+              body: {},
+            });
+          await loadPartner(p.id);
+        });
+        ui.render();
+      });
+    if (a === "choose-avatar" && b.dataset.target === "partner")
+      return handled(() =>
+        ui.showSheet(
+          "伙伴头像",
+          '<p>当前后端尚未提供用户直接指定助手图片的接口；这里不模拟保存。</p><form class="form" data-form="live-emoji"><label>备用头像表情<input name="emoji" maxlength="32" value="' +
+            esc(p.emoji) +
+            '"></label><button class="primary">保存备用表情</button></form>',
+          "avatar-card",
+        ),
+      );
+    if (a === "pick-avatar")
+      return handled(async () => {
+        await api("/me/avatar", {
+          method: "PUT",
+          body: { avatar_asset_id: id },
+        });
+        state.profile.avatar = id;
+        await ui.closeSheet();
+        ui.render();
+      });
+    if (a === "provider")
+      return handled(async () => {
+        await ui.go("provider", { rid: id });
+      });
+    if (a === "server")
+      return handled(() => window.YanlanV03.open({ tab: "mcp", serverId: id }));
+    if (a === "new-server")
+      return handled(() => window.YanlanV03.open({ tab: "mcp" }));
+    if (a === "new-provider")
+      return handled(() =>
+        ui.showSheet(
+          "添加 API 兼容提供商",
+          '<form class="form" data-form="live-provider"><label>名称<input name="name" required></label><label>Base URL<input name="url" type="url" placeholder="https://api.example.com/v1" required></label><label>API Key<input name="key" type="password" autocomplete="off" required></label><button class="primary">加密保存到服务器</button></form>',
+        ),
+      );
+    if (
+      a === "zone" ||
+      a === "new-memory" ||
+      a === "memory-card" ||
+      a === "person" ||
+      a === "person-events" ||
+      a === "owner"
+    )
+      return handled(() => window.YanlanMemoryScene.open(p.id, { zone: id }));
+    if (a === "attach")
+      return handled(() => {
+        if (flows.has(ui.route().cid))
+          throw new Error("当前回复结束后再添加附件");
+        if (p._runtime?.runtime_type === "external")
+          throw new Error("Claude P 原生图片和附件输入尚未进入本轮支持范围");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.onchange = () =>
+          void uploadAttachment(input.files?.[0]).catch(report);
+        input.click();
+      });
+    if (a === "remove-file" || a === "live-remove-attachment")
+      return handled(() => {
+        if (flows.has(ui.route().cid))
+          throw new Error("发送或回复进行中，暂时不能移除附件");
+        const list = uploads.get(ui.route().cid) || [];
+        uploads.set(
+          ui.route().cid,
+          list.filter((x) => x.id !== id),
+        );
+        void rendered(ui.route());
+      });
+    if (a === "stop") return handled(stop);
+    if (a === "archive")
+      return handled(async () => {
+        const c = state.conversations.find((c) => c.id === ui.route().cid);
+        await savePreferences({
+          conversations: { [c.id]: { archived: !c.archived } },
+        });
+        c.archived = !c.archived;
+        await ui.closeSheet();
+        await ui.go("sessions");
+      });
+    if (a === "reset")
+      return handled(() => {
+        throw new Error("真实模式不会重置或清空数据库。");
+      });
+    if (a === "live-logout")
+      return handled(async () => {
+        await api("/auth/logout", { method: "POST", body: {} });
+        privateClear();
+        location.reload();
+      });
+    if (a === "live-approve")
+      return handled(async () => {
+        await api("/tool-approvals/" + enc(id) + "/decision", {
+          method: "POST",
+          body: { decision: b.dataset.decision },
+        });
+        await ui.closeSheet();
+      });
+    if (a === "live-resume") return handled(() => follow(flows.get(id)));
+    if (a === "explain-account")
+      return handled(async () => {
+        if (b.textContent.includes("手势锁"))
+          return ui.showSheet(
+            "本地手势锁",
+            "<p>这个独立验收入口暂未接入本地手势锁。登录仍由后端安全会话校验，正式切换前会单独验证本地锁与 PWA。</p>",
+          );
+        const result = await api("/auth/devices");
+        ui.showSheet(
+          "登录设备",
+          (result.devices || [])
+            .map(
+              (d) =>
+                `<div class="row"><span>${esc(d.label || "设备")}<small>${esc(d.last_seen_at || "")}</small></span><button data-action="live-revoke" data-id="${esc(d.id)}">撤销</button></div>`,
+            )
+            .join("") || "<p>没有设备记录。</p>",
+        );
+      });
+    if (a === "live-revoke")
+      return handled(async () => {
+        if (!confirm("撤销这个设备的登录会话？")) return;
+        await api("/auth/devices/" + enc(id), { method: "DELETE" });
+        await ui.closeSheet();
+        ui.notice("设备登录已撤销");
+      });
+    if (a === "demo-test")
+      return handled(() => {
+        throw new Error(
+          "请使用连接页的真实模型列表或连接测试；聊天会产生实际用量。",
+        );
+      });
+    return false;
+  }
+  async function submit(f) {
+    const fd = new FormData(f),
+      get = (n) => String(fd.get(n) || "").trim(),
+      p = state.partners.find((p) => p.id === ui.route().pid),
+      type = f.dataset.form;
+    let navigateAfter = null;
+    try {
+      if (type === "send") return await send(get("message"));
+      if (type === "basic") {
+        await flushName();
+        return;
+      }
+      if (["tools", "local-tools", "appearance", "memory"].includes(type))
+        return;
+      if (type === "profile-name") {
+        await savePreferences({ profile: { name: get("nickname") } });
+        state.profile.name = get("nickname");
+        await ui.closeSheet();
+        ui.render();
+        return;
+      }
+      if (type === "rename") {
+        const cid = ui.route().cid;
+        await savePreferences({
+          conversations: { [cid]: { title: get("title") } },
+        });
+        state.conversations.find((c) => c.id === cid).title = get("title");
+        await ui.closeSheet();
+        ui.render();
+        return;
+      }
+      await perform(async () => {
+        if (type === "prompt")
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { system_prompt: get("prompt") },
+          });
+        else if (type === "live-emoji")
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { avatar_emoji: get("emoji") || null },
+          });
+        else if (type === "identity") {
+          const r = await api("/agents", {
+            method: "POST",
+            headers: { "Idempotency-Key": crypto.randomUUID() },
+            body: {
+              name: get("name"),
+              slug: "partner-" + crypto.randomUUID().slice(0, 16),
+            },
+          });
+          state.partners.push({
+            id: r.agent.id,
+            name: r.agent.name,
+            tools: {},
+            servers: {},
+          });
+          await api("/agents/" + enc(r.agent.id) + "/profile", {
+            method: "PATCH",
+            body: { avatar_emoji: get("emoji") || null, about: get("about") },
+          });
+          await loadPartner(r.agent.id);
+          await ui.closeSheet();
+          navigateAfter = r.agent.id;
+          return;
+        } else if (type === "model") {
+          const params = f.querySelector("[name=live_params]")
+            ? JSON.parse(get("live_params"))
+            : p._runtime.params;
+          const capabilities = f.querySelector("[name=live_capabilities]")
+            ? JSON.parse(get("live_capabilities"))
+            : p._runtime.capabilities;
+          if (
+            !params ||
+            Array.isArray(params) ||
+            typeof params !== "object" ||
+            !capabilities ||
+            Array.isArray(capabilities) ||
+            typeof capabilities !== "object"
+          )
+            throw new Error("高级参数与能力必须为 JSON 对象");
+          const t = Number(get("temperature"));
+          if (!Number.isFinite(t) || t < 0 || t > 2)
+            throw new Error("温度须为 0～2");
+          await updateRuntime(p, {
+            params: {
+              ...params,
+              temperature: t,
+              stream: f.elements.stream?.checked ?? params.stream,
+            },
+            capabilities: {
+              ...capabilities,
+              tools: f.elements.allow_tools?.checked ?? capabilities.tools,
+            },
+          });
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { about: get("about") },
+          });
+        } else if (type === "live-provider") {
+          try {
+            await api("/provider-connections", {
+              method: "POST",
+              body: {
+                provider: "openai-compatible",
+                name: get("name"),
+                base_url: get("url"),
+                api_key: get("key"),
+              },
+            });
+          } finally {
+            f.elements.key.value = "";
+          }
+          await ui.closeSheet();
+          await loadResources();
+          ui.render();
+          return;
+        } else if (type === "provider" || type === "server")
+          throw new Error("请使用真实连接管理表单");
+        else throw new Error("该操作尚未接线，不会写入示例数据");
+        if (p) await loadPartner(p.id);
+        ui.clearDirty();
+        if (type === "live-emoji") {
+          await ui.closeSheet();
+          ui.render();
+        } else {
+          const status = f.querySelector(".saved");
+          if (status) status.textContent = "已保存到服务器";
+        }
+      }, f);
+      if (navigateAfter) await ui.go("basic", { pid: navigateAfter });
+    } catch (e) {
+      const status = f.querySelector(".saved,[role=status]");
+      if (status) status.textContent = "未全部保存，请检查并重试";
+      report(e);
+    }
+  }
+  async function avatarUpload(input, target) {
+    if (
+      target?.kind !== "profile" &&
+      input.dataset.liveAvatarTarget !== "profile"
+    ) {
+      report(new Error("助手图片需要现有助手选图流程，暂不支持这里直接修改"));
+      return;
+    }
+    const file = input.files?.[0];
+    if (!file) return;
+    if (
+      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+      file.size > 4 * 1024 * 1024
+    ) {
+      report(new Error("请选择 4MB 以内的 PNG、JPEG 或 WebP"));
+      return;
+    }
+    input.disabled = true;
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(",")[1]);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+      const a = (
+        await api("/avatar-assets", {
+          method: "POST",
+          body: {
+            data_base64: data,
+            mime_type: file.type,
+            original_name: file.name,
+          },
+        })
+      ).avatar_asset;
+      await api("/me/avatar", {
+        method: "PUT",
+        body: { avatar_asset_id: a.id },
+      });
+      await loadResources();
+      await ui.closeSheet();
+      ui.render();
+    } catch (e) {
+      report(e);
+    } finally {
+      input.disabled = false;
+      input.value = "";
+    }
+  }
+  async function uploadAttachment(file) {
+    if (!file) return;
+    const cid = ui.route().cid,
+      data = new FormData();
+    data.append("file", file);
+    pendingStatus("附件上传中…");
+    const r = await api("/attachments", {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: data,
+    });
+    uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
+    await rendered(ui.route());
+  }
+  async function send(content) {
+    const cid = ui.route().cid;
+    if (!cid || flows.has(cid)) return;
+    const list = uploads.get(cid) || [];
+    if (!content && !list.length) return;
+    const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
+    if (!attempt || attempt.signature !== signature)
+      attempt = {
+        signature,
+        cid,
+        content,
+        attachment_ids: list.map((a) => a.id),
+        messageKey: crypto.randomUUID(),
+        generationKey: crypto.randomUUID(),
+      };
+    const current = attempt,
+      flow = { cid, id: null, cancel: false, lastSeq: 0, phase: "sending" };
+    flows.set(cid, flow);
+    ui.setGeneration({ cid });
+    ui.render();
+    pendingStatus("发送中…");
+    try {
+      if (!current.message)
+        current.message = (
+          await api("/conversations/" + enc(cid) + "/messages", {
+            method: "POST",
+            headers: { "Idempotency-Key": current.messageKey },
+            body: { content, attachment_ids: current.attachment_ids },
+          })
+        ).message;
+      await loadChat(cid);
+      state.drafts[cid] = "";
+      ui.render();
+      if (flow.cancel) {
+        uploads.delete(cid);
+        flows.delete(cid);
+        ui.setGeneration(null);
+        ui.render();
+        ui.notice("消息已保存，未开始生成回复");
+        attempt = null;
+        return;
+      }
+      const r = await api("/conversations/" + enc(cid) + "/generations", {
+        method: "POST",
+        headers: { "Idempotency-Key": current.generationKey },
+        body: { message_ids: [current.message.id] },
+      });
+      uploads.delete(cid);
+      flow.id = r.generation.generation_id;
+      flow.phase = "running";
+      attempt = null;
+      ui.setGeneration({ cid, id: flow.id });
+      ui.render();
+      void savePreferences({ active: { [cid]: flow.id } }).catch(report);
+      if (flow.cancel) await stopFlow(flow);
+      if (flows.get(cid) === flow) void follow(flow).catch(report);
+    } catch (e) {
+      flows.delete(cid);
+      ui.setGeneration(null);
+      state.drafts[cid] = current.content;
+      ui.render();
+      pendingStatus(
+        current.message
+          ? "消息已保存，回复尚未确认。重试相同内容会复用本次消息。"
+          : "发送未确认，草稿已保留",
+      );
+      report(e);
+    }
+  }
+  async function stopFlow(f) {
+    if (!f.id) return;
+    f.phase = "stopping";
+    pendingStatus("正在停止…");
+    try {
+      await api("/generations/" + enc(f.id) + "/abort", {
+        method: "POST",
+        body: {},
+      });
+      await finish(f);
+    } catch (e) {
+      f.phase = "running";
+      pendingStatus("停止尚未确认，可重试");
+      throw e;
+    }
+  }
+  async function stop() {
+    const f = flows.get(ui.route().cid);
+    if (!f || f.phase === "stopping") return;
+    f.cancel = true;
+    if (f.id) await stopFlow(f);
+    else pendingStatus("正在取消发送后的生成…");
+  }
+  async function finish(f) {
+    const snapshot = (await api("/generations/" + enc(f.id))).generation;
+    if (!terminal.has(snapshot.status)) {
+      return false;
+    }
+    f.controller?.abort();
+    flows.delete(f.cid);
+    await loadChat(f.cid);
+    if (ui.route().cid === f.cid) {
+      ui.setGeneration(null);
+      ui.render();
+      if (snapshot.error)
+        ui.notice(
+          snapshot.error.user_message || "本次回复失败，已保留服务器记录",
+        );
+      if (snapshot.usage) pendingStatus("回复已结束 · 用量以服务器记录为准");
+    }
+    void savePreferences({ active: { [f.cid]: null } }).catch(report);
+    return true;
+  }
+  function processEvent(f, event, data, id) {
+    if (id && Number(id) <= f.lastSeq) return;
+    if (id) f.lastSeq = Number(id);
+    const c = state.conversations.find((c) => c.id === f.cid);
+    if (!c) return;
+    let m = data.message_id && c.messages.find((m) => m.id === data.message_id);
+    if (
+      [
+        "message.started",
+        "text.delta",
+        "reasoning.delta",
+        "message.completed",
+      ].includes(event) &&
+      data.message_id
+    ) {
+      if (!m) {
+        m = { id: data.message_id, role: "assistant", text: "", thought: "" };
+        c.messages.push(m);
+      }
+      if (event === "text.delta") {
+        f.texts ??= {};
+        f.texts[data.message_id] =
+          (f.texts[data.message_id] || "") + (data.delta || "");
+        m.text = f.texts[data.message_id];
+      }
+      if (event === "reasoning.delta") {
+        f.thoughts ??= {};
+        f.thoughts[data.message_id] =
+          (f.thoughts[data.message_id] || "") + (data.delta || "");
+        m.thought = f.thoughts[data.message_id];
+      }
+      if (event === "message.completed" && typeof data.content === "string")
+        m.text = data.content;
+      ui.paint(f.cid);
+    }
+    if (event.startsWith("tool.") && ui.route().cid === f.cid)
+      pendingStatus(
+        event === "tool.completed"
+          ? "工具已返回，继续回复…"
+          : "正在调用工具：" + (data.tool_name || ""),
+      );
+    if (event === "tool.approval_required")
+      ui.showSheet(
+        "助手申请更换头像",
+        `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
+      );
+  }
+  async function follow(f) {
+    if (!f?.id || f.reading) return;
+    f.reading = true;
+    try {
+      for (let tries = 0; tries < 4 && flows.get(f.cid) === f; tries++) {
+        if (await finish(f)) return;
+        f.controller = new AbortController();
+        try {
+          const r = await fetch(
+            "/api/v1/generations/" + enc(f.id) + "/stream",
+            {
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: f.lastSeq ? { "Last-Event-ID": String(f.lastSeq) } : {},
+              signal: f.controller.signal,
+            },
+          );
+          if (r.status === 401) {
+            await api("/auth/session");
+            throw new Error("登录已失效");
+          }
+          if (!r.ok) throw new Error("回复流暂时不可用");
+          const reader = r.body.getReader(),
+            decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            buffer = buffer.replace(/\r\n/g, "\n");
+            let end;
+            while ((end = buffer.indexOf("\n\n")) >= 0) {
+              const frame = buffer.slice(0, end);
+              buffer = buffer.slice(end + 2);
+              let event = "",
+                id = "",
+                data = [];
+              for (const line of frame.split("\n")) {
+                if (line.startsWith("event:")) event = line.slice(6).trim();
+                if (line.startsWith("id:")) id = line.slice(3).trim();
+                if (line.startsWith("data:"))
+                  data.push(line.slice(5).trimStart());
+              }
+              if (data.length) {
+                const payload = JSON.parse(data.join("\n"));
+                processEvent(f, event, payload, id);
+                if (/^generation\.(completed|aborted|error)$/.test(event)) {
+                  await finish(f);
+                  return;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          if (e.name === "AbortError") return;
+        }
+        if (await finish(f)) return;
+        pendingStatus("回复连接中断，正在按事件序号恢复…");
+        await new Promise((r) => setTimeout(r, 500 * (tries + 1)));
+      }
+      if (flows.get(f.cid) === f) {
+        pendingStatus("回复连接中断，服务器可能仍在生成；可停止或重新进入恢复");
+      }
+    } finally {
+      f.reading = false;
+    }
+  }
+  async function rendered(route) {
+    if (!authenticated) return;
+    const p = state.partners.find((p) => p.id === route.pid),
+      root = document.querySelector("#app main");
+    document.querySelector(".prototype-note").textContent =
+      "檐岚 · CC 真实后端验收 · 正式域名未切换";
+    if (route.page === "home") {
+      const time = document.querySelector(".home-time");
+      if (time)
+        time.innerHTML = "今天也在檐岚 <small>使用时长暂未接入统计</small>";
+    }
+    if (route.page === "settings") {
+      root.insertAdjacentHTML(
+        "beforeend",
+        '<button class="row" data-action="live-logout">退出当前设备登录</button>',
+      );
+    }
+    if (route.page === "account") {
+      root
+        .querySelectorAll(".page-intro p")
+        .forEach((n) => (n.textContent = "当前设备已登录 CC 验收环境"));
+    }
+    if (route.page === "gallery") {
+      root.querySelector(".fineprint").textContent =
+        "这是 CC 后端的同一份登录保护图库。点击小屋头像上传或选择图片。";
+    }
+    if (route.page === "account") {
+      for (const row of root.querySelectorAll(
+        "[data-action=explain-account]",
+      )) {
+        const note = row.querySelector("small");
+        if (note)
+          note.textContent = row.textContent.includes("手势锁")
+            ? "此验收入口尚待接入"
+            : "查看并撤销当前账号的登录设备";
+      }
+    }
+    if (route.page === "info") {
+      root.innerHTML =
+        "<p>新界面连接 CC 的 Yanlan 验收后端。</p><p>真实模型聊天会使用当前账号或供应商额度。正式域名尚未切换。</p><p>旧前端和原型仍保留，没有清空任何数据。</p>";
+    }
+    if (route.page === "memory") {
+      root
+        .querySelectorAll(".memory-dots,.memory-pins,.social-graph,.muted")
+        .forEach((n) => n.remove());
+    }
+    if (route.page === "local-tools") {
+      root
+        .querySelectorAll(".resource-name small")
+        .forEach((n) => (n.textContent = "来自后端工具目录"));
+      const fine = root.querySelector(".fineprint");
+      if (fine)
+        fine.textContent =
+          "记忆工具随记忆开关启用；模型工具总开关在其他设置中管理。";
+    }
+    if (route.page === "tools" || route.page === "local-tools") {
+      if (!p?._runtime?.capabilities?.tools)
+        root.insertAdjacentHTML(
+          "afterbegin",
+          '<p class="fineprint">模型工具总开关未开启；授权选择会保存，需到其他设置开启后才实际提供给模型。</p>',
+        );
+    }
+    if (route.page === "model" && p?._runtime) {
+      const f = root.querySelector("form"),
+        r = p._runtime,
+        details = f.querySelector("details");
+      details.innerHTML =
+        '<summary>高级参数与能力</summary><label>模型参数 JSON<textarea name="live_params">' +
+        esc(JSON.stringify(r.params || {}, null, 2)) +
+        '</textarea></label><label>模型能力 JSON<textarea name="live_capabilities">' +
+        esc(JSON.stringify(r.capabilities || {}, null, 2)) +
+        "</textarea></label>";
+      f.insertAdjacentHTML(
+        "afterbegin",
+        `<label class="switch">允许模型使用已授权工具<input type="checkbox" name="allow_tools" ${r.capabilities?.tools ? "checked" : ""}></label><label class="switch">流式回复<input type="checkbox" name="stream" ${r.params?.stream !== false ? "checked" : ""}></label>`,
+      );
+      window.YanlanPencilSwitch.enhance(f);
+    }
+    if (route.page === "provider") {
+      const r = state.providers.find((r) => r.id === route.rid);
+      root.innerHTML = `<h2>${esc(r.name)}</h2><p>全局连接 · ${esc(r.kind)}</p><div id="live-provider-editor"></div>`;
+      if (r.id.startsWith("p:"))
+        await window.YanlanV03.renderProviders(
+          document.getElementById("live-provider-editor"),
+          true,
+          r._raw.id,
+        );
+      else
+        root.insertAdjacentHTML(
+          "beforeend",
+          "<p>此连接由 CC 的独立 Claude Worker 提供。模型可在伙伴基础信息中选择；这里不修改运行凭证或 Worker。</p>",
+        );
+    }
+
+    if (route.page === "chat") {
+      const f = flows.get(route.cid);
+      if (f) ui.setGeneration({ cid: f.cid, id: f.id });
+      const note = document.querySelector(".composer-note");
+      if (note)
+        note.textContent = f
+          ? f.phase === "stopping"
+            ? "正在停止…"
+            : "正在回复，点 × 停止"
+          : "消息与附件发送到 CC，真实聊天会使用模型额度";
+      const pending = uploads.get(route.cid) || [];
+      document.querySelectorAll(".live-uploads").forEach((n) => n.remove());
+      if (pending.length) {
+        const node = document.createElement("div");
+        node.className = "live-uploads";
+        for (const a of pending)
+          node.insertAdjacentHTML(
+            "beforeend",
+            `<span>${esc(a.original_name)}<button data-action="live-remove-attachment" data-id="${esc(a.id)}" aria-label="移除附件">×</button></span>`,
+          );
+        document.querySelector(".composer").prepend(node);
+      }
+      for (const m of state.conversations.find((c) => c.id === route.cid)
+        ?.messages || []) {
+        const article = [...document.querySelectorAll("article.message")].find(
+          (a) => a.dataset.message === m.id,
+        );
+        if (!article) continue;
+        for (const a of m.attachments || []) {
+          if (
+            !/^\/api\/v1\/attachments\/[^/]+\/content$/.test(
+              a.content_url || "",
+            )
+          )
+            continue;
+          const link = document.createElement("a");
+          link.href = a.content_url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = "附件：" + a.original_name;
+          link.className = "live-attachment";
+          article.append(link);
+        }
+      }
+    }
+  }
+  const legacyObserver = new MutationObserver(() => {
+    for (const panel of document.querySelectorAll(
+      ".v03-panel,.memory-scene,#live-provider-editor",
+    )) {
+      const header = panel.querySelector("header,.v03-actions");
+      if (
+        header &&
+        panel.matches(".v03-panel,.memory-scene") &&
+        !header.querySelector("[data-live-home]")
+      ) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.liveHome = "";
+        button.className = "home-icon";
+        button.setAttribute("aria-label", "回到小屋");
+        button.innerHTML =
+          '<svg viewBox="0 0 64 64"><path d="M7 30L32 9l25 21M14 26v29h36V26M27 55V36h12v19"/></svg>';
+        button.onclick = () => {
+          window.YanlanMemoryScene?.clearPrivateState();
+          window.YanlanV03?.clearPrivateState();
+          void ui.go("home");
+        };
+        (panel.classList.contains("memory-scene")
+          ? header.lastElementChild
+          : header
+        ).append(button);
+      }
+      for (const input of panel.querySelectorAll("input[type=checkbox]")) {
+        const label = input.closest("label");
+        if (label && !input.closest(".pencil-switch")) {
+          label.classList.add("switch");
+          window.YanlanPencilSwitch.enhance(panel);
+        }
+      }
+    }
+    for (const panel of document.querySelectorAll(
+      ".v03-panel[data-scope=mcp]",
+    )) {
+      const select = panel.querySelector("[data-server]"),
+        wrap = panel.querySelector("[data-header-editor]");
+      const server = state.servers.find((s) => s.id === select?.value);
+      if (!server || !wrap || panel.querySelector("[data-live-global-mcp]"))
+        continue;
+      const row = document.createElement("div");
+      row.dataset.liveGlobalMcp = "";
+      row.innerHTML = `<label class="switch">全局启用连接<input type="checkbox" name="live-global-mcp" ${server.enabled ? "checked" : ""}></label><p class="fineprint">这是共享连接设置，会影响使用它的所有伙伴。</p>`;
+      wrap.before(row);
+      window.YanlanPencilSwitch.enhance(row);
+      const input = row.querySelector("input");
+      input.addEventListener("change", async (e) => {
+        e.stopPropagation();
+        const wanted = input.checked;
+        if (!wanted && !confirm("全局停用会影响相关伙伴，继续吗？")) {
+          input.checked = true;
+          window.YanlanPencilSwitch.sync(input);
+          return;
+        }
+        input.disabled = true;
+        try {
+          await api("/mcp-servers/" + enc(server.id), {
+            method: "PATCH",
+            body: { enabled: wanted },
+          });
+          server.enabled = wanted;
+          row.querySelector(".switch-save-status").textContent =
+            "已保存到服务器";
+        } catch (error) {
+          input.checked = !wanted;
+          report(error);
+        } finally {
+          input.disabled = false;
+          window.YanlanPencilSwitch.sync(input);
+        }
+      });
+    }
+    for (const form of document.querySelectorAll("[data-edit-provider]")) {
+      const input = form.querySelector("[name=enabled]");
+      if (!input || input.dataset.liveAuto) continue;
+      input.dataset.liveAuto = "true";
+      input.addEventListener("change", async (e) => {
+        e.stopPropagation();
+        const wanted = input.checked,
+          provider = state.providers.find((r) => r.id === ui.route().rid);
+        if (!provider) return;
+        if (!wanted && !confirm("全局停用会影响相关伙伴，继续吗？")) {
+          input.checked = true;
+          window.YanlanPencilSwitch.sync(input);
+          return;
+        }
+        input.disabled = true;
+        try {
+          await api("/provider-connections/" + enc(provider._raw.id), {
+            method: "PATCH",
+            body: { enabled: wanted },
+          });
+          provider.enabled = wanted;
+        } catch (error) {
+          input.checked = !wanted;
+          report(error);
+        } finally {
+          input.disabled = false;
+          window.YanlanPencilSwitch.sync(input);
+        }
+      });
+    }
+  });
+  legacyObserver.observe(document.body, { childList: true, subtree: true });
+  function rememberUI() {
+    if (!authenticated) return;
+    try {
+      sessionStorage.setItem(
+        "yanlan.diary.live.drafts.v1",
+        JSON.stringify(state.drafts),
+      );
+    } catch {}
+    const value = JSON.stringify([state.partnerMode, state.homeShortcut]);
+    if (value !== remembered) {
+      remembered = value;
+      void savePreferences({
+        partnerMode: state.partnerMode,
+        homeShortcut: state.homeShortcut,
+      }).catch(report);
+    }
+  }
+  function attach(host) {
+    ui = host;
+    window.YanlanV03Host = {
+      api,
+      agents: () => state.partners.map((p) => ({ id: p.id, name: p.name })),
+      reload: async () => {
+        await loadResources();
+        ui.render();
+      },
+    };
+    for (const [cid, id] of Object.entries(prefs().active || {})) {
+      if (!id || !state.conversations.some((c) => c.id === cid)) continue;
+      const f = { cid, id, lastSeq: 0, phase: "running" };
+      flows.set(cid, f);
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id });
+      void follow(f).catch(report);
+    }
+  }
+  // Legacy management modules consume this host without loading the old chat application.
+  window.YanlanV03Host = {
+    api,
+    agents: () => state.partners.map((p) => ({ id: p.id, name: p.name })),
+    reload: async () => {
+      await loadResources();
+      ui?.render();
+    },
+  };
+  window.YanlanGate6 = {
+    state: {
+      get authenticated() {
+        return authenticated;
+      },
+    },
+  };
+  window.showToast = (message) => ui?.notice(message);
+  window.YanlanDiaryLive = {
+    bootstrap,
+    initialRoute,
+    attach,
+    state,
+    localCatalog,
+    beforeNavigate,
+    rendered,
+    modelsFor: (r) => r?.models || [],
+    opened,
+    nameInput,
+    switchChanged,
+    action,
+    submit,
+    avatarUpload,
+    api,
+    rememberUI,
+    isAuthenticated: () => authenticated,
+  };
+})();

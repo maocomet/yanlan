@@ -1,5 +1,6 @@
-(() => {
+(async () => {
   "use strict";
+  const live = window.YanlanDiaryLive;
   const key = "yanlan.diary.prototype.v1";
   const seed = {
     version: 1,
@@ -205,10 +206,13 @@
     ],
   };
   let state;
-  try {
-    state = JSON.parse(localStorage.getItem(key));
-  } catch {}
-  if (state?.version !== 1) state = structuredClone(seed);
+  if (live) state = await live.bootstrap();
+  else {
+    try {
+      state = JSON.parse(localStorage.getItem(key));
+    } catch {}
+    if (state?.version !== 1) state = structuredClone(seed);
+  }
   // Additive prototype-only state; never changes formal API/DB schemas or old demo records.
   state.profile ??= { name: "猫猫", avatar: "cat" };
   state.avatars ??= [
@@ -219,7 +223,9 @@
   const app = document.getElementById("app"),
     sheet = document.getElementById("sheet"),
     sheetBody = document.getElementById("sheet-body");
-  let route = { page: "chat", cid: state.last || "c1", pid: "p1" },
+  let route = live
+      ? live.initialRoute()
+      : { page: "chat", cid: state.last || "c1", pid: "p1" },
     stack = [],
     scrolls = new Map(),
     dirty = false,
@@ -249,6 +255,10 @@
     state.conversations.find((c) => c.id === route.cid) ||
     state.conversations[0];
   function persist() {
+    if (live) {
+      live.rememberUI();
+      return true;
+    }
     try {
       localStorage.setItem(key, JSON.stringify(state));
       return true;
@@ -266,7 +276,11 @@
   }
   function avatarContent(person) {
     const image = state.avatars.find((a) => a.id === person.avatar);
-    if (image?.src && /^data:image\/(png|jpeg|webp);base64,/.test(image.src))
+    if (
+      image?.src &&
+      (/^data:image\/(png|jpeg|webp);base64,/.test(image.src) ||
+        (live && /^\/api\/v1\/avatar-assets\/[^/]+\/content$/.test(image.src)))
+    )
       return `<img src="${esc(image.src)}" alt="">`;
     return esc(image?.glyph || person.emoji || "猫");
   }
@@ -296,8 +310,24 @@
       `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
-  function go(pageName, opts = {}) {
-    if (dirty && !confirm("还有未保存的示例修改，确定离开吗？")) return;
+  async function go(pageName, opts = {}) {
+    if (
+      dirty &&
+      !confirm(
+        live
+          ? "还有未保存的修改，确定离开吗？"
+          : "还有未保存的示例修改，确定离开吗？",
+      )
+    )
+      return;
+    if (live) {
+      try {
+        await live.beforeNavigate(pageName, { ...route, ...opts });
+      } catch (error) {
+        notice(error.message);
+        return;
+      }
+    }
     dirty = false;
     scrolls.set(JSON.stringify(route), window.scrollY);
     stack.push({ ...route });
@@ -309,17 +339,29 @@
     window.scrollTo(0, 0);
   }
   function back() {
-    if (dirty && !confirm("放弃未保存的示例修改？")) return;
+    if (
+      dirty &&
+      !confirm(live ? "放弃未保存的修改？" : "放弃未保存的示例修改？")
+    )
+      return;
     dirty = false;
     if (stack.length) {
       history.back();
     } else go("chat", { cid: state.last });
   }
-  window.addEventListener("popstate", (e) => {
+  window.addEventListener("popstate", async (e) => {
     if (sheet.open) sheet.close();
     dirty = false;
     route = e.state || { page: "chat", cid: state.last, pid: conv().partner };
     stack.pop();
+    if (live) {
+      try {
+        await live.beforeNavigate(route.page, route);
+      } catch (error) {
+        notice(error.message);
+        return;
+      }
+    }
     zone = "";
     if (route.page === "chat") markOpened();
     render();
@@ -352,7 +394,9 @@
   }
   const floatingSpark = document.getElementById("floatingSpark");
   const sparkPlayer = window.YanlanSparkPet?.create(floatingSpark);
-  const sparkKey = "yanlan.diary.prototype.spark.v1";
+  const sparkKey = live
+    ? "yanlan.diary.live.spark.v1"
+    : "yanlan.diary.prototype.spark.v1";
   let sparkPosition,
     sparkDrag = null,
     suppressSparkClick = false;
@@ -942,6 +986,7 @@
     );
   }
   function modelsFor(r) {
+    if (live) return live.modelsFor(r);
     if (!r) return [];
     if (r.kind === "Claude Code")
       return [
@@ -970,7 +1015,7 @@
     return page(
       "基础信息",
       "",
-      `<div class="basic-avatar"><button data-action="choose-avatar" data-target="partner" aria-label="修改伙伴头像">${av(p, true)}</button></div><form class="form basic-form" data-form="basic"><label class="sr-only" for="partner-name">助手名字</label><div class="sketch-field"><input id="partner-name" name="partner-name" data-inline-save="partner-name" maxlength="60" autocomplete="off" value="${esc(p.name)}" aria-describedby="basic-status"></div><span id="basic-status" class="inline-status" role="status">直接编辑名字</span></form>${picker("provider", "提供商", r?.name, state.providers.map((item) => `<button class="picker-option" data-action="choose-provider" data-id="${esc(item.id)}" aria-pressed="${r?.id === item.id}" ${item.enabled ? "" : "disabled"}><span>${esc(item.name)}</span><small>${item.enabled ? "" : "全局已停用"}</small></button>`).join(""))}${picker("model", "聊天模型", p.model, models.map((m) => `<button class="picker-option" data-action="choose-model" data-id="${esc(m.id)}" aria-pressed="${p.model === m.name || p.modelId === m.id}" ${r?.enabled ? "" : "disabled"}><span>${esc(m.name)}</span><small>${m.status}</small></button>`).join(""))}`,
+      `<div class="basic-avatar"><button data-action="choose-avatar" data-target="partner" aria-label="修改伙伴头像">${av(p, true)}</button></div><form class="form basic-form" data-form="basic"><label class="sr-only" for="partner-name">助手名字</label><div class="sketch-field"><input id="partner-name" name="partner-name" data-inline-save="partner-name" maxlength="60" autocomplete="off" value="${esc(p.name)}" aria-describedby="basic-status"></div><span id="basic-status" class="inline-status" role="status">直接编辑名字</span></form>${picker("provider", "提供商", r?.name, state.providers.map((item) => `<button class="picker-option" data-action="choose-provider" data-id="${esc(item.id)}" aria-pressed="${r?.id === item.id}" ${item.enabled ? "" : "disabled"}><span>${esc(item.name)}</span><small>${item.enabled ? "" : "全局已停用"}</small></button>`).join(""))}${picker("model", "聊天模型", p.model, models.map((m) => `<button class="picker-option" data-action="choose-model" data-id="${esc(m.id)}" aria-pressed="${p.model === m.name || p.modelId === m.id}" ${r?.enabled && m.available !== false ? "" : "disabled"}><span>${esc(m.name)}</span><small>${m.status}</small></button>`).join(""))}`,
     );
   }
   function prompt() {
@@ -999,21 +1044,23 @@
         : [])
     );
   }
-  const localCatalog = [
-    {
-      id: "search",
-      name: "网页搜索",
-      tools: [{ id: "search", name: "web_search" }],
-    },
-    {
-      id: "avatars",
-      name: "头像图库",
-      tools: [
-        { id: "avatarList", name: "list_avatar_gallery" },
-        { id: "avatarSet", name: "set_my_avatar" },
-      ],
-    },
-  ];
+  const localCatalog = live
+    ? live.localCatalog
+    : [
+        {
+          id: "search",
+          name: "网页搜索",
+          tools: [{ id: "search", name: "web_search" }],
+        },
+        {
+          id: "avatars",
+          name: "头像图库",
+          tools: [
+            { id: "avatarList", name: "list_avatar_gallery" },
+            { id: "avatarSet", name: "set_my_avatar" },
+          ],
+        },
+      ];
   const localGrant = (p, id) =>
     p.localGroups?.[id] ?? { on: id === "search" && !!p.tools.search };
   function grantSwitch(name, checked, label, attributes = "") {
@@ -1047,11 +1094,15 @@
         : !!p.servers[id]?.on && resource.enabled;
     showSheet(
       resource.name,
-      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<label class="square-row"><span>${esc(t.name)}</span><input class="tool-square" type="checkbox" name="${local ? t.id : id + "-" + t.id}" ${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${(local ? p.tools[t.id] : p.servers[id]?.[t.id]) ? "checked" : ""} ${allowed ? "" : "disabled"}></label>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${allowed ? "选择后自动保存" : "先在上一页开启使用权限"}</p></form>`,
+      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<label class="square-row"><span>${esc(t.name)}</span><input class="tool-square" type="checkbox" name="${local ? t.id : id + "-" + t.id}" ${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${(local ? p.tools[t.id] : p.servers[id]?.[t.id]) ? "checked" : ""} ${allowed && t.available !== false ? "" : "disabled"}></label>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${allowed ? "选择后自动保存" : "先在上一页开启使用权限"}</p></form>`,
       "tool-card",
     );
   }
   function markOpened() {
+    if (live) {
+      live.opened(route.cid);
+      return;
+    }
     const c = conv();
     c.lastOpenedAt = new Date().toISOString();
     persist();
@@ -1232,6 +1283,10 @@
   }
   document.addEventListener("change", async (e) => {
     if (!e.target.matches(".avatar-upload input")) return;
+    if (live) {
+      void live.avatarUpload(e.target, avatarTarget);
+      return;
+    }
     const input = e.target,
       file = input.files?.[0],
       target = { ...avatarTarget },
@@ -1296,6 +1351,7 @@
   let carouselCleanup = null,
     modeCleanup = null;
   function render() {
+    if (live && !live.isAuthenticated()) return;
     const previousList = document.getElementById("messages"),
       previousScroll = previousList?.scrollTop || 0,
       previousCid = previousList?.dataset.cid;
@@ -1336,6 +1392,7 @@
     window.YanlanPencilSwitch?.enhance(app);
     document.fonts.ready.then(() => requestAnimationFrame(annotate));
     const messages = document.getElementById("messages");
+    if (live) void live.rendered(route).catch((error) => notice(error.message));
     if (messages) {
       hydrateChat();
       if (previousCid === route.cid && !chatFollow)
@@ -1472,7 +1529,7 @@
     } else if (
       e.target.type !== "checkbox" &&
       !e.target.dataset.inlineSave &&
-      e.target.closest("form") &&
+      e.target.closest("form[data-form]") &&
       !e.target.closest("dialog")
     )
       dirty = true;
@@ -1480,6 +1537,10 @@
   document.addEventListener("input", (e) => {
     const input = e.target;
     if (input.dataset.inlineSave !== "partner-name") return;
+    if (live) {
+      live.nameInput(input, partner().id);
+      return;
+    }
     const p = partner(),
       value = input.value.trim(),
       status = app.querySelector("#basic-status");
@@ -1514,6 +1575,10 @@
   document.addEventListener("change", (e) => {
     const input = e.target;
     if (!input.matches(".form input[type=checkbox]")) return;
+    if (live) {
+      void live.switchChanged(input);
+      return;
+    }
     const form = input.closest("form"),
       type = form.dataset.form,
       p = state.partners.find((p) => p.id === form.dataset.pid) || partner();
@@ -1668,6 +1733,7 @@
     const a = b.dataset.action,
       id = b.dataset.id;
     if (["send", "spark"].includes(a)) return;
+    if (live && live.action(a, id, b)) return;
     if (a === "menu") return nav();
     if (a === "back") return back();
     if (a === "nav") {
@@ -1956,6 +2022,10 @@
     const f = e.target;
     if (!f.dataset.form) return;
     e.preventDefault();
+    if (live) {
+      void live.submit(f);
+      return;
+    }
     const fd = new FormData(f),
       get = (n) => String(fd.get(n) || "").trim(),
       p = partner(),
@@ -2134,6 +2204,53 @@
     }
     persist();
   });
+  if (live)
+    live.attach({
+      state,
+      route: () => route,
+      go,
+      back,
+      render,
+      notice,
+      showSheet,
+      closeSheet,
+      dirty: () => dirty,
+      clearDirty: () => {
+        dirty = false;
+      },
+      setGeneration: (value) => {
+        generation = value;
+      },
+      paint(cid) {
+        if (route.page !== "chat" || route.cid !== cid) return;
+        const list = document.getElementById("messages");
+        if (!list) return;
+        const c = conv();
+        c.messages.forEach((m, index) => {
+          let article = [...list.querySelectorAll("article")].find(
+            (a) => a.dataset.message === (m.id || `${c.id}-${index}`),
+          );
+          if (!article) {
+            list.insertAdjacentHTML("beforeend", message(m, index));
+            article = list.lastElementChild;
+            hydrateChat();
+          }
+          if (m.thought && !article.querySelector(".thought-trigger")) {
+            article.outerHTML = message(m, index);
+            article = [...list.querySelectorAll("article")].find(
+              (a) => a.dataset.message === (m.id || `${c.id}-${index}`),
+            );
+            hydrateChat();
+          }
+          if (article) {
+            renderChatText(article.querySelector(".message-text"), m.text);
+            const thought = article.querySelector(".thought");
+            if (thought) thought.textContent = m.thought || "";
+          }
+        });
+        if (chatFollow) list.scrollTop = list.scrollHeight;
+      },
+    });
   markOpened();
   render();
 })();

@@ -93,11 +93,11 @@
       });
     }
   }
-  async function open(agentId) {
+  async function open(agentId, options = {}) {
     if (busy) return;
     clearPrivateState();
     id = agentId;
-    zone = "portal";
+    zone = ["stars","sky","sea"].includes(options.zone) ? options.zone : "portal";
     panel = document.createElement("section");
     panel.className = "memory-scene";
     panel.setAttribute("role", "dialog");

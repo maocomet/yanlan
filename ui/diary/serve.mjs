@@ -1,0 +1,200 @@
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const root = path.dirname(fileURLToPath(import.meta.url)),
+  repo = path.resolve(root, "../.."),
+  demo = path.join(repo, "prototypes/diary-v1");
+const vendor = new Set([
+  "richtext.js",
+  "vendor/markdown-it/markdown-it.min.js",
+  "vendor/markdown-it/markdown-it-task-lists.min.js",
+  "vendor/dompurify/purify.min.js",
+  "vendor/highlight/highlight.min.js",
+  "vendor/highlight/github.min.css",
+  "vendor/katex/katex.min.js",
+  "vendor/katex/katex.min.css",
+  "vendor/katex/contrib/mhchem.min.js",
+  "vendor/katex/contrib/auto-render.min.js",
+]);
+const legacy = new Set(["manage.js", "memory-scene.js", "constellation.css"]);
+const csp =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+export function makeConnectedServer({ backendPort = 4503 } = {}) {
+  if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535)
+    throw new Error("invalid loopback port");
+  return http.createServer(async (req, res) => {
+    const headers = {
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": csp,
+    };
+    let name;
+    try {
+      name = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+    } catch {
+      res.writeHead(400, headers);
+      res.end();
+      return;
+    }
+    if (name.startsWith("/api/v1/")) {
+      const forward = { host: req.headers.host };
+      for (const key of [
+        "cookie",
+        "content-type",
+        "content-length",
+        "accept",
+        "user-agent",
+        "origin",
+        "sec-fetch-site",
+        "idempotency-key",
+        "if-match",
+        "last-event-id",
+        "range",
+      ])
+        if (req.headers[key] !== undefined) forward[key] = req.headers[key];
+      const upstream = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: backendPort,
+          path: req.url,
+          method: req.method,
+          headers: forward,
+        },
+        (reply) => {
+          res.writeHead(reply.statusCode, { ...reply.headers, ...headers });
+          reply.pipe(res);
+          reply.on("error", () => res.destroy());
+        },
+      );
+      upstream.on("error", () => {
+        if (!res.headersSent) {
+          res.writeHead(502, {
+            "content-type": "application/json",
+            ...headers,
+          });
+          res.end(
+            JSON.stringify({
+              error: {
+                code: "backend_unavailable",
+                user_message: "CC 验收后端暂时不可用，请稍后重试",
+              },
+            }),
+          );
+        } else res.destroy();
+      });
+      req.on("aborted", () => upstream.destroy());
+      res.on("close", () => upstream.destroy());
+      let size = 0;
+      req.on("data", (data) => {
+        size += data.length;
+        if (size > 32 * 1024 * 1024) {
+          upstream.destroy();
+          if (!res.headersSent) {
+            res.writeHead(413, headers);
+            res.end();
+          }
+        }
+      });
+      req.pipe(upstream);
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, headers);
+      res.end();
+      return;
+    }
+    if (name === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json", ...headers });
+      res.end(
+        JSON.stringify({
+          frontend: "diary-live",
+          backend: "cc-preview",
+          production_entry_switched: false,
+        }),
+      );
+      return;
+    }
+    let file;
+    if (name === "/" || name === "/index.html") {
+      let html = await readFile(path.join(demo, "index.html"), "utf8");
+      html = html
+        .replace(
+          '<link rel="stylesheet" href="style.css" />',
+          '<link rel="stylesheet" href="/legacy/constellation.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/live.css">',
+        )
+        .replace(
+          '<script src="app.js"></script>',
+          '<script src="/live.js"></script><script src="/legacy/manage.js"></script><script src="/legacy/memory-scene.js"></script><script src="app.js"></script>',
+        )
+        .replace(
+          "檐岚日记本 · 独立交互原型 · 全部为示例数据",
+          "檐岚 · CC 后端验收",
+        );
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        ...headers,
+      });
+      res.end(req.method === "HEAD" ? undefined : html);
+      return;
+    }
+    if (["/live.js", "/live.css"].includes(name))
+      file = path.join(root, name.slice(1));
+    else if (
+      [
+        "/app.js",
+        "/style.css",
+        "/pencil-switch.js",
+        "/room.svg",
+        "/vendor/rough-notation.js",
+      ].includes(name)
+    )
+      file = path.join(demo, name.slice(1));
+    else if (name === "/spark-pet.js")
+      file = path.join(repo, "ui/spark-demo/dist-pet/spark-pet.js");
+    else if (name.startsWith("/legacy/") && legacy.has(name.slice(8)))
+      file = path.join(repo, "ui", name.slice(8));
+    else if (
+      name.startsWith("/shared/") &&
+      (vendor.has(name.slice(8)) ||
+        /^\/shared\/vendor\/katex\/fonts\/KaTeX_[a-zA-Z0-9_-]+\.(woff2?|ttf)$/.test(
+          name,
+        ))
+    )
+      file = path.join(repo, "ui", name.slice(8));
+    else if (/^\/fonts\/(400\.css|files\/[a-zA-Z0-9-]+\.woff2)$/.test(name))
+      file = path.join(repo, "ui/vendor/fonts/lxgw-wenkai", name.slice(7));
+    if (!file) {
+      res.writeHead(404, headers);
+      res.end();
+      return;
+    }
+    try {
+      const data = await readFile(file);
+      const type =
+        {
+          ".js": "text/javascript; charset=utf-8",
+          ".css": "text/css; charset=utf-8",
+          ".svg": "image/svg+xml",
+          ".woff2": "font/woff2",
+          ".woff": "font/woff",
+          ".ttf": "font/ttf",
+        }[path.extname(file)] || "application/octet-stream";
+      res.writeHead(200, { "content-type": type, ...headers });
+      res.end(req.method === "HEAD" ? undefined : data);
+    } catch {
+      res.writeHead(404, headers);
+      res.end();
+    }
+  });
+}
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+)
+  makeConnectedServer().listen(4518, "127.0.0.1", () =>
+    process.stdout.write(
+      "Yanlan diary connected frontend ready on loopback:4518\n",
+    ),
+  );

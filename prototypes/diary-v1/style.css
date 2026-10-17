@@ -1577,7 +1577,7 @@ dialog.closing .sheet-surface {
   flex: 0 0 72px;
   vertical-align: middle;
 }
-.form .pencil-switch input[type="checkbox"] {
+.pencil-switch input[type="checkbox"] {
   position: absolute;
   inset: 0 0 auto 0;
   width: 72px;

@@ -1,0 +1,185 @@
+/* Only the connected entry loads this sheet. Keep the approved diary rendering. */
+body[data-auth="login"] #floatingSpark {
+  visibility: hidden;
+}
+.login-page {
+  max-width: 390px;
+  padding-top: 12dvh;
+}
+.login-page h1 {
+  font-size: 27px;
+  font-weight: 400;
+}
+.login-page .form {
+  margin: 32px 0 20px;
+}
+.login-page [role="alert"] {
+  font-size: 13px;
+  color: #a56762;
+}
+.live-attachment {
+  display: block;
+  font-size: 12px;
+  color: #71816b;
+  margin-top: 8px;
+}
+.live-uploads {
+  font-size: 12px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.live-uploads button {
+  padding: 4px;
+}
+.v03-panel,
+.memory-scene {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  z-index: 40 !important;
+}
+.v03-panel-inner {
+  background: var(--paper);
+  max-width: 680px;
+}
+.v03-panel .v03-card,
+.memory-card {
+  background: #f7f7f3 !important;
+  color: var(--ink) !important;
+  border: 1px solid #bcc3b5 !important;
+  border-radius: 8px 5px 7px 11px !important;
+}
+.v03-panel input,
+.v03-panel textarea,
+.v03-panel select,
+.memory-scene input,
+.memory-scene textarea,
+.memory-scene select {
+  background: transparent !important;
+  color: var(--ink) !important;
+  border: 0 !important;
+  border-bottom: 1px solid #aeb9a4 !important;
+  border-radius: 0 !important;
+}
+.v03-panel .action,
+.memory-scene button,
+.memory-card button {
+  background: transparent;
+  color: #637556;
+  border: 0;
+}
+.v03-panel h1,
+.v03-panel h2 {
+  color: var(--ink);
+}
+.v03-hint,
+.memory-scene small {
+  color: #7c8374 !important;
+}
+.floating-spark {
+  z-index: 1000;
+}
+.memory-scene header,
+.memory-card header {
+  color: var(--ink);
+  background: var(--paper);
+}
+.memory-scene [data-status],
+.v03-error {
+  color: #9a665d;
+}
+#live-provider-editor {
+  color: var(--ink);
+}
+#live-provider-editor label {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+}
+#live-provider-editor input {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #abb5a2;
+  padding: 8px 0;
+}
+#live-provider-editor input[type="checkbox"] {
+  width: 20px;
+}
+#live-provider-editor article {
+  margin: 12px 0;
+  padding: 16px;
+  border-bottom: 1px solid var(--rule);
+}
+body[data-mode="live"] .composer-note {
+  font-size: 10px;
+}
+.memory-scene > header {
+  grid-template-columns: 104px 1fr 104px;
+}
+.memory-scene > header > :last-child {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+.memory-scene .home-icon {
+  width: 32px;
+  height: 32px;
+  padding: 3px;
+}
+.memory-scene .home-icon svg {
+  width: 26px;
+  height: 26px;
+}
+/* Legacy world silhouettes must not clip the diary's three ordinary realm buttons. */
+.memory-entrance button {
+  clip-path: none;
+}
+.memory-entrance .realm-stars {
+  background: #e9e6ef !important;
+}
+.memory-entrance .realm-sky {
+  background: #e3edf1 !important;
+}
+.memory-entrance .realm-sea {
+  background: #e0eae7 !important;
+}
+.memory-entrance .realm-icon {
+  position: static;
+}
+.v03-panel .switch,
+#live-provider-editor .switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+:root {
+  --font: "LXGW WenKai", serif;
+  --t: #393d42;
+  --t2: #747971;
+  --a: #7b9072;
+  --al: #63775b;
+  --ln: #d9ddd6;
+  --sf: #f5f5f2;
+  --bg: #f5f5f2;
+  --a2: #dfe8df;
+}
+body[data-mode="live"] {
+  font: inherit;
+  color: var(--ink);
+  background: #e7e9e5;
+}
+option {
+  background: var(--paper);
+  color: var(--ink);
+}
+.memory-anchor {
+  color: #a58b4f !important;
+}
+.memory-anchor.moon > span {
+  color: #7e8b9c;
+}
+.memory-anchor small {
+  color: #7c8374;
+}
