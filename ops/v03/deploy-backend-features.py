@@ -95,7 +95,7 @@ def main():
     old_front = FRONTEND.read_text()
     if 'Description=Yanlan diary connected test frontend' not in old_front:
         raise RuntimeError('unknown frontend ownership')
-    if query(DATABASE, 'SELECT count(*) FROM drizzle.__drizzle_migrations') != '18':
+    if query(DATABASE, 'SELECT count(*) FROM drizzle.__drizzle_migrations') not in ('18', '20'):
         raise RuntimeError('unexpected preview migration state')
     if query(DATABASE, "SELECT count(*) FROM generation WHERE status IN ('pending','running','streaming')") != '0':
         raise RuntimeError('active generation; retry deployment after it finishes')
@@ -203,9 +203,17 @@ def main():
         run(['python3', str(SOURCE / 'ops/diary/update-preview.py'), str(front)])
         # No cookie or model calls; check real frontend assets via the existing entry.
         for path in ['/', '/last-turn.js', '/usage.js']:
-            with urllib.request.urlopen('http://127.0.0.1:4518' + path, timeout=5) as response:
-                if response.status != 200:
-                    raise RuntimeError('frontend asset check failed')
+            for attempt in range(30):
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:4518' + path, timeout=5) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    if attempt == 29:
+                        raise
+                time.sleep(1)
+            else:
+                raise RuntimeError('frontend asset check failed')
         next_receipt = json.loads(old_receipt)
         next_receipt.update(release=str(release), commit=sha, previous_release=str(old),
                             backend_features_backup=str(backup), migrations=20)
