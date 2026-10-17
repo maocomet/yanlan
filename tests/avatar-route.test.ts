@@ -9,11 +9,13 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
+  DeviceSessionRepository,
   AgentAvatarHistoryRepository,
   AgentAvatarStateRepository,
   AvatarAssetRepository,
@@ -101,6 +103,22 @@ runIfDb('7.1 · Avatar 资源与状态服务（chat_backend_test）', () => {
     const row = await new UserAccountRepository(t.db).create({ username: 'gate75-user', passwordHash: 'test-only-hash' });
     return row.id;
   }
+
+  it('allows a logged-in user to select only the requested partner avatar with history and isolation',async()=>{
+    const app=await makeApp();const uid=await seedAccount();
+    await new DeviceSessionRepository(t.db).create({userId:uid,tokenHash:createHash('sha256').update('fictional-avatar-session').digest('hex'),expiresAt:new Date(Date.now()+60000)});
+    const first=await new ActorRepository(t.db).create({slug:'manual-one',name:'first'}),second=await new ActorRepository(t.db).create({slug:'manual-two',name:'second'});
+    const uploadResult=await upload(app);const assetId=uploadResult.json().avatar_asset.id;
+    const changed=await app.inject({method:'PUT',url:`/api/v1/agents/${first.id}/avatar`,headers:{cookie:'yanlan_session=fictional-avatar-session'},payload:{avatar_asset_id:assetId}});
+    expect(changed.statusCode,changed.body).toBe(200);expect(changed.json().avatar.avatar_asset_id).toBe(assetId);
+    expect((await new AgentAvatarStateRepository(t.db).getByAgent(second.id))).toBeUndefined();
+    expect((await new UserAccountRepository(t.db).getPrimary())?.avatarAssetId).toBeNull();
+    expect((await t.pool.query('select reason from agent_avatar_history where agent_id=$1',[first.id])).rows).toEqual([{reason:'user_selected'}]);
+    const invalid=await app.inject({method:'PUT',url:`/api/v1/agents/${first.id}/avatar`,headers:{cookie:'yanlan_session=fictional-avatar-session'},payload:{avatar_asset_id:'missing'}});expect(invalid.statusCode).toBe(404);
+    const unauthorized=await app.inject({method:'PUT',url:`/api/v1/agents/${first.id}/avatar`,payload:{avatar_asset_id:assetId}});expect(unauthorized.statusCode).toBe(401);
+    expect((await new AgentAvatarStateRepository(t.db).getByAgent(first.id))?.avatarAssetId).toBe(assetId);
+    await app.close();
+  });
 
   it('POST 上传 → 201；磁盘文件存在且字节一致 + 元数据行（checksum / status / width·height 由 8.0 填充）；storage_key 不外泄', async () => {
     const app = await makeApp();

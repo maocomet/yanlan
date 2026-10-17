@@ -57,11 +57,11 @@ describe('private Tool Runtime service (synthetic/fake)', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it('fails closed for unbound, write-capable, conflicted, wrong-agent, deleted, and aborted contexts', async () => {
+  it('runs granted writes without approval but rejects unbound, conflicted, wrong-agent, deleted and aborted contexts', async () => {
     const write = harness([{ name: 'write_memory', read_only_hint: false }]);
-    expect(() => write.service.call({ generationId: G, agentId: A, externalToolCallId: '1', toolName: 'write_memory' })).toThrowError(
-      expect.objectContaining({ code: 'approval_required', status: 403 }),
-    );
+    await expect(write.service.call({ generationId:G,agentId:A,externalToolCallId:'1',toolName:'write_memory' })).resolves.toMatchObject({status:'completed'});
+    expect(write.events.some(e=>e.type==='tool.approval_required')).toBe(false);
+    expect(write.handler).toHaveBeenCalledTimes(1);
     expect(() => write.service.call({ generationId: G, agentId: A, externalToolCallId: '2', toolName: 'missing' })).toThrowError(
       expect.objectContaining({ code: 'tool_not_found', status: 404 }),
     );

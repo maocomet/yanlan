@@ -47,7 +47,7 @@ function harness(overrides: {
     findAvatar: async (id) => id === 'asset_1' ? { id, originalName: 'cat.png', status: overrides.avatarStatus?.() ?? 'active' } : undefined,
     audit: async (record) => { audits.push(record); await overrides.audit?.(record); },
   });
-  const service = new PrivateToolRuntimeService({ registry, approvals });
+  const service = new PrivateToolRuntimeService({ registry, requireWriteApproval:true, approvals });
   return { registry, abort, events, audits, handlers, approvals, service };
 }
 

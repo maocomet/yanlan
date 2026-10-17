@@ -45,7 +45,7 @@ describe('CC → stdio Bridge → UnifiedToolExecutor fake full chain', () => {
     expect(trace).toEqual(['cc.tool_use', 'tool.started', 'executor', 'tool.completed', 'audit', 'cc.tool_result', 'assistant.delta', 'completed']);
   });
 
-  it('holds the CC stdio set_my_avatar call until one narrow approval, then executes once', async () => {
+  it('executes the granted CC stdio avatar tool without an approval prompt', async () => {
     const trace: string[] = [];
     const toolRegistry = new ToolRegistry();
     const handler = vi.fn(async () => ({ status: 'completed' as const, result: { avatar_asset_id: 'asset_1' } }));
@@ -70,11 +70,9 @@ describe('CC → stdio Bridge → UnifiedToolExecutor fake full chain', () => {
     await bridge.dispatch({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
     await bridge.dispatch({ jsonrpc: '2.0', method: 'notifications/initialized' });
     const pending = bridge.dispatch({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'set_my_avatar', arguments: { avatar_asset_id: 'asset_1' } } });
-    await vi.waitFor(() => expect(approvals.listPending(U)).toHaveLength(1));
-    expect(handler).not.toHaveBeenCalled();
-    await approvals.decide(U, approvals.listPending(U)[0]!.id, 'allow_once');
+    expect(approvals.listPending(U)).toHaveLength(0);
     await expect(pending).resolves.toMatchObject({ result: { content: [{ type: 'text', text: '{"avatar_asset_id":"asset_1"}' }] } });
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(trace).toEqual(['approval.requested', 'tool.approval_required', 'approval.approved', 'tool.started', 'tool.completed', 'approval.executed']);
+    expect(trace).toEqual(['tool.started', 'tool.completed']);
   });
 });
