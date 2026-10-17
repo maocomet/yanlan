@@ -868,10 +868,14 @@
       return handled(async () => {
         await ui.go("provider", { rid: id });
       });
-    if (a === "server")
-      return handled(() => window.YanlanV03.open({ tab: "mcp", serverId: id }));
+    if (a === "server") return handled(() => ui.go("server", { sid: id }));
     if (a === "new-server")
-      return handled(() => window.YanlanV03.open({ tab: "mcp" }));
+      return handled(() =>
+        ui.showSheet(
+          "添加 MCP 连接",
+          '<form class="form" data-form="live-new-mcp"><label>名称<input name="name" required></label><label>服务器 URL<input name="url" type="url" required></label><button class="primary">创建连接</button></form>',
+        ),
+      );
     if (a === "new-provider")
       return handled(() =>
         ui.showSheet(
@@ -982,6 +986,27 @@
     let navigateAfter = null;
     try {
       if (type === "send") return await send(get("message"));
+      if (type === "live-new-mcp") {
+        if (f.dataset.busy === "true") return;
+        let serverId;
+        await perform(async () => {
+          const result = await api("/mcp-servers", {
+            method: "POST",
+            body: {
+              name: get("name"),
+              url: get("url"),
+              transport: "streamable-http",
+              auth_type: "none",
+              enabled: true,
+            },
+          });
+          serverId = result.mcp_server.id;
+          await loadResources();
+        }, f);
+        await ui.closeSheet();
+        await ui.go("server", { sid: serverId });
+        return;
+      }
       if (type === "basic") {
         await flushName();
         return;
@@ -1478,20 +1503,24 @@
       );
       window.YanlanPencilSwitch.enhance(f);
     }
-    if (route.page === "provider") {
-      const r = state.providers.find((r) => r.id === route.rid);
-      root.innerHTML = `<h2>${esc(r.name)}</h2><p>全局连接 · ${esc(r.kind)}</p><div id="live-provider-editor"></div>`;
-      if (r.id.startsWith("p:"))
-        await window.YanlanV03.renderProviders(
-          document.getElementById("live-provider-editor"),
-          true,
-          r._raw.id,
+    if (route.page === "servers") {
+      root
+        .querySelectorAll(".row small")
+        .forEach(
+          (n) =>
+            (n.textContent = n.textContent.replace("示例连接", "共享连接")),
         );
-      else
-        root.insertAdjacentHTML(
-          "beforeend",
-          "<p>此连接由 CC 的独立 Claude Worker 提供。模型可在伙伴基础信息中选择；这里不修改运行凭证或 Worker。</p>",
-        );
+    }
+    if (route.page === "provider" || route.page === "server") {
+      const item =
+        route.page === "provider"
+          ? state.providers.find((r) => r.id === route.rid)
+          : state.servers.find((s) => s.id === route.sid);
+      // Replace the prototype's form with the same diary page, never mount the old workbench.
+      root.innerHTML = '<div class="diary-resource-editor"></div>';
+      const editor = root.firstElementChild;
+      const host = { api, ui, loadModels };
+      await window.YanlanDiaryResources[route.page](editor, item, host);
     }
 
     if (route.page === "chat") {
@@ -1540,113 +1569,26 @@
       }
     }
   }
-  const legacyObserver = new MutationObserver(() => {
-    for (const panel of document.querySelectorAll(
-      ".v03-panel,.memory-scene,#live-provider-editor",
-    )) {
-      const header = panel.querySelector("header,.v03-actions");
-      if (
-        header &&
-        panel.matches(".v03-panel,.memory-scene") &&
-        !header.querySelector("[data-live-home]")
-      ) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.liveHome = "";
-        button.className = "home-icon";
-        button.setAttribute("aria-label", "回到小屋");
-        button.innerHTML =
-          '<svg viewBox="0 0 64 64"><path d="M7 30L32 9l25 21M14 26v29h36V26M27 55V36h12v19"/></svg>';
-        button.onclick = () => {
-          window.YanlanMemoryScene?.clearPrivateState();
-          window.YanlanV03?.clearPrivateState();
-          void ui.go("home");
-        };
-        (panel.classList.contains("memory-scene")
-          ? header.lastElementChild
-          : header
-        ).append(button);
-      }
-      for (const input of panel.querySelectorAll("input[type=checkbox]")) {
-        const label = input.closest("label");
-        if (label && !input.closest(".pencil-switch")) {
-          label.classList.add("switch");
-          window.YanlanPencilSwitch.enhance(panel);
-        }
-      }
-    }
-    for (const panel of document.querySelectorAll(
-      ".v03-panel[data-scope=mcp]",
-    )) {
-      const select = panel.querySelector("[data-server]"),
-        wrap = panel.querySelector("[data-header-editor]");
-      const server = state.servers.find((s) => s.id === select?.value);
-      if (!server || !wrap || panel.querySelector("[data-live-global-mcp]"))
-        continue;
-      const row = document.createElement("div");
-      row.dataset.liveGlobalMcp = "";
-      row.innerHTML = `<label class="switch">全局启用连接<input type="checkbox" name="live-global-mcp" ${server.enabled ? "checked" : ""}></label><p class="fineprint">这是共享连接设置，会影响使用它的所有伙伴。</p>`;
-      wrap.before(row);
-      window.YanlanPencilSwitch.enhance(row);
-      const input = row.querySelector("input");
-      input.addEventListener("change", async (e) => {
-        e.stopPropagation();
-        const wanted = input.checked;
-        if (!wanted && !confirm("全局停用会影响相关伙伴，继续吗？")) {
-          input.checked = true;
-          window.YanlanPencilSwitch.sync(input);
-          return;
-        }
-        input.disabled = true;
-        try {
-          await api("/mcp-servers/" + enc(server.id), {
-            method: "PATCH",
-            body: { enabled: wanted },
-          });
-          server.enabled = wanted;
-          row.querySelector(".switch-save-status").textContent =
-            "已保存到服务器";
-        } catch (error) {
-          input.checked = !wanted;
-          report(error);
-        } finally {
-          input.disabled = false;
-          window.YanlanPencilSwitch.sync(input);
-        }
-      });
-    }
-    for (const form of document.querySelectorAll("[data-edit-provider]")) {
-      const input = form.querySelector("[name=enabled]");
-      if (!input || input.dataset.liveAuto) continue;
-      input.dataset.liveAuto = "true";
-      input.addEventListener("change", async (e) => {
-        e.stopPropagation();
-        const wanted = input.checked,
-          provider = state.providers.find((r) => r.id === ui.route().rid);
-        if (!provider) return;
-        if (!wanted && !confirm("全局停用会影响相关伙伴，继续吗？")) {
-          input.checked = true;
-          window.YanlanPencilSwitch.sync(input);
-          return;
-        }
-        input.disabled = true;
-        try {
-          await api("/provider-connections/" + enc(provider._raw.id), {
-            method: "PATCH",
-            body: { enabled: wanted },
-          });
-          provider.enabled = wanted;
-        } catch (error) {
-          input.checked = !wanted;
-          report(error);
-        } finally {
-          input.disabled = false;
-          window.YanlanPencilSwitch.sync(input);
-        }
-      });
+  // The existing memory editor keeps its data rules; only add the diary home shortcut.
+  const memoryObserver = new MutationObserver(() => {
+    for (const panel of document.querySelectorAll(".memory-scene")) {
+      const header = panel.querySelector("header");
+      if (!header || header.querySelector("[data-live-home]")) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.liveHome = "";
+      button.className = "home-icon";
+      button.setAttribute("aria-label", "回到小屋");
+      button.innerHTML =
+        '<svg viewBox="0 0 64 64"><path d="M7 30L32 9l25 21M14 26v29h36V26M27 55V36h12v19"/></svg>';
+      button.onclick = () => {
+        window.YanlanMemoryScene.clearPrivateState();
+        void ui.go("home");
+      };
+      header.lastElementChild.append(button);
     }
   });
-  legacyObserver.observe(document.body, { childList: true, subtree: true });
+  memoryObserver.observe(document.body, { childList: true, subtree: true });
   function rememberUI() {
     if (!authenticated) return;
     try {

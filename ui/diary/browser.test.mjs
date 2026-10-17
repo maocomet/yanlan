@@ -294,6 +294,17 @@ const backend = http.createServer(async (req, res) => {
   }
   if (path === "/provider-connections")
     return answer(res, 200, { provider_connections: data.connections });
+  if (path === "/provider-connections/p1" && req.method === "PATCH") {
+    Object.assign(data.connections[0], input);
+    return answer(res, 200, { provider_connection: data.connections[0] });
+  }
+  if (
+    path === "/provider-connections/p1/models/manual" &&
+    req.method === "POST"
+  ) {
+    data.manualModel = input;
+    return answer(res, 201, { model: input });
+  }
   if (path === "/external-runtimes")
     return answer(res, 200, { external_runtimes: [] });
   if (path === "/claude-code/models")
@@ -323,14 +334,40 @@ const backend = http.createServer(async (req, res) => {
       ],
       next_cursor: null,
     });
+  if (
+    path === "/mcp-servers/s1/test" ||
+    path === "/provider-connections/p1/test"
+  )
+    return answer(res, 200, { test: { status: "error" } });
+  if (path === "/mcp-servers/s1/tools/refresh")
+    return answer(res, 200, { refresh: { status: "error", tool_count: -1 } });
   if (path === "/mcp-servers/s1" && req.method === "PATCH") {
     Object.assign(data.servers[0], input);
     return answer(res, 200, { mcp_server: data.servers[0] });
   }
-  if (path === "/mcp-servers")
+  if (path === "/mcp-servers") {
+    if (req.method === "POST") {
+      const server = { id: "s" + next++, ...input, status: "pending" };
+      data.servers.push(server);
+      return answer(res, 201, { mcp_server: server });
+    }
     return answer(res, 200, { mcp_servers: data.servers });
+  }
+  if (
+    /^\/mcp-servers\/s[0-9]+\/headers$/.test(path) &&
+    path !== "/mcp-servers/s1/headers"
+  )
+    return answer(res, 200, { headers: [] });
   if (path === "/mcp-servers/s1/headers") {
-    if (req.method === "PUT") data.headers = input.headers;
+    if (req.method === "PUT")
+      data.headers = input.headers.map((h) => ({
+        ...h,
+        value:
+          h.value ??
+          data.headers.find(
+            (old) => old.name.toLowerCase() === h.name.toLowerCase(),
+          )?.value,
+      }));
     return answer(res, 200, {
       headers: data.headers.map((h) => ({ name: h.name, configured: true })),
     });
@@ -505,9 +542,18 @@ try {
   await p.locator("#live-login button").click();
   await p.locator(".conversation").waitFor();
   check(
-    "diary font preserved with legacy components",
+    "diary font preserved without legacy global CSS",
     await p.evaluate(() =>
       getComputedStyle(document.body).fontFamily.includes("LXGW WenKai"),
+    ),
+  );
+  check(
+    "connected entry does not load legacy workbench or global theme",
+    await p.evaluate(
+      () =>
+        ![
+          ...document.querySelectorAll("script[src],link[rel=stylesheet]"),
+        ].some((n) => /legacy|constellation|manage\.js/.test(n.src || n.href)),
     ),
   );
   check(
@@ -696,6 +742,15 @@ try {
     "memory scene reuses backend implementation",
     (await p.locator(".memory-scene [data-live-home]").count()) === 1,
   );
+  check(
+    "memory world shares paper background",
+    await p
+      .locator(".memory-scene")
+      .evaluate(
+        (n) => getComputedStyle(n).backgroundColor === "rgb(245, 245, 242)",
+      ),
+  );
+  await p.screenshot({ path: "/tmp/yanlan-diary-unified-memory.png" });
   await p.locator(".memory-scene [data-live-home]").click();
   await p.waitForURL("**/#home");
   await nav("settings");
@@ -706,6 +761,32 @@ try {
     "global MCP editor loads real header fields",
     (await p.locator("[name=header-name]").count()) === 1 &&
       (await p.locator("[name=header-value]").count()) === 1,
+  );
+  check(
+    "MCP uses diary page instead of old overlay",
+    (await p.locator(".v03-panel").count()) === 0 &&
+      (await p.locator(".diary-resource-editor").count()) === 1,
+  );
+  await p.screenshot({ path: "/tmp/yanlan-diary-unified-mcp.png" });
+  await p.locator("[data-test]").click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-resource-status]")
+      ?.textContent.includes("error"),
+  );
+  check(
+    "MCP failed test is not presented as connected",
+    (await p.locator("[data-resource-status]").innerText()).includes("error"),
+  );
+  await p.locator("[data-discover]").click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-discovered-tools]")
+      ?.textContent.includes("error"),
+  );
+  check(
+    "MCP discovery displays backend error state",
+    (await p.locator("[data-discovered-tools]").innerText()).includes("error"),
   );
   await p.locator("[name=header-name]").fill("X-Fixture");
   await p.locator("[name=header-value]").fill("fictional-header-value");
@@ -720,6 +801,16 @@ try {
     data.headers[0].value === "fictional-header-value" &&
       (await p.locator("[name=header-value]").inputValue()) === "",
   );
+  await p.getByRole("button", { name: "加密保存请求头" }).click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-resource-status]")
+      ?.textContent.includes("已保存"),
+  );
+  check(
+    "unchanged masked header preserves server value",
+    data.headers[0].value === "fictional-header-value",
+  );
   await p.locator("[name=live-global-mcp]").uncheck();
   await p.waitForFunction(() =>
     document
@@ -730,8 +821,65 @@ try {
     "global MCP setting uses global API not partner link",
     data.servers[0].enabled === false && data.links.a1[0].enabled === false,
   );
-  await p.locator(".v03-panel [data-live-home]").click();
+  await p.locator("header [data-action=home]").click();
   await p.waitForURL("**/#home");
+  await nav("settings");
+  await click("providers");
+  await p.locator("[data-action=provider]").first().click();
+  await p.locator("[data-edit-provider]").waitFor();
+  check(
+    "provider has one native diary form and no duplicate add form",
+    (await p.locator("[data-edit-provider]").count()) === 1 &&
+      (await p.locator("[data-provider]").count()) === 0 &&
+      (await p.locator(".v03-card").count()) === 0,
+  );
+  await p.locator("[data-edit-provider] [name=name]").fill("更新后的连接名字");
+  await p.locator("[data-edit-provider] button").click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-resource-status]")
+      ?.textContent.includes("已保存"),
+  );
+  check(
+    "native provider persists only edited fields",
+    data.connections[0].name === "更新后的连接名字" &&
+      data.connections[0].enabled === 1,
+  );
+  await p.locator("[data-models]").click();
+  await p.locator(".resource-model").first().waitFor();
+  check(
+    "native provider shows real catalog",
+    (await p.locator("[data-model-list]").innerText()).includes(
+      "fixture-model",
+    ),
+  );
+  await p.locator("[data-manual]").click();
+  await p.locator("[name=model]").fill("fixture-custom");
+  await p.locator("[name=display_name]").fill("手动测试模型");
+  await p.locator("[name=supports_tools]").check();
+  await p.locator("[data-manual-model] button").click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector("[data-model-list]")
+      ?.textContent.includes("模型已保存"),
+  );
+  check(
+    "manual model capability saved without toggling provider",
+    data.manualModel?.model === "fixture-custom" &&
+      data.manualModel?.supports_tools === true &&
+      data.connections[0].enabled === 1,
+  );
+  await p.screenshot({ path: "/tmp/yanlan-diary-unified-provider.png" });
+  for (const width of [320, 390, 768, 1280]) {
+    await p.setViewportSize({ width, height: 844 });
+    check(
+      "native resource page fits " + width,
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+  }
+  await p.locator("header [data-action=home]").click();
   for (const width of [320, 390, 768, 1280]) {
     await p.setViewportSize({ width, height: 844 });
     check(
@@ -743,6 +891,29 @@ try {
   }
   await p.setViewportSize({ width: 390, height: 844 });
   await p.screenshot({ path: "/tmp/yanlan-diary-live-home.png" });
+  await nav("settings");
+  await click("servers");
+  check(
+    "MCP list has no prototype connection wording",
+    !(await p.locator("main").innerText()).includes("示例连接"),
+  );
+  await click("new-server");
+  await p.locator("dialog [name=name]").fill("新纸页 MCP");
+  await p.locator("dialog [name=url]").fill("https://example.com/new-mcp");
+  await p.locator("dialog form button").click();
+  await p.locator("[data-edit-mcp]").waitFor();
+  check(
+    "native MCP creation opens persisted server without navigation deadlock",
+    data.servers.at(-1).name === "新纸页 MCP" &&
+      (await p.locator("[data-edit-mcp] [name=name]").inputValue()) ===
+        "新纸页 MCP",
+  );
+  await p.locator("header [data-action=back]").click();
+  await p.locator("[data-action=new-server]").waitFor();
+  check(
+    "resource page back returns to server list",
+    (await p.locator("[data-action=new-server]").count()) === 1,
+  );
   await nav("partners");
   await p.locator("[data-action=partner][data-id=a1]").first().click();
   await click("partner-history");
@@ -781,7 +952,7 @@ try {
   await p.waitForFunction(() =>
     document
       .querySelector(".picker-current")
-      ?.textContent.includes("测试兼容提供商"),
+      ?.textContent.includes("更新后的连接名字"),
   );
   check(
     "choosing runtime completes pending agent configuration",
@@ -859,7 +1030,14 @@ try {
   await p.locator("#live-login button").click();
   await p.locator(".conversation").waitFor();
   logged = false;
-  await click("sessions");
+  // Trigger concurrent expiry reads directly: a legitimate automatic 401 can remove
+  // the navigation button before Playwright clicks it.
+  await p.evaluate(() =>
+    Promise.allSettled([
+      window.YanlanDiaryLive.api("/agents"),
+      window.YanlanDiaryLive.api("/mcp-servers"),
+    ]),
+  );
   await p.locator("#live-login").waitFor();
   check(
     "concurrent expired-session reads return to one cleared login",

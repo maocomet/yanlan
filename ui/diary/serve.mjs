@@ -17,7 +17,7 @@ const vendor = new Set([
   "vendor/katex/contrib/mhchem.min.js",
   "vendor/katex/contrib/auto-render.min.js",
 ]);
-const legacy = new Set(["manage.js", "memory-scene.js", "constellation.css"]);
+
 const csp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 export function makeConnectedServer({ backendPort = 4503 } = {}) {
@@ -122,11 +122,11 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       html = html
         .replace(
           '<link rel="stylesheet" href="style.css" />',
-          '<link rel="stylesheet" href="/legacy/constellation.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/live.css">',
+          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css">',
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/live.js"></script><script src="/legacy/manage.js"></script><script src="/legacy/memory-scene.js"></script><script src="app.js"></script>',
+          '<script src="/live.js"></script><script src="/resources.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         )
         .replace(
           "檐岚日记本 · 独立交互原型 · 全部为示例数据",
@@ -139,7 +139,9 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
-    if (["/live.js", "/live.css"].includes(name))
+    if (
+      ["/live.js", "/live.css", "/resources.js", "/memory.css"].includes(name)
+    )
       file = path.join(root, name.slice(1));
     else if (
       [
@@ -153,8 +155,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       file = path.join(demo, name.slice(1));
     else if (name === "/spark-pet.js")
       file = path.join(repo, "ui/spark-demo/dist-pet/spark-pet.js");
-    else if (name.startsWith("/legacy/") && legacy.has(name.slice(8)))
-      file = path.join(repo, "ui", name.slice(8));
+    else if (name === "/memory.js")
+      file = path.join(repo, "ui/memory-scene.js");
     else if (
       name.startsWith("/shared/") &&
       (vendor.has(name.slice(8)) ||

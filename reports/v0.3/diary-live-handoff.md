@@ -1,5 +1,7 @@
 # 日记本新 UI 接入 CC 后端：交付与验收记录
 
+后续新旧 UI 混用修复见 [日记本 UI 统一记录](diary-ui-unification.md)，本页保留初次接线历史。
+
 日期：2026-10-17。状态：**新 UI 已连接 CC 既有真实验收后端，独立 HTTPS 入口已部署；正式域名未切换。真实账号登录后的模型/工具联调等待用户手动验收。**
 
 新入口：**https://mods-buffalo-hometown-field.trycloudflare.com/**。使用原 CC Yanlan 验收账号与云端密码。新域名不会自动继承旧域名的 Cookie，需要首次登录；不是新建账号，也没有重置密码。
