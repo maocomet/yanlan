@@ -501,3 +501,217 @@ html[data-reduced="true"] .memory-card-mask * {
   animation: none !important;
   transition: none !important;
 }
+/* Ocean: quiet scatter, never a tree, orbit or labelled ball graph. */
+.relationship-stars {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 48% 44% 10px 10px / 12% 14% 10px 10px;
+  background: radial-gradient(
+    ellipse at 48% 38%,
+    #28354a,
+    #1b2537 65%,
+    #192333
+  );
+  touch-action: pan-y;
+  min-height: 420px;
+  height: min(68dvh, 650px);
+}
+.relationship-stars .star-dust {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: #d9dedb;
+  opacity: 0.35;
+  pointer-events: none;
+}
+.relationship-stars .relationship-center {
+  position: absolute;
+  left: 50%;
+  top: 49%;
+  width: 58px;
+  height: 58px;
+  transform: translate(-50%, -50%);
+  fill: #e2c67d;
+  stroke: #cbb274;
+  stroke-width: 1;
+  filter: drop-shadow(0 0 9px #dfc78344);
+  animation: relationship-breathe 5s ease-in-out infinite;
+  pointer-events: none;
+}
+.relationship-stars[data-owner="USER"] .relationship-center {
+  fill: #a7bc99;
+  stroke: #91a686;
+  filter: drop-shadow(0 0 9px #a7bc9944);
+}
+.relationship-center .pencil-echo {
+  fill: none;
+  stroke: #fff8;
+  stroke-width: 0.5;
+}
+.relationship-stars .relationship-person {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  isolation: isolate;
+}
+.relationship-person span {
+  width: var(--point-size);
+  height: var(--point-size);
+  background: #deded4;
+  border-radius: 45% 55% 48% 52%;
+  box-shadow: 0 0 7px 2px #e2d9bc36;
+  animation: relationship-glimmer 7s ease-in-out infinite;
+  animation-delay: var(--point-delay);
+}
+.relationship-person.selected span,
+.relationship-person:focus-visible span {
+  background: #f1d58d;
+  box-shadow: 0 0 12px 4px #e2c67d66;
+  outline: 1px solid #e8cf9b;
+  outline-offset: 5px;
+}
+.relationship-stars .memory-empty {
+  position: absolute;
+  bottom: 12%;
+  left: 10%;
+  right: 10%;
+  font-size: 12px;
+  color: #d2d6d5;
+  text-align: center;
+}
+.memory-card--person header {
+  justify-content: center;
+}
+.memory-card--person h2 {
+  font-size: 18px;
+  text-align: center;
+}
+.memory-card--plain {
+  width: min(520px, calc(100vw - 40px));
+  height: min(58dvh, 480px);
+  max-height: min(58dvh, 480px);
+  overflow: auto;
+  border-radius: 8px 5px 7px 11px;
+  padding: 22px 24px;
+}
+.memory-card--plain [data-status]:empty {
+  display: none;
+}
+.memory-card--plain .memory-text,
+.memory-card--plain .memory-append,
+.memory-card--plain textarea {
+  font-size: var(--chat-font, 16px);
+  line-height: 1.8;
+  background: none;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.memory-card--plain textarea {
+  min-height: 100px;
+  resize: none;
+  padding: 8px 0;
+  field-sizing: content;
+  max-height: none;
+  display: block;
+}
+.memory-card--plain .memory-text {
+  padding: 0;
+  min-height: 0;
+}
+.memory-card--plain [data-card-body] {
+  min-height: 0;
+}
+.anchor-editor {
+  margin: 0;
+}
+.star-save {
+  position: relative;
+  height: 44px;
+  margin: 20px 16px 0;
+  touch-action: none;
+  cursor: grab;
+  outline-offset: 8px;
+}
+.save-track,
+.save-trace {
+  position: absolute;
+  top: 21px;
+  right: 0;
+  width: 100%;
+  height: 0;
+  border-top: 1px dashed #a6a69d;
+}
+.save-trace {
+  width: calc(var(--save-progress, 0) * 100%);
+  border-top: 1.5px solid #bca157;
+}
+.save-star {
+  position: absolute;
+  top: 6px;
+  transform: translateX(-50%);
+  font-size: 25px;
+  color: #aaa99e;
+  line-height: 1.2;
+  transition:
+    color 0.2s,
+    text-shadow 0.2s;
+}
+.save-star.lit {
+  color: #ba9942;
+  text-shadow: 0 0 8px #dbc57566;
+}
+.save-handle {
+  position: absolute;
+  left: calc((1 - var(--save-progress, 0)) * 100%);
+  top: 1px;
+  width: 38px;
+  height: 38px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  border: 1px dashed #a6a69d;
+  border-radius: 48% 52% 49% 47%;
+  font-size: 26px;
+  color: #af934b;
+  background: var(--paper);
+}
+.save-caption {
+  display: block;
+  font-size: 11px;
+  text-align: center;
+  color: var(--muted);
+  margin-top: 8px;
+}
+@keyframes relationship-breathe {
+  50% {
+    opacity: 0.8;
+  }
+}
+@keyframes relationship-glimmer {
+  50% {
+    opacity: 0.5;
+    transform: translateY(-2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .relationship-stars * {
+    animation: none !important;
+  }
+}
+html[data-reduced="true"] .relationship-stars * {
+  animation: none !important;
+}
+.star-save[aria-valuenow="0"] .save-handle {
+  color: #aaa99e;
+}
+.memory-text {
+  touch-action: manipulation;
+}

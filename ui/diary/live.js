@@ -251,6 +251,13 @@
       avatar: me.avatar?.avatar_asset_id,
     };
     state.reduced = !!prefs().reduced;
+    state.sparkEnabled = prefs().sparkEnabled !== false;
+    state.fontSize =
+      Number.isInteger(prefs().fontSize) &&
+      prefs().fontSize >= 1 &&
+      prefs().fontSize <= 100
+        ? prefs().fontSize
+        : 16;
     state.partnerMode = prefs().partnerMode || "single";
     state.homeShortcut = prefs().homeShortcut || "chat";
     state.avatars = avatars.map((a) => ({
@@ -725,9 +732,9 @@
     if (status) status.textContent = "保存中…";
     try {
       if (type === "appearance") {
-        await savePreferences({ reduced: desired });
-        state.reduced = desired;
-        document.documentElement.dataset.reduced = String(desired);
+        state.sparkEnabled = desired;
+        ui.applyAppearance();
+        await savePreferences({ sparkEnabled: desired });
       } else
         await queue(async () => {
           const p = state.partners.find((p) => p.id === pid);
@@ -792,6 +799,10 @@
       if (status) status.textContent = "已保存到服务器";
     } catch (e) {
       input.checked = old;
+      if (type === "appearance") {
+        state.sparkEnabled = old;
+        ui.applyAppearance();
+      }
       if (status) status.textContent = "未保存";
       report(e);
     } finally {
@@ -809,9 +820,31 @@
       : state.profile;
     return ui.showSheet(
       pid ? "伙伴头像" : "我的头像",
-      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-owner="${esc(pid || "")}" data-id="${esc(a.id)}" aria-label="选择${esc(a.label)}" aria-pressed="${owner.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("") || '<p class="fineprint">图库还没有图片，可以上传一张。</p>'}</div><label class="avatar-upload">从设备上传头像<input type="file" data-live-avatar-target="${esc(pid || "profile")}" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label><p class="fineprint">选择后保存到${pid ? "当前伙伴" : "你的"}头像，图片也会保留在图库。</p>`,
+      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-owner="${esc(pid || "")}" data-id="${esc(a.id)}" aria-label="选择头像" aria-pressed="${owner.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("")}<label class="avatar-upload avatar-add"><span aria-hidden="true">＋</span><input type="file" data-live-avatar-target="${esc(pid || "profile")}" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label></div>`,
       "avatar-card",
     );
+  }
+  async function fontChanged(input) {
+    const old = state.fontSize || 16,
+      value = Number(input.value);
+    if (!Number.isInteger(value) || value < 1 || value > 100) return;
+    input.disabled = true;
+    state.fontSize = value;
+    ui.applyAppearance();
+    const status = input.closest("form").querySelector(".inline-status");
+    status.textContent = "保存中…";
+    try {
+      await savePreferences({ fontSize: value });
+      status.textContent = "已保存";
+    } catch (error) {
+      state.fontSize = old;
+      input.value = old;
+      ui.applyAppearance();
+      status.textContent = "未保存";
+      report(error);
+    } finally {
+      input.disabled = false;
+    }
   }
 
   function action(a, id, b) {
@@ -1202,15 +1235,16 @@
           },
         })
       ).avatar_asset;
-      await api(
-        owner === "profile"
-          ? "/me/avatar"
-          : "/agents/" + enc(owner) + "/avatar",
-        {
-          method: "PUT",
-          body: { avatar_asset_id: a.id },
-        },
-      );
+      if (owner !== "gallery")
+        await api(
+          owner === "profile"
+            ? "/me/avatar"
+            : "/agents/" + enc(owner) + "/avatar",
+          {
+            method: "PUT",
+            body: { avatar_asset_id: a.id },
+          },
+        );
       await loadResources();
       await ui.closeSheet();
       ui.render();
@@ -1513,6 +1547,8 @@
         await new Promise((r) => setTimeout(r, 500 * (tries + 1)));
       }
       if (flows.get(f.cid) === f) {
+        if (ui.route().cid === f.cid)
+          ui.setGeneration({ cid: f.cid, id: f.id, paused: true });
         pendingStatus("回复连接中断，服务器可能仍在生成；可停止或重新进入恢复");
       }
     } finally {
@@ -1546,8 +1582,7 @@
         .forEach((n) => (n.textContent = "当前设备已登录 CC 验收环境"));
     }
     if (route.page === "gallery") {
-      root.querySelector(".fineprint").textContent =
-        "这是 CC 后端的同一份登录保护图库。点击小屋头像上传或选择图片。";
+      root.querySelector(".fineprint").textContent = "";
     }
     if (route.page === "account") {
       for (const row of root.querySelectorAll(
@@ -1780,6 +1815,7 @@
     modelsFor: (r) => r?.models || [],
     opened,
     nameInput,
+    fontChanged,
     switchChanged,
     action,
     submit,

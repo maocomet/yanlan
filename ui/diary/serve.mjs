@@ -7,6 +7,9 @@ const root = path.dirname(fileURLToPath(import.meta.url)),
   demo = path.join(repo, "prototypes/diary-v1");
 const vendor = new Set([
   "richtext.js",
+  "paper-stream.js",
+  "relationship-stars.js",
+  "star-save.js",
   "vendor/markdown-it/markdown-it.min.js",
   "vendor/markdown-it/markdown-it-task-lists.min.js",
   "vendor/dompurify/purify.min.js",
@@ -126,7 +129,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         )
         .replace(
           "檐岚日记本 · 独立交互原型 · 全部为示例数据",

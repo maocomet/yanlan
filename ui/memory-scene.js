@@ -30,7 +30,6 @@
     id = "",
     zone = "portal",
     owner = "ASSISTANT",
-    view = "graph",
     pageIndex = 0,
     cardEpoch = 0,
     epoch = 0,
@@ -97,7 +96,10 @@
     if (busy) return;
     clearPrivateState();
     id = agentId;
-    zone = ["stars","sky","sea"].includes(options.zone) ? options.zone : "portal";
+    owner = "ASSISTANT";
+    zone = ["stars", "sky", "sea"].includes(options.zone)
+      ? options.zone
+      : "portal";
     panel = document.createElement("section");
     panel.className = "memory-scene";
     panel.setAttribute("role", "dialog");
@@ -130,15 +132,16 @@
     panel.onkeydown = (e) => {
       if (e.key === "Escape" && !busy) {
         if (card) {
-          card.remove();
-          card = null;
+          dismissCard();
         } else if (zone === "portal") clearPrivateState();
         else void navigate("portal");
       }
       if (e.key === "Tab") {
         const root = card || panel;
         const list = [
-          ...root.querySelectorAll("button,input,textarea,select"),
+          ...root.querySelectorAll(
+            'button,input,textarea,select,[tabindex="0"]',
+          ),
         ].filter((el) => !el.disabled && el.offsetParent !== null);
         if (e.shiftKey && document.activeElement === list[0]) {
           e.preventDefault();
@@ -291,23 +294,36 @@
       root.innerHTML =
         '<p class="memory-empty">这里还没有记忆。点右上角 ＋，留下一点光。</p>';
   }
-  function showCard(title) {
+  function dismissCard() {
+    if (busy || !card) return;
+    const opener = card._opener;
+    card.remove();
+    card = null;
+    panel
+      ?.querySelectorAll(".relationship-person.selected")
+      .forEach((n) => n.classList.remove("selected"));
+    (opener?.isConnected ? opener : panel?.querySelector("[data-back]"))?.focus(
+      { preventScroll: true },
+    );
+  }
+  function showCard(title, { plain = false, person = false } = {}) {
+    const opener = document.activeElement;
     cardEpoch++;
     card?.remove();
     card = document.createElement("section");
     card.className = "memory-card-mask";
+    card._opener = opener;
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
     card.setAttribute("aria-label", title);
-    card.innerHTML = `<article class="memory-card"><header><h2>${esc(title)}</h2><button type="button" data-close aria-label="关闭记忆卡片">×</button></header><p data-status role="status"></p><div data-card-body></div></article>`;
+    card.innerHTML = `<article class="memory-card ${plain ? "memory-card--plain" : ""} ${person ? "memory-card--person" : ""}" tabindex="-1">${plain ? "" : `<header><h2>${esc(title)}</h2>${person ? "" : '<button type="button" data-close aria-label="关闭记忆卡片">×</button>'}</header>`}<p data-status role="status"></p><div data-card-body></div></article>`;
     panel.append(card);
-    card.querySelector("[data-close]").onclick = () => {
-      if (!busy) {
-        card.remove();
-        card = null;
-      }
+    const close = dismissCard;
+    card.querySelector("[data-close]")?.addEventListener("click", close);
+    card.onclick = (e) => {
+      if (e.target === card) close();
     };
-    card.querySelector("[data-close]").focus();
+    card.querySelector(".memory-card").focus();
     return card.querySelector("[data-card-body]");
   }
   async function memoryCard(memoryId) {
@@ -335,18 +351,34 @@
             INTIMACY_PROFILE: "亲密偏好",
           }[anchor] || m.title
         : m.title,
+      { plain: !!anchor },
     );
-    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}<div class="memory-card-actions"><button type="button" data-edit>编辑</button><button type="button" data-append>追加</button><details><summary aria-label="更多操作">⋯</summary><button type="button" data-delete>${m.fixed_slot ? "清空内容" : "删除记忆"}</button></details></div><div data-revisions></div>`;
+    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${!anchor ? `<div class="memory-card-actions"><button type="button" data-edit>编辑</button><button type="button" data-append>追加</button><details><summary aria-label="更多操作">⋯</summary><button type="button" data-delete>${m.fixed_slot ? "清空内容" : "删除记忆"}</button></details></div>` : ""}<div data-revisions></div>`;
     const text = body.querySelector(".memory-text");
     text.textContent = m.content || "双击开始记录";
     text.ondblclick = () => editMemory(body, m);
+    let touch = null;
+    text.onpointerup = (e) => {
+      if (e.pointerType !== "touch") return;
+      const now = performance.now();
+      if (
+        touch &&
+        now - touch.time < 350 &&
+        Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < 20
+      ) {
+        touch = null;
+        editMemory(body, m);
+      } else touch = { time: now, x: e.clientX, y: e.clientY };
+    };
     text.onkeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         editMemory(body, m);
       }
     };
-    body.querySelector("[data-edit]").onclick = () => editMemory(body, m);
+    body
+      .querySelector("[data-edit]")
+      ?.addEventListener("click", () => editMemory(body, m));
     for (const revision of (m.revisions || []).slice(0, 3)) {
       const el = document.createElement("details");
       el.className = "memory-revision";
@@ -388,7 +420,7 @@
         () => memoryCard(m.id),
       );
     });
-    body.querySelector("[data-append]").onclick = () => {
+    body.querySelector("[data-append]")?.addEventListener("click", () => {
       const target = showCard("追加记忆");
       target.innerHTML = `<form>${area("补充内容", "content")}<button type="submit">保存追加</button></form>`;
       target.querySelector("form").onsubmit = (e) => {
@@ -401,8 +433,8 @@
           }),
         );
       };
-    };
-    body.querySelector("[data-delete]").onclick = () => {
+    });
+    body.querySelector("[data-delete]")?.addEventListener("click", () => {
       if (
         confirm(
           m.fixed_slot
@@ -416,7 +448,7 @@
             body: { id: m.id },
           }),
         );
-    };
+    });
   }
   function updateMemory(m, content, title, keywords, policy, reason) {
     return api(
@@ -444,27 +476,35 @@
       ? "ALWAYS"
       : m.read_policy,
   ) {
-    body.innerHTML = `<form>${m.fixed_slot || m.keywords.includes("__yanlan_intimacy_preferences") ? "" : field("标题", "title", m.title)}${area("记忆", "content", m.content)}${m.fixed_slot || m.keywords.includes("__yanlan_intimacy_preferences") ? "" : field("召回关键词（逗号分隔）", "keywords", m.keywords.join("，"))}${m.type === "OPINION" ? field("观点修订原因", "reason") : ""}<button type="submit">保存</button><button type="button" data-cancel>取消</button></form>`;
+    const anchor =
+      !!m.fixed_slot || m.keywords.includes("__yanlan_intimacy_preferences");
+    body.innerHTML = anchor
+      ? `<form class="anchor-editor"><textarea name="content" aria-label="记忆内容">${esc(m.content)}</textarea><div data-star-save></div></form>`
+      : `<form>${field("标题", "title", m.title)}${area("记忆", "content", m.content)}${field("召回关键词（逗号分隔）", "keywords", m.keywords.join("，"))}${m.type === "OPINION" ? field("观点修订原因", "reason") : ""}<button type="submit">保存</button><button type="button" data-cancel>取消</button></form>`;
     body.querySelector("textarea").focus();
-    body.querySelector("[data-cancel]").onclick = () => memoryCard(m.id);
-    body.querySelector("form").onsubmit = (e) => {
-      e.preventDefault();
-      const f = e.currentTarget;
-      void write(
+    body
+      .querySelector("[data-cancel]")
+      ?.addEventListener("click", () => memoryCard(m.id));
+    const form = body.querySelector("form");
+    const save = () =>
+      write(
         () =>
           updateMemory(
             m,
-            f.elements.content.value,
-            f.elements.title?.value || m.title,
-            m.fixed_slot || m.keywords.includes("__yanlan_intimacy_preferences")
-              ? m.keywords
-              : keys(f.elements.keywords.value),
+            form.elements.content.value,
+            form.elements.title?.value || m.title,
+            anchor ? m.keywords : keys(form.elements.keywords.value),
             policy,
-            f.elements.reason?.value,
+            form.elements.reason?.value,
           ),
         () => memoryCard(m.id),
       );
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (!anchor) void save();
     };
+    if (anchor)
+      window.YanlanStarSave.mount(body.querySelector("[data-star-save]"), save);
   }
   function newMemory() {
     const body = showCard("留下一条记忆");
@@ -498,23 +538,32 @@
     };
   }
   async function ocean(world, ticket) {
+    if (ticket !== epoch) return;
     const selected = people.filter((p) => p.owner === owner),
-      limit = innerWidth < 600 ? 6 : 12,
-      visible = selected.slice(pageIndex * limit, pageIndex * limit + limit);
-    const agent = host.agents().find((a) => a.id === id);
-    world.innerHTML = `<nav class="ocean-nav"><button type="button" data-owner="ASSISTANT" aria-pressed="${owner === "ASSISTANT"}">AI 社交</button><button type="button" data-owner="USER" aria-pressed="${owner === "USER"}">猫猫社交</button><button type="button" data-view>${view === "graph" ? "列表" : "关系图"}</button></nav><div class="ocean-graph" data-graph></div><div class="ocean-paging">${pageIndex ? '<button type="button" data-prev>上一页</button>' : ""}${selected.length > (pageIndex + 1) * limit ? '<button type="button" data-next>下一页</button>' : ""}</div>`;
-    world.querySelectorAll("[data-owner]").forEach(
-      (b) =>
-        (b.onclick = () => {
-          owner = b.dataset.owner;
+      limit = 12,
+      visible = selected.slice(pageIndex * limit, (pageIndex + 1) * limit);
+    world.innerHTML = `<div class="ocean-graph" data-graph></div><div class="ocean-paging">${pageIndex ? '<button type="button" data-prev>上一页</button>' : ""}${selected.length > (pageIndex + 1) * limit ? '<button type="button" data-next>下一页</button>' : ""}</div>`;
+    const graph = world.querySelector("[data-graph]");
+    window.YanlanRelationshipStars.mount(graph, visible, {
+      owner,
+      onSelect: (p) => void personCard(p.id),
+      onSwipe: (direction) => {
+        const next = direction === "right" ? "USER" : "ASSISTANT";
+        if (owner !== next) {
+          owner = next;
           pageIndex = 0;
-          void ocean(world, ticket);
-        }),
-    );
-    world.querySelector("[data-view]").onclick = () => {
-      view = view === "graph" ? "list" : "graph";
-      void ocean(world, ticket);
-    };
+          void ocean(world, ticket).then(() =>
+            world.querySelector("[data-graph]")?.focus({ preventScroll: true }),
+          );
+        }
+      },
+    });
+    if (!selected.length) {
+      const note = document.createElement("p");
+      note.className = "memory-empty";
+      note.textContent = "还没有认识的人，点 ＋ 添加。";
+      graph.append(note);
+    }
     world.querySelector("[data-prev]")?.addEventListener("click", () => {
       pageIndex--;
       void ocean(world, ticket);
@@ -523,50 +572,6 @@
       pageIndex++;
       void ocean(world, ticket);
     });
-    const graph = world.querySelector("[data-graph]");
-    graph.classList.toggle("ocean-list", view === "list");
-    if (!selected.length) {
-      graph.innerHTML =
-        '<p class="memory-empty">还没有认识的人，点 ＋ 添加。</p>';
-      return;
-    }
-    if (view === "graph") {
-      graph.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg><span class="ocean-center">${esc(owner === "USER" ? "猫猫" : agent?.name || "AI")}</span>`;
-      for (const [index, p] of visible.entries()) {
-        const angle = (index / visible.length) * Math.PI * 2 - Math.PI / 2,
-          x = 50 + Math.cos(angle) * 35,
-          y = 50 + Math.sin(angle) * 36;
-        const line = document.createElementNS(
-          "http://www.w3.org/2000/svg",
-          "line",
-        );
-        for (const [key, value] of Object.entries({
-          x1: 50,
-          y1: 50,
-          x2: x,
-          y2: y,
-        }))
-          line.setAttribute(key, value);
-        graph.querySelector("svg").append(line);
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ocean-person";
-        b.dataset.person = p.id;
-        b.style.left = x + "%";
-        b.style.top = y + "%";
-        b.textContent = p.data.name;
-        b.onclick = () => personCard(p.id);
-        graph.append(b);
-      }
-    } else
-      for (const p of selected) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ocean-person-row";
-        b.textContent = p.data.name;
-        b.onclick = () => personCard(p.id);
-        graph.append(b);
-      }
   }
   function personForm(person) {
     const body = showCard(person ? "编辑人物" : "认识一个人"),
@@ -601,9 +606,9 @@
       return;
     }
     if (ticket !== epoch || request !== cardEpoch) return;
-    const body = showCard(p.data.name);
+    const body = showCard(p.data.name, { person: true });
     body.innerHTML =
-      '<nav class="person-tabs"><button type="button" data-tab="profile">资料</button><button type="button" data-tab="events">事件 ›</button></nav><div data-person-view></div>';
+      '<div data-person-view tabindex="0" aria-label="右滑或右箭头查看事件，左滑返回资料"></div>';
     const show = (tab) => {
       const view = body.querySelector("[data-person-view]");
       if (tab === "profile") {
@@ -649,13 +654,32 @@
     body
       .querySelectorAll("[data-tab]")
       .forEach((b) => (b.onclick = () => show(b.dataset.tab)));
-    let startX = 0;
+    body.onkeydown = (e) => {
+      if (e.target.closest("input,textarea,button")) return;
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        show("events");
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        show("profile");
+      }
+    };
+    let startX = null,
+      startY = null;
     body.onpointerdown = (e) => {
-      if (!e.target.closest("input,textarea,button")) startX = e.clientX;
+      if (!e.target.closest("input,textarea,button")) {
+        startX = e.clientX;
+        startY = e.clientY;
+      }
     };
     body.onpointerup = (e) => {
       if (e.target.closest("input,textarea,button")) return;
-      const dx = e.clientX - startX;
+      if (startX === null) return;
+      const dx = e.clientX - startX,
+        dy = e.clientY - startY;
+      startX = null;
+      if (Math.abs(dx) < Math.abs(dy) * 1.4) return;
       if (dx > 50) show("events");
       else if (dx < -50) show("profile");
     };

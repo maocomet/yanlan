@@ -6,6 +6,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(root, "../..");
 const sharedAssets = new Set([
   "/shared/richtext.js",
+  "/shared/paper-stream.js",
   "/shared/vendor/markdown-it/markdown-it.min.js",
   "/shared/vendor/markdown-it/markdown-it-task-lists.min.js",
   "/shared/vendor/dompurify/purify.min.js",

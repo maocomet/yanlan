@@ -307,7 +307,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -550,7 +550,9 @@
   const expandedThoughts = new Set();
   let chatFollow = true;
   const thoughtObservers = [];
-  function renderChatText(element, raw) {
+  function renderChatText(element, raw, streaming = false) {
+    if (window.YanlanPaperStream)
+      return window.YanlanPaperStream.render(element, raw, streaming);
     if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw);
     else element.textContent = raw;
   }
@@ -562,7 +564,7 @@
   }
   function keepThoughtVisible(shell) {
     const list = document.getElementById("messages");
-    if (!list || !shell.isConnected) return;
+    if (!list || !shell.isConnected || !chatFollow) return;
     const box = shell.getBoundingClientRect(),
       viewport = list.getBoundingClientRect(),
       message = shell.closest("article").getBoundingClientRect();
@@ -630,11 +632,21 @@
     const c = conv();
     app.querySelectorAll(".message.assistant").forEach((article) => {
       const m = c.messages[Number(article.dataset.index)];
+      if (!m) return;
       renderChatText(article.querySelector(".message-text"), m.text);
       const shell = article.querySelector(".thought-shell");
       if (shell) {
         const content = shell.querySelector(".thought");
         renderChatText(content, m.thought);
+        content.addEventListener(
+          "scroll",
+          () => {
+            content._follow =
+              content.scrollHeight - content.scrollTop - content.clientHeight <
+              24;
+          },
+          { passive: true },
+        );
         const observer = new ResizeObserver(() => {
           if (
             !shell.hidden &&
@@ -655,7 +667,101 @@
     const id = m.id || `${conv().id}-${index}`,
       thoughtId = "thought-" + id,
       open = expandedThoughts.has(id);
-    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}">${m.role === "assistant" ? `<div class="message-head">${av(partner())}${m.thought ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${m.thought ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought)}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div></article>`;
+    const thinking = m.role === "assistant" && (m.thought || m.pending);
+    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.pending ? inkStatus() : ""}</article>`;
+  }
+  function inkStatus() {
+    return '<div class="ink-status" role="status" aria-label="正在生成回复"><i></i><i></i><i></i></div>';
+  }
+  function syncGenerationMarker() {
+    const list = document.getElementById("messages");
+    if (!list) return;
+    const active = generation?.cid === route.cid && !generation.paused;
+    let current =
+      active && (!live || generation.id) ? conv().messages.at(-1) : null;
+    if (current?.role !== "assistant") current = null;
+    const waiting = list.querySelector("[data-waiting]");
+    if (waiting && active && !current) return;
+    if (
+      waiting
+        ?.querySelector(".thought-trigger")
+        ?.getAttribute("aria-expanded") === "true" &&
+      current
+    )
+      expandedThoughts.add(current.id);
+    waiting?.remove();
+    for (const article of list.querySelectorAll(".message.assistant")) {
+      const pending =
+        active &&
+        current &&
+        article.dataset.message ===
+          (current.id || `${conv().id}-${conv().messages.length - 1}`);
+      if (pending) {
+        if (!article.querySelector(".thought-trigger")) {
+          const id = "thought-" + article.dataset.message;
+          article
+            .querySelector(".message-head")
+            .insertAdjacentHTML(
+              "beforeend",
+              `<button class="thought-trigger" data-action="thought" aria-expanded="false" aria-busy="true" aria-controls="${esc(id)}">它在想…</button>`,
+            );
+          article
+            .querySelector(".message-head")
+            .insertAdjacentHTML(
+              "afterend",
+              `<div class="thought-shell" id="${esc(id)}" hidden inert aria-hidden="true"><div class="thought"></div></div>`,
+            );
+        }
+        article
+          .querySelector(".thought-trigger")
+          .setAttribute("aria-busy", "true");
+        const shell = article.querySelector(".thought-shell");
+        if (expandedThoughts.has(article.dataset.message) && shell.hidden) {
+          article
+            .querySelector(".thought-trigger")
+            .setAttribute("aria-expanded", "true");
+          animateThought(shell, true, false);
+        }
+        const content = shell.querySelector(".thought");
+        if (!content.dataset.followBound) {
+          content.dataset.followBound = "true";
+          content.addEventListener(
+            "scroll",
+            () => {
+              content._follow =
+                content.scrollHeight -
+                  content.scrollTop -
+                  content.clientHeight <
+                24;
+            },
+            { passive: true },
+          );
+        }
+        if (!article.querySelector(".ink-status"))
+          article.insertAdjacentHTML("beforeend", inkStatus());
+      } else {
+        article.querySelector(".ink-status")?.remove();
+        article
+          .querySelector(".thought-trigger")
+          ?.setAttribute("aria-busy", "false");
+      }
+    }
+    if (active && !current) {
+      list.insertAdjacentHTML(
+        "beforeend",
+        message(
+          {
+            id: "waiting-" + route.cid,
+            role: "assistant",
+            text: "",
+            thought: "",
+            pending: true,
+          },
+          -1,
+        ),
+      );
+      list.lastElementChild.dataset.waiting = "true";
+    }
   }
   function chat() {
     const c = conv();
@@ -1233,11 +1339,26 @@
       `<form class="form" data-form="server">${input("名称", "name", s.name)}${input("URL（示例）", "url", s.url, "url")}<div><h2>自定义请求头</h2><p class="fineprint">示例值不会持久化或发送。正式版仍由服务器加密保存且不回显。</p><div id="headers"><div class="header-pair">${input("Header Name", "header-name", "Authorization")}${input("Header Value", "header-value", "", "password")}</div></div><button class="quiet" type="button" data-action="add-header">＋ 添加请求头</button></div><label class="switch">全局启用<input type="checkbox" name="enabled" ${s.enabled ? "checked" : ""}></label><details><summary>已发现工具（示例）</summary><p>读取资料 · 写入资料</p><p class="fineprint">这里查看能力，不设置伙伴权限。</p></details><div class="actions"><button class="primary">保存示例连接</button><span class="saved" role="status"></span></div></form>`,
     );
   }
+  function applyAppearance() {
+    const size =
+      Number.isInteger(state.fontSize) &&
+      state.fontSize >= 1 &&
+      state.fontSize <= 100
+        ? state.fontSize
+        : 16;
+    document.documentElement.style.setProperty("--chat-font", size + "px");
+    document.documentElement.style.setProperty(
+      "--thought-font",
+      size * 0.78 + "px",
+    );
+    floatingSpark.hidden = state.sparkEnabled === false;
+    if (floatingSpark.hidden) sparkPlayer?.idle();
+  }
   function appearance() {
     return page(
-      "外观与 Spark",
-      "纸上的笔迹，保持轻一点。",
-      `<form class="form" data-form="appearance"><label class="switch">减少动态效果<input type="checkbox" name="reduced" ${state.reduced ? "checked" : ""}></label><p class="muted">系统减少动态效果也会自动生效。正文不使用漂移动画。</p><p>正文：霞鹜文楷<br>纸张：浅灰白<br>笔迹：深灰<br>点缀：灰绿、雾蓝、少量淡金</p></form>`,
+      "外观",
+      "",
+      `<form class="form appearance-form" data-form="appearance"><label class="switch">Spark<input type="checkbox" name="sparkEnabled" ${state.sparkEnabled !== false ? "checked" : ""}></label><label class="appearance-row">字体大小<span class="sketch-field"><input type="number" name="fontSize" data-inline-save="font-size" min="1" max="100" step="1" value="${state.fontSize || 16}" aria-label="聊天字体大小"></span></label><span class="inline-status" role="status"></span></form>`,
     );
   }
   function account() {
@@ -1250,8 +1371,8 @@
   function gallery() {
     return page(
       "头像图库",
-      "同一份图库，由你为自己和伙伴选择。",
-      `<div class="avatar-gallery">${state.avatars.map((a) => `<figure>${av({ avatar: a.id })}<figcaption>${esc(a.label)}</figcaption></figure>`).join("")}</div><p class="fineprint">图片只保存在这个浏览器，不上传。点击小屋或伙伴基础信息里的头像进行选择。</p>`,
+      "",
+      `<div class="avatar-gallery">${state.avatars.map((a) => `<figure>${av({ avatar: a.id })}</figure>`).join("")}<label class="avatar-upload avatar-add" aria-label="上传头像"><span aria-hidden="true">＋</span><input type="file" data-live-avatar-target="gallery" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到图库"></label></div><p class="fineprint"></p>`,
     );
   }
   let avatarTarget = null,
@@ -1300,7 +1421,10 @@
     }
     const input = e.target,
       file = input.files?.[0],
-      target = { ...avatarTarget },
+      target =
+        e.target.dataset.liveAvatarTarget === "gallery"
+          ? { kind: "gallery" }
+          : { ...avatarTarget },
       request = avatarRequest;
     if (!file) return;
     if (
@@ -1343,6 +1467,11 @@
         src: canvas.toDataURL("image/png"),
       };
       state.avatars.push(image);
+      if (target.kind === "gallery") {
+        persist();
+        render();
+        return;
+      }
       if (!(await selectAvatar(image.id, target)))
         state.avatars = state.avatars.filter((a) => a.id !== image.id);
     } catch {
@@ -1399,6 +1528,7 @@
     };
     app.innerHTML = (views[route.page] || chat)();
     document.documentElement.dataset.reduced = String(state.reduced);
+    applyAppearance();
     setupCarousel();
     setupPartnerMode();
     window.YanlanPencilSwitch?.enhance(app);
@@ -1406,6 +1536,7 @@
     const messages = document.getElementById("messages");
     if (live) void live.rendered(route).catch((error) => notice(error.message));
     if (messages) {
+      syncGenerationMarker();
       hydrateChat();
       if (previousCid === route.cid && !chatFollow)
         messages.scrollTop = previousScroll;
@@ -1568,6 +1699,21 @@
       status.textContent = "未保存";
     }
   });
+  document.addEventListener("change", (e) => {
+    const input = e.target;
+    if (input.name !== "fontSize") return;
+    if (!input.checkValidity()) {
+      input.reportValidity();
+      return;
+    }
+    if (live) {
+      void live.fontChanged(input);
+      return;
+    }
+    state.fontSize = Number(input.value);
+    applyAppearance();
+    persist();
+  });
   document.addEventListener("focusout", (e) => {
     if (
       e.target.dataset.inlineSave === "partner-name" &&
@@ -1599,10 +1745,10 @@
       old = p.memory;
       apply = (value) => (p.memory = value);
     } else if (type === "appearance") {
-      old = state.reduced;
+      old = state.sparkEnabled !== false;
       apply = (value) => {
-        state.reduced = value;
-        document.documentElement.dataset.reduced = String(value);
+        state.sparkEnabled = value;
+        applyAppearance();
       };
     } else if (type === "tools") {
       const sid = input.dataset.serverSwitch || input.dataset.toolServer;
@@ -1894,7 +2040,6 @@
       b.setAttribute("aria-expanded", String(opening));
       if (opening) {
         expandedThoughts.add(article.dataset.message);
-        chatFollow = false;
       } else expandedThoughts.delete(article.dataset.message);
       animateThought(shell, opening);
       return;
@@ -2219,6 +2364,7 @@
   if (live)
     live.attach({
       state,
+      applyAppearance,
       route: () => route,
       go,
       back,
@@ -2232,12 +2378,20 @@
       },
       setGeneration: (value) => {
         generation = value;
+        syncGenerationMarker();
       },
       paint(cid) {
         if (route.page !== "chat" || route.cid !== cid) return;
         const list = document.getElementById("messages");
         if (!list) return;
         const c = conv();
+        const waitingOpen =
+          list
+            .querySelector("[data-waiting] .thought-trigger")
+            ?.getAttribute("aria-expanded") === "true";
+        if (waitingOpen && c.messages.at(-1)?.role === "assistant")
+          expandedThoughts.add(c.messages.at(-1).id);
+        list.querySelector("[data-waiting]")?.remove();
         c.messages.forEach((m, index) => {
           let article = [...list.querySelectorAll("article")].find(
             (a) => a.dataset.message === (m.id || `${c.id}-${index}`),
@@ -2246,21 +2400,28 @@
             list.insertAdjacentHTML("beforeend", message(m, index));
             article = list.lastElementChild;
             hydrateChat();
+            if (!reduced() && m.text)
+              article
+                .querySelector(".message-text")
+                .animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
           }
-          if (m.thought && !article.querySelector(".thought-trigger")) {
-            article.outerHTML = message(m, index);
-            article = [...list.querySelectorAll("article")].find(
-              (a) => a.dataset.message === (m.id || `${c.id}-${index}`),
-            );
-            hydrateChat();
-          }
+          syncGenerationMarker();
           if (article) {
-            if (!article.querySelector('[data-last-turn-editor]'))
-              renderChatText(article.querySelector(".message-text"), m.text);
+            if (!article.querySelector("[data-last-turn-editor]"))
+              renderChatText(
+                article.querySelector(".message-text"),
+                m.text,
+                true,
+              );
             const thought = article.querySelector(".thought");
-            if (thought) thought.textContent = m.thought || "";
+            if (thought) {
+              const follow = thought._follow !== false;
+              renderChatText(thought, m.thought || "", true);
+              if (follow) thought.scrollTop = thought.scrollHeight;
+            }
           }
         });
+        syncGenerationMarker();
         if (chatFollow) list.scrollTop = list.scrollHeight;
       },
     });
