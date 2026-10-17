@@ -511,6 +511,8 @@ const backend = http.createServer(async (req, res) => {
       };
     data.selected[g.messageId] = id;
     data.turnVersions[g.messageId] = (data.turnVersions[g.messageId] || 0) + 1;
+    output.generation_id=id;
+    output.usage={input_tokens:60000,output_tokens:101,cache_read_tokens:59900,accuracy:"official"};
     data.messages[cid].push(output);
     data.generations.set(id, g);
     data.idempotency.set(key, id);
@@ -612,12 +614,17 @@ const backend = http.createServer(async (req, res) => {
     if (!g) return answer(res, 404, { error: { code: "not_found" } });
     if (!m[2])
       return answer(res, 200, {
-        generation: { generation_id: g.id, status: g.status, error: null },
+        generation: { generation_id: g.id, status: g.status, error: null, usage:{input_tokens:60000,output_tokens:101,cache_read_tokens:59900,accuracy:"official"} },
       });
     if (m[2] === "/abort") {
       g.status = "aborted";
       g.push("generation.aborted", {});
       return answer(res, 200, { generation: { status: g.status } });
+    }
+    if (m[2] === '/events') {
+      const after=Number(url.searchParams.get('after_seq') || 0),limit=Number(url.searchParams.get('limit') || 100);
+      const all=g.events.filter(e=>e.seq>after),events=all.slice(0,limit);
+      return answer(res,200,{generation_id:g.id,status:g.status,events:events.map(e=>({seq:e.seq,type:e.type,payload:e.payload})),last_seq:events.at(-1)?.seq || after,has_more:all.length>limit});
     }
     if (m[2] === "/stream") {
       res.writeHead(200, {
@@ -776,6 +783,8 @@ try {
     "reasoning from stream is visible",
     await p.locator(".thought").last().isVisible(),
   );
+  check('reply usage contains only input output cache hit', (await p.locator('.reply-usage').last().innerText())==='↑60k tokens ↓101 tokens 59.9k cache read');
+  check('regenerate is accessible circular arrow icon',await p.getByRole('button',{name:'重新生成',exact:true}).locator('svg').count()===1 && (await p.getByRole('button',{name:'重新生成',exact:true}).innerText())==='');
   const firstUser = p.locator("article.message.user").last();
   await firstUser.click({ button: "right" });
   await p.locator("dialog [data-action=last-turn-edit]").click();
@@ -1280,6 +1289,8 @@ try {
     (await p.locator(".message-text").last().innerText()).replace(/\s/g, "") ===
       "这是真实协议的模拟回复",
   );
+  // Force the no-SSE path while keeping a local fake provider. No real model request.
+  await p.route('**/generations/*/stream',async route=>{await new Promise(r=>setTimeout(r,4200));await route.abort().catch(()=>{});});
   await p.getByLabel("消息", { exact: true }).fill("paper-ui-long-stream");
   await click("send");
   await p.locator(".thought-trigger[aria-busy=true]").last().waitFor();
@@ -1297,7 +1308,7 @@ try {
   );
   check(
     "real reasoning chunks arrive before body completes",
-    (await p.locator(".message-text").last().innerText()) === "",
+    !(await p.locator(".message-text").last().innerText()).includes('最后一行'),
   );
   await p.locator(".thought-trigger").last().click();
   await p.waitForFunction(() =>
@@ -1363,6 +1374,7 @@ try {
     (await p.locator(".thought").last().innerText()).split("公开摘要第一段")
       .length === 2,
   );
+  await p.unroute("**/generations/*/stream");
   await p.reload();
   await p.locator(".conversation").waitFor();
   await p.locator(".thought-trigger").last().click();

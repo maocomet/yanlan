@@ -17,23 +17,23 @@ try {
   const base = "http://127.0.0.1:" + server.address().port;
   await page.goto(base + "/review/", { waitUntil: "networkidle" });
   await page.locator("[data-demo=sea]").click();
-  await page.locator(".relationship-stars").waitFor();
+  await page.locator(".relationship-stars:not([inert])").waitFor();
   check(
     "starts on AI scatter with twelve real mock records",
-    (await page.locator(".relationship-person").count()) === 12 &&
-      (await page.locator(".relationship-stars").getAttribute("data-owner")) ===
+    (await page.locator(".relationship-stars:not([inert]) .relationship-person").count()) === 12 &&
+      (await page.locator(".relationship-stars:not([inert])").getAttribute("data-owner")) ===
         "ASSISTANT",
   );
   check(
     "no labelled nodes, trees, edges or owner/list controls",
     (await page
-      .locator(".relationship-person")
+      .locator(".relationship-stars:not([inert]) .relationship-person")
       .allTextContents()
       .then((x) => x.every((v) => v === ""))) &&
       (await page.locator(".ocean-nav,.ocean-graph line").count()) === 0,
   );
   const positions = await page
-    .locator(".relationship-person")
+    .locator(".relationship-stars:not([inert]) .relationship-person")
     .evaluateAll((nodes) =>
       nodes.map((n) => {
         const b = n.getBoundingClientRect();
@@ -52,8 +52,18 @@ try {
         ),
     ),
   );
+  check('ocean uses the default paper background',await page.locator('.relationship-stars:not([inert])').evaluate(n=>getComputedStyle(n).backgroundImage)==='none');
+  const viewport=page.locator('.ocean-carousel');const area=await viewport.boundingBox();
+  await page.mouse.move(area.x+40,area.y+area.height*.6);await page.mouse.down();await page.mouse.move(area.x+40+area.width*.4,area.y+area.height*.6,{steps:12});
+  check('halfway drag shows both complete moving star pages',await page.evaluate(()=>{const v=document.querySelector('.ocean-carousel').getBoundingClientRect(),a=document.querySelector('[data-owner=ASSISTANT]').getBoundingClientRect(),b=document.querySelector('[data-owner=USER]').getBoundingClientRect();return a.left>v.left&&b.right>v.left&&a.left<v.right;}));
+  await page.screenshot({path:'/tmp/yanlan-ocean-half-swipe.png'});
+  await page.mouse.up();await page.waitForTimeout(360);
+  check('less than half returns to the current page',await page.locator('.relationship-stars:not([inert])').getAttribute('data-owner')==='ASSISTANT');
+  await page.mouse.move(area.x+40,area.y+area.height*.6);await page.mouse.down();await page.mouse.move(area.x+40+area.width*.6,area.y+area.height*.6,{steps:16});await page.mouse.up();await page.waitForTimeout(360);
+  check('more than half commits the next star page',await page.locator('.relationship-stars:not([inert])').getAttribute('data-owner')==='USER');
+  await page.locator('.relationship-stars:not([inert])').focus();await page.keyboard.press('ArrowLeft');await page.waitForTimeout(360);
   await page.screenshot({ path: "/tmp/yanlan-paper-ocean-ai.png" });
-  const star = page.locator(".relationship-person").first();
+  const star = page.locator(".relationship-stars:not([inert]) .relationship-person").first();
   await star.click();
   await page.locator(".memory-card--person").waitFor();
   check(
@@ -81,16 +91,17 @@ try {
     "outside closes person card",
     (await page.locator(".memory-card-mask").count()) === 0,
   );
-  const graph = page.locator(".relationship-stars");
+  const graph = page.locator(".relationship-stars:not([inert])");
   await graph.focus();
   await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(350);
   check(
     "right gesture switches to cat perspective",
     (await graph.getAttribute("data-owner")) === "USER" &&
-      (await page.locator(".relationship-person").count()) === 8,
+      (await page.locator(".relationship-stars:not([inert]) .relationship-person").count()) === 8,
   );
   const color = await page
-    .locator(".relationship-center")
+    .locator(".relationship-stars:not([inert]) .relationship-center")
     .evaluate((n) => getComputedStyle(n).fill);
   check("cat center is matcha", color === "rgb(167, 188, 153)");
   await page.screenshot({ path: "/tmp/yanlan-paper-ocean-cat.png" });
@@ -209,7 +220,7 @@ try {
   check(
     "reduced motion stops star animation",
     (await page
-      .locator(".relationship-center")
+      .locator(".relationship-stars:not([inert]) .relationship-center")
       .evaluate((n) => getComputedStyle(n).animationName)) === "none",
   );
   check("no browser errors", errors.length === 0);
