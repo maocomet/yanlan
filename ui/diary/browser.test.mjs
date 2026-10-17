@@ -401,6 +401,11 @@ const backend = http.createServer(async (req, res) => {
     data.messages[conversation.id] = [];
     return answer(res, 201, { conversation });
   }
+  m = path.match(/^\/conversations\/([^/]+)\/generation-state$/);
+  if (m) {
+    const active = [...data.generations.values()].find(g => g.cid === m[1] && ["pending","running","streaming"].includes(g.status));
+    return answer(res,200,{active_generation:active ? {generation_id:active.id,status:active.status} : null});
+  }
   m = path.match(/^\/conversations\/([^/]+)\/last-turn(?:\/(select))?$/);
   if (m) {
     const cid = m[1],
@@ -1272,7 +1277,7 @@ try {
   await p.getByLabel("消息", { exact: true }).fill("slow-reply");
   await click("send");
   const waitUntil = async (fn) => {
-    const end = Date.now() + 5000;
+    const end = Date.now() + 15000;
     while (!fn()) {
       if (Date.now() > end) throw new Error("Fixture condition timed out");
       await new Promise((r) => setTimeout(r, 20));
@@ -1382,6 +1387,60 @@ try {
     "reload restores saved public reasoning",
     (await p.locator(".thought").last().innerText()).includes("正文之后"),
   );
+  await p.route('**/generations/*/stream',async route=>{await new Promise(r=>setTimeout(r,4200));await route.abort().catch(()=>{});});
+  // Drop more than the old four-retry budget. Complete on the server while offline.
+  let networkBlocked=false, failFinalRead=false, finalReadFailures=0;
+  await p.route('**/api/v1/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(networkBlocked && /\/generations\/[^/]+(?:\/events|\/stream)?$/.test(path)) return route.abort();
+    if(failFinalRead && /\/conversations\/[^/]+\/messages$/.test(path) && route.request().method()==='GET'){
+      failFinalRead=false;finalReadFailures++;return route.abort();
+    }
+    return route.fallback();
+  });
+  const beforeRecovery=data.generations.size;
+  await p.getByLabel('消息',{exact:true}).fill('slow-reply');await click('send');
+  await waitUntil(()=>data.generations.size===beforeRecovery+1);
+  networkBlocked=true;
+  await p.waitForTimeout(11000);
+  check('network loss keeps original generation reserved and stoppable',await p.getByLabel('停止生成',{exact:true}).count()===1 && data.generations.size===beforeRecovery+1);
+  networkBlocked=false;failFinalRead=true;
+  await p.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await p.getByLabel('发送消息',{exact:true}).waitFor({timeout:30000});
+  check('reconnect retrieves completed original reply despite final message read failure',finalReadFailures===1 && data.generations.size===beforeRecovery+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
+  await p.unroute('**/api/v1/**');
+  // External/Claude P must recover without the API-only last-turn or saved active preference.
+  const recoveryAgent=data.conversations.find(c=>c.id===cid).agent_id;
+  const priorRuntime=data.runtime[recoveryAgent];
+  data.runtime[recoveryAgent]={...priorRuntime,runtime_type:'external'};
+  await p.reload();await p.locator('.conversation').waitFor();
+  await p.getByLabel('发送消息',{exact:true}).waitFor();
+  const externalBefore=data.generations.size;
+  await p.getByLabel('消息',{exact:true}).fill('slow-reply');await click('send');
+  await waitUntil(()=>data.generations.size===externalBefore+1);
+  data.pref.data.diary_v1.active={};
+  await p.reload();await p.locator('.conversation').waitFor();
+  await p.getByLabel('发送消息',{exact:true}).waitFor();
+  check('external runtime refresh discovers original generation without saved active preference',data.generations.size===externalBefore+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
+  // The generation POST commits, but its 202 response never reaches the browser.
+  let dropped=false;
+  await p.route('**/conversations/*/generations',async route=>{
+    if(route.request().method()==='POST' && !dropped){dropped=true;await route.fetch();return route.abort();}
+    return route.fallback();
+  });
+  const lostBefore=data.generations.size,usersBefore=data.messages[cid].filter(m=>m.role==='user').length;
+  await p.getByLabel('消息',{exact:true}).fill('lost-accepted-generation-response');await click('send');
+  await waitUntil(()=>dropped && data.generations.size===lostBefore+1);
+  await p.waitForTimeout(900);
+  check('unconfirmed submission retains original idempotency identity',await p.evaluate(()=>!!JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1'))?.generationKey));
+  data.pref.data.diary_v1.active={};
+  await p.reload();await p.locator('.conversation').waitFor();
+  await p.waitForFunction(()=>!sessionStorage.getItem('yanlan.diary.live.pending.v1'));
+  await p.getByLabel('发送消息',{exact:true}).waitFor();
+  check('lost POST response plus reload replays same request without another CLI turn',data.generations.size===lostBefore+1 && data.messages[cid].filter(m=>m.role==='user').length===usersBefore+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
+  await p.unroute('**/conversations/*/generations');
+  data.runtime[recoveryAgent]=priorRuntime;
+  await p.unroute("**/generations/*/stream");
   await p.getByLabel("消息", { exact: true }).fill("paper-ui-no-reason");
   await click("send");
   await p.getByLabel("发送消息", { exact: true }).waitFor();

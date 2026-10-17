@@ -6,6 +6,7 @@ import {
   AgentProfileRepository,
   AttachmentAssetRepository,
   ConversationRepository,
+  GenerationRepository,
   MessageAttachmentRepository,
   MessageRepository,
 } from '../repository/index.js';
@@ -18,6 +19,7 @@ import { loadAttachmentsByMessages } from './message.js';
 
 export interface ConversationRouteDeps {
   conversationRepo: ConversationRepository;
+  generationRepo?: GenerationRepository;
   messageRepo: MessageRepository;
   actorRepo: ActorRepository;
   profileRepo: AgentProfileRepository;
@@ -128,6 +130,17 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       cursor: query.cursor,
     });
     return { conversations: page.items.map(toConversationDto), next_cursor: page.next_cursor };
+  });
+
+  // Runtime-independent recovery: finding a run must never start or resume a CLI session.
+  app.get('/api/v1/conversations/:id/generation-state', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!await deps.conversationRepo.findById(id))
+      throw new AppError('not_found', { message: 'conversation not found' });
+    if (!deps.generationRepo) throw new AppError('internal_error', { message: 'generation recovery unavailable' });
+    const active = await deps.generationRepo.findActiveByConversation(id);
+    reply.header('Cache-Control', 'no-store');
+    return { active_generation: active ? { generation_id: active.id, status: active.status } : null };
   });
 
   app.get('/api/v1/conversations/:id', async (req) => {

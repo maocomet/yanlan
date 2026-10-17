@@ -30,6 +30,10 @@ try{
  conversationId=(await new repo.ConversationRepository(db).create({agentId:actorId})).id;
  const generations=new repo.GenerationRepository(db),events=new repo.GenerationEventRepository(db);
  generationId=(await generations.create({conversationId,runtimeSnapshot:{runtime_type:'deepseek'},systemPromptSnapshot:'',status:'running'})).id;
+ const recovery=await fetch(origin+`/api/v1/conversations/${conversationId}/generation-state`,{headers:{cookie:'yanlan_session='+cookie},signal:AbortSignal.timeout(15000)});
+ assert.equal(recovery.status,200);
+ assert.deepEqual((await recovery.json()).active_generation,{generation_id:generationId,status:'running'});
+ checks.push('public_external_generation_discovery_without_model_request');
  await page(0,false);checks.push('public_endpoint_requires_authentication');
  await events.appendNext(generationId,'reasoning.delta',{delta:'fictional public summary'});
  let p=await page();assert.equal(p.status,'running');assert.deepEqual(p.events.map(e=>e.seq),[1]);assert.equal(p.events[0].type,'reasoning.delta');

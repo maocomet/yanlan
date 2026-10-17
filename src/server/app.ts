@@ -561,6 +561,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 5.1 会话 / 消息 API（Chat Core 主链路输入侧）
     registerConversationRoutes(app, {
       conversationRepo,
+      generationRepo,
       messageRepo,
       actorRepo,
       profileRepo: new AgentProfileRepository(opts.db),

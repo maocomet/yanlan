@@ -41,3 +41,15 @@ it('restores official usage only on the final output, without duplicating genera
  expect(rows.find((m:{id:string})=>m.id===last).usage).toMatchObject({input_tokens:60000,output_tokens:101,cache_read_tokens:59900});
  expect(rows.find((m:{id:string})=>m.id===last).generation_id).toBe(gid);
 });
+
+it('discovers active external generation without preferences or API last-turn and without executing it',async()=>{
+ const path=`/api/v1/conversations/${cid}/generation-state`;
+ expect((await app.inject({url:path})).statusCode).toBe(401);
+ expect((await app.inject({url:path,headers})).json()).toEqual({active_generation:null});
+ await new GenerationRepository(t.db).updateStatus(gid,'running');
+ const found=await app.inject({url:path,headers});
+ expect(found.json()).toEqual({active_generation:{generation_id:gid,status:'running'}});
+ expect(found.headers['cache-control']).toContain('no-store');
+ expect(executor).not.toHaveBeenCalled();
+ expect((await app.inject({url:'/api/v1/conversations/fictional-missing/generation-state',headers})).statusCode).toBe(404);
+});

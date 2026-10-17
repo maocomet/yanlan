@@ -41,6 +41,13 @@
     remembered = "";
   const flows = new Map(),
     uploads = new Map();
+  const pendingKey = "yanlan.diary.live.pending.v1";
+  function saveAttempt() {
+    // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
+    // If storage is unavailable, refuse the write rather than lose retry identity.
+    if (attempt) sessionStorage.setItem(pendingKey, JSON.stringify(attempt));
+    else sessionStorage.removeItem(pendingKey);
+  }
   const terminal = new Set(["completed", "aborted", "failed", "cancelled"]);
   const knownErrors = {
     validation_error: "输入未通过后端校验",
@@ -71,6 +78,7 @@
     flows.clear();
     uploads.clear();
     attempt = null;
+    sessionStorage.removeItem(pendingKey);
     nameTask = null;
     clearTimeout(nameTimer);
     window.YanlanV03?.clearPrivateState();
@@ -103,6 +111,7 @@
     try {
       response = await fetch("/api/v1" + path, {
         ...options,
+        signal: options.signal || ((!options.method || options.method === "GET") ? AbortSignal.timeout(20000) : undefined),
         body,
         headers,
         credentials: "same-origin",
@@ -473,12 +482,14 @@
       .filter((m) => !m.deleted_at && !hidden.has(m.id))
       .sort((a, b) => a.conversation_seq - b.conversation_seq)
       .map(mapMessage);
-    const active = turn.versions?.find(
+    const recovery = await api("/conversations/" + enc(cid) + "/generation-state");
+    if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+    const active = recovery.active_generation || turn.versions?.find(
       (v) =>
         v.generation_id === turn.selected_generation_id &&
         ["pending", "running", "streaming"].includes(v.status),
     );
-    if (ui && active && !flows.has(cid)) {
+    if (active && !flows.has(cid)) {
       const f = {
         cid,
         id: active.generation_id,
@@ -487,8 +498,10 @@
         reading: false,
       };
       flows.set(cid, f);
-      if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id });
-      void follow(f).catch(report);
+      if (ui) {
+        if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id });
+        void follow(f).catch(report);
+      }
     }
   }
   async function loadModels(r) {
@@ -611,6 +624,12 @@
     } catch {
       state.drafts = {};
     }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+      if (saved && typeof saved.cid === "string" && typeof saved.content === "string" &&
+          typeof saved.messageKey === "string" && typeof saved.generationKey === "string" &&
+          Array.isArray(saved.attachment_ids)) attempt = saved;
+    } catch { /* Keep recovery storage untouched if it is unavailable. */ }
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (state.last) await loadChat(state.last);
     return state;
@@ -1278,6 +1297,20 @@
       ui.notice("请等待这一轮修改保存完成");
       return;
     }
+    if (attempt && attempt.cid === cid) {
+      const draft = content !== attempt.content ? content : null;
+      ui.notice("先确认上一次发送结果，不会重复新开一轮");
+      await submitAttempt(attempt);
+      if (draft !== null) {
+        state.drafts[cid] = draft;
+        ui.render();
+      }
+      return;
+    }
+    if (attempt) {
+      ui.notice("另一个会话有发送结果待确认，请先回到那个会话恢复");
+      return;
+    }
     const list = uploads.get(cid) || [];
     if (!content && !list.length) return;
     const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
@@ -1287,11 +1320,20 @@
         cid,
         content,
         attachment_ids: list.map((a) => a.id),
+        createdAt: Date.now(),
         messageKey: crypto.randomUUID(),
         generationKey: crypto.randomUUID(),
       };
-    const current = attempt,
-      flow = { cid, id: null, cancel: false, lastSeq: 0, phase: "sending" };
+    saveAttempt();
+    await submitAttempt(attempt);
+  }
+  async function submitAttempt(current) {
+    const cid = current.cid, content = current.content, epoch = sessionEpoch;
+    if (flows.has(cid)) return;
+    if (!Number.isFinite(current.createdAt) || Date.now() - current.createdAt > 23 * 3600000)
+      throw new Error("这次发送结果待核对，已超过安全重试窗口；请先查看会话记录，不会自动重发");
+    saveAttempt();
+    const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
     ui.setGeneration({ cid });
     ui.render();
@@ -1305,35 +1347,47 @@
             body: { content, attachment_ids: current.attachment_ids },
           })
         ).message;
+      if (epoch !== sessionEpoch || !authenticated) return;
+      saveAttempt();
       await loadChat(cid);
       state.drafts[cid] = "";
       ui.render();
-      if (flow.cancel) {
+      if (flow.cancel && !current.generationRequested) {
         uploads.delete(cid);
         flows.delete(cid);
         ui.setGeneration(null);
         ui.render();
         ui.notice("消息已保存，未开始生成回复");
         attempt = null;
+        saveAttempt();
         return;
       }
+      current.generationRequested = true;
+      saveAttempt();
       const r = await api("/conversations/" + enc(cid) + "/generations", {
         method: "POST",
         headers: { "Idempotency-Key": current.generationKey },
         body: { message_ids: [current.message.id] },
       });
+      if (epoch !== sessionEpoch || !authenticated) return;
       uploads.delete(cid);
       flow.id = r.generation.generation_id;
       flow.phase = "running";
       await loadChat(cid).catch(report);
       attempt = null;
+      saveAttempt();
       ui.setGeneration({ cid, id: flow.id });
       ui.render();
       void savePreferences({ active: { [cid]: flow.id } }).catch(report);
       if (flow.cancel) await stopFlow(flow);
       if (flows.get(cid) === flow) void follow(flow).catch(report);
     } catch (e) {
+      if (epoch !== sessionEpoch || !authenticated) return;
       flows.delete(cid);
+      if (e.status >= 400 && e.status < 500) {
+        current.generationRequested = false;
+        saveAttempt();
+      }
       ui.setGeneration(null);
       state.drafts[cid] = current.content;
       ui.render();
@@ -1415,6 +1469,10 @@
     const f = flows.get(ui.route().cid);
     if (!f || f.phase === "stopping") return;
     f.cancel = true;
+    if (!f.id && attempt?.cid === f.cid) {
+      attempt.cancelRequested = true;
+      saveAttempt();
+    }
     if (f.id) await stopFlow(f);
     else pendingStatus("正在取消发送后的生成…");
   }
@@ -1424,10 +1482,10 @@
       return false;
     }
     if (flows.get(f.cid) !== f) return true;
+    await loadChat(f.cid);
+    if (flows.get(f.cid) !== f) return true;
     f.controller?.abort();
     flows.delete(f.cid);
-    await loadChat(f.cid);
-    if (flows.has(f.cid)) return true;
     if (ui.route().cid === f.cid) {
       ui.setGeneration(null);
       ui.render();
@@ -1510,10 +1568,11 @@
         if (page.has_more) continue;
       } catch (error) {
         if (++failures >= 4) {
-          if (ui.route().cid === f.cid)
-            ui.setGeneration({ cid: f.cid, id: f.id, paused: true });
-          pendingStatus("增量连接中断；可停止或重新进入恢复");
-          throw error;
+          if (!authenticated || error.status === 401 || error.status === 403 || error.status === 404) throw error;
+          if (ui.route().cid === f.cid) {
+            ui.setGeneration({ cid: f.cid, id: f.id });
+            pendingStatus("网络中断，正在找回原回复；请勿重复发送");
+          }
         }
       }
       await new Promise((r) =>
@@ -1532,13 +1591,13 @@
       for (let tries = 0; tries < 4 && flows.get(f.cid) === f; tries++) {
         if (await finish(f)) return;
         f.controller = new AbortController();
-        let received = false;
-        const watchdog = setTimeout(() => {
-          if (!received) {
+        let received = false, lastReceived = Date.now();
+        const watchdog = setInterval(() => {
+          if (Date.now() - lastReceived > (received ? 20000 : 3500)) {
             f.polling = true;
             f.controller?.abort();
           }
-        }, 3500);
+        }, 500);
         try {
           const r = await fetch(
             "/api/v1/generations/" + enc(f.id) + "/stream",
@@ -1561,7 +1620,7 @@
             const { done, value } = await reader.read();
             if (done) break;
             received = true;
-            clearTimeout(watchdog);
+            lastReceived = Date.now();
             buffer += decoder.decode(value, { stream: true });
             buffer = buffer.replace(/\r\n/g, "\n");
             let end;
@@ -1590,7 +1649,7 @@
         } catch (e) {
           if (e.name === "AbortError" && !f.polling) return;
         } finally {
-          clearTimeout(watchdog);
+          clearInterval(watchdog);
         }
         if (f.polling) {
           await pollEvents(f);
@@ -1601,12 +1660,19 @@
         await new Promise((r) => setTimeout(r, 500 * (tries + 1)));
       }
       if (flows.get(f.cid) === f) {
-        if (ui.route().cid === f.cid)
-          ui.setGeneration({ cid: f.cid, id: f.id, paused: true });
-        pendingStatus("回复连接中断，服务器可能仍在生成；可停止或重新进入恢复");
+        f.polling = true;
+        await pollEvents(f);
       }
+    } catch (error) {
+      if (flows.get(f.cid) === f && authenticated &&
+          ![401, 403, 404].includes(error.status)) {
+        f.polling = true;
+        await pollEvents(f);
+      } else throw error;
     } finally {
       f.reading = false;
+      if (attempt?.generationRequested && !flows.has(attempt.cid))
+        setTimeout(() => void recoverConnection(), 0);
     }
   }
   async function rendered(route) {
@@ -1841,13 +1907,38 @@
         active[cid] = selected.generation_id;
     }
     for (const [cid, id] of Object.entries(active)) {
-      if (!id || !state.conversations.some((c) => c.id === cid)) continue;
+      if (!id || flows.has(cid) || !state.conversations.some((c) => c.id === cid)) continue;
       const f = { cid, id, lastSeq: 0, phase: "running" };
       flows.set(cid, f);
       if (ui.route().cid === cid) ui.setGeneration({ cid, id });
       void follow(f).catch(report);
     }
+    void recoverConnection();
   }
+  let recovering = false;
+  async function recoverConnection() {
+    if (!authenticated || !ui || recovering || document.visibilityState === "hidden") return;
+    recovering = true;
+    try {
+      // Replay only the previously submitted request with its original idempotency keys.
+      if (attempt?.generationRequested && !flows.has(attempt.cid))
+        await submitAttempt(attempt);
+      for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
+      const cid = ui.route().cid;
+      if (cid && !flows.has(cid)) {
+        await loadChat(cid);
+        ui.render();
+      }
+    } catch { /* Existing flow/outbox remains available for the next recovery. */ }
+    finally { recovering = false; }
+  }
+  setInterval(() => {
+    if (attempt?.generationRequested && !flows.has(attempt.cid)) void recoverConnection();
+  }, 5000);
+  window.addEventListener("online", () => void recoverConnection());
+  window.addEventListener("pageshow", () => void recoverConnection());
+  document.addEventListener("visibilitychange", () => void recoverConnection());
+
   // Legacy management modules consume this host without loading the old chat application.
   window.YanlanV03Host = {
     api,
