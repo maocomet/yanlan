@@ -25,6 +25,8 @@ export interface PrivateToolRuntimeServiceOptions {
   maxConcurrentCalls?: number;
   /** Narrow one-shot gate for the sole approved builtin write tool. */
   approvals?: AvatarToolApprovalService;
+  /** Legacy opt-in only. Default: enabled, generation-bound tools run without per-call prompts. */
+  requireWriteApproval?: boolean;
 }
 
 export interface BridgeCallRequest {
@@ -72,7 +74,7 @@ export class PrivateToolRuntimeService {
     if (context.tools.filter((tool) => tool.name === request.toolName).length !== 1) {
       throw new PrivateToolRuntimeError('tool_conflict', 'tool name is ambiguous', 409);
     }
-    if (declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)
+    if (this.options.requireWriteApproval === true && declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)
       && (request.toolName !== SET_AVATAR_APPROVAL_TOOL
         || (declaration.tool_kind ?? 'builtin') !== 'builtin'
         || this.options.approvals === undefined)) {
@@ -91,7 +93,7 @@ export class PrivateToolRuntimeService {
   ): Promise<BridgeToolCallResult> {
     let approvalId: string | undefined;
     const originalFingerprint = requestFingerprint(request);
-    if (declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)) {
+    if (this.options.requireWriteApproval === true && declaration.read_only_hint !== true && !isManagedMemoryTool(declaration)) {
       try {
         approvalId = await this.options.approvals!.authorize({
           generationId: request.generationId,

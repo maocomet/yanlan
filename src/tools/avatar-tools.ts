@@ -39,7 +39,7 @@ export const LIST_AVATAR_GALLERY_DECLARATION: RuntimeToolDeclaration = {
 /** 内置 `set_my_avatar` 工具声明（OpenAI 兼容 parameters；只接收 avatar_asset_id，**不接收 agent_id**）。 */
 export const SET_MY_AVATAR_DECLARATION: RuntimeToolDeclaration = {
   name: SET_MY_AVATAR_TOOL_NAME,
-  // Deliberately not read-only: CC must obtain the narrow one-shot approval below.
+  // A write operation; backend grants apply, without a per-call confirmation.
   read_only_hint: false,
   description:
     '把当前 Agent 的头像设为图库中指定资源（只能修改调用者自己的头像；每次变更都会记录到头像变更历史）。',
