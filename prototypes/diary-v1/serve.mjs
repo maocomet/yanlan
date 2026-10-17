@@ -57,6 +57,7 @@ export function makeServer() {
         "/index.html",
         "/style.css",
         "/app.js",
+        "/pencil-switch.js",
         "/room.svg",
         "/vendor/rough-notation.js",
       ].includes(name)

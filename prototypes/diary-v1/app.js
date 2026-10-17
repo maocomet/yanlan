@@ -244,8 +244,10 @@
   function persist() {
     try {
       localStorage.setItem(key, JSON.stringify(state));
+      return true;
     } catch {
       notice("浏览器未允许保存，示例修改仅在本次打开有效。");
+      return false;
     }
   }
   function notice(text) {
@@ -261,15 +263,24 @@
     `<button class="row" data-action="${action}" ${extra}><span class="row-body"><strong>${esc(label)}</strong><small>${esc(sub)}</small></span><span class="arrow" aria-hidden="true">›</span></button>`;
   const input = (label, name, value = "", type = "text") =>
     `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
-  function header(title, sub = "") {
-    if (route.page === "chat")
-      return `<header class="topbar chat-header"><button class="back" data-action="sessions" aria-label="会话列表">☷ 会话</button><button class="topbar-title" data-action="partner" aria-label="查看当前伙伴"><h1>${esc(title)}</h1></button><button class="icon chat-menu" data-action="menu" aria-label="打开导航与更多操作">···</button></header>`;
-    return `<header class="topbar"><button class="back" data-action="${route.page === "chat" ? "sessions" : "back"}" aria-label="${route.page === "chat" ? "会话列表" : "返回"}">${route.page === "chat" ? "☷ 会话" : "‹ 返回"}</button><${route.page === "chat" ? "button" : "div"} class="topbar-title" ${route.page === "chat" ? 'data-action="partner"' : ""}>${route.page === "chat" ? av(partner()) : ""}<span><h1>${esc(title)}</h1>${sub ? `<small>${esc(sub)}</small>` : ""}</span></${route.page === "chat" ? "button" : "div"}><div class="tools"><button class="icon" data-action="menu" aria-label="打开导航与更多操作">···</button></div></header>`;
+  const houseIcon =
+    '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 30q13-13 25-21l25 21 M14 26l1 29q16 2 34-1l1-28 M27 55V36h12v19 M44 16v-6h6v12"/></svg>';
+  function header(title) {
+    const chatting = route.page === "chat",
+      primary = ["partners", "sessions", "settings", "appearance"].includes(
+        route.page,
+      );
+    const left = chatting
+      ? '<button class="session-entry" data-action="sessions" aria-label="会话列表">☷ 会话</button>'
+      : primary
+        ? '<span class="header-spacer" aria-hidden="true"></span>'
+        : '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>';
+    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}><button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button></header>`;
   }
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page"><div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   function go(pageName, opts = {}) {
@@ -404,7 +415,6 @@
       return;
     }
     sparkPlayer?.play();
-    notice("Spark 在这里，陪你坐一会儿。");
   });
   floatingSpark.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") suppressSparkClick = false;
@@ -438,6 +448,7 @@
     sheetOpener = document.activeElement;
     document.getElementById("sheet-title").textContent = title;
     sheetBody.innerHTML = html;
+    window.YanlanPencilSwitch?.enhance(sheetBody);
     sheet.classList.remove("closing");
     sheet.showModal();
     sheet.append(floatingSpark);
@@ -594,17 +605,17 @@
     return page(
       "聊天",
       "每一段对话，都有自己的书签。",
-      `${filterPartner ? `<button class="quiet" data-action="clear-filter">${esc(partner().name)} 的聊天 · 查看全部</button>` : ""}<div class="tools"><div class="tabs" role="tablist"><button role="tab" aria-selected="${!archive}" data-action="recent">最近</button><button role="tab" aria-selected="${archive}" data-action="archived">已归档</button></div><button class="quiet" data-action="new-chat">＋ 新会话</button></div>${
+      `${filterPartner ? `<button class="quiet" data-action="clear-filter">${esc(partner().name)} 的聊天 · 查看全部</button>` : ""}<div class="tools"><div class="tabs" role="tablist"><button role="tab" aria-selected="${!archive}" data-action="recent"><span ${!archive ? "data-annotate" : ""}>最近</span></button><button role="tab" aria-selected="${archive}" data-action="archived"><span ${archive ? "data-annotate" : ""}>已归档</span></button></div><button class="quiet" data-action="new-chat">＋ 新会话</button></div>${
         items
           .map((c) => {
             const p = state.partners.find((p) => p.id === c.partner);
-            return `<button class="row" data-action="open-chat" data-id="${c.id}">${av(p)}<span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(p.name)} · ${esc(c.messages.at(-1)?.text.slice(0, 35) || "还没有消息")}</small></span><span class="arrow">›</span></button>`;
+            return `<div class="row"><button class="row-main" data-action="open-chat" data-id="${c.id}">${av(p)}<span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(p.name)} · ${esc(c.messages.at(-1)?.text.slice(0, 35) || "还没有消息")}</small></span></button><button class="session-more icon" data-action="conversation-actions" data-id="${c.id}" aria-label="${esc(c.title)}的会话操作">···</button></div>`;
           })
           .join("") || '<p class="zero">这里还没有会话。</p>'
       }`,
     );
   }
-  const homeShortcuts = [
+  const homeIconCatalog = [
     {
       id: "settings",
       label: "设置",
@@ -642,13 +653,24 @@
         "M23 10h19l8 19H15z M32 29v21 M22 52q11-3 22 0 M53 13l5-3 M55 22h6 M8 22H3 M12 12l-5-3",
     },
   ];
+  const homeShortcuts = [
+    ...["chat", "appearance", "partners", "settings"].map((id) =>
+      homeIconCatalog.find((item) => item.id === id),
+    ),
+    {
+      id: "coming",
+      label: "未完待续",
+      paths:
+        "M15 30l-2-19 15 10q7-2 13 0l14-10-2 24q6 23-23 23Q8 57 15 30z M22 35l4 1 M42 35l-4 1 M31 40l3 1-2 3 M32 44q-4 6-8 1 M32 44q4 6 8 1 M17 40L5 37 M17 45L5 46 M47 40l12-4 M47 45l12 1",
+    },
+  ];
   const carouselItems = [
     homeShortcuts.at(-1),
     ...homeShortcuts,
     homeShortcuts[0],
   ];
   function home() {
-    return `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
+    return `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}" ${item.id === "coming" ? 'aria-disabled="true"' : ""}><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
   }
   function setupCarousel() {
     const track = app.querySelector(".home-carousel");
@@ -751,14 +773,16 @@
     track.addEventListener("pointercancel", finish);
     buttons.forEach((button, index) =>
       button.addEventListener("click", () => {
-        if (suppress) return;
+        if (suppress || carouselItems[index].id === "coming") return;
         if (index !== selected) {
           select(index);
           return;
         }
         const item = carouselItems[index];
-        if (item.id === "chat") go("chat", { cid: state.last });
-        else if (item.id === "memory") {
+        if (item.id === "chat") {
+          filterPartner = "";
+          go("sessions");
+        } else if (item.id === "memory") {
           const c = state.conversations.find((c) => c.id === state.last);
           go("memory", { pid: c?.partner || state.partners[0].id });
         } else go(item.id);
@@ -780,12 +804,109 @@
     track.scrollTo({ left: selected * width(), behavior: "instant" });
     sync();
   }
+  function peopleIcon(group = false) {
+    return `<svg viewBox="0 0 64 64" aria-hidden="true"><g>${(group ? [12, 32, 52] : [32]).map((x, i) => `<circle cx="${x}" cy="${group && i !== 1 ? 25 : 20}" r="${group ? 6 : 8}"/><path d="M${x - (group ? 9 : 13)} 53q0-${group ? 17 : 23} ${group ? 9 : 13}-${group ? 17 : 23} ${group ? 9 : 13} 0 ${group ? 9 : 13} ${group ? 17 : 23}"/>`).join("")}</g></svg>`;
+  }
+  function partnerList() {
+    return `<button class="add-partner" data-action="create-partner">＋ 添加伙伴</button>${state.partners.map((p) => `<div class="row"><button class="row-main" data-action="partner" data-id="${p.id}">${av(p)}<span class="row-body"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></span></button><button class="edit" data-action="partner" data-id="${p.id}">编辑</button></div>`).join("")}`;
+  }
   function partners() {
-    return page(
-      "伙伴",
-      "陪伴有很多种，彼此都可以不同。",
-      `<div class="tools"><span></span><button class="quiet" data-action="create-partner">＋ 认识一位伙伴</button></div>${state.partners.map((p) => `<div class="row"><button class="row-main" data-action="partner" data-id="${p.id}">${av(p)}<span class="row-body"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></span></button><button class="edit" data-action="partner" data-id="${p.id}">编辑</button></div>`).join("")}`,
+    const group = state.partnerMode === "group";
+    return (
+      header(group ? "群聊" : "伙伴") +
+      `<main class="page partners-page"><section class="partner-content" aria-label="${group ? "群聊区域，尚未接入后端" : "伙伴列表"}">${group ? "" : partnerList()}</section><footer class="partner-mode"><div class="mode-control" role="group" aria-label="伙伴与群聊">${peopleIcon()}<div class="mode-track"><span class="mode-guide" aria-hidden="true"></span><button class="mode-thumb" type="button" role="slider" aria-label="伙伴与群聊切换" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${group ? 100 : 0}" aria-valuetext="${group ? "群聊" : "伙伴"}"></button></div>${peopleIcon(true)}</div><p class="mode-hint">拖到另一端，切换${group ? "伙伴" : "群聊"}</p></footer></main>`
     );
+  }
+  function setupPartnerMode() {
+    const track = app.querySelector(".mode-track");
+    if (!track) return;
+    const thumb = track.querySelector(".mode-thumb");
+    let origin = state.partnerMode === "group" ? 1 : 0,
+      progress = origin,
+      drag = null;
+    const distance = () => track.clientWidth - thumb.offsetWidth - 10;
+    const place = (p) => {
+      progress = Math.max(0, Math.min(1, p));
+      thumb.style.transform = `translateX(${progress * distance()}px)`;
+      thumb.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+      thumb.setAttribute(
+        "aria-valuetext",
+        progress === 0
+          ? "伙伴"
+          : progress === 1
+            ? "群聊"
+            : "拖动中，需到达另一端",
+      );
+      track.classList.toggle("at-end", progress === 0 || progress === 1);
+    };
+    const commit = () => {
+      if (progress !== 0 && progress !== 1) {
+        place(origin);
+        return;
+      }
+      origin = progress;
+      state.partnerMode = origin ? "group" : "single";
+      persist();
+      app.querySelector(".topbar h1").textContent = origin ? "群聊" : "伙伴";
+      const content = app.querySelector(".partner-content");
+      content.innerHTML = origin ? "" : partnerList();
+      content.setAttribute(
+        "aria-label",
+        origin ? "群聊区域，尚未接入后端" : "伙伴列表",
+      );
+      app.querySelector(".mode-hint").textContent =
+        "拖到另一端，切换" + (origin ? "伙伴" : "群聊");
+    };
+    thumb.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      drag = { pointer: e.pointerId, x: e.clientX, start: progress };
+      track.classList.add("dragging");
+      thumb.setPointerCapture(e.pointerId);
+    });
+    thumb.addEventListener("pointermove", (e) => {
+      if (drag?.pointer === e.pointerId)
+        place(drag.start + (e.clientX - drag.x) / distance());
+    });
+    thumb.addEventListener("pointerup", (e) => {
+      if (drag?.pointer !== e.pointerId) return;
+      drag = null;
+      track.classList.remove("dragging");
+      commit();
+    });
+    thumb.addEventListener("pointercancel", () => {
+      drag = null;
+      track.classList.remove("dragging");
+      place(origin);
+    });
+    thumb.addEventListener("keydown", (e) => {
+      if (
+        !["ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Escape"].includes(
+          e.key,
+        )
+      )
+        return;
+      e.preventDefault();
+      if (e.key === "Escape") {
+        place(origin);
+        return;
+      }
+      place(
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? 1
+            : e.key === "ArrowLeft"
+              ? Math.round((progress - 0.1) * 10) / 10
+              : e.key === "ArrowRight"
+                ? Math.round((progress + 0.1) * 10) / 10
+                : progress,
+      );
+      if (progress === 0 || progress === 1 || e.key === "Enter") commit();
+    });
+    const observer = new ResizeObserver(() => place(progress));
+    observer.observe(track);
+    modeCleanup = () => observer.disconnect();
+    place(origin);
   }
   function detail() {
     const p = partner();
@@ -821,13 +942,13 @@
         })
         .join(
           "",
-        )}</div><p class="fineprint">原型仅演示权限选择与恢复，不执行工具；正式版继续使用现有服务端权限校验。</p><div class="actions"><button class="primary">保存伙伴权限</button><span class="saved" role="status"></span></div></form>`,
+        )}</div><p class="fineprint">原型仅演示权限选择与恢复，不执行工具；正式版继续使用现有服务端权限校验。</p></form>`,
     );
   }
   function memory() {
     const p = partner(),
       mem = state.memories.filter((m) => m.partner === p.id);
-    let body = `<form class="form" data-form="memory"><label class="switch">启用 ${esc(p.name)} 的记忆<input type="checkbox" name="enabled" ${p.memory ? "checked" : ""}></label><div class="actions"><button class="quiet">保存记忆开关</button><span class="saved" role="status"></span></div></form>`;
+    let body = `<form class="form" data-form="memory"><label class="switch">启用 ${esc(p.name)} 的记忆<input type="checkbox" name="enabled" ${p.memory ? "checked" : ""}></label></form>`;
     if (!zone)
       body += `<div class="memory-entrance">${[
         ["stars", "☾", "星空"],
@@ -889,7 +1010,6 @@
       row("我的资料与账号安全", "头像、设备与手势锁", "account") +
         row("模型与连接", "共享 Provider 与 Claude P", "providers") +
         row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
-        row("外观与 Spark", "字体、气泡与减少动态效果", "appearance") +
         row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
         row("应用信息", "同步、安装与更新", "info"),
     );
@@ -928,7 +1048,7 @@
     return page(
       "外观与 Spark",
       "纸上的笔迹，保持轻一点。",
-      `<form class="form" data-form="appearance"><label class="switch">减少动态效果<input type="checkbox" name="reduced" ${state.reduced ? "checked" : ""}></label><p class="muted">系统减少动态效果也会自动生效。正文不使用漂移动画。</p><p>正文：霞鹜文楷<br>纸张：浅灰白<br>笔迹：深灰<br>点缀：灰绿、雾蓝、少量淡金</p><button class="primary">保存外观偏好</button><span class="saved" role="status"></span></form>`,
+      `<form class="form" data-form="appearance"><label class="switch">减少动态效果<input type="checkbox" name="reduced" ${state.reduced ? "checked" : ""}></label><p class="muted">系统减少动态效果也会自动生效。正文不使用漂移动画。</p><p>正文：霞鹜文楷<br>纸张：浅灰白<br>笔迹：深灰<br>点缀：灰绿、雾蓝、少量淡金</p></form>`,
     );
   }
   function account() {
@@ -952,12 +1072,15 @@
       '<p>示例数据保存在当前浏览器。</p><p class="muted">没有 Service Worker，不读取正式聊天、凭证或记忆，不调用模型。</p><button class="quiet danger" data-action="reset">重置原型示例数据</button>',
     );
   }
-  let carouselCleanup = null;
+  let carouselCleanup = null,
+    modeCleanup = null;
   function render() {
     const previousList = document.getElementById("messages"),
       previousScroll = previousList?.scrollTop || 0,
       previousCid = previousList?.dataset.cid;
     thoughtObservers.splice(0).forEach((observer) => observer.disconnect());
+    modeCleanup?.();
+    modeCleanup = null;
     carouselCleanup?.();
     carouselCleanup = null;
     annotated.forEach((a) => a.remove());
@@ -985,6 +1108,8 @@
     app.innerHTML = (views[route.page] || chat)();
     document.documentElement.dataset.reduced = String(state.reduced);
     setupCarousel();
+    setupPartnerMode();
+    window.YanlanPencilSwitch?.enhance(app);
     document.fonts.ready.then(() => requestAnimationFrame(annotate));
     const messages = document.getElementById("messages");
     if (messages) {
@@ -1120,17 +1245,86 @@
       fitComposer(e.target);
       state.drafts[conv().id] = e.target.value;
       persist();
-    } else if (e.target.closest("form") && !e.target.closest("dialog"))
+    } else if (
+      e.target.type !== "checkbox" &&
+      e.target.closest("form") &&
+      !e.target.closest("dialog")
+    )
       dirty = true;
   });
+  function refreshServerInputs(sid) {
+    const server = state.servers.find((s) => s.id === sid),
+      allowed = partner().servers[sid]?.on;
+    app
+      .querySelectorAll(`[data-tool-server="${sid}"]`)
+      .forEach((input) => (input.disabled = !allowed || !server.enabled));
+  }
   document.addEventListener("change", (e) => {
-    const sid = e.target.dataset.serverSwitch;
-    if (sid) {
-      const s = state.servers.find((s) => s.id === sid);
-      app
-        .querySelectorAll(`[data-tool-server="${sid}"]`)
-        .forEach((i) => (i.disabled = !e.target.checked || !s.enabled));
+    const input = e.target;
+    if (!input.matches(".form input[type=checkbox]")) return;
+    const form = input.closest("form"),
+      type = form.dataset.form,
+      p = partner();
+    let old, apply;
+    if (type === "memory") {
+      old = p.memory;
+      apply = (value) => (p.memory = value);
+    } else if (type === "appearance") {
+      old = state.reduced;
+      apply = (value) => {
+        state.reduced = value;
+        document.documentElement.dataset.reduced = String(value);
+      };
+    } else if (type === "tools") {
+      const sid = input.dataset.serverSwitch || input.dataset.toolServer;
+      if (sid) {
+        p.servers[sid] ??= { on: false, read: false, write: false };
+        const field = input.dataset.serverSwitch
+          ? "on"
+          : input.name.slice(sid.length + 1);
+        old = p.servers[sid][field];
+        apply = (value) => {
+          p.servers[sid][field] = value;
+          refreshServerInputs(sid);
+        };
+      } else {
+        old = p.tools[input.name];
+        apply = (value) => (p.tools[input.name] = value);
+      }
+    } else if (type === "provider" || type === "server") {
+      const item =
+        type === "provider"
+          ? state.providers.find((r) => r.id === route.rid)
+          : state.servers.find((r) => r.id === route.sid);
+      old = item.enabled;
+      apply = (value) => (item.enabled = value);
+      if (
+        old &&
+        !input.checked &&
+        !confirm(
+          type === "provider"
+            ? "全局停用这个示例连接？使用它的伙伴会受影响。"
+            : "全局停用这个示例 MCP？所有相关伙伴都会受影响。",
+        )
+      ) {
+        input.checked = old;
+        window.YanlanPencilSwitch.sync(input);
+        return;
+      }
     }
+    if (!apply) return;
+    apply(input.checked);
+    const saved = persist();
+    if (!saved) {
+      apply(old);
+      input.checked = old;
+    }
+    window.YanlanPencilSwitch.sync(input);
+    input
+      .closest(".pencil-switch")
+      .querySelector(".switch-save-status").textContent = saved
+      ? "已保存"
+      : "未保存";
   });
   document.addEventListener("dblclick", (e) => {
     const id = e.target.dataset.editMemory;
@@ -1399,12 +1593,14 @@
     if (a === "demo-test") return notice("未验证：原型不发起连接测试。");
     if (a === "explain-account")
       return notice("此原型未接入真实账号，不修改正式配置。");
-    if (a === "conversation-actions")
+    if (a === "conversation-actions") {
+      if (id) route.cid = id;
       return showSheet(
         "这一页聊天",
         row("重命名", "仅修改当前示例会话", "rename") +
           row(conv().archived ? "取消归档" : "归档", "保留示例消息", "archive"),
       );
+    }
     if (a === "rename")
       return showSheet(
         "会话名称",

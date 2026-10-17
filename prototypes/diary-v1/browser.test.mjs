@@ -16,6 +16,7 @@ const errors = [],
 const check = (name, ok) => {
   assert.ok(ok, name);
   checks.push(name);
+  console.log("PASS", name);
 };
 await mkdir(new URL("./screenshots/", import.meta.url), { recursive: true });
 try {
@@ -40,6 +41,7 @@ try {
       viewport: { width: 390, height: 844 },
     }),
     page = await context.newPage();
+  page.setDefaultTimeout(12000);
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("request", (r) => {
     if (r.url().includes("/api/") || !r.url().startsWith(base))
@@ -49,25 +51,27 @@ try {
   const click = async (action) =>
     page.locator(`#app [data-action="${action}"]`).first().click();
   const nav = async (destination) => {
-    if (await page.locator(".home-carousel").count()) {
-      const shortcut = page.locator("[data-shortcut=chat]");
-      if ((await shortcut.getAttribute("aria-current")) !== "true") {
-        await shortcut.click();
-        await page.waitForFunction(
-          () =>
-            document
-              .querySelector("[data-shortcut=chat]")
-              ?.getAttribute("aria-current") === "true",
-        );
-        await page.waitForTimeout(250);
-      }
-      await shortcut.click();
-      await page.locator(".conversation").waitFor();
-    }
-    await click("menu");
-    await page
-      .locator(`dialog [data-action=nav][data-id="${destination}"]`)
-      .click();
+    if (!(await page.locator(".home-carousel").count())) await click("home");
+    if (destination === "home") return;
+    const id = destination === "sessions" ? "chat" : destination;
+    const shortcut = page.locator(`[data-shortcut="${id}"]:not([data-clone])`);
+    await page.locator(".home-carousel").evaluate((el, id) => {
+      const b = el.querySelector(`[data-shortcut="${id}"]:not([data-clone])`);
+      el.scrollTo({
+        left:
+          ([...el.querySelectorAll("button")].indexOf(b) * el.clientWidth) / 3,
+        behavior: "instant",
+      });
+    }, id);
+    await page.waitForFunction(
+      (id) =>
+        document
+          .querySelector(`[data-shortcut="${id}"]:not([data-clone])`)
+          ?.getAttribute("aria-current") === "true",
+      id,
+    );
+    await page.waitForTimeout(270);
+    await shortcut.click();
     await page.waitForURL(`**/#${destination}`);
   };
   await page.goto(base);
@@ -282,6 +286,29 @@ try {
   );
   await click("sessions");
   check(
+    "sessions has no duplicate intro",
+    (await page.locator(".page-intro").count()) === 0,
+  );
+  await click("archived");
+  check(
+    "underline follows archived tab",
+    (await page.locator("[data-annotate]").innerText()) === "已归档",
+  );
+  await click("recent");
+  check(
+    "underline follows recent tab",
+    (await page.locator("[data-annotate]").innerText()) === "最近",
+  );
+  await page.locator("[data-action=conversation-actions][data-id=c1]").click();
+  check(
+    "conversation management is retained",
+    (await page.locator("dialog [data-action=rename]").isVisible()) &&
+      (await page.locator("dialog [data-action=archive]").isVisible()),
+  );
+  await page.locator("[data-close]").click();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+
+  check(
     "same Spark position across pages",
     Math.abs((await spark.boundingBox()).x - movedSpark.x) < 1,
   );
@@ -298,6 +325,17 @@ try {
     Math.abs((await spark.boundingBox()).x - movedSpark.x - 8) < 1,
   );
   await page.getByLabel("与 Spark 互动").click();
+  check(
+    "Spark click has no toast",
+    (await page.locator("#notice").innerText()) === "",
+  );
+  check(
+    "Spark uses Claude orange",
+    await spark.evaluate(
+      (el) => getComputedStyle(el).color === "rgb(217, 119, 87)",
+    ),
+  );
+
   check(
     "reuses existing Spark pet",
     (await page.locator(".spark svg").count()) > 0,
@@ -362,6 +400,95 @@ try {
     path: new URL("./screenshots/phone-chat.png", import.meta.url).pathname,
   });
   await nav("partners");
+  check(
+    "partner list has one title and no back/menu",
+    (await page.locator("h1").count()) === 1 &&
+      (await page
+        .locator("header [data-action=back],header [data-action=menu]")
+        .count()) === 0,
+  );
+  const mode = page.getByRole("slider", { name: "伙伴与群聊切换" });
+  const slide = async (fraction) => {
+    const r = await mode.boundingBox(),
+      d = await page
+        .locator(".mode-track")
+        .evaluate(
+          (el) => el.clientWidth - el.querySelector("button").offsetWidth - 10,
+        );
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      r.x + r.width / 2 + d * fraction,
+      r.y + r.height / 2,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await page.waitForTimeout(270);
+  };
+  await slide(0.85);
+  check(
+    "partial drag returns without switching",
+    (await mode.getAttribute("aria-valuenow")) === "0" &&
+      (await page.locator("header h1").innerText()) === "伙伴",
+  );
+  await slide(1.05);
+  check(
+    "full drag enters empty group page",
+    (await page.locator("header h1").innerText()) === "群聊" &&
+      (await page.locator(".partner-content").innerHTML()) === "",
+  );
+  await page.screenshot({
+    path: new URL("./screenshots/phone-group.png", import.meta.url).pathname,
+  });
+  await nav("home");
+  await nav("partners");
+  check(
+    "group selection survives navigation",
+    (await page.locator("header h1").innerText()) === "群聊",
+  );
+  await mode.focus();
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(270);
+  check(
+    "keyboard endpoint returns to partners",
+    await page.locator("[data-action=create-partner]").isVisible(),
+  );
+  await mode.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  check(
+    "keyboard partial motion cancels",
+    (await mode.getAttribute("aria-valuenow")) === "0",
+  );
+  const cancelBox = await mode.boundingBox();
+  await page.mouse.move(cancelBox.x + 20, cancelBox.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(cancelBox.x + 80, cancelBox.y + 20);
+  await mode.dispatchEvent("pointercancel", { pointerId: 1 });
+  await page.mouse.up();
+  check(
+    "cancel restores endpoint",
+    (await mode.getAttribute("aria-valuenow")) === "0",
+  );
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    check(
+      "partner controls fit " + width,
+      await page.locator(".mode-control").evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          r.left >= 0 &&
+          r.right <= innerWidth &&
+          r.bottom <= innerHeight &&
+          document.documentElement.scrollWidth <= innerWidth
+        );
+      }),
+    );
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({
+    path: new URL("./screenshots/phone-partners.png", import.meta.url).pathname,
+  });
   await page.locator("[data-action=partner][data-id=p1]").first().click();
   await page.screenshot({
     path: new URL("./screenshots/phone-partner.png", import.meta.url).pathname,
@@ -382,7 +509,12 @@ try {
     "server off disables children",
     await page.locator("[name=s1-write]").isDisabled(),
   );
-  await page.getByRole("button", { name: "保存伙伴权限" }).click();
+  check(
+    "toggle auto-saved",
+    (await page.locator(".switch-save-status").allTextContents()).includes(
+      "已保存",
+    ),
+  );
   await click("back");
   await page.waitForURL("**/#partner");
   await click("tools");
@@ -396,7 +528,32 @@ try {
     (await page.locator("[name=s1-write]").isChecked()) &&
       !(await page.locator("[name=s1-write]").isDisabled()),
   );
-  await page.getByRole("button", { name: "保存伙伴权限" }).click();
+  check(
+    "toggle auto-saved",
+    (await page.locator(".switch-save-status").allTextContents()).includes(
+      "已保存",
+    ),
+  );
+  await page.locator("[name=s2-on]").check();
+  await page.locator("[name=s2-write]").check();
+  await page.locator("[name=s1-on]").uncheck();
+  check(
+    "multiple MCP grants remain independent",
+    (await page.locator("[name=s2-write]").isEnabled()) &&
+      (await page.locator("[name=s2-write]").isChecked()),
+  );
+  check(
+    "partner tool autosave stays isolated",
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
+      return (
+        s.partners[0].servers.s2.on &&
+        !s.partners[1].servers.s2.on &&
+        !s.partners[1].servers.s1.on
+      );
+    }),
+  );
+  await page.locator("[name=s1-on]").check();
   await page.screenshot({
     path: new URL("./screenshots/phone-tools.png", import.meta.url).pathname,
   });
@@ -411,6 +568,21 @@ try {
   await nav("partners");
   await page.locator("[data-action=partner][data-id=p1]").first().click();
   await click("memory");
+  const memorySwitch = page.getByRole("switch", { name: "启用 檐岚 的记忆" });
+  await memorySwitch.uncheck();
+  check(
+    "memory switch persists only current partner",
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
+      return !s.partners[0].memory && s.partners[1].memory === false;
+    }),
+  );
+  await memorySwitch.check();
+  check(
+    "memory has reusable pencil skin and no save button",
+    (await page.locator("[data-form=memory] .pencil-switch").count()) === 1 &&
+      (await page.locator("[data-form=memory] button").count()) === 0,
+  );
   await page.screenshot({
     path: new URL("./screenshots/phone-memory.png", import.meta.url).pathname,
   });
@@ -439,6 +611,11 @@ try {
   );
   await page.locator("[data-close]").click();
   await nav("settings");
+  check(
+    "settings removes appearance and duplicate intro",
+    (await page.locator(".page-intro,[data-action=appearance]").count()) === 0,
+  );
+
   await click("providers");
   await click("new-provider");
   await page.locator("dialog [name=name]").fill("虚构新连接");
@@ -452,6 +629,30 @@ try {
   await nav("settings");
   await click("servers");
   await page.locator("[data-action=server][data-id=s1]").click();
+  const oldServerName = await page
+    .locator("[data-form=server] [name=name]")
+    .inputValue();
+  await page.locator("[data-form=server] [name=name]").fill("尚未保存的名称");
+  await page.getByRole("switch", { name: "全局启用" }).uncheck();
+  check(
+    "global toggle saves only itself",
+    await page.evaluate((old) => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"))
+        .servers[0];
+      return s.name === old && !s.enabled;
+    }, oldServerName),
+  );
+  await page.getByRole("switch", { name: "全局启用" }).check();
+  page.removeAllListeners("dialog");
+  page.once("dialog", (d) => d.dismiss());
+  await page.getByRole("switch", { name: "全局启用" }).click();
+  check(
+    "cancel global disable restores switch",
+    await page.getByRole("switch", { name: "全局启用" }).isChecked(),
+  );
+  page.on("dialog", (d) => d.accept());
+
+  await page.locator("[data-form=server] [name=name]").fill(oldServerName);
   await click("add-header");
   check(
     "multiple header rows",
@@ -489,12 +690,12 @@ try {
     (await page.locator(".home-time").innerText()).includes("时长示例"),
   );
   check(
-    "six hand-drawn destinations",
-    (await page.locator(".home-shortcut:not([data-clone])").count()) === 6,
+    "four destinations and inert cat",
+    (await page.locator(".home-shortcut:not([data-clone])").count()) === 5,
   );
   const carousel = page.locator(".home-carousel");
   await carousel.evaluate((el) =>
-    el.scrollTo({ left: (2 * el.clientWidth) / 3, behavior: "instant" }),
+    el.scrollTo({ left: el.clientWidth / 3, behavior: "instant" }),
   );
   await page.waitForFunction(
     () =>
@@ -528,16 +729,51 @@ try {
   await page.waitForFunction(
     () =>
       document
-        .querySelector("[data-shortcut=partners]")
+        .querySelector("[data-shortcut=appearance]:not([data-clone])")
         .getAttribute("aria-current") === "true",
   );
-  await page.waitForTimeout(250);
-  await page.locator("[data-shortcut=partners]").click();
+  await page.waitForTimeout(270);
+  await page.locator("[data-shortcut=appearance]:not([data-clone])").click();
   check(
     "center shortcut navigates",
-    (await page.locator("h1").first().innerText()) === "伙伴",
+    await page.locator("[data-form=appearance]").isVisible(),
+  );
+  check(
+    "appearance has home and no back",
+    (await page.locator("header [data-action=home]").count()) === 1 &&
+      (await page.locator("header [data-action=back]").count()) === 0,
+  );
+  const reduced = page.getByRole("switch", { name: "减少动态效果" });
+  await reduced.focus();
+  await page.keyboard.press("Space");
+  check(
+    "native keyboard switch auto-saves",
+    (await reduced.isChecked()) &&
+      (await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1")).reduced,
+      )),
+  );
+  await page.keyboard.press("Enter");
+  check("Enter switches off", !(await reduced.isChecked()));
+  check(
+    "toggle-only form has no save button",
+    (await page.locator("[data-form=appearance] button").count()) === 0,
   );
   await nav("home");
+  await page
+    .locator(".home-carousel")
+    .evaluate((el) =>
+      el.scrollTo({ left: (5 * el.clientWidth) / 3, behavior: "instant" }),
+    );
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=coming]")
+        .getAttribute("aria-current") === "true",
+  );
+  await page.locator("[data-shortcut=coming]").evaluate((el) => el.click());
+  check("cat is an inert preview", await page.locator(".home").isVisible());
   const positionAtHome = await spark.boundingBox();
   check(
     "Spark remains global on home",
@@ -628,8 +864,9 @@ try {
     reducedMotion: "reduce",
   });
   const rp = await rc.newPage();
+  rp.setDefaultTimeout(12000);
   await rp.goto(base);
-  await rp.locator("[data-action=menu]").click();
+  await rp.locator("[data-action=attach]").click();
   check(
     "reduced motion disables sheet animation",
     (await rp
@@ -644,7 +881,7 @@ try {
   check(
     "native dialog restores keyboard focus",
     await rp
-      .locator("[data-action=menu]")
+      .locator("[data-action=attach]")
       .evaluate((el) => el === document.activeElement),
   );
   await rc.close();
@@ -654,9 +891,10 @@ try {
     hasTouch: true,
   });
   const touchPage = await touchContext.newPage();
+  touchPage.setDefaultTimeout(12000);
   touchPage.on("pageerror", (e) => errors.push(e.message));
   await touchPage.goto(base);
-  await touchPage.locator("[data-action=menu]").tap();
+  await touchPage.locator("[data-action=attach]").tap();
   check(
     "Spark is in modal top layer",
     (await touchPage.locator("dialog #floatingSpark").count()) === 1,
@@ -689,7 +927,9 @@ try {
     "touch can move Spark inside modal",
     Math.abs((await touchSpark.boundingBox()).x - sb.x) > 50,
   );
-  await touchPage.locator("[data-action=nav][data-id=home]").tap();
+  await touchPage.locator("dialog [data-close]").tap();
+  await touchPage.locator("dialog").waitFor({ state: "hidden" });
+  await touchPage.locator("header [data-action=home]").tap();
   await touchPage.waitForURL("**/#home");
   const tc = touchPage.locator(".home-carousel");
   const box = await tc.boundingBox();
@@ -724,14 +964,43 @@ try {
   await touchPage.waitForFunction(
     () =>
       document
-        .querySelector("[data-shortcut=appearance]")
+        .querySelector("[data-shortcut=coming]:not([data-clone])")
         ?.getAttribute("aria-current") === "true",
   );
   check(
     "carousel wraps at boundary",
     await tc.evaluate(
-      (el) => Math.abs(el.scrollLeft - (6 * el.clientWidth) / 3) < 2,
+      (el) => Math.abs(el.scrollLeft - (5 * el.clientWidth) / 3) < 2,
     ),
+  );
+  await tc.evaluate((el) =>
+    el.scrollTo({ left: el.clientWidth, behavior: "instant" }),
+  );
+  await touchPage.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=partners]")
+        .getAttribute("aria-current") === "true",
+  );
+  await touchPage.waitForTimeout(270);
+  await touchPage.locator("[data-shortcut=partners]").tap();
+  const touchMode = touchPage.getByRole("slider"),
+    mb = await touchMode.boundingBox();
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: mb.x + 23, y: mb.y + 23 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: mb.x + 250, y: mb.y + 23 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  check(
+    "touch endpoint enters group page",
+    (await touchPage.locator("header h1").innerText()) === "群聊",
   );
   await touchContext.close();
   check("no page errors or backend calls", errors.length === 0);

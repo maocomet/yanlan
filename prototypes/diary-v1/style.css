@@ -1413,3 +1413,259 @@ dialog.closing .sheet-surface {
     margin-left: 8px;
   }
 }
+/* Small hand-drawn homes replace global menus; detail pages keep a contextual back. */
+.topbar.primary-header,
+.topbar.detail-header {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 82px;
+  gap: 0;
+  height: 56px;
+  padding: 0 12px;
+}
+.topbar .topbar-title {
+  justify-content: center;
+  min-width: 0;
+}
+.topbar .home-icon {
+  justify-self: end;
+  width: 44px;
+  height: 44px;
+  padding: 7px;
+}
+.home-icon svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: #4c554b;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.session-entry {
+  justify-self: start;
+  padding: 8px 0;
+  font-size: 14px;
+  min-height: 44px;
+}
+.primary-header h1,
+.detail-header h1 {
+  font-size: 18px;
+  text-align: center;
+}
+.quiet-page {
+  padding-top: 18px;
+}
+.floating-spark {
+  color: #d97757;
+}
+.home-shortcut[aria-disabled="true"] {
+  cursor: default;
+}
+.home-shortcut[aria-disabled="true"]:active {
+  transform: scale(0.88);
+}
+.home-shortcut.selected[aria-disabled="true"]:active {
+  transform: scale(1);
+}
+.session-more {
+  font-size: 20px;
+  color: #858d80;
+}
+.tabs span {
+  display: inline-block;
+}
+.partners-page {
+  min-height: calc(100dvh - 84px);
+  display: flex;
+  flex-direction: column;
+  padding-top: 22px;
+  padding-bottom: 20px;
+}
+.partner-content {
+  flex: 1;
+}
+.add-partner {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: #e6ece2;
+  border-radius: 12px 14px 11px 15px;
+  color: #58684d;
+}
+.partner-mode {
+  position: sticky;
+  bottom: 0;
+  background: var(--paper);
+  padding: 28px 0 max(8px, env(safe-area-inset-bottom));
+  margin-top: 32px;
+}
+.mode-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+}
+.mode-control > svg {
+  width: 45px;
+  height: 45px;
+  fill: none;
+  stroke: #77826f;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mode-track {
+  position: relative;
+  width: min(220px, 52vw);
+  height: 56px;
+}
+.mode-guide {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 27px;
+  border-top: 1px dashed #b8c0b2;
+}
+.mode-thumb {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 46px;
+  height: 46px;
+  border: 1.5px dashed #87957b;
+  border-radius: 48% 52% 47% 53%;
+  background: var(--paper);
+  padding: 0;
+  cursor: grab;
+  touch-action: none;
+  transition: transform 240ms var(--ease-out);
+}
+.mode-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px dashed #c2c9bb;
+  border-radius: 52% 47% 53% 48%;
+  pointer-events: none;
+}
+.mode-track.dragging .mode-thumb {
+  transition: none;
+  cursor: grabbing;
+}
+.mode-track.at-end .mode-thumb {
+  background: #edf1e8;
+}
+.mode-hint {
+  font-size: 11px;
+  color: #8a9381;
+  text-align: center;
+  margin-top: 7px;
+}
+.mode-thumb:active {
+  background: #edf1e8;
+}
+/* Pencil switch: native checkbox semantics, hand-shaded reusable skin. */
+.form .switch {
+  min-height: 66px;
+}
+.pencil-switch {
+  position: relative;
+  display: inline-block;
+  width: 72px;
+  height: 54px;
+  flex: 0 0 72px;
+  vertical-align: middle;
+}
+.form .pencil-switch input[type="checkbox"] {
+  position: absolute;
+  inset: 0 0 auto 0;
+  width: 72px;
+  height: 42px;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+  z-index: 2;
+}
+.switch-track {
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 66px;
+  height: 30px;
+  border: 1px solid #929588;
+  border-radius: 17px 19px 16px 18px;
+  transform: rotate(-0.7deg);
+  background-color: #e5e2da;
+  background-image: repeating-linear-gradient(
+    125deg,
+    transparent 0 4px,
+    #a6a49525 4px 4.7px
+  );
+  transition: background-color 240ms ease;
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  inset: 1px -1px -2px 1px;
+  border: 1px solid #a6ab9b66;
+  border-radius: 19px 16px 18px 17px;
+}
+.switch-thumb {
+  position: absolute;
+  left: 6px;
+  top: 9px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid #929688;
+  border-radius: 48% 52% 46% 53%;
+  background-color: #f7f7f1;
+  background-image: repeating-linear-gradient(
+    130deg,
+    transparent 0 5px,
+    #a6a49520 5px 5.6px
+  );
+  transition: transform 240ms var(--ease-out);
+  pointer-events: none;
+}
+.switch-state {
+  position: absolute;
+  top: 11px;
+  left: 36px;
+  font:
+    9px/20px "LXGW WenKai",
+    serif;
+  color: #777b6e;
+  pointer-events: none;
+}
+.pencil-switch input:checked ~ .switch-track {
+  background-color: #d1dfc9;
+}
+.pencil-switch input:checked ~ .switch-thumb {
+  transform: translateX(32px);
+}
+.pencil-switch input:checked ~ .switch-state {
+  left: 10px;
+  color: #5c7152;
+}
+.pencil-switch input:focus-visible ~ .switch-track {
+  outline: 2px solid #8c9e7e;
+  outline-offset: 4px;
+}
+.pencil-switch input:disabled {
+  cursor: not-allowed;
+}
+.pencil-switch:has(input:disabled) {
+  opacity: 0.45;
+}
+.switch-save-status {
+  position: absolute;
+  top: 37px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 10px;
+  line-height: 14px;
+  color: #7b8870;
+  pointer-events: none;
+}

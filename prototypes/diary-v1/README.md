@@ -65,7 +65,7 @@ node prototypes/diary-v1/browser.test.mjs
 
 ## 交付记录
 
-- 原型地址：**https://rings-pink-lie-suited.trycloudflare.com/**，无需登录。默认进入示例聊天，右上角 `···` 打开导航。
+- 原型地址：**https://rings-pink-lie-suited.trycloudflare.com/**，无需登录。默认进入示例聊天，右上角手绘小房子回到小屋，从滑动图标进入各区域。
 - 代码提交：`6401654`；独立分支 `codex/yanlan-diary-prototype-v1`，未合并进正式 UI。
 - CC 原型服务：`yanlan-diary-prototype.service`，用户 codexdev，仅 `127.0.0.1:4517`，只读文件系统、192MiB 内存上限。
 - 独立临时隧道：`yanlan-diary-prototype-tunnel.service`，显式空配置，不复用正式隧道配置。两个单元为 transient，七天运行上限，不承诺整机重启后恢复；隧道重启可能改变地址。
@@ -74,7 +74,6 @@ node prototypes/diary-v1/browser.test.mjs
 - 仅退役这个原型时，停止 `yanlan-diary-prototype-tunnel.service` 和 `yanlan-diary-prototype.service` 即可。它没有数据库、迁移或正式路由变更，不需要恢复正式数据。
 
 请优先验收纸张/字体/线条、聊天输入区域、导航与返回、伙伴配置分类、记忆卡片与动效手感。真实手机键盘、Safari、长对话和触屏手势仍需后续人工验证。确认原型后再单独安排正式 UI 接线，不能把本原型的本地状态当作正式配置实现。
-
 
 ## 小屋与 Spark 调整（2026-10-17）
 
@@ -102,3 +101,20 @@ node prototypes/diary-v1/browser.test.mjs
 验收优先检查：50px 标题居中、消息头像与右上摘要入口、多段文字及 Markdown 间距、多行输入与底线、发送/X 停止、摘要展开后接收流式内容和停止、320/390 宽度。真实移动设备软键盘、Safari 动画性能、真实模型公开摘要与完整长对话仍待人工/后续接线验收。
 
 本轮最终浏览器回归 **73/73 通过**，`npm run lint` 通过；日志为 `/tmp/yanlan-diary-chat-delivery.log`、`/tmp/yanlan-diary-chat-lint-delivery.log`。新增检查覆盖 Header 高度/居中/去头像副标题、正文尺寸与段落间距、用户圆角、输入底线及增高、安全 Markdown/代码/公式、300ms 摘要动画与中性边界、内容增长、快速切换、流式排版以及停止后保留展开状态。其他小屋、移动 Spark、伙伴权限与静态访问边界继续通过。没有真实模型请求，没有修改正式服务。
+
+## 导航、伙伴滑块与手绘开关（2026-10-17）
+
+此节描述当前版本；上方交付记录为各轮历史，不代表当前入口。仍只修改独立原型，未连接正式后端。
+
+- Spark 恢复橙色 `#d97757`，点击保留原有互动动画，不再显示底部提示。所有页面及弹层仍使用同一个可拖动 Spark。
+- 伙伴列表、会话列表、设置、外观的 Header 左侧不放返回，右侧统一手绘小房子返回小屋；实际聊天保留左侧会话入口。配置子页保留上下文返回。原会话重命名/归档移至各会话行的小菜单，没有删除管理能力。
+- 小屋轮播只有聊天、外观、伙伴、设置和「未完待续」小猫；小猫点击不导航，其余入口居中后进入。聊天图标进入会话列表，首次打开仍恢复上次聊天。
+- 设置不再重复提供外观入口；设置、会话列表、伙伴列表去掉重复大标题/说明。最近/已归档的手绘标注随所选标签移动。
+- 伙伴列表上方添加伙伴，下方双向拖动虚线圆圈。使用 pointer capture 跟随手指；松手必须达到完整端点才切换，未到端点用 240ms 过渡回原位，取消拖动也回原位。方向键逐步移动，Home/End 到端点，Escape 取消。群聊只保留空白内容，未创建群聊后端或伪造数据。选择在本浏览器保存。
+- 新增 `pencil-switch.js` 可复用增强组件：保留原生 checkbox、switch 语义与键盘操作，提供灰米色/柔绿轨道、排线与轻微不规则轮廓、ON/OFF、焦点样式与 240ms 滑块动画；系统或应用减少动态设置仍生效。
+- 开关独立保存对应字段到原型 localStorage；记忆、工具、减少动态的开关表单不再有二次保存按钮。Provider/MCP 的文字配置仍保留手动保存，切换启用状态不会保存未完成的名称/URL/凭证草稿；全局停用仍确认其影响范围，取消后恢复开关。保存失败回退字段和开关，不显示假成功。伙伴授权关闭时保留工具选择，恢复后重新可用，不停用全局连接。
+- 移动端布局及无障碍参考 [MDN pointer capture](https://developer.mozilla.org/en-US/docs/Web/API/Element/setPointerCapture)、[slider role](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/slider_role)，使用项目原生 JS/CSS/SVG，无新增框架或后端依赖。
+
+人工验收：刷新预览 → 拖动/点击橙色 Spark → 小屋横滑五个图标 → 伙伴拖半程松手及拖满往返 → 各配置页切换开关后返回再进入 → 会话最近/归档切换与行菜单。请特别体验真机 Safari/Android 的手感和软键盘；浏览器模拟不等同于真机验证。群聊执行、正式模型/记忆/MCP 执行依然属于未接线能力。
+
+本轮最终验证：`node prototypes/diary-v1/browser.test.mjs`（沿用上方 Chromium 环境变量）**105/105 通过**，`npm run lint` 通过。覆盖拖动未满/拖满/取消、键盘与模拟触屏端点、四种屏宽、开关立即保存、多服务器及伙伴隔离、全局停用取消、文字草稿不被开关保存、最近/归档标注、会话行菜单、橙色 Spark 无点击提示，以及既有聊天/摘要/草稿/附件弹层回归。日志 `/tmp/yanlan-diary-round2-c.log`、`/tmp/yanlan-diary-round2-lint-final.log`。公网 Chromium 打开同一预览地址验证五个图标、群聊端点与开关保存通过（`/tmp/yanlan-diary-round2-public.log`）；公开 app.js/style.css/pencil-switch.js 与本地字节一致。原验收版 `/meta` 的 build 仍为 `88419723d6ce1c98aece5f35e58679466c1037a6`、started_at 仍为 `2026-10-16T16:19:55.197Z`。仅重启独立原型静态服务加载新增静态文件白名单，未重启隧道或正式服务。
