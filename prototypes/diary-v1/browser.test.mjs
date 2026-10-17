@@ -493,7 +493,142 @@ try {
   await page.screenshot({
     path: new URL("./screenshots/phone-partner.png", import.meta.url).pathname,
   });
+  check(
+    "partner has seven ordered settings",
+    (await page.locator(".partner-sections strong").allTextContents()).join(
+      "|",
+    ) === "基础信息|提示词|记忆|MCP 工具|本地工具|查看历史聊天|其他设置",
+  );
+  check(
+    "partner identity is compact",
+    await page
+      .locator(".compact-identity")
+      .evaluate((el) => el.getBoundingClientRect().height <= innerHeight / 5),
+  );
+  check(
+    "partner redundant actions removed",
+    (await page
+      .locator(
+        ".partner-detail [data-action=identity],.partner-detail [data-action=partner-chat],.partner-detail [data-action=partner-history].partner-actions",
+      )
+      .count()) === 0,
+  );
+  await click("basic");
+  check(
+    "basic header centered with back/home",
+    (await page.locator("header h1").innerText()) === "基础信息" &&
+      (await page.locator("header [data-action=back]").count()) === 1 &&
+      (await page.locator("header [data-action=home]").count()) === 1,
+  );
+  const nameField = page.getByLabel("助手名字");
+  await nameField.fill("檐岚的新名字");
+  check(
+    "inline partner name persists",
+    await page.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"))
+          .partners[0].name === "檐岚的新名字",
+    ),
+  );
+  await nameField.fill("");
+  await nameField.blur();
+  check(
+    "empty name restores valid name",
+    (await nameField.inputValue()) === "檐岚的新名字",
+  );
+  await nameField.fill("檐岚");
+  await page.locator("[data-action=choose-avatar]").click();
+  await page.getByRole("button", { name: "选择小花", exact: true }).click();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  check(
+    "partner avatar selected independently",
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
+      return (
+        s.partners[0].avatar === "flower" &&
+        !s.partners[1].avatar &&
+        s.profile.avatar === "cat"
+      );
+    }),
+  );
+  const picker = async (id) =>
+    page.locator(`[data-action=picker][data-id=${id}]`).click();
+  await picker("provider");
+  await page.locator("[data-action=choose-provider][data-id=r2]").click();
+  await picker("model");
+  check(
+    "API model list excludes Claude",
+    (
+      await page.locator("#picker-model .picker-option").allTextContents()
+    ).every((text) => !text.includes("Sonnet")),
+  );
+  await page.locator("[data-action=choose-model]").first().click();
+  check(
+    "provider/model choice persists",
+    await page.evaluate(() => {
+      const p = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"))
+        .partners[0];
+      return p.connectionId === "r2" && p.model === "示例 API 模型";
+    }),
+  );
+  await picker("provider");
+  await page.locator("[data-action=choose-provider][data-id=r1]").click();
+  await picker("model");
+  check(
+    "Claude options distinct and unverified",
+    (await page.locator("#picker-model .picker-option").allTextContents()).join(
+      "|",
+    ) === "Claude Sonnet 4.5未验证|Claude Sonnet 4.6未验证",
+  );
+  await page
+    .locator("[data-action=choose-model][data-id=claude-sonnet-4-5]")
+    .click();
+  check(
+    "model choice uses exact identity",
+    await page.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"))
+          .partners[0].modelId === "claude-sonnet-4-5",
+    ),
+  );
+  await picker("model");
+  await picker("model");
+  await picker("model");
+  await page.waitForTimeout(250);
+  check(
+    "accordion rapid changes match state",
+    (await page
+      .locator("[data-action=picker][data-id=model]")
+      .getAttribute("aria-expanded")) === "true" &&
+      !(await page.locator("#picker-model").evaluate((el) => el.inert)),
+  );
+  await page
+    .locator("[data-action=choose-model][data-id=claude-sonnet-4-6]")
+    .click();
+  check(
+    "picker shows at most three rows",
+    await page
+      .locator(".picker-scroll")
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el).maxHeight) <= 156),
+  );
+  await page.screenshot({
+    path: new URL("./screenshots/phone-basic.png", import.meta.url).pathname,
+  });
+  await click("back");
+  await page.waitForURL("**/#partner");
   await click("prompt");
+  check(
+    "prompt has one title and annotated label",
+    (await page.locator(".page-intro").count()) === 0 &&
+      (await page.locator("[data-annotate]").innerText()) === "写给 檐岚 的话",
+  );
+  check(
+    "prompt shares sketch field",
+    await page
+      .locator("[name=prompt]")
+      .evaluate((el) => !!el.closest(".sketch-field")),
+  );
   await page.locator("[name=prompt]").fill("只属于檐岚的虚构提示词");
   await page.getByRole("button", { name: "保存提示词", exact: true }).click();
   check(
@@ -502,46 +637,79 @@ try {
   );
   await click("back");
   await page.waitForURL("**/#partner");
+  const closeCard = async () => {
+    await page.locator("dialog [data-close]").click();
+    await page.locator("dialog").waitFor({ state: "hidden" });
+  };
+  const mcpCard = async (id) =>
+    page.locator(`[data-action=partner-mcp-card][data-id=${id}]`).click();
   await click("tools");
+  check(
+    "MCP has separate server rows",
+    (await page.locator(".permission-row").count()) === 2,
+  );
+  await mcpCard("s1");
+  check(
+    "tool card is centered and compact",
+    await page.locator("dialog").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return (
+        Math.abs((r.top + r.bottom) / 2 - innerHeight / 2) < 2 &&
+        r.height < innerHeight * 0.55
+      );
+    }),
+  );
+  check(
+    "tool choices are square native checkboxes",
+    (await page.locator("dialog input.tool-square").count()) === 2,
+  );
   await page.locator("[name=s1-write]").check();
+  await closeCard();
   await page.locator("[name=s1-on]").uncheck();
+  await mcpCard("s1");
   check(
     "server off disables children",
     await page.locator("[name=s1-write]").isDisabled(),
   );
   check(
-    "toggle auto-saved",
-    (await page.locator(".switch-save-status").allTextContents()).includes(
-      "已保存",
-    ),
-  );
-  await click("back");
-  await page.waitForURL("**/#partner");
-  await click("tools");
-  check(
     "disabled server retains selection",
     await page.locator("[name=s1-write]").isChecked(),
   );
+  await closeCard();
+  await click("back");
+  await page.waitForURL("**/#partner");
+  await click("tools");
   await page.locator("[name=s1-on]").check();
+  await mcpCard("s1");
   check(
     "server re-enable restores selection",
     (await page.locator("[name=s1-write]").isChecked()) &&
-      !(await page.locator("[name=s1-write]").isDisabled()),
+      (await page.locator("[name=s1-write]").isEnabled()),
   );
+  await page.locator("[name=s1-write]").uncheck();
+  await page.locator("[name=s1-write]").focus();
+  await page.keyboard.press("Space");
   check(
-    "toggle auto-saved",
-    (await page.locator(".switch-save-status").allTextContents()).includes(
-      "已保存",
+    "square keyboard change auto-saves",
+    await page.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"))
+          .partners[0].servers.s1.write,
     ),
   );
+  await closeCard();
   await page.locator("[name=s2-on]").check();
+  await mcpCard("s2");
   await page.locator("[name=s2-write]").check();
+  await closeCard();
   await page.locator("[name=s1-on]").uncheck();
+  await mcpCard("s2");
   check(
     "multiple MCP grants remain independent",
-    (await page.locator("[name=s2-write]").isEnabled()) &&
-      (await page.locator("[name=s2-write]").isChecked()),
+    (await page.locator("[name=s2-write]").isChecked()) &&
+      (await page.locator("[name=s2-write]").isEnabled()),
   );
+  await closeCard();
   check(
     "partner tool autosave stays isolated",
     await page.evaluate(() => {
@@ -556,6 +724,86 @@ try {
   await page.locator("[name=s1-on]").check();
   await page.screenshot({
     path: new URL("./screenshots/phone-tools.png", import.meta.url).pathname,
+  });
+  await mcpCard("s1");
+  await page.waitForTimeout(260);
+  await page.screenshot({
+    path: new URL("./screenshots/phone-tool-card.png", import.meta.url)
+      .pathname,
+  });
+  await closeCard();
+  await click("back");
+  await page.waitForURL("**/#partner");
+  await click("local-tools");
+  check(
+    "local tool list does not invent clock",
+    !(await page.locator("main").innerText()).includes("时钟"),
+  );
+  await page.locator("[name=avatars-on]").check();
+  await page.locator("[data-action=local-tool-card][data-id=avatars]").click();
+  await page.locator("[name=avatarList]").check();
+  await closeCard();
+  await page.locator("[name=avatars-on]").uncheck();
+  await page.locator("[data-action=local-tool-card][data-id=avatars]").click();
+  check(
+    "local tools retain selection while disabled",
+    (await page.locator("[name=avatarList]").isDisabled()) &&
+      (await page.locator("[name=avatarList]").isChecked()),
+  );
+  await closeCard();
+  check(
+    "memory has no individual local permission",
+    (await page.locator("main input[name^=memory]").count()) === 0,
+  );
+  await click("back");
+  await page.waitForURL("**/#partner");
+  await click("partner-history");
+  check(
+    "history page is scoped and minimal",
+    (await page.locator("header h1").innerText()) === "过往" &&
+      (await page
+        .locator(
+          "main .tabs,main .tools,main .page-intro,main [data-action=clear-filter]",
+        )
+        .count()) === 0 &&
+      (await page.locator("main [data-id=c2]").count()) === 0,
+  );
+  check(
+    "history includes archived records",
+    (await page.locator("main [data-id=c3]").count()) === 1,
+  );
+  check(
+    "old unknown date is not invented",
+    (await page.locator("main [data-id=c3] .history-date").innerText()) ===
+      "尚未打开",
+  );
+  const openedBefore = await page.evaluate(
+    () =>
+      JSON.parse(
+        localStorage.getItem("yanlan.diary.prototype.v1"),
+      ).conversations.find((c) => c.id === "c1").lastOpenedAt,
+  );
+  await page.locator("[data-action=open-chat][data-id=c1]").click();
+  check(
+    "opening chat records actual timestamp",
+    await page.evaluate(
+      (old) =>
+        new Date(
+          JSON.parse(
+            localStorage.getItem("yanlan.diary.prototype.v1"),
+          ).conversations.find((c) => c.id === "c1").lastOpenedAt,
+        ) > new Date(old),
+      openedBefore,
+    ),
+  );
+  await page.goBack();
+  await page.waitForURL("**/#history");
+  check(
+    "browser back restores partner history",
+    (await page.locator(".history-row time").count()) === 1,
+  );
+  await page.screenshot({
+    path: new URL("./screenshots/phone-history.png", import.meta.url).pathname,
   });
   await nav("partners");
   await page.locator("[data-action=partner][data-id=p2]").first().click();
@@ -676,6 +924,78 @@ try {
     ).includes("FICTIONAL-VALUE"),
   );
   await nav("home");
+  await page.waitForTimeout(700);
+  await page.screenshot({
+    path: new URL("./screenshots/phone-home-default.png", import.meta.url)
+      .pathname,
+  });
+  check(
+    "personal home greeting and portrait",
+    (await page.locator(".home-heading h1").textContent()).includes(
+      "猫猫，你回来啦。",
+    ) && (await page.locator(".home-avatar-frame").count()) === 1,
+  );
+  await page.locator("[data-action=profile-name]").click();
+  await page.locator("dialog [name=nickname]").fill("猫猫同学");
+  await page.getByRole("button", { name: "保存名字", exact: true }).click();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  check(
+    "home nickname editable",
+    (await page.locator(".welcome-text").innerText()) === "猫猫同学",
+  );
+  await page.locator("[data-action=choose-avatar]").click();
+  const png = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 8;
+    const x = c.getContext("2d");
+    x.fillStyle = "#9dab92";
+    x.fillRect(0, 0, 8, 8);
+    return c.toDataURL("image/png").split(",")[1];
+  });
+  await page.locator(".avatar-upload input").setInputFiles({
+    name: "rejected.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+  });
+  check(
+    "SVG avatar is rejected without changing profile",
+    (await page.locator("dialog").isVisible()) &&
+      (await page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1")).profile
+            .avatar === "cat",
+      )),
+  );
+  await page.locator(".avatar-upload input").setInputFiles({
+    name: "fictional-avatar.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  check(
+    "local avatar upload updates profile and gallery",
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
+      return (
+        s.avatars.some(
+          (a) =>
+            a.id === s.profile.avatar &&
+            a.src.startsWith("data:image/png;base64,"),
+        ) && s.partners[0].avatar === "flower"
+      );
+    }),
+  );
+  await nav("settings");
+  await click("gallery");
+  check(
+    "same avatar appears in gallery",
+    (await page.locator(".avatar-gallery img").count()) === 1,
+  );
+  await nav("home");
+  check(
+    "welcome animation does not replay on every visit",
+    (await page.locator(".is-arriving").count()) === 0,
+  );
   check(
     "home has no header",
     (await page.locator(".home").count()) === 1 &&
@@ -858,6 +1178,16 @@ try {
     (await page.getByLabel("消息", { exact: true }).inputValue()) ===
       "没有丢失的示例草稿",
   );
+  check(
+    "new profile and selected models survive reload",
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
+      return (
+        s.profile.name === "猫猫同学" &&
+        s.partners[0].modelId === "claude-sonnet-4-6"
+      );
+    }),
+  );
   await context.close();
   const rc = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -883,6 +1213,16 @@ try {
     await rp
       .locator("[data-action=attach]")
       .evaluate((el) => el === document.activeElement),
+  );
+  await rp.locator("[data-action=home]").click();
+  check(
+    "reduced motion keeps welcome name visible",
+    (await rp
+      .locator(".welcome-text")
+      .evaluate((el) => getComputedStyle(el).opacity === "1")) &&
+      (await rp
+        .locator(".welcome-cat")
+        .evaluate((el) => getComputedStyle(el).display === "none")),
   );
   await rc.close();
   const touchContext = await browser.newContext({
@@ -1003,6 +1343,95 @@ try {
     (await touchPage.locator("header h1").innerText()) === "群聊",
   );
   await touchContext.close();
+  const extraContext = await browser.newContext({
+      viewport: { width: 320, height: 740 },
+    }),
+    ep = await extraContext.newPage();
+  ep.setDefaultTimeout(12000);
+  ep.on("pageerror", (e) => errors.push(e.message));
+  await ep.goto(base);
+  const fixture = await ep.evaluate(() => {
+    const k = "yanlan.diary.prototype.v1",
+      s = JSON.parse(localStorage.getItem(k));
+    s.providers.push(
+      {
+        id: "r3",
+        name: "虚构连接三",
+        model: "仅连接三模型",
+        enabled: true,
+        kind: "OpenAI 兼容",
+      },
+      {
+        id: "r4",
+        name: "虚构连接四",
+        model: "仅连接四模型",
+        enabled: true,
+        kind: "OpenAI 兼容",
+      },
+    );
+    return s;
+  });
+  await ep.addInitScript(
+    (s) => localStorage.setItem("yanlan.diary.prototype.v1", JSON.stringify(s)),
+    fixture,
+  );
+  await ep.reload();
+  await ep.locator("[data-action=home]").click();
+  await ep
+    .locator(".home-carousel")
+    .evaluate((el) =>
+      el.scrollTo({ left: el.clientWidth, behavior: "instant" }),
+    );
+  await ep.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=partners]")
+        .getAttribute("aria-current") === "true",
+  );
+  await ep.waitForTimeout(270);
+  await ep.locator("[data-shortcut=partners]").click();
+  await ep.locator("[data-action=partner][data-id=p1]").first().click();
+  await ep.locator("[data-action=basic]").click();
+  await ep.locator("[data-action=picker][data-id=provider]").click();
+  await ep.waitForTimeout(230);
+  check(
+    "four providers scroll within three rows",
+    await ep
+      .locator("#picker-provider .picker-scroll")
+      .evaluate(
+        (el) => el.clientHeight <= 156 && el.scrollHeight > el.clientHeight,
+      ),
+  );
+  await ep.locator("[data-action=choose-provider][data-id=r4]").click();
+  await ep.locator("[data-action=picker][data-id=model]").click();
+  check(
+    "scrolled provider has only its own model",
+    (
+      await ep.locator("#picker-model .picker-option span").allTextContents()
+    ).join("") === "仅连接四模型",
+  );
+  await ep.locator("[data-action=choose-model]").click();
+  check(
+    "basic page fits narrow screen",
+    await ep.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await ep.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Fixture storage denied", "QuotaExceededError");
+    };
+  });
+  await ep.getByLabel("助手名字").fill("不应保存的名字");
+  check(
+    "failed inline save is explicit",
+    (await ep.locator("#basic-status").innerText()) === "未保存",
+  );
+  await ep.locator("[data-action=back]").click();
+  await ep.waitForURL("**/#partner");
+  check(
+    "failed inline save restores stored partner",
+    (await ep.locator(".compact-identity h1").innerText()) === "檐岚",
+  );
+  await extraContext.close();
   check("no page errors or backend calls", errors.length === 0);
   console.log(
     JSON.stringify({ passed: checks.length, checks, errors }, null, 2),

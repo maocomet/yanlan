@@ -1669,3 +1669,519 @@ dialog.closing .sheet-surface {
   color: #7b8870;
   pointer-events: none;
 }
+/* Partner pages: compact identity and one home for each setting. */
+.partner-detail {
+  padding-top: 8px;
+}
+.compact-identity {
+  height: clamp(126px, 17dvh, 154px);
+  margin: 8px auto 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.compact-identity > .avatar {
+  width: clamp(78px, 10.6dvh, 98px);
+  height: clamp(78px, 10.6dvh, 98px);
+  flex-basis: auto;
+  margin: 0;
+  font-size: 35px;
+}
+.compact-identity h1 {
+  font-size: 21px;
+  line-height: 1.35;
+  margin: 0;
+  font-weight: 400;
+}
+.partner-sections .row {
+  padding: 13px 2px;
+  min-height: 59px;
+}
+.partner-sections .row strong {
+  font-size: 17px;
+}
+.partner-sections small:empty {
+  display: none;
+}
+.avatar img,
+.home-avatar-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.basic-avatar {
+  display: flex;
+  justify-content: center;
+  margin: 4px auto 18px;
+}
+.basic-avatar button {
+  padding: 5px;
+}
+.basic-avatar .avatar {
+  width: 88px;
+  height: 88px;
+  font-size: 38px;
+}
+.basic-form {
+  gap: 3px;
+  margin-bottom: 15px;
+}
+.basic-form input {
+  text-align: center;
+  font-size: 21px;
+}
+.inline-status {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  min-height: 20px;
+  margin: 2px 0;
+}
+.basic-form .inline-status {
+  text-align: right;
+  padding-right: 12px;
+}
+/* Two fine, imperfect pencil strokes; fields remain native and resizable. */
+.sketch-field {
+  position: relative;
+  display: block;
+  padding: 3px 7px 5px;
+  background: #ffffff35;
+  border: 1px solid #b0b7ac;
+  border-radius: 9px 5px 8px 6px / 5px 8px 6px 9px;
+}
+.sketch-field::after {
+  content: "";
+  position: absolute;
+  inset: 2px -2px -1px 1px;
+  border: 1px solid #c4c9be99;
+  border-radius: 5px 9px 6px 8px;
+  pointer-events: none;
+  transform: rotate(-0.18deg);
+}
+.form .sketch-field input,
+.form .sketch-field textarea {
+  border: 0;
+  padding: 9px 8px;
+  outline: none;
+}
+.sketch-field:focus-within {
+  border-color: #7e9274;
+  outline: 2px solid #a8b49f44;
+  outline-offset: 3px;
+}
+.form .sketch-field textarea {
+  min-height: 47dvh;
+  resize: vertical;
+}
+.prompt-label {
+  display: inline-block;
+  width: fit-content;
+  margin: 0 0 12px;
+}
+.diary-picker {
+  border-bottom: 1px solid var(--rule);
+}
+.picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 14px;
+  padding: 17px 2px;
+  text-align: left;
+  border-radius: 0;
+}
+.picker-current {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  color: #7b8474;
+  font-size: 14px;
+  max-width: 68%;
+  text-align: right;
+}
+.picker-current i {
+  font-style: normal;
+  display: inline-block;
+  transition: transform 200ms var(--ease-out);
+}
+.picker-trigger[aria-expanded="true"] i {
+  transform: rotate(180deg);
+}
+.picker-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+.picker-body.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.picker-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+.picker-scroll {
+  max-height: 156px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 8px;
+  background: #e8ece455;
+}
+.picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 52px;
+  gap: 12px;
+  border-bottom: 1px solid #cbd2c55c;
+  padding: 9px 8px;
+  text-align: left;
+  font-size: 15px;
+  border-radius: 0;
+}
+.picker-option[aria-pressed="true"] {
+  color: #526747;
+  background: #dce5d666;
+}
+.picker-option[aria-pressed="true"] span::before {
+  content: "✓ ";
+}
+.picker-option small {
+  font-size: 10px;
+  color: #8b8f83;
+  white-space: nowrap;
+}
+.permission-list {
+  gap: 0;
+}
+.permission-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  border-bottom: 1px solid var(--rule);
+  padding: 12px 0;
+}
+.resource-name {
+  min-width: 0;
+  flex: 1;
+  padding: 10px 2px;
+  text-align: left;
+  border-radius: 0;
+}
+.resource-name small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.permission-row .switch {
+  flex: 0 0 72px;
+}
+dialog[data-kind$="card"] {
+  margin: auto;
+  width: min(360px, calc(100% - 42px));
+}
+dialog[data-kind$="card"] .sheet-surface {
+  border-radius: 8px 13px 9px 6px;
+  border: 1px solid #b1b9a9;
+  box-shadow:
+    3px 4px 0 #cbd1c533,
+    0 12px 40px #3b44382b;
+  position: relative;
+  animation: paper-card-in 240ms var(--ease-out);
+}
+dialog[data-kind$="card"] .sheet-surface::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid #c4cabb66;
+  border-radius: 12px 7px 6px 11px;
+  pointer-events: none;
+}
+dialog[data-kind="tool-card"] .sheet-surface {
+  min-height: min(280px, 45dvh);
+}
+dialog[data-kind$="card"] .sheet-head h2 {
+  font-size: 19px;
+  font-weight: 400;
+}
+dialog[data-kind$="card"].closing .sheet-surface {
+  animation: paper-card-out 180ms var(--ease-out) forwards;
+}
+@keyframes paper-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes paper-card-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.tool-options {
+  gap: 0;
+}
+.form .square-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+  min-height: 54px;
+}
+.square-row span {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.form input.tool-square {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  border: 1px solid #819075;
+  border-radius: 2px 1px 3px 1px;
+  background: transparent;
+  position: relative;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+.form input.tool-square::after {
+  content: "";
+  position: absolute;
+  inset: 2px 1px 1px 2px;
+  border: 1px solid #94a08966;
+  border-radius: 1px;
+}
+.form input.tool-square:checked {
+  background: #859976;
+}
+.form input.tool-square:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.form input.tool-square:focus-visible {
+  outline: 2px solid #91a181;
+  outline-offset: 4px;
+}
+.tool-options .inline-status {
+  margin-top: 16px;
+}
+.history-row {
+  padding: 17px 2px 12px;
+}
+.history-date {
+  display: block;
+  text-align: right;
+  font-size: 10px;
+  color: #92988b;
+  margin-top: 7px;
+}
+.history-row small {
+  font-size: 13px;
+}
+/* A small personal greeting with a sketch portrait, not another header. */
+.home-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.home-greeting {
+  min-width: 0;
+  flex: 1;
+}
+.home-heading h1 {
+  font-size: clamp(19px, 5.4vw, 25px);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.home-heading p {
+  font-size: 12px;
+}
+.welcome-name {
+  display: inline-grid;
+  position: relative;
+  padding: 0;
+  border-radius: 0;
+  vertical-align: baseline;
+  color: inherit;
+}
+.welcome-name .welcome-text {
+  grid-area: 1/1;
+}
+.welcome-cat {
+  position: absolute;
+  inset: -4px 0 0;
+  width: 100%;
+  height: 36px;
+  opacity: 0;
+  pointer-events: none;
+}
+.welcome-cat svg {
+  width: 39px;
+  height: 36px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+}
+.is-arriving .welcome-cat {
+  animation: cat-to-name-sketch 650ms ease-in-out both;
+}
+.is-arriving .welcome-text {
+  animation: cat-to-name-text 650ms ease-in-out both;
+}
+@keyframes cat-to-name-sketch {
+  0%,
+  28% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  78%,
+  100% {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.96);
+  }
+}
+@keyframes cat-to-name-text {
+  0%,
+  28% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  78%,
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.home-avatar-frame {
+  width: 64px;
+  height: 68px;
+  padding: 5px;
+  flex: 0 0 64px;
+  display: grid;
+  place-items: center;
+  background: #e6eae04d;
+  border: 1px solid #969e8e;
+  border-radius: 8px 5px 7px 4px;
+  position: relative;
+  transform: rotate(2deg);
+  font-size: 29px;
+}
+.home-avatar-frame::after {
+  content: "";
+  position: absolute;
+  inset: 2px -3px -2px 2px;
+  border: 1px solid #bac2b066;
+  border-radius: 5px 8px 4px 7px;
+  pointer-events: none;
+}
+.avatar-gallery,
+.avatar-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.avatar-gallery figure {
+  margin: 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.avatar-gallery figcaption {
+  font-size: 12px;
+  color: var(--muted);
+}
+.avatar-choices button {
+  padding: 9px;
+  display: grid;
+  justify-items: center;
+}
+.avatar-choices [aria-pressed="true"] {
+  background: #e1e8db;
+}
+.avatar-upload {
+  display: block;
+  font-size: 14px;
+  color: #627655;
+  margin-top: 24px;
+  cursor: pointer;
+}
+.avatar-upload input {
+  display: block;
+  width: 100%;
+  font-size: 12px;
+  margin: 10px 0;
+}
+@media (max-width: 350px) {
+  .home-heading {
+    gap: 8px;
+  }
+  .home-avatar-frame {
+    width: 50px;
+    height: 55px;
+    flex-basis: 50px;
+  }
+  .home-heading h1 {
+    font-size: 18px;
+  }
+  .home-heading p {
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-cat {
+    display: none;
+  }
+  .welcome-text {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+html[data-reduced="true"] .welcome-cat {
+  display: none;
+}
+html[data-reduced="true"] .welcome-text {
+  opacity: 1 !important;
+  transform: none !important;
+}
+.welcome-name {
+  max-width: 4em;
+}
+.welcome-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-identity h1 {
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-current,
+.resource-name,
+.history-row strong {
+  overflow-wrap: anywhere;
+}

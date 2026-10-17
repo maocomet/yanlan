@@ -209,6 +209,13 @@
     state = JSON.parse(localStorage.getItem(key));
   } catch {}
   if (state?.version !== 1) state = structuredClone(seed);
+  // Additive prototype-only state; never changes formal API/DB schemas or old demo records.
+  state.profile ??= { name: "猫猫", avatar: "cat" };
+  state.avatars ??= [
+    { id: "cat", label: "小猫", glyph: "猫" },
+    { id: "moon", label: "月亮", glyph: "☾" },
+    { id: "flower", label: "小花", glyph: "✿" },
+  ];
   const app = document.getElementById("app"),
     sheet = document.getElementById("sheet"),
     sheetBody = document.getElementById("sheet-body");
@@ -257,8 +264,14 @@
     clearTimeout(notice.timer);
     notice.timer = setTimeout(() => n.classList.remove("visible"), 2300);
   }
+  function avatarContent(person) {
+    const image = state.avatars.find((a) => a.id === person.avatar);
+    if (image?.src && /^data:image\/(png|jpeg|webp);base64,/.test(image.src))
+      return `<img src="${esc(image.src)}" alt="">`;
+    return esc(image?.glyph || person.emoji || "猫");
+  }
   const av = (p, large = false) =>
-    `<span class="avatar ${p.id === "p2" ? "blue" : ""} ${large ? "large" : ""}" aria-hidden="true">${esc(p.emoji)}</span>`;
+    `<span class="avatar ${p.id === "p2" ? "blue" : ""} ${large ? "large" : ""}" aria-hidden="true">${avatarContent(p)}</span>`;
   const row = (label, sub, action, extra = "") =>
     `<button class="row" data-action="${action}" ${extra}><span class="row-body"><strong>${esc(label)}</strong><small>${esc(sub)}</small></span><span class="arrow" aria-hidden="true">›</span></button>`;
   const input = (label, name, value = "", type = "text") =>
@@ -280,7 +293,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   function go(pageName, opts = {}) {
@@ -290,6 +303,7 @@
     stack.push({ ...route });
     route = { ...route, page: pageName, ...opts };
     zone = "";
+    if (pageName === "chat") markOpened();
     history.pushState(route, "", "#" + pageName);
     render();
     window.scrollTo(0, 0);
@@ -307,6 +321,7 @@
     route = e.state || { page: "chat", cid: state.last, pid: conv().partner };
     stack.pop();
     zone = "";
+    if (route.page === "chat") markOpened();
     render();
     window.scrollTo(0, scrolls.get(JSON.stringify(route)) || 0);
   });
@@ -443,9 +458,10 @@
   });
   const reduced = () =>
     state.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
-  function showSheet(title, html) {
+  function showSheet(title, html, kind = "") {
     if (sheet.open) sheet.close();
     sheetOpener = document.activeElement;
+    sheet.dataset.kind = kind;
     document.getElementById("sheet-title").textContent = title;
     sheetBody.innerHTML = html;
     window.YanlanPencilSwitch?.enhance(sheetBody);
@@ -669,8 +685,13 @@
     ...homeShortcuts,
     homeShortcuts[0],
   ];
+  let homeWelcomeShown = false;
+  const catDrawing =
+    '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M13 31l-1-19 16 10q5-2 12 0l15-11-2 23q4 21-21 22Q9 56 13 31z M21 36l5 1 M44 36l-5 1 M31 41h4l-2 3 M33 44q-4 6-9 1 M33 44q4 6 8 1 M16 41L4 38 M16 46L4 47 M48 41l12-4 M48 46l12 1"/></svg>';
   function home() {
-    return `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}" ${item.id === "coming" ? 'aria-disabled="true"' : ""}><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
+    const arrival = !homeWelcomeShown;
+    homeWelcomeShown = true;
+    return `<main class="page home"><div class="home-heading"><div class="home-greeting"><h1 data-annotate><button class="welcome-name ${arrival ? "is-arriving" : ""}" data-action="profile-name" aria-label="修改我的名字"><span class="welcome-cat" aria-hidden="true">${catDrawing}</span><span class="welcome-text">${esc(state.profile.name)}</span></button>，你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div><button class="home-avatar-frame" data-action="choose-avatar" data-target="profile" aria-label="修改我的头像">${avatarContent(state.profile)}</button></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}" ${item.id === "coming" ? 'aria-disabled="true"' : ""}><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
   }
   function setupCarousel() {
     const track = app.querySelector(".home-carousel");
@@ -912,37 +933,143 @@
     const p = partner();
     return (
       header("伙伴") +
-      `<main class="page"><div class="partner-identity">${av(p, true)}<h1 data-annotate>${esc(p.name)}</h1><p class="muted">${esc(p.about)}</p><button class="quiet" data-action="identity">编辑资料</button></div><div class="partner-actions"><button class="primary" data-action="partner-chat">和它聊天</button><button class="quiet" data-action="partner-history">查看聊天</button></div>${row("提示词", "它如何理解你的陪伴期待", "prompt")}${row("记忆", p.memory ? "已启用，只属于这位伙伴" : "未启用", "memory")}${row("工具权限", "本地工具与 MCP，按伙伴独立选择", "tools")}${row("模型与其他设置", p.model, "model")}</main>`
+      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
+    );
+  }
+  function providerFor(p) {
+    return state.providers.find((r) =>
+      p.connectionId ? r.id === p.connectionId : r.name === p.connection,
+    );
+  }
+  function modelsFor(r) {
+    if (!r) return [];
+    if (r.kind === "Claude Code")
+      return [
+        {
+          id: "claude-sonnet-4-5",
+          name: "Claude Sonnet 4.5",
+          status: "未验证",
+        },
+        {
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          status: "未验证",
+        },
+      ];
+    return [...new Set([r.model, ...(r.models || [])].filter(Boolean))].map(
+      (name) => ({ id: name, name, status: "示例模型" }),
+    );
+  }
+  function picker(kind, label, current, options) {
+    return `<section class="diary-picker"><button class="picker-trigger" data-action="picker" data-id="${kind}" aria-controls="picker-${kind}" aria-expanded="false"><span>${label}</span><span class="picker-current">${esc(current || "尚未选择")}<i aria-hidden="true">⌄</i></span></button><div class="picker-body" id="picker-${kind}" aria-hidden="true" inert><div class="picker-clip"><div class="picker-scroll" role="group" aria-label="${label}选项">${options || '<p class="fineprint">先选择一个提供商。</p>'}</div></div></div></section>`;
+  }
+  function basic() {
+    const p = partner(),
+      r = providerFor(p),
+      models = modelsFor(r);
+    return page(
+      "基础信息",
+      "",
+      `<div class="basic-avatar"><button data-action="choose-avatar" data-target="partner" aria-label="修改伙伴头像">${av(p, true)}</button></div><form class="form basic-form" data-form="basic"><label class="sr-only" for="partner-name">助手名字</label><div class="sketch-field"><input id="partner-name" name="partner-name" data-inline-save="partner-name" maxlength="60" autocomplete="off" value="${esc(p.name)}" aria-describedby="basic-status"></div><span id="basic-status" class="inline-status" role="status">直接编辑名字</span></form>${picker("provider", "提供商", r?.name, state.providers.map((item) => `<button class="picker-option" data-action="choose-provider" data-id="${esc(item.id)}" aria-pressed="${r?.id === item.id}" ${item.enabled ? "" : "disabled"}><span>${esc(item.name)}</span><small>${item.enabled ? "" : "全局已停用"}</small></button>`).join(""))}${picker("model", "聊天模型", p.model, models.map((m) => `<button class="picker-option" data-action="choose-model" data-id="${esc(m.id)}" aria-pressed="${p.model === m.name || p.modelId === m.id}" ${r?.enabled ? "" : "disabled"}><span>${esc(m.name)}</span><small>${m.status}</small></button>`).join(""))}`,
     );
   }
   function prompt() {
     return page(
       "提示词",
-      "只修改当前伙伴的提示词。",
-      `<form class="form" data-form="prompt"><label>写给 ${esc(partner().name)} 的话<textarea name="prompt">${esc(partner().prompt)}</textarea></label><div class="actions"><button class="primary" type="submit">保存提示词</button><span class="saved" role="status"></span></div></form>`,
+      "",
+      `<form class="form" data-form="prompt"><label><span class="prompt-label" data-annotate>写给 ${esc(partner().name)} 的话</span><span class="sketch-field"><textarea name="prompt">${esc(partner().prompt)}</textarea></span></label><div class="actions"><button class="primary" type="submit">保存提示词</button><span class="saved" role="status"></span></div></form>`,
     );
   }
   function model() {
     const p = partner();
     return page(
-      "模型与其他设置",
-      "这是伙伴默认设置，不是本次会话的临时覆盖。",
-      `<form class="form" data-form="model"><label>已有连接<select name="connection">${state.providers.map((r) => `<option ${p.connection === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>${input("默认模型名称", "model", p.model)}<small>Claude Sonnet 4.5 / 4.6 的真实可用性在本原型中均未验证。</small><label>回复温度<input name="temperature" type="number" step="0.1" min="0" max="2" value="${p.temperature ?? 0.7}"></label><label>一句简介<textarea name="about">${esc(p.about)}</textarea></label><details><summary>高级设置</summary><p class="fineprint">正式版的运行参数、能力和标识会保留。本原型未接入这些后端字段。</p></details><div class="actions"><button class="primary">保存伙伴默认设置</button><span class="saved" role="status"></span></div></form><button class="quiet" data-action="providers">管理共享连接</button>`,
+      "其他设置",
+      "",
+      `<form class="form" data-form="model"><label>回复温度<input name="temperature" type="number" step="0.1" min="0" max="2" value="${p.temperature ?? 0.7}"></label><label>一句简介<textarea name="about">${esc(p.about)}</textarea></label><details><summary>高级设置</summary><p class="fineprint">正式版的运行参数、能力和标识会保留。本原型未接入这些后端字段。</p></details><div class="actions"><button class="primary">保存其他设置</button><span class="saved" role="status"></span></div></form>`,
     );
+  }
+  function serverTools(s) {
+    return (
+      s.tools ||
+      (["s1", "s2"].includes(s.id)
+        ? [
+            { id: "read", name: "读取资料" },
+            { id: "write", name: "写入资料" },
+          ]
+        : [])
+    );
+  }
+  const localCatalog = [
+    {
+      id: "search",
+      name: "网页搜索",
+      tools: [{ id: "search", name: "web_search" }],
+    },
+    {
+      id: "avatars",
+      name: "头像图库",
+      tools: [
+        { id: "avatarList", name: "list_avatar_gallery" },
+        { id: "avatarSet", name: "set_my_avatar" },
+      ],
+    },
+  ];
+  const localGrant = (p, id) =>
+    p.localGroups?.[id] ?? { on: id === "search" && !!p.tools.search };
+  function grantSwitch(name, checked, label, attributes = "") {
+    return `<label class="switch"><span class="sr-only">${esc(label)}</span><input type="checkbox" name="${esc(name)}" ${checked ? "checked" : ""} ${attributes}></label>`;
   }
   function tools() {
     const p = partner();
     return page(
-      "工具权限",
-      "授权只属于 " + p.name + "，不会关闭共享连接。",
-      `<span class="scope">当前伙伴配置</span><form class="form" data-form="tools"><div><h2>本地工具</h2><label class="switch">网页搜索<input name="search" type="checkbox" ${p.tools.search ? "checked" : ""}></label><label class="switch">时钟（示例工具）<input name="clock" type="checkbox" ${p.tools.clock ? "checked" : ""}></label></div><div><h2>MCP 工具</h2>${state.servers
-        .map((s) => {
-          const g = p.servers[s.id] || { on: false, read: false, write: false };
-          return `<details class="tool-group" open><summary>${esc(s.name)} · ${s.enabled ? "共享连接已启用" : "共享连接已停用"}</summary><label class="switch">允许这位伙伴使用<input type="checkbox" data-server-switch="${s.id}" name="${s.id}-on" ${g.on ? "checked" : ""}></label><div class="server-tools"><label class="switch">读取资料<input type="checkbox" data-tool-server="${s.id}" name="${s.id}-read" ${g.read ? "checked" : ""} ${g.on && s.enabled ? "" : "disabled"}></label><label class="switch">写入资料<input type="checkbox" data-tool-server="${s.id}" name="${s.id}-write" ${g.write ? "checked" : ""} ${g.on && s.enabled ? "" : "disabled"}></label></div><button type="button" class="quiet" data-action="server" data-id="${s.id}">查看全局连接</button></details>`;
-        })
-        .join(
-          "",
-        )}</div><p class="fineprint">原型仅演示权限选择与恢复，不执行工具；正式版继续使用现有服务端权限校验。</p></form>`,
+      "MCP 工具",
+      "",
+      `<form class="form permission-list" data-form="tools" data-pid="${p.id}">${state.servers.map((s) => `<div class="permission-row"><button class="resource-name" data-action="partner-mcp-card" data-id="${s.id}" type="button"><span>${esc(s.name)}</span>${s.enabled ? "" : "<small>共享连接已停用</small>"}</button>${grantSwitch(s.id + "-on", !!p.servers[s.id]?.on, "允许使用 " + s.name, `data-server-switch="${s.id}"`)}</div>`).join("") || '<p class="muted">还没有 MCP 连接。</p>'}</form>`,
+    );
+  }
+  function localTools() {
+    const p = partner();
+    return page(
+      "本地工具",
+      "",
+      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}<small>本地示例，未连接真实工具目录</small></button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}"`)}</div>`).join("")}</form><p class="fineprint">记忆工具随记忆开关一起启用，无需逐项选择。</p>`,
+    );
+  }
+  function toolCard(id, local = false) {
+    const p = partner(),
+      resource = local
+        ? localCatalog.find((g) => g.id === id)
+        : state.servers.find((s) => s.id === id);
+    if (!resource) return;
+    const list = local ? resource.tools : serverTools(resource),
+      allowed = local
+        ? localGrant(p, id).on
+        : !!p.servers[id]?.on && resource.enabled;
+    showSheet(
+      resource.name,
+      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<label class="square-row"><span>${esc(t.name)}</span><input class="tool-square" type="checkbox" name="${local ? t.id : id + "-" + t.id}" ${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${(local ? p.tools[t.id] : p.servers[id]?.[t.id]) ? "checked" : ""} ${allowed ? "" : "disabled"}></label>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${allowed ? "选择后自动保存" : "先在上一页开启使用权限"}</p></form>`,
+      "tool-card",
+    );
+  }
+  function markOpened() {
+    const c = conv();
+    c.lastOpenedAt = new Date().toISOString();
+    persist();
+  }
+  function historyPage() {
+    const items = state.conversations.filter((c) => c.partner === partner().id);
+    return page(
+      "过往",
+      "",
+      `<div class="partner-history">${
+        items
+          .map((c) => {
+            const date = c.lastOpenedAt && new Date(c.lastOpenedAt),
+              valid = date && !Number.isNaN(date.getTime());
+            return `<button class="row history-row" data-action="open-chat" data-id="${c.id}"><span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(c.messages.at(-1)?.text.slice(0, 60) || "还没有消息")}</small><span class="history-date">${valid ? `<time datetime="${esc(c.lastOpenedAt)}">${esc(new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date))}</time>` : "尚未打开"}</span></span></button>`;
+          })
+          .join("") || '<p class="zero">还没有一起写下的对话。</p>'
+      }</div>`,
     );
   }
   function memory() {
@@ -1055,16 +1182,110 @@
     return page(
       "我的资料与账号安全",
       "原型没有登录真实账号。",
-      `<div class="partner-identity"><span class="avatar" style="margin:auto">猫</span><h2>猫猫</h2></div>${row("我的头像", "正式版保留现有上传与选择流程", "gallery")}${row("设备与登录", "原型未接入账号接口", "explain-account")}${row("手势锁", "原型不读取或修改正式锁", "explain-account")}`,
+      `<div class="partner-identity">${av(state.profile)}<h2>${esc(state.profile.name)}</h2></div>${row("我的头像", "选择当前浏览器的头像", "profile-avatar")}${row("设备与登录", "原型未接入账号接口", "explain-account")}${row("手势锁", "原型不读取或修改正式锁", "explain-account")}`,
     );
   }
   function gallery() {
     return page(
       "头像图库",
-      "这里是共享图片资源，不直接替伙伴改头像。",
-      `<p class="muted">现有正式版的图片上传、伙伴选图与用户批准流程将保留。本原型先展示归属，不接入私人图片。</p><div class="partner-actions"><span class="avatar">☾</span><span class="avatar blue">✿</span><span class="avatar">猫</span></div>`,
+      "同一份图库，由你为自己和伙伴选择。",
+      `<div class="avatar-gallery">${state.avatars.map((a) => `<figure>${av({ avatar: a.id })}<figcaption>${esc(a.label)}</figcaption></figure>`).join("")}</div><p class="fineprint">图片只保存在这个浏览器，不上传。点击小屋或伙伴基础信息里的头像进行选择。</p>`,
     );
   }
+  let avatarTarget = null,
+    avatarRequest = 0;
+  function chooseAvatar(target) {
+    avatarTarget =
+      target === "profile"
+        ? { kind: "profile" }
+        : { kind: "partner", pid: partner().id };
+    avatarRequest++;
+    const person = target === "profile" ? state.profile : partner();
+    showSheet(
+      target === "profile" ? "我的头像" : "伙伴头像",
+      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-id="${esc(a.id)}" aria-label="选择${esc(a.label)}" aria-pressed="${person.avatar === a.id}">${av({ avatar: a.id })}</button>`).join("")}</div><label class="avatar-upload">＋ 从设备选择一张图片<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="上传本地头像"></label><p class="fineprint">仅保存在当前浏览器，同时加入头像图库。</p>`,
+      "avatar-card",
+    );
+  }
+  async function selectAvatar(id, target = avatarTarget) {
+    const person =
+      target?.kind === "profile"
+        ? state.profile
+        : state.partners.find((p) => p.id === target?.pid);
+    if (!person) return false;
+    const previous = person.avatar;
+    person.avatar = id;
+    if (!persist()) {
+      person.avatar = previous;
+      return false;
+    }
+    await closeSheet();
+    render();
+    app
+      .querySelector(
+        target.kind === "profile"
+          ? ".home-avatar-frame"
+          : ".basic-avatar button",
+      )
+      ?.focus({ preventScroll: true });
+    return true;
+  }
+  document.addEventListener("change", async (e) => {
+    if (!e.target.matches(".avatar-upload input")) return;
+    const input = e.target,
+      file = input.files?.[0],
+      target = { ...avatarTarget },
+      request = avatarRequest;
+    if (!file) return;
+    if (
+      !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
+        file.type,
+      ) ||
+      file.size > 4 * 1024 * 1024
+    ) {
+      input.value = "";
+      return notice("请选择 4MB 以内的 PNG、JPEG、WebP 或 GIF 图片。");
+    }
+    input.disabled = true;
+    let source;
+    try {
+      source = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const img = new Image();
+      img.src = source;
+      await img.decode();
+      if (request !== avatarRequest) return;
+      if (img.naturalWidth * img.naturalHeight > 32000000)
+        throw new Error("large image");
+      const canvas = document.createElement("canvas"),
+        scale = Math.min(
+          1,
+          256 / Math.max(img.naturalWidth, img.naturalHeight),
+        );
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      if (state.avatars.length >= 20)
+        return notice("图库先保留最多 20 张头像。");
+      const image = {
+        id: "a" + Date.now(),
+        label: "本地头像 " + (state.avatars.filter((a) => a.src).length + 1),
+        src: canvas.toDataURL("image/png"),
+      };
+      state.avatars.push(image);
+      if (!(await selectAvatar(image.id, target)))
+        state.avatars = state.avatars.filter((a) => a.id !== image.id);
+    } catch {
+      notice("这张图片暂时无法读取，请换一张。");
+    } finally {
+      input.disabled = false;
+      input.value = "";
+    }
+  });
   function info() {
     return page(
       "应用信息",
@@ -1091,6 +1312,9 @@
       home,
       partners,
       partner: detail,
+      basic,
+      history: historyPage,
+      "local-tools": localTools,
       prompt,
       model,
       tools,
@@ -1247,15 +1471,43 @@
       persist();
     } else if (
       e.target.type !== "checkbox" &&
+      !e.target.dataset.inlineSave &&
       e.target.closest("form") &&
       !e.target.closest("dialog")
     )
       dirty = true;
   });
+  document.addEventListener("input", (e) => {
+    const input = e.target;
+    if (input.dataset.inlineSave !== "partner-name") return;
+    const p = partner(),
+      value = input.value.trim(),
+      status = app.querySelector("#basic-status");
+    if (!value) {
+      status.textContent = "名字不能为空";
+      return;
+    }
+    const old = p.name;
+    p.name = value;
+    if (persist()) status.textContent = "已保存";
+    else {
+      p.name = old;
+      status.textContent = "未保存";
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    if (
+      e.target.dataset.inlineSave === "partner-name" &&
+      !e.target.value.trim()
+    ) {
+      e.target.value = partner().name;
+      app.querySelector("#basic-status").textContent = "已保留原来的名字";
+    }
+  });
   function refreshServerInputs(sid) {
     const server = state.servers.find((s) => s.id === sid),
       allowed = partner().servers[sid]?.on;
-    app
+    document
       .querySelectorAll(`[data-tool-server="${sid}"]`)
       .forEach((input) => (input.disabled = !allowed || !server.enabled));
   }
@@ -1264,7 +1516,7 @@
     if (!input.matches(".form input[type=checkbox]")) return;
     const form = input.closest("form"),
       type = form.dataset.form,
-      p = partner();
+      p = state.partners.find((p) => p.id === form.dataset.pid) || partner();
     let old, apply;
     if (type === "memory") {
       old = p.memory;
@@ -1289,6 +1541,17 @@
         };
       } else {
         old = p.tools[input.name];
+        apply = (value) => (p.tools[input.name] = value);
+      }
+    } else if (type === "local-tools") {
+      const group = input.dataset.localGroup || input.dataset.localTool;
+      if (input.dataset.localGroup) {
+        p.localGroups ??= {};
+        p.localGroups[group] ??= { ...localGrant(p, group) };
+        old = p.localGroups[group].on;
+        apply = (value) => (p.localGroups[group].on = value);
+      } else {
+        old = !!p.tools[input.name];
         apply = (value) => (p.tools[input.name] = value);
       }
     } else if (type === "provider" || type === "server") {
@@ -1320,11 +1583,10 @@
       input.checked = old;
     }
     window.YanlanPencilSwitch.sync(input);
-    input
-      .closest(".pencil-switch")
-      .querySelector(".switch-save-status").textContent = saved
-      ? "已保存"
-      : "未保存";
+    const status =
+      input.closest(".pencil-switch")?.querySelector(".switch-save-status") ||
+      form.querySelector(".inline-status");
+    if (status) status.textContent = saved ? "已保存" : "未保存";
   });
   document.addEventListener("dblclick", (e) => {
     const id = e.target.dataset.editMemory;
@@ -1427,6 +1689,8 @@
     if (a === "partner") return go("partner", { pid: id || partner().id });
     if (
       [
+        "basic",
+        "local-tools",
         "prompt",
         "memory",
         "tools",
@@ -1443,6 +1707,64 @@
       ].includes(a)
     )
       return go(a);
+    if (a === "picker") {
+      const expanded = b.getAttribute("aria-expanded") !== "true";
+      app.querySelectorAll(".picker-trigger").forEach((trigger) => {
+        const open = trigger === b && expanded;
+        trigger.setAttribute("aria-expanded", String(open));
+        const panel = document.getElementById(
+          trigger.getAttribute("aria-controls"),
+        );
+        panel.classList.toggle("open", open);
+        panel.inert = !open;
+        panel.setAttribute("aria-hidden", String(!open));
+      });
+      return;
+    }
+    if (a === "choose-provider" || a === "choose-model") {
+      const p = partner(),
+        old = {
+          connection: p.connection,
+          connectionId: p.connectionId,
+          model: p.model,
+          modelId: p.modelId,
+        };
+      if (a === "choose-provider") {
+        const r = state.providers.find((r) => r.id === id && r.enabled);
+        if (!r) return;
+        p.connectionId = r.id;
+        p.connection = r.name;
+        const m =
+          modelsFor(r).find((m) => m.name === r.model) || modelsFor(r)[0];
+        p.model = m?.name || "";
+        p.modelId = m?.id || "";
+      } else {
+        const r = providerFor(p),
+          m = modelsFor(r).find((m) => m.id === id);
+        if (!m || !r.enabled) return;
+        p.model = m.name;
+        p.modelId = m.id;
+      }
+      if (!persist()) Object.assign(p, old);
+      render();
+      app
+        .querySelector(
+          `[data-action=picker][data-id="${a === "choose-provider" ? "provider" : "model"}"]`,
+        )
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    if (a === "choose-avatar") return chooseAvatar(b.dataset.target);
+    if (a === "profile-avatar") return chooseAvatar("profile");
+    if (a === "pick-avatar") return selectAvatar(id);
+    if (a === "profile-name")
+      return showSheet(
+        "怎么称呼你？",
+        `<form class="form" data-form="profile-name"><label>我的名字<span class="sketch-field"><input name="nickname" maxlength="40" value="${esc(state.profile.name)}" required></span></label><button class="primary">保存名字</button></form>`,
+        "name-card",
+      );
+    if (a === "partner-mcp-card") return toolCard(id);
+    if (a === "local-tool-card") return toolCard(id, true);
     if (a === "provider") return go("provider", { rid: id });
     if (a === "server") return go("server", { sid: id });
     if (a === "recent" || a === "archived") {
@@ -1472,9 +1794,7 @@
     }
     if (a === "partner-history") {
       await closeSheet();
-      filterPartner = partner().id;
-      archive = false;
-      go("sessions");
+      go("history");
       return;
     }
     if (a === "identity") return identity();
@@ -1620,6 +1940,12 @@
       if (generation) clearInterval(generation.timer);
       generation = null;
       state = structuredClone(seed);
+      state.profile = { name: "猫猫", avatar: "cat" };
+      state.avatars = [
+        { id: "cat", label: "小猫", glyph: "猫" },
+        { id: "moon", label: "月亮", glyph: "☾" },
+        { id: "flower", label: "小花", glyph: "✿" },
+      ];
       persist();
       dirty = false;
       route = { page: "chat", cid: "c1", pid: "p1" };
@@ -1634,30 +1960,30 @@
       get = (n) => String(fd.get(n) || "").trim(),
       p = partner(),
       type = f.dataset.form;
+    if (type === "basic") {
+      f.querySelector("input").blur();
+      return;
+    }
+    if (type === "profile-name") {
+      const name = get("nickname");
+      if (!name) return notice("名字不能为空。");
+      const old = state.profile.name;
+      state.profile.name = name;
+      if (!persist()) {
+        state.profile.name = old;
+        return;
+      }
+      await closeSheet();
+      render();
+      return;
+    }
     if (type === "send") return startGeneration(get("message"));
     if (type === "prompt") p.prompt = get("prompt");
     if (type === "model") {
-      p.model = get("model");
-      p.connection = get("connection");
       p.about = get("about");
       p.temperature = Number(get("temperature"));
     }
-    if (type === "memory") p.memory = fd.has("enabled");
-    if (type === "tools") {
-      p.tools = { search: fd.has("search"), clock: fd.has("clock") };
-      for (const s of state.servers) {
-        const on = fd.has(s.id + "-on");
-        p.servers[s.id] = {
-          on,
-          read: f.elements.namedItem(s.id + "-read").checked,
-          write: f.elements.namedItem(s.id + "-write").checked,
-        };
-      }
-    }
-    if (type === "appearance") {
-      state.reduced = fd.has("reduced");
-      document.documentElement.dataset.reduced = String(state.reduced);
-    }
+    if (["memory", "tools", "local-tools", "appearance"].includes(type)) return;
     if (type === "identity") {
       if (!get("name")) return notice("先给伙伴一个名字吧。");
       if (f.dataset.create === "true") {
@@ -1808,5 +2134,6 @@
     }
     persist();
   });
+  markOpened();
   render();
 })();
