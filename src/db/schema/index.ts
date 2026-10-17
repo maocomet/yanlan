@@ -1,6 +1,8 @@
 import {
   type AnyPgColumn,
   boolean,
+  date,
+  primaryKey,
   bigint,
   foreignKey,
   check,
@@ -807,3 +809,10 @@ export const memoryMutationV03=pgTable('memory_mutation_v03',{id:text('id').prim
 export const socialPersonV03=pgTable('social_person_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull(),owner:text('owner').notNull(),data:jsonb('data').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({name:'social_person_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),unique('social_person_v03_id_agent_id_key').on(t.id,t.agentId),check('social_person_v03_owner_check',sql`${t.owner} in ('ASSISTANT','USER')`)]);
 export const socialEventV03=pgTable('social_event_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull(),personId:text('person_id').notNull(),title:text('title').notNull(),content:text('content').notNull(),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),occurredAt:bigint('occurred_at',{mode:'number'}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({name:'social_event_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),foreignKey({name:'social_event_v03_person_id_agent_id_fkey',columns:[t.personId,t.agentId],foreignColumns:[socialPersonV03.id,socialPersonV03.agentId]}).onDelete('restrict')]);
 export const mcpHeadersV03=pgTable('mcp_headers_v03',{serverId:text('server_id').primaryKey(),ciphertext:text('ciphertext').notNull(),names:jsonb('names').notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'mcp_headers_v03_server_id_fkey',columns:[t.serverId],foreignColumns:[mcpServer.id]}).onDelete('cascade')]);
+
+// Account-scoped foreground usage; range union prevents duplicate device/tab counting.
+const usageRanges = customType<{data:string}>({dataType:()=> 'int8multirange'});
+export const userUsageDaily = pgTable('user_usage_daily',{
+ userId:text('user_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),
+ utcDay:date('utc_day').notNull(), activeSeconds:usageRanges('active_seconds').notNull(),
+},t=>[primaryKey({columns:[t.userId,t.utcDay]})]);

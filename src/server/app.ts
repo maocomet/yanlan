@@ -1,3 +1,5 @@
+import { UsageService } from "../usage/service.js";
+import { registerUsageRoutes } from "../routes/usage.js";
 import { requireSession } from '../routes/session-guard.js';
 import { McpCustomHeaderService, registerCustomHeaderRoutes } from '../mcp/custom-headers.js';
 import multipart from '@fastify/multipart';
@@ -1102,6 +1104,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       });
       registerAuthRoutes(app, { authService, sessionService, auditRepo, config });
       registerPreferencesRoutes(app, { prefsRepo: prefsRepo!, syncNotifier });
+      registerUsageRoutes(app, new UsageService(opts.db));
     }
     registerSyncRoutes(app, { sync: syncService, notifier: syncNotifier });
     // 暴露全局通知总线（测试 / 运维扩展用）。
