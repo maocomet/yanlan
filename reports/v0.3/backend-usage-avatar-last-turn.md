@@ -1,5 +1,7 @@
 # Yanlan：使用时长、伙伴头像、附件降级、免审批与最后一轮编辑
 
+**后续状态更新：用户随后授权部署，已上线 CC 隔离验收环境；见 [部署记录](backend-features-preview-deployment.md)。下文“未部署”描述的是分支开发交付时的状态。**
+
 日期：2026-10-17。开发基线 `b2048f9`；独立分支 `codex/yanlan-usage-avatar-last-turn-v1`。
 
 ## 交付状态与边界
