@@ -1,3 +1,4 @@
+import {registerLastTurnRoutes} from '../routes/last-turn.js';
 import { UsageService } from "../usage/service.js";
 import { registerUsageRoutes } from "../routes/usage.js";
 import { requireSession } from '../routes/session-guard.js';
@@ -592,7 +593,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
-    const historyBuilder = new HistoryBuilder({ generations: generationRepo, links: linkRepo });
+    const historyBuilder = new HistoryBuilder({ generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
     const assembler = new ContextAssembler({
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
@@ -963,6 +964,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolCallRepo,
     });
     // 6.1：GET /api/v1/tool-calls/:id（完整 tool result 读取，Secret 脱敏）。
+    registerLastTurnRoutes(app,{db:opts.db,create:generationCreateService,abort:abortService ?? new GenerationAbortService({tx,generationRepo,bus,runRegistry,toolCallRepo,log:app.log}),sync:syncNotifier});
     registerToolCallRoutes(app, { toolCallRepo });
 
     // 5.7 配置管理与通用 Secret persistence adapter（Agent / RuntimeConfig / ProviderConnection）。

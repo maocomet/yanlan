@@ -134,6 +134,13 @@
       "when": 1792195200000,
       "tag": "0018_usage_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1792195201000,
+      "tag": "0019_turn_selection",
+      "breakpoints": true
     }
   ]
 }

@@ -41,7 +41,7 @@ function publicSystemPrompt(prompt: string, snapshot: GenerationCreateResult['ru
 }
 
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
-function toGenerationCreatedDto(result: GenerationCreateResult) {
+export function toGenerationCreatedDto(result: GenerationCreateResult) {
   return {
     generation_id: result.generationId,
     status: result.status,

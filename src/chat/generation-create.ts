@@ -1,3 +1,5 @@
+import {sql} from 'drizzle-orm';
+import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
 import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
@@ -13,6 +15,7 @@ import {
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
+  MessageRevisionRepository,
   ProviderConnectionRepository,
   ProviderModelRepository,
   RuntimeConfigRepository,
@@ -64,7 +67,7 @@ export interface GenerationCreateLogger {
 }
 
 export interface GenerationCreateDeps {
-  tx: TransactionManager;
+  tx: Pick<TransactionManager,"tx">;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
   generationRepo: Pick<GenerationRepository, 'findActiveByConversation'>;
   runtimeConfigRepo: Pick<RuntimeConfigRepository, 'findByAgent'>;
@@ -132,6 +135,149 @@ export function isSingleActiveViolation(err: unknown): boolean {
 export class GenerationCreateService {
   constructor(private readonly deps: GenerationCreateDeps) {}
 
+  async inspectLastTurn(
+    conversationId: string,
+    messageId: string,
+    expectedVersion?: number,
+    expectedContent?: string,
+  ) {
+    return this.deps.tx.tx(async (client) => {
+      const conv = await new ConversationRepository(client).lockById(
+        conversationId,
+      );
+      if (!conv || conv.deletedAt !== null)
+        throw new AppError('not_found', {
+          message: 'conversation unavailable',
+        });
+      const runtime = await new RuntimeConfigRepository(client).findByAgent(
+        conv.agentId,
+      );
+      if (!runtime || runtime.runtimeType === 'external')
+        throw new AppError('invalid_state', {
+          message: 'last-turn editing is API-only',
+          userMessage: '此功能仅支持普通 API 会话，Claude P 会话暂不支持',
+        });
+      const rows = await client.execute(
+        sql`SELECT id FROM message WHERE conversation_id=${conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`,
+      );
+      if (rows.rows[0]?.id !== messageId)
+        throw new AppError('invalid_state', {
+          message: 'only last user message can be regenerated',
+        });
+      await assertSingleTriggerSource(client, messageId);
+      if (expectedVersion !== undefined)
+        await assertTurnVersion(client, messageId, expectedVersion);
+      if (
+        expectedContent !== undefined &&
+        (await new MessageRepository(client).findById(messageId))?.content !==
+          expectedContent
+      )
+        throw new AppError('version_conflict', { message: 'message changed' });
+      return {
+        active: await new GenerationRepository(client).findActiveByConversation(
+          conversationId,
+        ),
+      };
+    });
+  }
+  async regenerateLastTurn(input: {
+    conversationId: string;
+    messageId: string;
+    expectedContent: string;
+    content?: string;
+    expectedVersion: number;
+  }) {
+    // Revalidate after abort under the same lock as normal message creation.
+    let result!: GenerationCreateResult;
+    await this.deps.tx.tx(async (client) => {
+      const conv = await new ConversationRepository(client).lockById(
+        input.conversationId,
+      );
+      if (!conv || conv.deletedAt !== null)
+        throw new AppError('not_found', {
+          message: 'conversation unavailable',
+        });
+      const runtime = await new RuntimeConfigRepository(client).findByAgent(
+        conv.agentId,
+      );
+      if (!runtime || runtime.runtimeType === 'external')
+        throw new AppError('invalid_state', {
+          message: 'last-turn editing is API-only',
+        });
+      const last = await client.execute(
+        sql`SELECT id FROM message WHERE conversation_id=${input.conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`,
+      );
+      if (last.rows[0]?.id !== input.messageId)
+        throw new AppError('invalid_state', {
+          message: 'only last user message can be regenerated',
+        });
+      if (
+        await new GenerationRepository(client).findActiveByConversation(
+          input.conversationId,
+        )
+      )
+        throw new AppError('generation_in_progress', {
+          message: 'abort not complete',
+        });
+      await assertSingleTriggerSource(client, input.messageId);
+      await assertTurnVersion(client, input.messageId, input.expectedVersion);
+      const messages = new MessageRepository(client),
+        old = await messages.lockById(input.messageId);
+      if (!old || old.content !== input.expectedContent)
+        throw new AppError('version_conflict', {
+          message: 'message changed; refresh before editing',
+        });
+      if (input.content !== undefined && input.content !== old.content) {
+        if (!input.content.trim())
+          throw new AppError('validation_error', { message: 'empty message' });
+        const revisions = new MessageRevisionRepository(client);
+        await revisions.create({
+          id: ulid(),
+          messageId: old.id,
+          revisionSeq: await revisions.nextRevisionSeq(old.id),
+          contentBefore: old.content,
+          editedAt: new Date(),
+          editedBy: 'user',
+        });
+        await messages.update(old.id, {
+          content: input.content,
+          editedAt: new Date(),
+        });
+      }
+      const nested = new GenerationCreateService({
+        ...this.deps,
+        tx: { tx: (fn) => fn(client) },
+        conversationRepo: new ConversationRepository(client),
+        generationRepo: new GenerationRepository(client),
+        runtimeConfigRepo: new RuntimeConfigRepository(client),
+        providerConnectionRepo: new ProviderConnectionRepository(client),
+        externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(client),
+        messageRepo: messages,
+        providerModelRepo: new ProviderModelRepository(client),
+        assembler: this.deps.assembler.withClient(client),
+        executor: undefined,
+      });
+      const previous = await client.execute(
+        sql`SELECT generation_id FROM chat_turn_selection WHERE message_id=${input.messageId}`,
+      );
+      result = await nested.create({
+        conversationId: input.conversationId,
+        triggerMessageIds: [input.messageId],
+        parentGenerationId: previous.rows[0]?.generation_id as
+          | string
+          | undefined,
+      });
+      await new ConversationRepository(client).touch(input.conversationId);
+    });
+    // Commit first. Model execution never runs inside the edit transaction.
+    try {
+      await this.deps.executor?.(result.generationId);
+    } catch {
+      this.deps.log?.warn?.('last-turn generation scheduling deferred');
+    }
+    return result;
+  }
+
   async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
     // 1. 会话存在性 + 历史只读（5.1 最终 Review：deleted Conversation 不建新 Generation）。
     const conv = await this.deps.conversationRepo.findById(input.conversationId);
@@ -183,7 +329,7 @@ export class GenerationCreateService {
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
       attachmentCapabilities,
-      ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const} : {}),
+      ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       model: runtimeConfig.model,
     });
 
@@ -254,6 +400,8 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
+
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
     //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
     const generationId = ulid();
@@ -263,6 +411,12 @@ export class GenerationCreateService {
       this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
     try {
       await this.deps.tx.tx(async (client) => {
+        const lockedConv=await new ConversationRepository(client).lockById(input.conversationId);
+        if(!lockedConv || lockedConv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
+        for(const m of assembled.messages.filter(m=>m.isTrigger)) {
+          const current=await new MessageRepository(client).findById(m.messageId);
+          if(!current || current.content!==m.content)throw new AppError('version_conflict',{message:'trigger edited while assembling'});
+        }
         const genRepo = new GenerationRepository(client);
         await genRepo.create({
           id: generationId,
@@ -272,6 +426,7 @@ export class GenerationCreateService {
           runtimeSnapshot,
           systemPromptSnapshot: assembled.systemPrompt,
           status: 'pending',
+          parentGenerationId: input.parentGenerationId,
           createdAt: now,
         });
 
@@ -319,6 +474,10 @@ export class GenerationCreateService {
             roleSnapshot: m.role,
             contentSnapshot: m.content,
           });
+        }
+
+        if(runtimeConfig.runtimeType!=='external') {
+          for(const mid of assembled.triggerMessageIds)await selectTurn(client,mid,generationId);
         }
 
         // Gate 4a：冻结本代实际使用的附件——`snapshot.content_part` 原样冻结（含 sha256 / mime /
@@ -422,7 +581,7 @@ export class GenerationCreateService {
     }
     if (providerId !== null) {
       const connection = await this.deps.providerConnectionRepo.findById(providerId);
-      if (connection === undefined) {
+      if (connection === undefined || connection.enabled !== 1) {
         throw new AppError('provider_unconfigured', {
           message: `provider_connection ${providerId} not found`,
           userMessage: 'Provider 连接配置缺失，无法创建生成',

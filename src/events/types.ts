@@ -43,7 +43,7 @@ export interface AttachmentMetadataDto {
   /** 资源类别（image / pdf / audio / document / other / file）。 */
   kind: string;
   /** 原生发送 / 派生文本降级（derived_text → 前端可提示"已提取文本"；不冒充原生能力）。 */
-  processing_mode: 'native' | 'derived_text';
+  processing_mode: 'native' | 'derived_text' | 'placeholder';
   /** 受鉴权内容端点相对路径（不含字节）。 */
   content_url: string;
   /** 附件字节数（attachment_asset.size_bytes）。 */

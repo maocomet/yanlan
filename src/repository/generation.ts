@@ -92,7 +92,19 @@ export class GenerationRepository extends BaseRepository {
     return this.db
       .select()
       .from(generation)
-      .where(and(eq(generation.conversationId, conversationId), eq(generation.status, 'completed')))
+       .where(and(eq(generation.conversationId, conversationId), eq(generation.status, 'completed'),sql`
+        (${generation.runtimeSnapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
+          SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id
+          LEFT JOIN chat_turn_selection s ON s.message_id=l.message_id
+          WHERE l.generation_id=${generation.id} AND l.direction='input' AND l.is_trigger=true
+          AND (m.content IS DISTINCT FROM l.content_snapshot OR
+            (s.message_id IS NOT NULL AND s.generation_id<>${generation.id}) OR
+            (s.message_id IS NULL AND EXISTS (
+              SELECT 1 FROM generation_message_link n JOIN generation newer ON newer.id=n.generation_id
+              WHERE n.message_id=l.message_id AND n.direction='input' AND n.is_trigger=true
+                AND newer.status='completed' AND (newer.created_at,newer.id)>(${generation.createdAt},${generation.id})
+            )))
+        ))`))
       .orderBy(asc(generation.createdAt), asc(generation.id));
   }
 

@@ -1,3 +1,5 @@
+import {sql} from 'drizzle-orm';
+import {selectTurn} from './turn-selection.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import {
@@ -148,6 +150,8 @@ export class GenerationRetryService {
 
     // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links +
     // Gate 4a 原样复制附件快照（同 `generation_message_link` 同级快照语义）。
+    const childSnapshot=structuredClone(parent.runtimeSnapshot as RuntimeSnapshot);
+    delete childSnapshot.last_turn_rebuild;
     const childId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
@@ -155,13 +159,25 @@ export class GenerationRetryService {
       this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
     try {
       await this.deps.tx.tx(async (client) => {
+        const conv=await new ConversationRepository(client).lockById(parent.conversationId);
+        if(!conv || conv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
+        if(parentSnapshot.runtime_type!=='external') {
+        const latest=await client.execute(sql`SELECT id FROM message WHERE conversation_id=${parent.conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`);
+        const triggers=inputLinks.filter(l=>l.isTrigger);
+        if(!triggers.some(l=>l.messageId===latest.rows[0]?.id))throw new AppError('invalid_state',{message:'only the last turn can be retried in place'});
+        for(const link of triggers) {
+          const current=await new MessageRepository(client).findById(link.messageId);
+          const selection=await client.execute(sql`SELECT generation_id FROM chat_turn_selection WHERE message_id=${link.messageId}`);
+          if(!current || current.content!==link.contentSnapshot || (selection.rows[0] && selection.rows[0].generation_id!==parent.id))throw new AppError('version_conflict',{message:'retry snapshot is no longer the selected message version; rebuild context'});
+        }
+        }
         const genRepo = new GenerationRepository(client);
         await genRepo.create({
           id: childId,
           conversationId: parent.conversationId,
           agentId: parent.agentId,
           runtimeConfigId: parent.runtimeConfigId,
-          runtimeSnapshot: structuredClone(parent.runtimeSnapshot),
+          runtimeSnapshot: childSnapshot,
           systemPromptSnapshot: parent.systemPromptSnapshot,
           status: 'pending',
           parentGenerationId: parent.id,
@@ -182,6 +198,7 @@ export class GenerationRetryService {
           });
         }
 
+        if(parentSnapshot.runtime_type!=='external')for(const link of inputLinks.filter(l=>l.isTrigger))await selectTurn(client,link.messageId,childId);
         const attachmentLinkRepo = attachmentLinkRepoFactory(client);
         for (const al of parentAttachmentLinks) {
           await attachmentLinkRepo.create({

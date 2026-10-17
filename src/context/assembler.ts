@@ -1,4 +1,5 @@
-import type { AgentProfileRepository } from '../repository/index.js';
+import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository} from '../repository/index.js';
+import type {DbClient} from '../db/db.js';
 import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 import {
   buildTriggerPartsByMessage,
@@ -47,6 +48,13 @@ export interface ContextAssemblerDeps {
 export class ContextAssembler {
   constructor(private readonly deps: ContextAssemblerDeps) {}
 
+  /** Bind all context reads to the same edit/create transaction. */
+  withClient(client:DbClient):ContextAssembler {
+    return new ContextAssembler({agentProfile:new AgentProfileRepository(client),
+      triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
+      historyBuilder:new HistoryBuilder({generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
+      ...(this.deps.attachmentParts ? {attachmentParts:{messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
+  }
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {
     const profile = await this.deps.agentProfile.getByAgent(input.agentId);
     const systemPrompt = profile?.systemPrompt ?? '';
@@ -77,6 +85,7 @@ export class ContextAssembler {
     const seen = new Set<string>();
     const historyRounds: NormalizedInputMessage[][] = [];
     for (const round of rounds) {
+      if(input.excludeTriggerRounds && round.messages.some(m=>m.isTrigger && triggerIds.has(m.messageId)))continue;
       const msgs: NormalizedInputMessage[] = [];
       for (const h of round.messages) {
         if (triggerIds.has(h.messageId)) continue;

@@ -22,6 +22,8 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
+  /** Break tool-retry ancestry when the user text/context was rebuilt. */
+  last_turn_rebuild?: boolean;
   runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible';
   model: string;
   params: Record<string, unknown>;
@@ -108,6 +110,8 @@ export type GenerationExecutor = (generationId: string) => void | Promise<void>;
 
 /** 创建请求（服务层输入）。 */
 export interface GenerationCreateInput {
+  /** Internal provenance for API last-turn rebuilds, never client-controlled. */
+  parentGenerationId?:string;
   conversationId: string;
   /** manual 模式的用户显式 query；auto/off 时后端忽略。 */
   manualMemoryQuery?: string;

@@ -1,0 +1,1 @@
+CREATE TABLE chat_turn_selection(message_id text PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,generation_id text NOT NULL REFERENCES generation(id) ON DELETE RESTRICT,version integer NOT NULL DEFAULT 1 CHECK(version > 0));

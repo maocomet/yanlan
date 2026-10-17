@@ -816,3 +816,10 @@ export const userUsageDaily = pgTable('user_usage_daily',{
  userId:text('user_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),
  utcDay:date('utc_day').notNull(), activeSeconds:usageRanges('active_seconds').notNull(),
 },t=>[primaryKey({columns:[t.userId,t.utcDay]})]);
+
+// Active response pointer only; revision and generation history remain immutable.
+export const chatTurnSelection = pgTable('chat_turn_selection',{
+ messageId:text('message_id').primaryKey().references(()=>message.id,{onDelete:'cascade'}),
+ generationId:text('generation_id').notNull().references(()=>generation.id,{onDelete:'restrict'}),
+ version:integer('version').notNull().default(1),
+},t=>[check('chat_turn_selection_version_check',sql`${t.version}>0`)]);

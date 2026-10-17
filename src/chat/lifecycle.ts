@@ -197,8 +197,8 @@ function extractToolErrorCode(error: unknown): string | undefined {
 
 /** Gate 4b：content part → 附件资源类别（SSE 附件元数据 `kind` 用；derived_text 按 source）。 */
 function partKind(p: NormalizedContentPart): string {
-  if (p.type === 'derived_text') return p.source === 'audio' ? 'audio' : 'pdf';
-  const mime = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : '';
+  if (p.type === 'derived_text' && p.source !== 'placeholder') return p.source === 'audio' ? 'audio' : 'pdf';
+  const mime = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : String('metadata' in p ? p.metadata?.original_mime_type || '' : '');
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('audio/')) return 'audio';
   if (mime === 'application/pdf') return 'pdf';
@@ -342,7 +342,7 @@ export class GenerationLifecycleSink {
       // 防御：text part 不进 parts（见 NormalizedInputMessage 注释），此处兜底不产出附件元数据。
       return { attachment_id: '', filename: '', mime_type: 'text/plain', kind: 'file', processing_mode: 'native', content_url: '' };
     }
-    const mimeType = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : '';
+    const mimeType = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : String(p.metadata?.original_mime_type || '');
     const filename = 'filename' in p && typeof p.filename === 'string' ? p.filename : p.attachmentId;
     const sizeBytes = 'sizeBytes' in p && typeof p.sizeBytes === 'number' ? p.sizeBytes : undefined;
     const sha256 = 'sha256' in p && typeof p.sha256 === 'string' ? p.sha256 : undefined;
@@ -351,7 +351,7 @@ export class GenerationLifecycleSink {
       filename,
       mime_type: mimeType,
       kind: partKind(p),
-      processing_mode: p.type === 'derived_text' ? 'derived_text' : 'native',
+      processing_mode: p.type === 'derived_text' ? p.source==='placeholder'?'placeholder':'derived_text' : 'native',
       content_url: `/api/v1/attachments/${p.attachmentId}/content`,
     };
     if (sizeBytes !== undefined) meta.size_bytes = sizeBytes;
@@ -1019,6 +1019,7 @@ export class GenerationLifecycleService {
    * - 未装配 toolCallRepo 或非 retry child / 祖先无 completed 工具 → undefined（不注入）。
    */
   private async loadToolContext(gen: GenerationRow): Promise<NormalizedToolContextMessage[] | undefined> {
+    if ((gen.runtimeSnapshot as RuntimeSnapshot).last_turn_rebuild === true) return undefined;
     if (this.deps.toolCallRepo === undefined || gen.parentGenerationId === undefined || gen.parentGenerationId === null) {
       return undefined;
     }
@@ -1027,6 +1028,7 @@ export class GenerationLifecycleService {
     for (let depth = 0; depth < MAX_TOOL_RETRY_CHAIN && cur !== undefined; depth += 1) {
       chain.push(cur);
       const ancestor = await this.deps.generationRepo.findById(cur);
+      if ((ancestor?.runtimeSnapshot as RuntimeSnapshot|undefined)?.last_turn_rebuild === true) break;
       if (ancestor === undefined || ancestor.parentGenerationId === undefined || ancestor.parentGenerationId === null) break;
       cur = ancestor.parentGenerationId;
     }

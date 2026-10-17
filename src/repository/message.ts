@@ -140,6 +140,10 @@ export class MessageRepository extends BaseRepository {
               and gml.direction = 'input'
               and gml.is_trigger = true
               and g.status = 'completed'
+              and (g.runtime_snapshot->>'runtime_type'='external' OR
+                (gml.content_snapshot=${message.content} AND NOT EXISTS(
+                  SELECT 1 FROM chat_turn_selection s WHERE s.message_id=${message.id} AND s.generation_id<>g.id
+                )))
           )`,
         ),
       )
