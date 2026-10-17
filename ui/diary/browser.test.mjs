@@ -525,6 +525,53 @@ const backend = http.createServer(async (req, res) => {
       g.sinks?.forEach((s) => s(event));
     };
     g.push("message.started", { message_id: output.id });
+    if (g.userContent === "paper-ui-long-stream") {
+      const steps = [
+        ["reasoning.delta", "公开摘要第一段。\n\n"],
+        [
+          "reasoning.delta",
+          Array.from(
+            { length: 45 },
+            (_, i) => "公开摘要 " + i + "：认真查看。",
+          ).join("\n"),
+        ],
+        [
+          "text.delta",
+          Array.from(
+            { length: 28 },
+            (_, i) => "第" + i + "段中文正文，随真实 chunk 到达。\n\n",
+          ).join(""),
+        ],
+        ["reasoning.delta", "\n这是正文之后继续收到的公开摘要。"],
+        ["text.delta", "\n\n```js\nconst answer = 42;"],
+        ["text.delta", "\n```\n\n最后一行。"],
+      ];
+      steps.forEach(([type, delta], i) => {
+        const t = setTimeout(
+          () => {
+            if (g.status !== "running") return;
+            if (type === "reasoning.delta") output.reasoning += delta;
+            else output.content += delta;
+            g.push(type, { message_id: output.id, delta });
+            if (i === steps.length - 1) {
+              g.status = "completed";
+              g.push("generation.completed", {});
+            }
+          },
+          1300 * (i + 1),
+        );
+        timers.add(t);
+      });
+      return answer(res, 202, { generation: { generation_id: id } });
+    }
+    if (g.userContent === "paper-ui-error") {
+      const t = setTimeout(() => {
+        g.status = "failed";
+        g.push("generation.error", {});
+      }, 700);
+      timers.add(t);
+      return answer(res, 202, { generation: { generation_id: id } });
+    }
     const slow =
       input.message_ids &&
       data.messages[cid].find((x) => x.id === input.message_ids[0])?.content ===
@@ -536,7 +583,7 @@ const backend = http.createServer(async (req, res) => {
           if (g.status !== "running") return;
           output.content += chunk;
           g.push("text.delta", { message_id: output.id, delta: chunk });
-          if (i === 0) {
+          if (i === 0 && g.userContent !== "paper-ui-no-reason") {
             output.reasoning = "接口提供的公开摘要";
             g.push("reasoning.delta", {
               message_id: output.id,
@@ -586,6 +633,14 @@ const backend = http.createServer(async (req, res) => {
         );
         res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
         res.write(bytes.subarray(Math.floor(bytes.length / 2)));
+        if (
+          g.userContent === "paper-ui-long-stream" &&
+          e.type === "reasoning.delta" &&
+          !g.droppedOnce
+        ) {
+          g.droppedOnce = true;
+          res.end();
+        }
         if (e.type.startsWith("generation.")) res.end();
       };
       g.events.forEach(send);
@@ -1224,6 +1279,221 @@ try {
     "reload resumes stream without duplicating database prefix",
     (await p.locator(".message-text").last().innerText()).replace(/\s/g, "") ===
       "这是真实协议的模拟回复",
+  );
+  await p.getByLabel("消息", { exact: true }).fill("paper-ui-long-stream");
+  await click("send");
+  await p.locator(".thought-trigger[aria-busy=true]").last().waitFor();
+  const thinking = p.locator(".thought-trigger[aria-busy=true]").last();
+  check(
+    "waiting entry appears before public reasoning tokens",
+    (await p.locator(".ink-status").count()) === 1 &&
+      (await thinking.getAttribute("aria-expanded")) === "false",
+  );
+  await thinking.click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".message.assistant:last-child .thought")
+      ?.textContent.includes("第一段"),
+  );
+  check(
+    "real reasoning chunks arrive before body completes",
+    (await p.locator(".message-text").last().innerText()) === "",
+  );
+  await p.locator(".thought-trigger").last().click();
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".message.assistant:last-child .thought")
+      ?.textContent.includes("公开摘要 44"),
+  );
+  await p.locator(".thought-trigger").last().click();
+  check(
+    "collapsed reasoning continues accumulating",
+    (await p.locator(".thought").last().innerText()).includes("公开摘要 44"),
+  );
+  const thought = p.locator(".thought").last();
+  await thought.evaluate((n) => {
+    n.scrollTop = 0;
+    n.dispatchEvent(new Event("scroll"));
+  });
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".message.assistant:last-child .message-text")
+      ?.textContent.includes("第27段"),
+  );
+  const messages = p.locator("#messages");
+  await messages.evaluate((n) => {
+    n.scrollTop = 0;
+    n.dispatchEvent(new Event("scroll"));
+  });
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".message.assistant:last-child .thought")
+      ?.textContent.includes("正文之后"),
+  );
+  check(
+    "reasoning scroll stays put after user scrolls up",
+    await thought.evaluate((n) => n.scrollTop < 5),
+  );
+  check(
+    "main viewport does not steal scroll position",
+    await messages.evaluate((n) => n.scrollTop < 5),
+  );
+  await messages.evaluate((n) => {
+    n.scrollTop = n.scrollHeight;
+    n.dispatchEvent(new Event("scroll"));
+  });
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "completion stops ink animation and preserves real thought",
+    (await p.locator(".ink-status").count()) === 0 &&
+      (await p.locator(".thought").last().innerText()).includes("正文之后"),
+  );
+  check(
+    "alternating body Markdown renders code",
+    (
+      await p
+        .locator(".message.assistant")
+        .last()
+        .locator("pre code")
+        .innerText()
+    ).includes("answer = 42"),
+  );
+  check(
+    "disconnect replay does not duplicate reasoning",
+    (await p.locator(".thought").last().innerText()).split("公开摘要第一段")
+      .length === 2,
+  );
+  await p.reload();
+  await p.locator(".conversation").waitFor();
+  await p.locator(".thought-trigger").last().click();
+  check(
+    "reload restores saved public reasoning",
+    (await p.locator(".thought").last().innerText()).includes("正文之后"),
+  );
+  await p.getByLabel("消息", { exact: true }).fill("paper-ui-no-reason");
+  await click("send");
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "model without public reasoning has no invented final trace",
+    (await p
+      .locator(".message.assistant")
+      .last()
+      .locator(".thought-trigger,.thought")
+      .count()) === 0,
+  );
+  await p.getByLabel("消息", { exact: true }).fill("paper-ui-error");
+  await click("send");
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check(
+    "generation error removes loading marker",
+    (await p.locator(".ink-status").count()) === 0,
+  );
+  await nav("appearance");
+  check(
+    "appearance is two quiet rows",
+    (await p.locator(".topbar h1").innerText()) === "外观" &&
+      (await p.locator(".page-intro").count()) === 0 &&
+      (await p.locator(".appearance-form label").count()) === 2,
+  );
+  await p.getByRole("switch", { name: "Spark" }).uncheck();
+  check("Spark really hides", await p.locator(".floating-spark").isHidden());
+  await p.getByLabel("聊天字体大小").fill("28");
+  await p.getByLabel("聊天字体大小").blur();
+  await p.waitForFunction(
+    () => document.querySelector(".inline-status")?.textContent === "已保存",
+  );
+  check(
+    "font preference persisted to backend",
+    data.pref.data.diary_v1.fontSize === 28,
+  );
+  await p.reload();
+  await p.locator(".conversation").waitFor();
+  await nav("appearance");
+  await p.locator(".appearance-form").waitFor();
+  check(
+    "appearance survives reload",
+    (await p.getByLabel("聊天字体大小").inputValue()) === "28" &&
+      (await p.locator(".floating-spark").isHidden()),
+  );
+  await p.getByRole("switch", { name: "Spark" }).check();
+  await p.getByLabel("聊天字体大小").fill("0");
+  await p.getByLabel("聊天字体大小").blur();
+  check(
+    "out-of-range font does not persist",
+    data.pref.data.diary_v1.fontSize === 28 &&
+      (await p.getByLabel("聊天字体大小").evaluate((n) => !n.validity.valid)),
+  );
+  await p.getByLabel("聊天字体大小").fill("100");
+  await p.getByLabel("聊天字体大小").blur();
+  await p.waitForFunction(
+    () => document.querySelector(".inline-status")?.textContent === "已保存",
+  );
+  check("maximum font accepted", data.pref.data.diary_v1.fontSize === 100);
+  await p.getByLabel("聊天字体大小").fill("1");
+  await p.getByLabel("聊天字体大小").blur();
+  await p.waitForFunction(
+    () => document.querySelector(".inline-status")?.textContent === "已保存",
+  );
+  check(
+    "minimum font still keeps reasoning smaller",
+    data.pref.data.diary_v1.fontSize === 1 &&
+      (await p.evaluate(
+        () =>
+          parseFloat(
+            getComputedStyle(document.documentElement).getPropertyValue(
+              "--thought-font",
+            ),
+          ) < 1,
+      )),
+  );
+  await p.getByLabel("聊天字体大小").fill("28");
+  await p.getByLabel("聊天字体大小").blur();
+  await p.waitForFunction(
+    () => document.querySelector(".inline-status")?.textContent === "已保存",
+  );
+  await nav("chat");
+  await p.locator(`[data-action=open-chat][data-id="${cid}"]`).click();
+  await p.locator(".message.user .message-text").first().waitFor();
+  check(
+    "user and AI font scale together, thought remains smaller",
+    await p.evaluate(() => {
+      const u = document.querySelector(".message.user .message-text"),
+        a = document.querySelector(".message.assistant .message-text"),
+        t = document.querySelector(".thought");
+      return (
+        getComputedStyle(u).fontSize === "28px" &&
+        getComputedStyle(a).fontSize === "28px" &&
+        parseFloat(getComputedStyle(t).fontSize) < 28
+      );
+    }),
+  );
+  await nav("settings");
+  await click("gallery");
+  check(
+    "gallery has four columns and no filenames",
+    (await p
+      .locator(".avatar-gallery")
+      .evaluate(
+        (n) => getComputedStyle(n).gridTemplateColumns.split(" ").length,
+      )) === 4 &&
+      (await p.locator(".avatar-gallery").innerText()).trim() === "＋",
+  );
+  const beforeAvatar = data.me?.avatar_asset_id,
+    beforePartner = data.agentAvatars.a1?.avatar_asset_id;
+  await p
+    .locator(".avatar-add input")
+    .setInputFiles({
+      name: "gallery-added.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("fictional upload bytes"),
+    });
+  await p.waitForFunction(
+    () => document.querySelectorAll(".avatar-gallery img").length === 2,
+  );
+  check(
+    "gallery plus uploads without changing any selected avatar",
+    data.me?.avatar_asset_id === beforeAvatar &&
+      data.agentAvatars.a1?.avatar_asset_id === beforePartner,
   );
   await nav("partners");
   delayNextAgent = true;

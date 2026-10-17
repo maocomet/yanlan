@@ -1063,19 +1063,19 @@ try {
     (await page.locator("header [data-action=home]").count()) === 1 &&
       (await page.locator("header [data-action=back]").count()) === 0,
   );
-  const reduced = page.getByRole("switch", { name: "减少动态效果" });
+  const reduced = page.getByRole("switch", { name: "Spark" });
   await reduced.focus();
   await page.keyboard.press("Space");
   check(
     "native keyboard switch auto-saves",
-    (await reduced.isChecked()) &&
+    !(await reduced.isChecked()) &&
       (await page.evaluate(
         () =>
-          JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1")).reduced,
+          JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1")).sparkEnabled === false,
       )),
   );
   await page.keyboard.press("Enter");
-  check("Enter switches off", !(await reduced.isChecked()));
+  check("Enter switches on", await reduced.isChecked());
   check(
     "toggle-only form has no save button",
     (await page.locator("[data-form=appearance] button").count()) === 0,
