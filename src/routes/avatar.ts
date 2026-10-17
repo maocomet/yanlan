@@ -1,3 +1,4 @@
+import {requireSession} from './session-guard.js';
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository, UserAccountRepository } from '../repository/index.js';
@@ -20,7 +21,7 @@ export interface AvatarRouteDeps {
  *   引用（引用 → 409 avatar_in_use）；已 deleted → 幂等 204（历史保留）；不存在 → 404；
  * - GET /api/v1/agents/:id/avatar：当前头像状态 + 关联资源元数据；无 → null（§16 §12 ⑦，非 404）；
  * - GET /api/v1/avatar-assets/:id/content：从磁盘流式返回（§16 §12 ②：本关提供；active/deleted 均可读）。
- * **7-3：不提供任何「直接指定 AI 当前头像」的端点**（唯一入口 = 7.2 set_my_avatar / system）。
+ * 用户可通过已登录的 PUT /agents/:id/avatar 指定头像，复用状态与历史同事务写入。
  */
 export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps): void {
   const meAvatarDto = async () => {
@@ -125,6 +126,17 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
     const { id } = req.params as { id: string };
     const current = await deps.service.getCurrentAvatar(id);
     return { avatar: current !== undefined ? toCurrentAvatarDto(current) : null };
+  });
+
+  app.put('/api/v1/agents/:id/avatar', {
+    schema:{body:{type:'object',required:['avatar_asset_id'],additionalProperties:false,properties:{avatar_asset_id:{type:'string',minLength:1,maxLength:64}}}},
+  },async req=>{
+    requireSession(req);
+    const {id}=req.params as {id:string};
+    const {avatar_asset_id}=req.body as {avatar_asset_id:string};
+    await deps.service.setCurrentAvatar({agentId:id,avatarAssetId:avatar_asset_id,changedBy:'system',initiatedByUser:true,reason:'user_selected'});
+    const current=await deps.service.getCurrentAvatar(id);
+    return {avatar:current?toCurrentAvatarDto(current):null};
   });
 
   // §16 §12 ②：本关提供内容读取；active / deleted 均可读（历史头像可显示）；文件缺失 → 404。

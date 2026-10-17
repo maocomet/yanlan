@@ -3,6 +3,7 @@ import type { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
 import {
+  ActorRepository,
   AgentAvatarHistoryRepository,
   AgentAvatarStateRepository,
   AuditLogRepository,
@@ -315,9 +316,13 @@ export class AvatarService {
     agentId: string;
     avatarAssetId: string;
     changedBy: 'ai' | 'system';
+    initiatedByUser?: boolean;
     reason?: string;
   }): Promise<void> {
     await this.deps.tx.tx(async (client) => {
+      if (await new ActorRepository(client).findById(input.agentId) === undefined) {
+        throw new AppError('not_found', {message:'assistant not found'});
+      }
       const assetRepo = new AvatarAssetRepository(client);
       const stateRepo = new AgentAvatarStateRepository(client);
       const historyRepo = new AgentAvatarHistoryRepository(client);
@@ -343,7 +348,7 @@ export class AvatarService {
       });
       if (this.deps.auditAgentChanges === true) {
         await new AuditLogRepository(client).create({
-          actor: input.changedBy,
+          actor: input.initiatedByUser ? 'user' : input.changedBy,
           actorAgentId: input.changedBy === 'ai' ? input.agentId : undefined,
           action: 'agent.avatar_set',
           targetType: 'agent_avatar_state',
