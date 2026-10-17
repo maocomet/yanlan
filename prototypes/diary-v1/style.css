@@ -933,4 +933,230 @@ html[data-reduced="true"] *::after {
 [data-annotate] {
   display: inline-block;
 }
-.prototype-note{height:28px;line-height:16px}#app{min-height:calc(100dvh - 28px)}.chat-layout{min-height:calc(100dvh - 114px)}.conversation{height:calc(100dvh - 114px)}@media(max-width:650px){.chat-layout{min-height:calc(100dvh - 104px)}.conversation{height:calc(100dvh - 104px)}}
+.prototype-note {
+  height: 28px;
+  line-height: 16px;
+}
+#app {
+  min-height: calc(100dvh - 28px);
+}
+.chat-layout {
+  min-height: calc(100dvh - 114px);
+}
+.conversation {
+  height: calc(100dvh - 114px);
+}
+@media (max-width: 650px) {
+  .chat-layout {
+    min-height: calc(100dvh - 104px);
+  }
+  .conversation {
+    height: calc(100dvh - 104px);
+  }
+}
+/* Global movable Spark, outside page rendering and inside the top layer when needed. */
+.floating-spark {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 8;
+  width: 48px;
+  height: 48px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  padding: 7px;
+  transition: none;
+  background: transparent !important;
+}
+.floating-spark.dragging {
+  cursor: grabbing;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.home {
+  padding-top: 56px;
+}
+.home-launcher {
+  max-width: 440px;
+  margin: 10px auto 0;
+  text-align: center;
+}
+.home-time {
+  font-size: 14px;
+  color: #787e75;
+  margin: 5px 0 22px;
+}
+.home-time strong {
+  font-weight: 400;
+  color: #4d574c;
+  margin-left: 12px;
+  font-size: 20px;
+}
+.home-time small {
+  font-size: 10px;
+  margin-left: 10px;
+  color: #949a91;
+}
+.home-carousel {
+  display: flex;
+  width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scroll-padding: 0;
+  padding-inline: calc(100% / 3);
+  box-sizing: content-box;
+  width: calc(100% / 3);
+  margin: 0 auto;
+  gap: 0;
+  cursor: grab;
+}
+.home-carousel::-webkit-scrollbar {
+  display: none;
+}
+.home-carousel.dragging {
+  scroll-snap-type: none;
+  cursor: grabbing;
+}
+.home-shortcut {
+  flex: 0 0 100%;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: #9aa197;
+  opacity: 0.7;
+  padding: 14px 4px;
+  transform: scale(0.88);
+  transition:
+    color 180ms ease,
+    opacity 180ms ease,
+    transform 180ms var(--ease-out);
+  border-radius: 0;
+  background: transparent !important;
+}
+.home-shortcut svg {
+  width: 62px;
+  height: 62px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.home-shortcut span {
+  font-size: 15px;
+  pointer-events: none;
+}
+.home-shortcut.selected {
+  color: #404a42;
+  opacity: 1;
+  transform: scale(1);
+}
+.carousel-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+.carousel-controls small {
+  font-size: 11px;
+  color: #91978d;
+}
+.carousel-controls button {
+  font-size: 23px;
+  color: #9aa197;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 2px 8px;
+}
+.home-shortcut:focus-visible {
+  outline-offset: -4px;
+}
+@media (max-width: 650px) {
+  .home {
+    padding-top: 44px;
+  }
+  .home-heading h1 {
+    font-size: 29px;
+  }
+  .home-illustration {
+    margin-top: 30px;
+    margin-bottom: 10px;
+  }
+  .home-launcher {
+    margin-top: 20px;
+  }
+  .home-time {
+    margin-bottom: 18px;
+  }
+  .home-shortcut svg {
+    width: 54px;
+    height: 54px;
+  }
+  .home-shortcut span {
+    font-size: 14px;
+  }
+  .home-time strong {
+    font-size: 19px;
+  }
+}
+.home-carousel {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.home-shortcut {
+  color: #8b9685;
+  opacity: 1;
+}
+.home-shortcut span {
+  color: #687360;
+}
+.home-shortcut.selected {
+  color: #404a42;
+}
+.home-shortcut.selected span {
+  color: #404a42;
+}
+/* Keep the floating pet in viewport coordinates while the sheet surface moves. */
+dialog[open],
+dialog.closing {
+  animation: none;
+}
+dialog {
+  padding: 0;
+  background: transparent;
+  overflow: visible;
+  box-shadow: none;
+}
+.sheet-surface {
+  padding: 25px 30px 30px;
+  background: var(--paper);
+  border-radius: 16px 12px 0 0;
+  max-height: 86dvh;
+  overflow: auto;
+  box-shadow: 0 -10px 50px #38433713;
+  animation: sheet-in 240ms var(--ease-drawer);
+}
+dialog.closing .sheet-surface {
+  animation: sheet-out 180ms var(--ease-out) forwards;
+}
+@media (max-width: 650px) {
+  .sheet-surface {
+    padding: 20px 24px 28px;
+  }
+}

@@ -262,7 +262,7 @@
   const input = (label, name, value = "", type = "text") =>
     `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
   function header(title, sub = "") {
-    return `<header class="topbar"><button class="back" data-action="${route.page === "chat" ? "sessions" : "back"}" aria-label="${route.page === "chat" ? "会话列表" : "返回"}">${route.page === "chat" ? "☷ 会话" : "‹ 返回"}</button><${route.page === "chat" ? "button" : "div"} class="topbar-title" ${route.page === "chat" ? 'data-action="partner"' : ""}>${route.page === "chat" ? av(partner()) : ""}<span><h1>${esc(title)}</h1>${sub ? `<small>${esc(sub)}</small>` : ""}</span></${route.page === "chat" ? "button" : "div"}><div class="tools">${route.page === "chat" ? '<button class="spark" aria-label="与 Spark 互动" data-action="spark"></button>' : ""}<button class="icon" data-action="menu" aria-label="打开导航与更多操作">···</button></div></header>`;
+    return `<header class="topbar"><button class="back" data-action="${route.page === "chat" ? "sessions" : "back"}" aria-label="${route.page === "chat" ? "会话列表" : "返回"}">${route.page === "chat" ? "☷ 会话" : "‹ 返回"}</button><${route.page === "chat" ? "button" : "div"} class="topbar-title" ${route.page === "chat" ? 'data-action="partner"' : ""}>${route.page === "chat" ? av(partner()) : ""}<span><h1>${esc(title)}</h1>${sub ? `<small>${esc(sub)}</small>` : ""}</span></${route.page === "chat" ? "button" : "div"}><div class="tools"><button class="icon" data-action="menu" aria-label="打开导航与更多操作">···</button></div></header>`;
   }
   function page(title, sub, body) {
     return (
@@ -322,6 +322,113 @@
       annotated.push(a);
     }
   }
+  const floatingSpark = document.getElementById("floatingSpark");
+  const sparkPlayer = window.YanlanSparkPet?.create(floatingSpark);
+  const sparkKey = "yanlan.diary.prototype.spark.v1";
+  let sparkPosition,
+    sparkDrag = null,
+    suppressSparkClick = false;
+  try {
+    sparkPosition = JSON.parse(localStorage.getItem(sparkKey));
+  } catch {}
+  function placeSpark(x, y, save = false) {
+    const size = 48,
+      pad = 8;
+    const viewport = window.visualViewport;
+    const left = viewport?.offsetLeft || 0,
+      top = viewport?.offsetTop || 0,
+      w = viewport?.width || innerWidth,
+      h = viewport?.height || innerHeight;
+    sparkPosition = {
+      x: Math.max(
+        left + pad,
+        Math.min(
+          Number.isFinite(x) ? x : left + w - size - 18,
+          left + w - size - pad,
+        ),
+      ),
+      y: Math.max(
+        top + pad,
+        Math.min(
+          Number.isFinite(y) ? y : top + Math.min(300, h - size - 130),
+          top + h - size - pad,
+        ),
+      ),
+    };
+    floatingSpark.style.transform = `translate3d(${sparkPosition.x}px,${sparkPosition.y}px,0)`;
+    if (save) {
+      try {
+        localStorage.setItem(sparkKey, JSON.stringify(sparkPosition));
+      } catch {}
+    }
+  }
+  placeSpark(sparkPosition?.x, sparkPosition?.y);
+  floatingSpark.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    sparkDrag = {
+      pointer: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      left: sparkPosition.x,
+      top: sparkPosition.y,
+      moved: false,
+    };
+    suppressSparkClick = false;
+    floatingSpark.setPointerCapture(e.pointerId);
+  });
+  floatingSpark.addEventListener("pointermove", (e) => {
+    if (!sparkDrag || sparkDrag.pointer !== e.pointerId) return;
+    const dx = e.clientX - sparkDrag.x,
+      dy = e.clientY - sparkDrag.y;
+    if (Math.hypot(dx, dy) > 5) sparkDrag.moved = true;
+    if (sparkDrag.moved) {
+      floatingSpark.classList.add("dragging");
+      placeSpark(sparkDrag.left + dx, sparkDrag.top + dy);
+    }
+  });
+  const endSparkDrag = (e) => {
+    if (!sparkDrag || sparkDrag.pointer !== e.pointerId) return;
+    suppressSparkClick = sparkDrag.moved || e.type === "pointercancel";
+    sparkDrag = null;
+    floatingSpark.classList.remove("dragging");
+    // Pointer capture releases automatically after pointerup/cancel, as in the existing pet.
+    placeSpark(sparkPosition.x, sparkPosition.y, true);
+  };
+  floatingSpark.addEventListener("pointerup", endSparkDrag);
+  floatingSpark.addEventListener("pointercancel", endSparkDrag);
+  floatingSpark.addEventListener("click", () => {
+    if (suppressSparkClick) {
+      suppressSparkClick = false;
+      return;
+    }
+    sparkPlayer?.play();
+    notice("Spark 在这里，陪你坐一会儿。");
+  });
+  floatingSpark.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") suppressSparkClick = false;
+    const delta = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    }[e.key];
+    if (delta) {
+      e.preventDefault();
+      const step = e.shiftKey ? 24 : 8;
+      placeSpark(
+        sparkPosition.x + delta[0] * step,
+        sparkPosition.y + delta[1] * step,
+        true,
+      );
+    }
+  });
+  const resizeSpark = () => placeSpark(sparkPosition.x, sparkPosition.y, true);
+  window.addEventListener("resize", resizeSpark);
+  window.visualViewport?.addEventListener("resize", resizeSpark);
+  window.visualViewport?.addEventListener("scroll", resizeSpark);
+  sheet.addEventListener("close", () => {
+    if (!sheet.open) document.body.append(floatingSpark);
+  });
   const reduced = () =>
     state.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
   function showSheet(title, html) {
@@ -331,6 +438,7 @@
     sheetBody.innerHTML = html;
     sheet.classList.remove("closing");
     sheet.showModal();
+    sheet.append(floatingSpark);
     sheet.querySelector("input,textarea,[data-close]")?.focus();
   }
   async function closeSheet() {
@@ -343,6 +451,7 @@
       await new Promise((r) => setTimeout(r, 180));
     }
     sheet.close();
+    document.body.append(floatingSpark);
     sheet.classList.remove("closing");
     sheetOpener?.focus();
   }
@@ -387,20 +496,181 @@
       }`,
     );
   }
+  const homeShortcuts = [
+    {
+      id: "settings",
+      label: "设置",
+      paths:
+        "M25 9l2-5h10l2 5 6 3 5-1 5 8-4 5v7l4 5-5 8-5-1-6 3-2 5H27l-2-5-6-3-5 1-5-8 4-5v-7l-4-5 5-8 5 1z M40 27a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+    },
+    {
+      id: "chat",
+      label: "聊天",
+      paths:
+        "M10 12q19-3 39 0l2 25q-15 4-29 1l-12 10 2-12z M20 24q12-1 22 0 M20 30h14 M40 44l9 7-1-9 7-3-2-19",
+    },
+    {
+      id: "partners",
+      label: "伙伴",
+      paths:
+        "M29 24a9 9 0 1 0-18 0 9 9 0 0 0 18 0 M3 52q1-19 17-19 15 0 16 19 M50 21a7 7 0 1 0-14 0 7 7 0 0 0 14 0 M37 32q19-3 21 17 M10 10l-2-3 M47 8l3-3",
+    },
+    {
+      id: "memory",
+      label: "记忆",
+      paths:
+        "M35 8q-19 3-16 23 3 18 23 16-25 14-32-10Q3 14 35 8z M44 12l2 5 6 1-5 4 1 6-5-3-5 3 1-6-4-4 6-1z M48 39v8 M44 43h8",
+    },
+    {
+      id: "gallery",
+      label: "图库",
+      paths:
+        "M10 10q21-2 42 0l-1 40q-22 2-42 0z M16 43l12-15 9 10 6-7 7 12 M23 20a4 4 0 1 0-8 0 4 4 0 0 0 8 0 M12 55q22 2 43-1",
+    },
+    {
+      id: "appearance",
+      label: "外观",
+      paths:
+        "M23 10h19l8 19H15z M32 29v21 M22 52q11-3 22 0 M53 13l5-3 M55 22h6 M8 22H3 M12 12l-5-3",
+    },
+  ];
+  const carouselItems = [
+    homeShortcuts.at(-1),
+    ...homeShortcuts,
+    homeShortcuts[0],
+  ];
   function home() {
-    const c =
-      state.conversations.find((c) => c.id === state.last) ||
-      state.conversations[0];
-    return (
-      header("我的小屋") +
-      `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div><button class="spark" aria-label="与 Spark 互动" data-action="spark"></button></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><div class="home-bottom"><button class="resume" data-action="open-chat" data-id="${c.id}"><span class="bookmark">上次聊到这里</span><h2>${esc(c.title)}</h2><p>继续和 ${esc(state.partners.find((p) => p.id === c.partner).name)} 说说话</p></button><div><p class="bookmark">想念谁，就去坐一会儿</p>${state.partners
-        .slice(0, 2)
-        .map(
-          (p) =>
-            `<button class="quiet" data-action="partner" data-id="${p.id}">${esc(p.emoji)} ${esc(p.name)}</button>`,
-        )
-        .join("")}</div></div></main>`
+    return `<main class="page home"><div class="home-heading"><div><h1 data-annotate>你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
+  }
+  function setupCarousel() {
+    const track = app.querySelector(".home-carousel");
+    if (!track) return;
+    const buttons = [...track.querySelectorAll(".home-shortcut")];
+    let selected =
+        Math.max(
+          0,
+          homeShortcuts.findIndex(
+            (item) => item.id === (state.homeShortcut || "chat"),
+          ),
+        ) + 1,
+      drag = null,
+      suppress = false,
+      settleTimer;
+    const width = () => track.clientWidth / 3;
+    const sync = () => {
+      const next = Math.max(
+        0,
+        Math.min(buttons.length - 1, Math.round(track.scrollLeft / width())),
+      );
+      selected = next;
+      buttons.forEach((button, i) => {
+        button.classList.toggle("selected", i === next);
+        button.setAttribute("aria-current", String(i === next));
+      });
+      if (state.homeShortcut !== carouselItems[next].id) {
+        state.homeShortcut = carouselItems[next].id;
+        persist();
+      }
+    };
+    const select = (index) => {
+      selected = Math.max(0, Math.min(buttons.length - 1, index));
+      track.scrollTo({
+        left: selected * width(),
+        behavior: reduced() ? "instant" : "smooth",
+      });
+    };
+    const settle = () => {
+      if (drag) return;
+      clearTimeout(settleTimer);
+      if (selected === 0 || selected === buttons.length - 1) {
+        selected = selected === 0 ? homeShortcuts.length : 1;
+        track.scrollTo({ left: selected * width(), behavior: "instant" });
+        sync();
+      }
+    };
+    track.addEventListener(
+      "scroll",
+      () => {
+        sync();
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(settle, 160);
+      },
+      { passive: true },
     );
+    track.addEventListener("scrollend", settle);
+    track.addEventListener("keydown", (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const next =
+        e.key === "Home"
+          ? 1
+          : e.key === "End"
+            ? buttons.length - 2
+            : selected + (e.key === "ArrowRight" ? 1 : -1);
+      select(next);
+      buttons[Math.max(0, Math.min(buttons.length - 1, next))].focus({
+        preventScroll: true,
+      });
+    });
+    track.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse" || e.button !== 0) return;
+      drag = { x: e.clientX, left: track.scrollLeft, moved: false };
+    });
+    track.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 5) {
+        drag.moved = true;
+        track.setPointerCapture(e.pointerId);
+        track.classList.add("dragging");
+      }
+      if (drag.moved) track.scrollLeft = drag.left - dx;
+    });
+    const finish = (e) => {
+      if (!drag) return;
+      const moved = drag.moved;
+      drag = null;
+      track.classList.remove("dragging");
+      if (track.hasPointerCapture(e.pointerId))
+        track.releasePointerCapture(e.pointerId);
+      if (moved) {
+        suppress = true;
+        select(Math.round(track.scrollLeft / width()));
+        setTimeout(() => (suppress = false), 0);
+      }
+    };
+    track.addEventListener("pointerup", finish);
+    track.addEventListener("pointercancel", finish);
+    buttons.forEach((button, index) =>
+      button.addEventListener("click", () => {
+        if (suppress) return;
+        if (index !== selected) {
+          select(index);
+          return;
+        }
+        const item = carouselItems[index];
+        if (item.id === "chat") go("chat", { cid: state.last });
+        else if (item.id === "memory") {
+          const c = state.conversations.find((c) => c.id === state.last);
+          go("memory", { pid: c?.partner || state.partners[0].id });
+        } else go(item.id);
+      }),
+    );
+    app.querySelector("[data-action=shortcut-prev]").onclick = () =>
+      select(selected - 1);
+    app.querySelector("[data-action=shortcut-next]").onclick = () =>
+      select(selected + 1);
+    const observer = new ResizeObserver(() => {
+      track.scrollTo({ left: selected * width(), behavior: "instant" });
+      sync();
+    });
+    observer.observe(track);
+    carouselCleanup = () => {
+      observer.disconnect();
+      clearTimeout(settleTimer);
+    };
+    track.scrollTo({ left: selected * width(), behavior: "instant" });
+    sync();
   }
   function partners() {
     return page(
@@ -574,7 +844,10 @@
       '<p>示例数据保存在当前浏览器。</p><p class="muted">没有 Service Worker，不读取正式聊天、凭证或记忆，不调用模型。</p><button class="quiet danger" data-action="reset">重置原型示例数据</button>',
     );
   }
+  let carouselCleanup = null;
   function render() {
+    carouselCleanup?.();
+    carouselCleanup = null;
     annotated.forEach((a) => a.remove());
     annotated = [];
     const views = {
@@ -599,13 +872,7 @@
     };
     app.innerHTML = (views[route.page] || chat)();
     document.documentElement.dataset.reduced = String(state.reduced);
-    app.querySelectorAll(".spark").forEach((el) => {
-      const pet = window.YanlanSparkPet?.create(el);
-      el.onclick = () => {
-        pet?.play();
-        notice("Spark 在这里，陪你坐一会儿。");
-      };
-    });
+    setupCarousel();
     document.fonts.ready.then(() => requestAnimationFrame(annotate));
     const messages = document.getElementById("messages");
     if (messages) messages.scrollTop = messages.scrollHeight;
@@ -741,6 +1008,58 @@
     if (e.key === "Enter" && e.target.dataset.editMemory)
       memoryCard(e.target.dataset.editMemory, true);
   });
+  // Modal touch navigation must not depend on a compatibility click after pet dragging.
+  // Only a stationary touch on the same navigation/close button activates; scrolling cancels it.
+  let modalTouch = null;
+  const activatedTouches = new WeakSet();
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    const button = e.target.closest(
+      '#sheet button[data-action="nav"],#sheet button[data-close]',
+    );
+    modalTouch = button
+      ? {
+          button,
+          pointer: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          moved: false,
+        }
+      : null;
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (
+      modalTouch?.pointer === e.pointerId &&
+      Math.hypot(e.clientX - modalTouch.x, e.clientY - modalTouch.y) > 8
+    )
+      modalTouch.moved = true;
+  });
+  document.addEventListener("pointercancel", () => (modalTouch = null));
+  document.addEventListener("pointerup", (e) => {
+    if (!modalTouch || modalTouch.pointer !== e.pointerId) return;
+    const press = modalTouch;
+    modalTouch = null;
+    if (press.moved || !press.button.contains(e.target)) return;
+    activatedTouches.add(press.button);
+    press.button.click();
+    setTimeout(() => activatedTouches.delete(press.button), 500);
+  });
+  document.addEventListener(
+    "click",
+    (e) => {
+      const button = e.target.closest("button");
+      if (
+        e.isTrusted &&
+        e.detail !== 0 &&
+        button &&
+        activatedTouches.has(button)
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    },
+    true,
+  );
   document.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-action]");
     if (!b || b.disabled) return;

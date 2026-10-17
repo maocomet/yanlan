@@ -19,12 +19,18 @@ const check = (name, ok) => {
 };
 await mkdir(new URL("./screenshots/", import.meta.url), { recursive: true });
 try {
-  const health = await fetch(base+'/healthz');
-  check('standalone health and no backend', (await health.json()).backend_connected === false);
-  const denied = await fetch(base+'/../../package.json');
-  check('server refuses non-prototype files', denied.status === 404);
-  const write = await fetch(base+'/app.js', {method:'POST',body:'fixture'});
-  check('server refuses write requests',write.status === 405);
+  const health = await fetch(base + "/healthz");
+  check(
+    "standalone health and no backend",
+    (await health.json()).backend_connected === false,
+  );
+  const denied = await fetch(base + "/../../package.json");
+  check("server refuses non-prototype files", denied.status === 404);
+  const write = await fetch(base + "/app.js", {
+    method: "POST",
+    body: "fixture",
+  });
+  check("server refuses write requests", write.status === 405);
   const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
     }),
@@ -38,10 +44,26 @@ try {
   const click = async (action) =>
     page.locator(`#app [data-action="${action}"]`).first().click();
   const nav = async (destination) => {
+    if (await page.locator(".home-carousel").count()) {
+      const shortcut = page.locator("[data-shortcut=chat]");
+      if ((await shortcut.getAttribute("aria-current")) !== "true") {
+        await shortcut.click();
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector("[data-shortcut=chat]")
+              ?.getAttribute("aria-current") === "true",
+        );
+        await page.waitForTimeout(250);
+      }
+      await shortcut.click();
+      await page.locator(".conversation").waitFor();
+    }
     await click("menu");
     await page
       .locator(`dialog [data-action=nav][data-id="${destination}"]`)
       .click();
+    await page.waitForURL(`**/#${destination}`);
   };
   await page.goto(base);
   await page.evaluate(() => document.fonts.ready);
@@ -63,6 +85,38 @@ try {
   check(
     "public summary collapses",
     !(await page.locator(".thought").first().isVisible()),
+  );
+  const spark = page.locator("#floatingSpark");
+  const initialSpark = await spark.boundingBox();
+  await page.evaluate(
+    () => (document.getElementById("notice").textContent = ""),
+  );
+  await page.mouse.move(initialSpark.x + 24, initialSpark.y + 24);
+  await page.mouse.down();
+  await page.mouse.move(80, 170, { steps: 8 });
+  await page.mouse.up();
+  const movedSpark = await spark.boundingBox();
+  check("Spark drags on chat", Math.abs(initialSpark.x - movedSpark.x) > 50);
+  check(
+    "drag does not trigger interaction",
+    (await page.locator("#notice").innerText()) === "",
+  );
+  await click("sessions");
+  check(
+    "same Spark position across pages",
+    Math.abs((await spark.boundingBox()).x - movedSpark.x) < 1,
+  );
+  await page.locator("[data-action=open-chat][data-id=c1]").click();
+  await page.reload();
+  check(
+    "Spark position survives reload",
+    Math.abs((await spark.boundingBox()).x - movedSpark.x) < 1,
+  );
+  await spark.focus();
+  await page.keyboard.press("ArrowRight");
+  check(
+    "keyboard moves Spark",
+    Math.abs((await spark.boundingBox()).x - movedSpark.x - 8) < 1,
   );
   await page.getByLabel("与 Spark 互动").click();
   check(
@@ -209,6 +263,74 @@ try {
     ).includes("FICTIONAL-VALUE"),
   );
   await nav("home");
+  check(
+    "home has no header",
+    (await page.locator(".home").count()) === 1 &&
+      (await page.locator(".topbar").count()) === 0,
+  );
+  check(
+    "home old content removed",
+    (await page.locator(".home-bottom,.resume,.bookmark").count()) === 0,
+  );
+  check(
+    "usage is explicitly a demo",
+    (await page.locator(".home-time").innerText()).includes("时长示例"),
+  );
+  check(
+    "six hand-drawn destinations",
+    (await page.locator(".home-shortcut:not([data-clone])").count()) === 6,
+  );
+  const carousel = page.locator(".home-carousel");
+  await carousel.evaluate((el) =>
+    el.scrollTo({ left: (2 * el.clientWidth) / 3, behavior: "instant" }),
+  );
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=chat]")
+        .getAttribute("aria-current") === "true",
+  );
+  check(
+    "exactly three shortcut slots",
+    await carousel.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return (
+        [...el.querySelectorAll("button")].filter((b) => {
+          const x = b.getBoundingClientRect();
+          return x.left >= r.left - 1 && x.right <= r.right + 1;
+        }).length === 3
+      );
+    }),
+  );
+  check(
+    "center is darker",
+    await page
+      .locator("[data-shortcut=chat]")
+      .evaluate(
+        (el) =>
+          getComputedStyle(el).color !==
+          getComputedStyle(el.previousElementSibling).color,
+      ),
+  );
+  await page.locator("[data-action=shortcut-next]").click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=partners]")
+        .getAttribute("aria-current") === "true",
+  );
+  await page.waitForTimeout(250);
+  await page.locator("[data-shortcut=partners]").click();
+  check(
+    "center shortcut navigates",
+    (await page.locator("h1").first().innerText()) === "伙伴",
+  );
+  await nav("home");
+  const positionAtHome = await spark.boundingBox();
+  check(
+    "Spark remains global on home",
+    Math.abs(positionAtHome.x - (movedSpark.x + 8)) < 1,
+  );
   await page.screenshot({
     path: new URL("./screenshots/phone-home.png", import.meta.url).pathname,
   });
@@ -226,10 +348,32 @@ try {
     );
   }
   await page.waitForTimeout(350);
-  check('annotation stays under heading after resize', await page.locator('[data-annotate]').evaluate(e=>{
-    const line=e.nextElementSibling.querySelector('path').getBoundingClientRect(),box=e.getBoundingClientRect();
-    return Math.abs(line.left-box.left)<8&&Math.abs(line.right-box.right)<8&&Math.abs(line.top-box.bottom)<10;
-  }));
+  check(
+    "annotation stays under heading after resize",
+    await page.locator("[data-annotate]").evaluate((e) => {
+      const line = e.nextElementSibling
+          .querySelector("path")
+          .getBoundingClientRect(),
+        box = e.getBoundingClientRect();
+      return (
+        Math.abs(line.left - box.left) < 8 &&
+        Math.abs(line.right - box.right) < 8 &&
+        Math.abs(line.top - box.bottom) < 10
+      );
+    }),
+  );
+  check(
+    "Spark clamped after resize",
+    await spark.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return (
+        r.left >= 0 &&
+        r.top >= 28 &&
+        r.right <= innerWidth &&
+        r.bottom <= innerHeight
+      );
+    }),
+  );
   await page.screenshot({
     path: new URL("./screenshots/desktop-home.png", import.meta.url).pathname,
   });
@@ -238,13 +382,23 @@ try {
   await page.screenshot({
     path: new URL("./screenshots/desktop-chat.png", import.meta.url).pathname,
   });
-  for(const width of [320,390]) {
-    await page.setViewportSize({width,height:844});
-    check('chat controls fit viewport '+width,await page.evaluate(()=>{
-      const send=document.querySelector('.send').getBoundingClientRect();
-      const composer=document.querySelector('.composer').getBoundingClientRect();
-      return send.right<=innerWidth&&send.left>=0&&composer.bottom<=innerHeight+1&&document.documentElement.scrollWidth<=innerWidth;
-    }));
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    check(
+      "chat controls fit viewport " + width,
+      await page.evaluate(() => {
+        const send = document.querySelector(".send").getBoundingClientRect();
+        const composer = document
+          .querySelector(".composer")
+          .getBoundingClientRect();
+        return (
+          send.right <= innerWidth &&
+          send.left >= 0 &&
+          composer.bottom <= innerHeight + 1 &&
+          document.documentElement.scrollWidth <= innerWidth
+        );
+      }),
+    );
   }
   await page.reload();
   check(
@@ -268,7 +422,10 @@ try {
     "reduced motion disables sheet animation",
     (await rp
       .locator("dialog")
-      .evaluate((el) => getComputedStyle(el).animationName)) === "none",
+      .evaluate(
+        (el) =>
+          getComputedStyle(el.querySelector(".sheet-surface")).animationName,
+      )) === "none",
   );
   await rp.keyboard.press("Escape");
   await rp.locator("dialog").waitFor({ state: "hidden" });
@@ -279,6 +436,92 @@ try {
       .evaluate((el) => el === document.activeElement),
   );
   await rc.close();
+  const touchContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const touchPage = await touchContext.newPage();
+  touchPage.on("pageerror", (e) => errors.push(e.message));
+  await touchPage.goto(base);
+  await touchPage.locator("[data-action=menu]").tap();
+  check(
+    "Spark is in modal top layer",
+    (await touchPage.locator("dialog #floatingSpark").count()) === 1,
+  );
+  const touchSpark = touchPage.locator("#floatingSpark");
+  await touchPage.waitForTimeout(260);
+  const sb = await touchSpark.boundingBox();
+  const cdp = await touchContext.newCDPSession(touchPage);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: sb.x + 24, y: sb.y + 24 }],
+  });
+  for (let step = 1; step <= 8; step++) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        {
+          x: sb.x + 24 + ((110 - sb.x - 24) * step) / 8,
+          y: sb.y + 24 + ((150 - sb.y - 24) * step) / 8,
+        },
+      ],
+    });
+    await touchPage.waitForTimeout(18);
+  }
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  check(
+    "touch can move Spark inside modal",
+    Math.abs((await touchSpark.boundingBox()).x - sb.x) > 50,
+  );
+  await touchPage.locator("[data-action=nav][data-id=home]").tap();
+  await touchPage.waitForURL("**/#home");
+  const tc = touchPage.locator(".home-carousel");
+  const box = await tc.boundingBox();
+  const before = await touchPage
+    .locator(".home-shortcut.selected")
+    .getAttribute("data-shortcut");
+  const tx = box.x + box.width * 0.72,
+    ty = box.y + box.height * 0.45;
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: tx, y: ty }],
+  });
+  for (let step = 1; step <= 8; step++) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: tx - step * 13, y: ty }],
+    });
+    await touchPage.waitForTimeout(18);
+  }
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await touchPage.waitForTimeout(450);
+  check(
+    "native touch swipe selects another icon",
+    (await touchPage
+      .locator(".home-shortcut.selected")
+      .getAttribute("data-shortcut")) !== before,
+  );
+  await tc.evaluate((el) => el.scrollTo({ left: 0, behavior: "instant" }));
+  await touchPage.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-shortcut=appearance]")
+        ?.getAttribute("aria-current") === "true",
+  );
+  check(
+    "carousel wraps at boundary",
+    await tc.evaluate(
+      (el) => Math.abs(el.scrollLeft - (6 * el.clientWidth) / 3) < 2,
+    ),
+  );
+  await touchContext.close();
   check("no page errors or backend calls", errors.length === 0);
   console.log(
     JSON.stringify({ passed: checks.length, checks, errors }, null, 2),
