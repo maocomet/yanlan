@@ -12,6 +12,7 @@ import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMess
 
 /** ContextAssembler 输入。 */
 export interface ContextAssembleInput {
+  unsupportedAttachments?: "placeholder";
   /** 目标 Agent（读取 `agent_profile.system_prompt`）。 */
   agentId: string;
   /** 目标会话。 */

@@ -4,6 +4,7 @@ import {
   buildTriggerPartsByMessage,
   loadTriggerAttachments,
   validatePartsAgainstCapabilities,
+  downgradeUnsupportedParts,
   type AttachmentPartsDeps,
 } from './attachment-parts.js';
 import { HistoryBuilder } from './history.js';
@@ -65,7 +66,7 @@ export class ContextAssembler {
         this.deps.attachmentParts,
         triggers.map((t) => t.id),
       );
-      triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model);
+      triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
 
     const rounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId);
@@ -85,7 +86,7 @@ export class ContextAssembler {
           messageId: h.messageId,
           role: h.role,
           content: h.content,
-          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: h.parts } : {}),
+          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
           isTrigger: false,
         });
       }

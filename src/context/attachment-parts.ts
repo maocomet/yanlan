@@ -92,12 +92,24 @@ export async function loadTriggerAttachments(
   return { links, assets, derivatives };
 }
 
+/** Explicitly tell the text model that the attachment was not inspected. */
+export function placeholderPart(asset: {id:string;originalName:string;mimeType:string;sizeBytes?:number;sha256?:string}, model:string): NormalizedContentPart {
+  return {type:'derived_text',attachmentId:asset.id,source:'placeholder',filename:asset.originalName,
+    text:`[附件占位：${asset.originalName}；当前模型 ${model} 无法读取此附件，未提供附件内容。请勿假装看过。]`,
+    processing_mode:'derived_text',metadata:{processing_mode:'placeholder',reason:'unsupported_modality'},sizeBytes:asset.sizeBytes,sha256:asset.sha256};
+}
+export function downgradeUnsupportedParts(parts:NormalizedContentPart[],caps:AttachmentCapabilities,model:string):NormalizedContentPart[] {
+  return parts.map(p => (p.type==='image'&&!caps.image)||(p.type==='file'&&!caps.file)||(p.type==='audio'&&!caps.audio)
+    ? placeholderPart({id:p.attachmentId,originalName:p.filename || '附件',mimeType:p.mimeType,sizeBytes:p.sizeBytes,sha256:p.sha256},model):p);
+}
+
 /** 能力校验通过后构建单附件 content part；不支持 / 未就绪 / 失败 → 抛 AppError。 */
 export function buildPartForAttachment(
   asset: AttachmentAssetRow,
   derivatives: AttachmentDerivativeRow[],
   caps: AttachmentCapabilities,
   model: string,
+  fallback = false,
 ): NormalizedContentPart {
   if (asset.status !== 'ready' || asset.ownerUserId === null) {
     throw new AppError('attachment_processing', {
@@ -105,6 +117,15 @@ export function buildPartForAttachment(
       userMessage: '附件尚未就绪或已不可用，请重新上传后再试',
       technicalDetails: { attachment_id: asset.id, status: asset.status, model },
     });
+  }
+  if (fallback) {
+    const supported=asset.kind==='image'?caps.image:asset.kind==='audio'?caps.audio:caps.file;
+    if (!supported) {
+      const derived=derivatives.find(d=>d.kind===(asset.kind==='pdf'?'pdf_text':'audio_transcript'));
+      if (['pdf','audio'].includes(asset.kind) && derived?.status==='ready' && derived.textContent?.trim())
+        return {type:'derived_text',attachmentId:asset.id,source:asset.kind as 'pdf'|'audio',text:derived.textContent,filename:asset.originalName,derivativeId:derived.id,processing_mode:'derived_text'};
+      return placeholderPart({id:asset.id,originalName:asset.originalName,mimeType:asset.mimeType,sizeBytes:asset.sizeBytes,sha256:asset.sha256},model);
+    }
   }
   switch (asset.kind) {
     case 'image': {
@@ -228,6 +249,7 @@ export function buildTriggerPartsByMessage(
   data: TriggerAttachmentData,
   caps: AttachmentCapabilities,
   model: string,
+  fallback = false,
 ): Map<string, NormalizedContentPart[]> {
   const linkByMessage = new Map<string, MessageAttachmentRow[]>();
   for (const l of data.links) {
@@ -248,7 +270,7 @@ export function buildTriggerPartsByMessage(
     for (const l of links) {
       const asset = assetById.get(l.attachmentId);
       if (asset === undefined) continue; // 防御：FK restrict 下关联不应悬空
-      parts.push(buildPartForAttachment(asset, derivativeByAttachment.get(l.attachmentId) ?? [], caps, model));
+      parts.push(buildPartForAttachment(asset, derivativeByAttachment.get(l.attachmentId) ?? [], caps, model, fallback));
     }
     if (parts.length > 0) out.set(messageId, parts);
   }

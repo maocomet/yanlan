@@ -183,6 +183,7 @@ export class GenerationCreateService {
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
       attachmentCapabilities,
+      ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const} : {}),
       model: runtimeConfig.model,
     });
 

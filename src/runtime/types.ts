@@ -87,7 +87,7 @@ export type NormalizedContentPart =
   | {
       type: 'derived_text';
       attachmentId: string;
-      source: 'pdf' | 'audio';
+      source: 'pdf' | 'audio' | 'placeholder';
       text: string;
       sha256?: string;
       /** 展示名（original_name，已清洗；SSE 附件元数据用）。 */
