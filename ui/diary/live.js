@@ -108,19 +108,44 @@
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(body);
     }
-    let response;
+    const method = (options.method || "GET").toUpperCase();
+    const reading = method === "GET" || method === "HEAD";
+    const signal = options.signal || AbortSignal.timeout(
+      reading || path === "/auth/login" || path === "/auth/refresh" ? 20000 : 30000,
+    );
+    let response, data;
     try {
       response = await fetch("/api/v1" + path, {
         ...options,
-        signal: options.signal || ((!options.method || options.method === "GET" || path === "/auth/login" || path === "/auth/refresh") ? AbortSignal.timeout(20000) : undefined),
+        signal,
         body,
         headers,
         credentials: "same-origin",
         cache: "no-store",
         redirect: "error",
       });
-    } catch {
-      throw new Error("网络连接中断，未确认保存结果；请重试同一次操作");
+      // A body interrupted after HTTP headers is a failed request too. Never
+      // turn it into an empty object and mistakenly report a successful save.
+      const text = response.status === 204 ? "" : await response.text();
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        if (response.ok) {
+          const error = new Error("服务器返回了无法识别的内容，请重新打开页面；保存结果需要核对");
+          error.code = "invalid_api_response";
+          throw error;
+        }
+        data = {};
+      }
+    } catch (cause) {
+      if (cause.code === "invalid_api_response") throw cause;
+      const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
+      const error = new Error(reading
+        ? timedOut ? "读取超时，服务器未及时响应；请重试打开" : "读取时网络连接中断，请重试打开"
+        : timedOut ? "提交超时，保存结果尚未确认；请先核对，不要重复提交" : "提交时网络连接中断，保存结果尚未确认；请先核对，不要重复提交");
+      error.code = timedOut ? "network_timeout" : "network_interrupted";
+      error.outcomeUnknown = !reading;
+      throw error;
     }
     if (response.status === 401 && retry && !path.startsWith("/auth/")) {
       refreshPromise ??= request(
@@ -130,7 +155,12 @@
       )
         .then(
           () => true,
-          () => false,
+          (error) => {
+            // Refresh transport failures and 429/5xx do not prove that the
+            // session expired. Keep the current screen, drafts and pending send.
+            if (error.status === 401) return false;
+            throw error;
+          },
         )
         .finally(() => (refreshPromise = null));
       if (await refreshPromise) return request(path, options, false);
@@ -140,8 +170,6 @@
       }
       throw new Error("登录已失效，请重新登录");
     }
-    const data =
-      response.status === 204 ? {} : await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = data.error || {};
       const e = new Error(

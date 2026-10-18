@@ -136,3 +136,5 @@ body[data-mode="live"] .composer-note {
 .reply-footer .reply-versions button,.reply-footer .reply-versions small{font-size:inherit}
 .reply-footer .regenerate-icon{display:grid;place-items:center;width:2.1em;height:2.1em;padding:.35em;border:0;background:transparent;color:inherit}
 .regenerate-icon svg{width:1.35em;height:1.35em;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+
+.resource-headers fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

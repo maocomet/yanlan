@@ -172,7 +172,7 @@
       path = "/mcp-servers/" + enc(item.id);
     root.innerHTML =
       scope +
-      `<form class="form" data-edit-mcp>${field("名称", "name", item.name)}${field("服务器 URL", "url", item.url, "url")}<button class="primary">保存连接</button></form><div data-live-global-mcp><label class="switch">全局启用连接<input type="checkbox" name="live-global-mcp" ${item.enabled ? "checked" : ""}></label></div><section class="resource-headers" data-header-editor><h2>自定义请求头</h2><p class="fineprint">值由服务器加密保存，重新打开只显示名称。留空保留已保存的值。Authorization 仅适用于无内置认证的连接。</p><form data-headers><div data-rows></div><div class="actions"><button type="button" data-add>＋ 添加请求头</button><button class="primary">加密保存请求头</button></div></form></section><div class="actions"><button type="button" data-test>连接测试</button><button type="button" data-discover>发现工具</button></div><div data-discovered-tools></div>${status}`;
+      `<form class="form" data-edit-mcp>${field("名称", "name", item.name)}${field("服务器 URL", "url", item.url, "url")}<button class="primary">保存连接</button></form><div data-live-global-mcp><label class="switch">全局启用连接<input type="checkbox" name="live-global-mcp" ${item.enabled ? "checked" : ""}></label></div><section class="resource-headers" data-header-editor><h2>自定义请求头</h2><p class="fineprint">值由服务器加密保存，重新打开只显示名称。留空保留已保存的值。Authorization 仅适用于无内置认证的连接。</p><p class="inline-status" data-header-status role="status">正在读取请求头…</p><button class="quiet" type="button" data-retry-headers hidden>重试读取请求头</button><form data-headers><fieldset disabled data-header-fields><div data-rows></div><div class="actions"><button type="button" data-add>＋ 添加请求头</button><button class="primary">加密保存请求头</button></div></fieldset></form></section><div class="actions"><button type="button" data-test>连接测试</button><button type="button" data-discover>发现工具</button></div><div data-discovered-tools></div>${status}`;
     const { bind, toggle } = context(root, host);
     toggle(item, path, "live-global-mcp");
     bind(root.querySelector("[data-edit-mcp]"), "submit", async (_, fd) => {
@@ -182,9 +182,32 @@
       item.name = name;
       item.url = url;
     });
-    const headers = (await api(path + "/headers")).headers || [];
-    if (!root.isConnected) return;
     const rows = root.querySelector("[data-rows]");
+    const fields = root.querySelector("[data-header-fields]");
+    const headerStatus = root.querySelector("[data-header-status]");
+    const retryHeaders = root.querySelector("[data-retry-headers]");
+    let loadingHeaders = false;
+    async function loadHeaders() {
+      if (loadingHeaders) return;
+      loadingHeaders = true;
+      fields.disabled = true;
+      retryHeaders.hidden = true;
+      headerStatus.textContent = "正在读取请求头…";
+      try {
+        const headers = (await api(path + "/headers")).headers || [];
+        if (!root.isConnected) return;
+        rows.replaceChildren();
+        (headers.length ? headers : [{}]).forEach(add);
+        fields.disabled = false;
+        headerStatus.textContent = "请求头已读取；敏感值不回显";
+      } catch (error) {
+        if (!root.isConnected) return;
+        headerStatus.textContent = "请求头未读取，暂时不能编辑：" + error.message;
+        retryHeaders.hidden = false;
+      } finally {
+        loadingHeaders = false;
+      }
+    }
     const add = (h = {}) => {
       const row = document.createElement("div");
       row.className = "header-pair";
@@ -195,7 +218,7 @@
       row.querySelector("[data-remove]").onclick = () => row.remove();
       rows.append(row);
     };
-    (headers.length ? headers : [{}]).forEach(add);
+    retryHeaders.onclick = () => void loadHeaders();
     root.querySelector("[data-add]").onclick = () => add();
     bind(root.querySelector("[data-headers]"), "submit", async () => {
       const headers = [...rows.children].map((row) => {
@@ -214,8 +237,7 @@
           .forEach((n) => (n.value = ""));
       }
       if (!root.isConnected) return;
-      rows.replaceChildren();
-      ((await api(path + "/headers")).headers || []).forEach(add);
+      await loadHeaders();
     });
     bind(root.querySelector("[data-test]"), "click", async () => {
       const result = await api(path + "/test", { method: "POST" });
@@ -234,6 +256,9 @@
           "。伙伴授权页会重新读取工具目录。";
       return "工具发现请求已完成，请查看上述状态";
     });
+    // Bind independent actions before awaiting optional header metadata. A lost
+    // metadata read must never leave visible buttons without event handlers.
+    await loadHeaders();
   }
   window.YanlanDiaryResources = { provider, server };
 })();

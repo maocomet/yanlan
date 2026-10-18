@@ -677,8 +677,28 @@ const browser = await chromium.launch({
     "/tmp/yanlan-v03-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
 });
 try {
-  const p = await browser.newPage({ viewport: { width: 390, height: 844 } }),
+  const touchAudit = process.env.YANLAN_TOUCH_AUDIT === "1";
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 },
+    ...(touchAudit ? { hasTouch: true, isMobile: true } : {}) }),
     errors = [];
+  const touchActions = [];
+  if (touchAudit) {
+    await p.exposeFunction("__yanlanRecordTouch", action => touchActions.push(action));
+    // Use real touchscreen taps for ordinary actions, rather than desktop clicks
+    // merely rendered into a narrow viewport. Preserve explicit context-menu tests.
+    const locatorPrototype = Object.getPrototypeOf(p.locator("body"));
+    const click = locatorPrototype.click;
+    locatorPrototype.click = function(options = {}) {
+      return options.button && options.button !== "left"
+        ? click.call(this, options) : this.tap(options);
+    };
+    await p.addInitScript(() => {
+      document.addEventListener("click", e => {
+        const b = e.target.closest("button,[data-action]");
+        if (b) void window.__yanlanRecordTouch({action:b.dataset.action || b.type || "button", trusted:e.isTrusted});
+      }, true);
+    });
+  }
   p.setDefaultTimeout(15000);
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("dialog", (d) => d.accept());
@@ -1690,6 +1710,11 @@ try {
     (await p.locator("#live-login").count()) === 1 &&
       (await p.locator(".message-text").count()) === 0,
   );
+  if (touchAudit) {
+    console.log(JSON.stringify({touchscreen_audit:true,
+      activations:touchActions.length, trusted:touchActions.filter(a => a.trusted).length,
+      actions:[...new Set(touchActions.map(a => a.action))].sort()}));
+  }
   check("no browser errors", errors.length === 0);
   console.log(
     JSON.stringify(
