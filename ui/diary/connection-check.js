@@ -1,7 +1,8 @@
 (() => {
   const result = document.getElementById("result");
   const button = document.getElementById("copy");
-  const lines = ["检查地址：" + location.origin, "时间：" + new Date().toISOString(),
+  const lines = ["诊断版本：2（含协议与分阶段耗时）", "资源版本：" + document.body.dataset.revision,
+    "检查地址：" + location.origin, "时间：" + new Date().toISOString(),
     "浏览器：" + navigator.userAgent,
     "Service Worker 控制页面：" + (navigator.serviceWorker?.controller ? "是" : "否")];
   let active = 0;

@@ -125,9 +125,9 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       );
       return;
     }
-    if (name === "/connection-check") {
+    if (name === "/connection-check" || name === "/connection-check-v2") {
       const html = (await readFile(path.join(root, "connection-check.html"), "utf8"))
-        .replace("__ASSET_REVISION__", assetVersion);
+        .replaceAll("__ASSET_REVISION__", assetVersion);
       res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" });
       res.end(req.method === "HEAD" ? undefined : html);
       return;
@@ -162,6 +162,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     }
     if (name === "/manifest.webmanifest")
       file = path.join(root, "pwa/manifest.webmanifest");
+    else if (name === "/connection-check-v2.js")
+      file = path.join(root, "connection-check.js");
     else if (["/pwa/install.js", "/pwa/sw.js", "/pwa/icon.svg", "/pwa/icon-192.png", "/pwa/icon-512.png"].includes(name))
       file = path.join(root, name.slice(1));
     else if (

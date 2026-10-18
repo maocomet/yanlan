@@ -41,3 +41,11 @@
 为验证该线索，诊断脚本追加 Resource Timing 的实际 nextHopProtocol、DNS、建连、等待首字节与下载时间；0可能为复用，未知不伪填真实数据。仍只检查公开资源、不带 Cookie。正常、503、网络失败及计时格式的隔离浏览器检查全部通过；等待手机正式入口的新报告。
 
 计时增强版本 `09518f46895dad54f75a1a2978b8dec2bc000843` 已仅更新前端部署。服务器侧真实 Chromium 打开正式诊断，报告完成、有阶段数据、实际协议 h3、零浏览器异常。这也说明不能泛称 HTTP/3 本身有故障；需要手机实测确认其协议与等待阶段。未更改任何 zone 级协议或安全设置。
+
+## 15:20 手机报告与诊断版本修正
+
+用户报告正式入口第一轮入口1509ms/后端1512ms，公开脚本和第二轮入口/后端均超过10秒。报告仍是旧版结尾，没有新增协议/阶段数据，不能据此判断手机实际采用 h2/h3。可能是旧页面或缓存脚本，具体缓存层未确认。
+
+检查发现诊断 HTML 的脚本引用尚未版本化，是本方遗漏；修正为独立 `/connection-check-v2` 页面别名、`/connection-check-v2.js?rev=<release>` 脚本路径，并在复制结果中显示“诊断版本：2”和资源版本。独立路径避免与旧无版本脚本混淆，模板全部替换版本占位符。正常/失败/版本标记/静态缓存隔离测试通过。
+
+查阅 [Cloudflare 官方协议排错](https://developers.cloudflare.com/speed/optimization/protocol/troubleshooting/protocol-troubleshooting/#chrome-stalls-or-fails-only-on-http3)：Chrome 在部分 HTTP/3 场景可出现长时间挂起，官方建议临时在 chrome://flags 禁用 QUIC 做对照；仅是下一项验证，不宣称当前用户已命中该问题。已请用户只调整手机 Chrome 的该项，Relaunch 后对比正式入口，测试后可恢复 Default。未擅自关闭整个 maomao.im 的 HTTP/3，未改其他项目或降低 HTTPS 校验。

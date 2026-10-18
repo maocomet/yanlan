@@ -16,6 +16,9 @@ test("only versioned public assets receive immutable cache; private requests sta
     const root = await fetch(base + "/");
     assert.match(root.headers.get("cache-control"), /no-store/);
     const html = await root.text();
+    const diagnostic = await (await fetch(base + "/connection-check")).text();
+    assert.doesNotMatch(diagnostic,/__ASSET_REVISION__/);
+    assert.match(diagnostic,/connection-check-v2\.js\?rev=/);
     assert.match(html, /data-boot-status/);
     const script = html.match(/<script src="(\/live\.js\?rev=[^"]+)" defer>/)?.[1];
     assert.ok(script);

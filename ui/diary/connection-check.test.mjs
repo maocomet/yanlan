@@ -17,8 +17,10 @@ try {
  const base=`http://127.0.0.1:${server.address().port}`;
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.context().addCookies([{name:'yanlan_session',value:'fictional-not-sent',url:base}]);
- await page.goto(base+'/connection-check');
+ await page.goto(base+'/connection-check-v2');
  await page.locator('#copy:enabled').waitFor();
+ assert.match(await page.locator('#result').innerText(),/诊断版本：2/);
+ assert.ok((await page.locator('script[src]').getAttribute('src')).includes('?rev='));
  assert.match(await page.locator('#result').innerText(),/入口连接 1：HTTP 200/);
  assert.match(await page.locator('#result').innerText(),/后端连接 1：HTTP 200/);
  assert.match(await page.locator('#result').innerText(),/协议 .*；DNS \d+ms；建连 \d+ms；等待首字节/);
