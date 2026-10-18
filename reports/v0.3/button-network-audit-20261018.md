@@ -45,3 +45,9 @@
 保留备用入口供使用，保留US2旧部署及所有备份，不清理测试数据。当前没有Cloudflare账户管理连接，不能自行检查或更改其控制面；不要索取Token正文，或用整站关闭安全/协议的方式影响其他项目。后续可在仅影响Yanlan的受控方案中对照正式hostname；正式域名仍保持未修复状态。
 
 官方参考：[Tunnel排错与健康状态](https://developers.cloudflare.com/tunnel/troubleshooting/)、[Cloudflare排查资料范围](https://developers.cloudflare.com/support/troubleshooting/general-troubleshooting/gathering-information-for-troubleshooting-sites/)。HAR/NetLog可能包含敏感请求，不要求用户上传未脱敏的登录态抓包。
+
+## 部署与回退
+
+代码 `5450444db93a6136e9308acd5dae31f1a9f524b7` 已推送独立分支 `codex/yanlan-button-network-audit`，通过原更新脚本只重启 `yanlan-paper-ui-review.service`。随后只读验证 CC本机、正式、备用三个入口的首页/live.js/resources.js 均200且各文件SHA256逐一相同，包含本次修复；未登录agents均401。Yanlan前端、后端、独立Worker与RikkaHubGateway/Worker均active，没有重启隧道、后端或Worker。
+
+旧版 `68d7ac47054628847295317c0eabcef086252680` 保留，新release目录中的 `previous-frontend-unit.txt` 为回退单元快照。仅恢复该单元并重启前端即可，不涉及数据回退。服务器侧上线核对通过；手机按钮和真实配置保存仍待人工验证，正式域名访问故障没有声称解决。
