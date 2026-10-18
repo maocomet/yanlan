@@ -1419,6 +1419,8 @@ try {
   await p.getByLabel('发送消息',{exact:true}).waitFor({timeout:30000});
   check('reconnect retrieves completed original reply despite final message read failure',finalReadFailures===1 && data.generations.size===beforeRecovery+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
   await p.unroute('**/api/v1/**');
+  // Observe real-time external stages without the earlier artificial SSE buffering.
+  await p.unroute('**/generations/*/stream');
   // External/Claude P must recover without the API-only last-turn or saved active preference.
   const recoveryAgent=data.conversations.find(c=>c.id===cid).agent_id;
   const priorRuntime=data.runtime[recoveryAgent];
