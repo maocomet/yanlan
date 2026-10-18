@@ -24,6 +24,8 @@
       usage?.accuracy === "estimated"
         ? "供应商估算用量；— 表示未提供"
         : "供应商报告用量；— 表示未提供，不代表零";
+    if (usage?.derived_fields?.includes("input_tokens"))
+      label.title += "；输入为未缓存＋缓存读取＋缓存写入的总量，缓存读取为其中一部分";
     if (usage?.accuracy === "estimated")
       label.textContent = "≈ " + label.textContent;
     return root;

@@ -7,13 +7,20 @@ export function publicResultUsage(raw: unknown): ExternalUsage | undefined {
     typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null;
   const inputTokens = count(input.input_tokens),
     outputTokens = count(input.output_tokens),
-    cacheRead = count(input.cache_read_input_tokens);
+    cacheRead = count(input.cache_read_input_tokens),
+    cacheCreation = count(input.cache_creation_input_tokens);
+  // Anthropic's input_tokens excludes both cached categories. Show comparable
+  // total input, derived only when all three official counters are available.
+  const sum = inputTokens !== null && cacheRead !== null && cacheCreation !== null
+    ? inputTokens + cacheRead + cacheCreation : null;
+  const totalInput = sum !== null && Number.isSafeInteger(sum) ? sum : null;
   if (inputTokens === null && outputTokens === null && cacheRead === null)
     return;
   return {
-    input_tokens: inputTokens,
+    input_tokens: totalInput ?? inputTokens,
     output_tokens: outputTokens,
     cache_read_tokens: cacheRead,
     accuracy: "official",
+    ...(totalInput !== null ? {derived_fields:["input_tokens"]} : {}),
   };
 }
