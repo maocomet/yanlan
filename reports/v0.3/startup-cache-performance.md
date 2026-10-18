@@ -30,3 +30,11 @@
 更新后刷新正式网页；PWA 完全关闭后重新打开。首次新版本仍需下载，之后相同版本可复用静态缓存。检查开屏阶段、切页和伙伴基础信息，确认聊天及草稿仍正常。不需要清站点数据或卸载应用。
 
 这不是完整离线应用：启动仍要联网认证和读取真实配置。较多伙伴、很长的历史分页或手机到 Cloudflare 的高延迟仍可能慢。此次修复不把权限/聊天写入本地离线缓存；不伪称已在用户 vivo 真机上复现或验收。
+
+## 实际部署与公开入口验证
+
+代码提交 `ff3b5507d202c9b43f14c3eb77339929d377eacd`，分支 `codex/yanlan-navigation-performance` 已推送。只切换并重启 `yanlan-paper-ui-review.service`，前端上一版本 `b70267bc09c1032bb7120fde1a7e1bb93de5b474` 与新目录中的 `previous-frontend-unit.txt` 保留用于回退；后端、Worker、数据库、域名和其他项目均未修改。
+
+正式域名实测：版本 app.js gzip 下载 27,156 字节，版本字体 CSS gzip 30,785 字节，均返回 `public, max-age=31536000, immutable`；Worker 仍 no-store/no-transform；带相同 rev 参数访问 conversations 返回 401、no-store/no-transform、无 ETag。相关 Yanlan 与 RikkaHub 服务均 active。
+
+干净的服务器侧 Chromium 手机尺寸窗口实测正式域名登录页：首次 38 项公开资源合计 transferSize 923,576 字节、DOMContentLoaded 550ms；同窗口正常刷新后 38 项均从浏览器缓存读取、transferSize 合计 0、DOMContentLoaded 162ms，两次均无浏览器异常。此统计不包含根 HTML/API 流量，也不是用户手机的实测结果，不能将 162ms 宣称为所有设备的打开速度。没有登录真实账号或调用模型。
