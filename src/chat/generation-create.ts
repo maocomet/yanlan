@@ -559,6 +559,7 @@ export class GenerationCreateService {
     }
     return resolveAttachmentCapabilities({
       provider,
+      model: runtimeConfig.model,
       inputModalities,
       capabilities: (runtimeConfig.capabilities ?? {}) as Record<string, unknown> | null,
     });

@@ -665,4 +665,24 @@ describe('Gate 2b · DeepSeek Runtime（fake 端点）', () => {
     expect(terminalTypes(sink.types())).toEqual(['generation.error']);
     expect(m.requests).toHaveLength(1);
   });
+  it('sends real Flash images and mixed text in streaming and non-streaming wire without rewriting the model',async()=>{
+    const m=await startMock({defaultScenario:'normal'});
+    const req=makeRequest({model:'deepseek-flash',messages:[{messageId:'fictional-image',role:'user',content:'fictional caption',isTrigger:true,parts:[{type:'image',attachmentId:'fictional-png',mimeType:'image/png',dataUrl:'data:image/png;base64,aGVsbG8='},{type:'derived_text',source:'text_file',attachmentId:'fictional-text',text:'fictional document'}]}]});
+    const rt=makeRuntime(m.baseUrl);
+    expect((await rt.generate(req)).status).toBe('completed');
+    expect((await rt.stream({...req,generationId:'fictional-second'},{sink:new CaptureSink().sink})).status).toBe('completed');
+    for(const r of m.requests){
+      expect(r.body.model).toBe('deepseek-flash');
+      expect((r.body.messages as Array<Record<string,unknown>>)[1].content).toEqual([{type:'text',text:'fictional caption'},{type:'image_url',image_url:{url:'data:image/png;base64,aGVsbG8='}},{type:'text',text:'fictional document'}]);
+    }
+  });
+  it('rejects native image on Pro, unknown model, wrong role or missing bytes before outbound',async()=>{
+    const m=await startMock();
+    for(const [model,role,dataUrl] of [['deepseek-v4-pro','user','data:image/png;base64,aA=='],['unknown','user','data:image/png;base64,aA=='],['deepseek-flash','assistant','data:image/png;base64,aA=='],['deepseek-flash','user',undefined]] as const){
+      const req=makeRequest({model,messages:[{messageId:'fictional-image',role,content:'fictional',isTrigger:true,parts:[{type:'image',attachmentId:'fictional-image',mimeType:'image/png',dataUrl}]}]});
+      await expect(makeRuntime(m.baseUrl).generate(req)).rejects.toThrow();
+    }
+    expect(m.requests).toHaveLength(0);
+  });
+
 });

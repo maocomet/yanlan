@@ -1,3 +1,4 @@
+import { deepSeekSupportsImages } from '../runtime/deepseek/capabilities.js';
 import { ModelDiscoveryError, type NormalizedProviderModel } from './types.js';
 
 /**
@@ -123,7 +124,7 @@ export function parseOpenRouterModels(parsed: unknown): NormalizedProviderModel[
 /**
  * DeepSeek 官方 `GET /models` 解析。响应 `data[]` 仅含 `{ id, object, owned_by }`；
  * 不提供 display_name / context_length / modalities / pricing / parameters——
- * 一律 null / []（不猜测，Gate 2 runtime 按官方当前契约做能力白名单映射）。
+ * 缺字段保持 null / []；仅精确 Flash 型号按已核实的官方 Vision 契约补充图片模态。
  * **模型 ID 保留上游真实 ID**（如 deepseek-chat），禁止硬编码停用/未来可能变化的模型名。
  */
 export function parseDeepSeekModels(parsed: unknown): NormalizedProviderModel[] {
@@ -137,7 +138,7 @@ export function parseDeepSeekModels(parsed: unknown): NormalizedProviderModel[] 
         id,
         displayName: null,
         contextLength: null,
-        inputModalities: [],
+        inputModalities: deepSeekSupportsImages(id) ? ["text", "image"] : [],
         outputModalities: [],
         supportedParameters: [],
         pricing: null,

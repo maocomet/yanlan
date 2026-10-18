@@ -1,3 +1,4 @@
+import { deepSeekSupportsImages } from './capabilities.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
@@ -287,7 +288,7 @@ export class DeepSeekRuntime implements ChatRuntime {
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
   private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
     const messages: Array<Record<string, unknown>> = [{ role: 'system', content: req.systemPrompt }];
-    for (const m of req.messages) messages.push(this.buildWireMessage(m));
+    for (const m of req.messages) messages.push(this.buildWireMessage(m, req.model || this.model));
     // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
     // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
     if (req.toolContext !== undefined && req.toolContext.length > 0) {
@@ -296,32 +297,22 @@ export class DeepSeekRuntime implements ChatRuntime {
     return messages;
   }
 
-  /**
-   * 单条消息 → DeepSeek wire message（§3.2/§5.3：官方当前**只接受字符串文本**）。
-   * - 纯文本（parts 缺省/空）→ `{ role, content: string }`（完全向后兼容）；
-   * - 附件消息：derived_text（PDF 提取 / 音频转写）→ 明确走派生文本，拼接进 content
-   *   （`processing_mode='derived_text'` 已在快照 / SSE 元数据显式标记，不冒充原生能力）；
-   * - image / file / audio → **快速失败**（禁止伪造兼容；能力校验层已本地 422
-   *   unsupported_attachment，此处防御性兜底）。
-   */
-  private buildWireMessage(m: NormalizedInputMessage): Record<string, unknown> {
-    if (m.parts === undefined || m.parts.length === 0) {
-      return { role: m.role, content: m.content };
+  /** Keep text wire unchanged; only documented Flash user images use image_url. */
+  private buildWireMessage(m: NormalizedInputMessage, model: string | undefined): Record<string, unknown> {
+    if (!m.parts?.length) return {role:m.role,content:m.content};
+    const parts:Record<string,unknown>[]=[],texts:string[]=[];
+    if(m.content!==''){parts.push({type:'text',text:m.content});texts.push(m.content);}
+    let images=false;
+    for(const p of m.parts){
+      if(p.type==='derived_text'||p.type==='text'){
+        if(p.text!==''){parts.push({type:'text',text:p.text});texts.push(p.text);}
+      }else if(p.type==='image' && m.role==='user' && deepSeekSupportsImages(model)){
+        if(!p.dataUrl || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(p.dataUrl))
+          throw new ChatRuntimeError('provider_error','DeepSeek image bytes are unavailable or invalid');
+        parts.push({type:'image_url',image_url:{url:p.dataUrl}});images=true;
+      }else throw new ChatRuntimeError('provider_error',`DeepSeek model does not accept this ${p.type} content part`);
     }
-    const texts: string[] = [];
-    if (m.content !== '') texts.push(m.content);
-    for (const p of m.parts) {
-      if (p.type === 'derived_text' || p.type === 'text') {
-        if (p.text !== '') texts.push(p.text);
-        continue;
-      }
-      // image / file / audio：DeepSeek 官方契约当前仅接受字符串文本 → 快速失败（不静默丢弃、不伪造 wire）。
-      throw new ChatRuntimeError(
-        'provider_error',
-        `DeepSeek does not accept ${p.type} content part (attachment ${p.attachmentId}); use derived text or a multimodal provider`,
-      );
-    }
-    return { role: m.role, content: texts.join('\n') };
+    return {role:m.role,content:images?parts:texts.join('\n')};
   }
 
   /**

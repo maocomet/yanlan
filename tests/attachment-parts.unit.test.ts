@@ -258,3 +258,13 @@ describe('API unsupported attachment placeholders',()=>{
   expect(()=>buildPartForAttachment(asset({status:'deleted'}),[],NO_CAPS,'text',true)).toThrow();
  });
 });
+
+describe('documented DeepSeek Flash vision',()=>{
+ it('enables only documented exact Flash ID, even with stale discovery metadata',()=>{
+  expect(resolveAttachmentCapabilities({provider:'deepseek',model:'deepseek-flash',inputModalities:[]})).toEqual({image:true,file:false,audio:false});
+  for(const model of ['deepseek-v4-pro','deepseek-chat','unknown','deepseek-flash-made-up'])expect(resolveAttachmentCapabilities({provider:'deepseek',model,capabilities:{image:true,file:true,audio:true}})).toEqual(NO_CAPS);
+ });
+ it('keeps unknown document formats as placeholders even when file capability means PDF',()=>{
+  expect(buildPartForAttachment(asset({kind:'other',originalName:'fictional.docx'}),[],ALL_CAPS,'fictional',true)).toMatchObject({type:'derived_text',source:'placeholder'});
+ });
+});
