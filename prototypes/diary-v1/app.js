@@ -298,7 +298,7 @@
         route.page,
       );
     const left = chatting
-      ? '<button class="session-entry" data-action="sessions" aria-label="会话列表">☷ 会话</button>'
+      ? '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>'
       : primary
         ? '<span class="header-spacer" aria-hidden="true"></span>'
         : '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>';
@@ -668,15 +668,23 @@
       thoughtId = "thought-" + id,
       open = expandedThoughts.has(id);
     const thinking = m.role === "assistant" && (m.thought || m.pending);
-    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.pending ? inkStatus() : ""}</article>`;
+    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span>` : ""}${m.pending ? inkStatus() : ""}</article>`;
+  }
+  function generationLabel() {
+    return ({sending:"发送中", replying:"回复中", stopping:"停止中"})[generation?.phase] || "思考中";
   }
   function inkStatus() {
-    return '<div class="ink-status" role="status" aria-label="正在生成回复"><i></i><i></i><i></i></div>';
+    return `<div class="ink-status" role="status" aria-label="正在生成回复" data-phase="${generation?.phase || "thinking"}"><span class="ink-status-label">${generationLabel()}</span><span class="ink-dots" aria-hidden="true"><i></i><i></i><i></i></span></div>`;
   }
   function syncGenerationMarker() {
     const list = document.getElementById("messages");
     if (!list) return;
     const active = generation?.cid === route.cid && !generation.paused;
+    for (const indicator of list.querySelectorAll(".ink-status")) {
+      indicator.dataset.phase = generation?.phase || "thinking";
+      const label = indicator.querySelector(".ink-status-label");
+      if (label && label.textContent !== generationLabel()) label.textContent = generationLabel();
+    }
     let current =
       active && (!live || generation.id) ? conv().messages.at(-1) : null;
     if (current?.role !== "assistant") current = null;

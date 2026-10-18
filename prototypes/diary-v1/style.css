@@ -2361,3 +2361,17 @@ html[data-reduced="true"] .thought-trigger[aria-busy="true"] {
 .message-text pre code {
   font-size: inherit;
 }
+
+/* Match both sides' avatars and keep the user's beside the first bubble line. */
+.message.user {display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:start;gap:10px}
+.message.user .message-text {grid-column:1;grid-row:1;justify-self:end;max-width:100%;min-width:0}
+.message.user .user-avatar {grid-column:2;grid-row:1;width:32px;height:32px;align-self:start}
+.message.user [data-last-turn-editor] {grid-column:1;grid-row:1;min-width:0}
+.form label.appearance-row {display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:16px}
+.form .appearance-row .sketch-field {flex:0 0 62px;width:62px;margin:0}
+.form .appearance-row input {height:38px;min-height:0;padding:5px 2px;box-sizing:border-box}
+.ink-status .ink-status-label {font-size:var(--thought-font,12.48px);color:var(--muted);animation:ink-word-breathe 1.8s ease-in-out infinite}
+.ink-dots {display:inline-flex;align-items:center;gap:5px}
+@keyframes ink-word-breathe {50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce) {.ink-status-label{animation:none!important}}
+html[data-reduced=true] .ink-status-label {animation:none!important}

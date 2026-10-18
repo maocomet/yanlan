@@ -766,17 +766,24 @@ try {
     await p.waitForTimeout(250);
     await p.locator(`[data-shortcut=${id}]`).click();
   };
+  check('chat header returns to previous page and hides idle transport note',await p.locator('.topbar [data-action=back]').count()===1 && !(await p.locator('.composer-note').innerText()).includes('模型额度'));
+
+  await p.route('**/conversations/*/messages',async route=>{if(route.request().method()==='POST')await new Promise(r=>setTimeout(r,450));return route.fallback();});
   await p
     .getByLabel("消息", { exact: true })
     .fill("first-live-protocol-message");
   await click("send");
   await p.getByLabel("停止生成", { exact: true }).waitFor();
+  await p.getByText('发送中',{exact:true}).waitFor();
+  check('API sending label reflects pending user submission',await p.locator('.ink-status-label').innerText()==='发送中');
+  await p.unroute('**/conversations/*/messages');
   await p.getByLabel("发送消息", { exact: true }).waitFor();
   check(
     "real protocol writes message then generation",
     data.messages.c1.filter((m) => m.role === "user").length === 1 &&
       data.generations.size === 1,
   );
+  check('user avatar matches assistant and aligns at top of bubble',await p.evaluate(()=>{const u=document.querySelector('.message.user'),a=document.querySelector('.message.assistant .avatar');const av=u.querySelector('.user-avatar').getBoundingClientRect(),ai=a.getBoundingClientRect(),text=u.querySelector('.message-text').getBoundingClientRect();return av.width===ai.width && av.height===ai.height && av.left>=text.right && Math.abs(av.top-text.top)<2;}));
   check(
     "SSE deltas are decoded and persisted rendering matches",
     (await p.locator(".message-text").last().innerText()).includes(
@@ -1285,7 +1292,10 @@ try {
   };
   const cid = data.conversations.at(-1).id;
   await waitUntil(() => !!data.pref?.data?.diary_v1?.active?.[cid]);
-  await p.waitForTimeout(1100);
+  await p.getByText('思考中',{exact:true}).waitFor();
+  check('API accepted generation shows thinking stage',await p.locator('.ink-status-label').innerText()==='思考中');
+  await p.getByText('回复中',{exact:true}).waitFor();
+  check('API text delta changes status to replying',await p.locator('.ink-status-label').innerText()==='回复中');
   await p.reload();
   await p.locator(".conversation").waitFor();
   await p.getByLabel("发送消息", { exact: true }).waitFor();
@@ -1418,6 +1428,10 @@ try {
   const externalBefore=data.generations.size;
   await p.getByLabel('消息',{exact:true}).fill('slow-reply');await click('send');
   await waitUntil(()=>data.generations.size===externalBefore+1);
+  await p.getByText('思考中',{exact:true}).waitFor();
+  check('external mode uses thinking status after acceptance',await p.locator('.ink-status-label').innerText()==='思考中');
+  await p.getByText('回复中',{exact:true}).waitFor();
+  check('external public text delta changes status to replying',await p.locator('.ink-status-label').innerText()==='回复中');
   data.pref.data.diary_v1.active={};
   await p.reload();await p.locator('.conversation').waitFor();
   await p.getByLabel('发送消息',{exact:true}).waitFor();
@@ -1466,6 +1480,7 @@ try {
       (await p.locator(".page-intro").count()) === 0 &&
       (await p.locator(".appearance-form label").count()) === 2,
   );
+  check('font input stays compact on right in the same row',await p.locator('.appearance-row').evaluate(n=>{const i=n.querySelector('input').getBoundingClientRect(),r=n.getBoundingClientRect();return Math.abs((i.top+i.height/2)-(r.top+r.height/2))<3 && i.width<80 && r.right-i.right<12;}));
   await p.getByRole("switch", { name: "Spark" }).uncheck();
   check("Spark really hides", await p.locator(".floating-spark").isHidden());
   await p.getByLabel("聊天字体大小").fill("28");

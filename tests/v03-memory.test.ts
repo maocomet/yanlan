@@ -70,6 +70,18 @@ const url = resolveTestDatabaseUrl();
         items: [],
       });
     });
+    it("persists edits to all four anchors and rejects cross-assistant writes",async()=>{
+      await s.saveSettings(a,{memory:"managed",tools:{}});
+      const anchors=await s.anchors(a);
+      expect(anchors).toHaveLength(4);
+      for(const m of anchors){
+        const content="虚构资料保存验证 "+m.id;
+        await s.mutate(a,"update",{id:m.id,content,title:m.title,keywords:m.keywords,read_policy:"ALWAYS"});
+        expect((await new ManagedMemoryService(t.db).get(a,m.id)).content).toBe(content);
+        await expect(s.mutate(b,"update",{id:m.id,content:"越权虚构修改"})).rejects.toThrow();
+        expect((await s.get(a,m.id)).content).toBe(content);
+      }
+    });
     it("treats stored legacy OB settings as off without deleting their stored configuration",async()=>{
       await t.pool.query('INSERT INTO agent_settings_v03(agent_id,config) VALUES($1,$2::jsonb)',[a,JSON.stringify({memory:'ob',tools:{legacy_tool:false}})]);
       expect(await s.settings(a)).toEqual({memory:'off',tools:{legacy_tool:false}});

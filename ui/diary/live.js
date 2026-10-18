@@ -499,7 +499,7 @@
       };
       flows.set(cid, f);
       if (ui) {
-        if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id });
+        if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id, phase: f.phase });
         void follow(f).catch(report);
       }
     }
@@ -648,7 +648,7 @@
       );
     if (route.page === "chat") {
       const f = flows.get(route.cid);
-      ui.setGeneration(f ? { cid: f.cid, id: f.id } : null);
+      ui.setGeneration(f ? { cid: f.cid, id: f.id, phase: f.phase } : null);
     }
   }
   function initialRoute() {
@@ -1335,7 +1335,7 @@
     saveAttempt();
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
-    ui.setGeneration({ cid });
+    ui.setGeneration({ cid, phase: "sending" });
     ui.render();
     pendingStatus("发送中…");
     try {
@@ -1376,7 +1376,7 @@
       await loadChat(cid).catch(report);
       attempt = null;
       saveAttempt();
-      ui.setGeneration({ cid, id: flow.id });
+      ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
       ui.render();
       void savePreferences({ active: { [cid]: flow.id } }).catch(report);
       if (flow.cancel) await stopFlow(flow);
@@ -1412,7 +1412,7 @@
     };
     prior?.controller?.abort();
     flows.set(cid, reservation);
-    ui.setGeneration({ cid });
+    ui.setGeneration({ cid, phase: "sending" });
     ui.render();
     try {
       const result = await api(
@@ -1423,7 +1423,7 @@
       reservation.id = result.generation.generation_id;
       reservation.phase = "running";
       await loadChat(cid).catch(report);
-      if (ui.route().cid === cid) ui.setGeneration({ cid, id: reservation.id });
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id: reservation.id, phase: reservation.phase });
       void savePreferences({ active: { [cid]: reservation.id } }).catch(report);
       if (reservation.cancel) await stopFlow(reservation);
       if (flows.get(cid) === reservation)
@@ -1540,6 +1540,11 @@
           ? "工具已返回，继续回复…"
           : "正在调用工具：" + (data.tool_name || ""),
       );
+    if (["message.started", "reasoning.delta", "text.delta", "generation.started"].includes(event) && f.phase !== "stopping") {
+      if (event === "text.delta" && data.delta) f.phase = "replying";
+      else if (f.phase !== "replying") f.phase = "thinking";
+      if (ui.route().cid === f.cid) ui.setGeneration({cid:f.cid,id:f.id,phase:f.phase});
+    }
     if (event === "tool.approval_required")
       ui.showSheet(
         "助手申请更换头像",
@@ -1570,7 +1575,7 @@
         if (++failures >= 4) {
           if (!authenticated || error.status === 401 || error.status === 403 || error.status === 404) throw error;
           if (ui.route().cid === f.cid) {
-            ui.setGeneration({ cid: f.cid, id: f.id });
+            ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
             pendingStatus("网络中断，正在找回原回复；请勿重复发送");
           }
         }
@@ -1787,14 +1792,14 @@
       }
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
-      if (f) ui.setGeneration({ cid: f.cid, id: f.id });
+      if (f) ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
       const note = document.querySelector(".composer-note");
       if (note)
         note.textContent = f
           ? f.phase === "stopping"
             ? "正在停止…"
-            : "正在回复，点 × 停止"
-          : "消息与附件发送到 CC，真实聊天会使用模型额度";
+            : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
+          : "";
       const pending = uploads.get(route.cid) || [];
       document.querySelectorAll(".live-uploads").forEach((n) => n.remove());
       if (pending.length) {

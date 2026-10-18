@@ -28,7 +28,7 @@
   let panel = null,
     card = null,
     id = "",
-    zone = "portal",
+    zone = "stars",
     owner = "ASSISTANT",
     pageIndex = 0,
     cardEpoch = 0,
@@ -102,12 +102,12 @@
     owner = "ASSISTANT";
     zone = ["stars", "sky", "sea"].includes(options.zone)
       ? options.zone
-      : "portal";
+      : "stars";
     panel = document.createElement("section");
     panel.className = "memory-scene";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
-    panel.setAttribute("aria-label", "记忆世界");
+    panel.setAttribute("aria-label", "伙伴记忆");
     document.body.append(panel);
     await render();
   }
@@ -128,18 +128,16 @@
       target = id,
       path = base();
     panel.dataset.zone = zone;
-    panel.innerHTML = `<header><button type="button" data-back aria-label="返回">‹ 返回</button><h1>${{ portal: "记忆世界", stars: "星空", sky: "天空", sea: "海洋" }[zone]}</h1>${zone !== "portal" ? '<div class="memory-header-tools"><button type="button" data-search aria-label="搜索记忆">⌕</button><button type="button" data-new disabled aria-label="新增记忆">＋</button></div>' : "<span></span>"}</header><p data-status role="status"></p><form class="memory-search" data-memory-search ${query ? "" : "hidden"}><input name="query" type="search" aria-label="查找记忆" value="${esc(query)}" placeholder="标题、内容或关键词"><button type="submit">查找</button><button type="button" data-clear-search>清除</button></form><main data-world></main>`;
+    panel.innerHTML = `<header><button type="button" data-back aria-label="返回">‹ 返回</button><h1>${{ stars: "星空", sky: "天空", sea: "海洋" }[zone]}</h1>${zone !== "portal" ? '<div class="memory-header-tools"><button type="button" data-search aria-label="搜索记忆">⌕</button><button type="button" data-new disabled aria-label="新增记忆">＋</button></div>' : "<span></span>"}</header><p data-status role="status"></p><form class="memory-search" data-memory-search ${query ? "" : "hidden"}><input name="query" type="search" aria-label="查找记忆" value="${esc(query)}" placeholder="标题、内容或关键词"><button type="submit">查找</button><button type="button" data-clear-search>清除</button></form><main data-world></main>`;
     panel.querySelector("[data-back]").onclick = () => {
       if (busy) return;
-      if (zone === "portal") clearPrivateState();
-      else void navigate("portal");
+      clearPrivateState();
     };
     panel.onkeydown = (e) => {
       if (e.key === "Escape" && !busy) {
         if (card) {
           dismissCard();
-        } else if (zone === "portal") clearPrivateState();
-        else void navigate("portal");
+        } else clearPrivateState();
       }
       if (e.key === "Tab") {
         const root = card || panel;
@@ -207,13 +205,7 @@
     }
     if (ticket !== epoch || !panel) return;
     const world = panel.querySelector("[data-world]");
-    if (zone === "portal") {
-      world.innerHTML =
-        '<div class="memory-portal"><button type="button" class="realm realm-stars" data-zone="stars"><span>星空<small>档案 · 约定 · 亲密</small></span></button><button type="button" class="realm realm-sky" data-zone="sky"><span>天空<small>日常 · 观点</small></span></button><button type="button" class="realm realm-sea" data-zone="sea"><span>海洋<small>AI 社交 · 猫猫社交</small></span></button><svg class="memory-river" viewBox="0 0 100 160" preserveAspectRatio="none" aria-hidden="true"><path class="river-bank" d="M0 61 Q24 35 46 61 T100 50 M46 61 Q30 89 57 112 T50 160"/><path class="river-current" d="M0 61 Q24 35 46 61 T100 50 M46 61 Q30 89 57 112 T50 160"/></svg></div>';
-      world
-        .querySelectorAll("[data-zone]")
-        .forEach((el) => (el.onclick = () => navigate(el.dataset.zone)));
-    } else if (zone === "stars") {
+    if (zone === "stars") {
       const slots = [
         ["AI_PROFILE", "☾", "AI 档案"],
         ["USER_PROFILE", "✦", "猫猫档案"],
@@ -674,24 +666,33 @@
         show("profile");
       }
     };
-    let startX = null,
-      startY = null;
+    let drag = null, suppressClick = false;
+    body.addEventListener("click", e => {if(suppressClick){e.preventDefault();e.stopImmediatePropagation();suppressClick=false;}}, true);
+    body.style.touchAction = "pan-y";
     body.onpointerdown = (e) => {
-      if (!e.target.closest("input,textarea,button")) {
-        startX = e.clientX;
-        startY = e.clientY;
+      if (e.button !== 0 || e.target.closest("input,textarea,select")) return;
+      drag = {id:e.pointerId,x:e.clientX,y:e.clientY,horizontal:false};
+    };
+    body.onpointermove = (e) => {
+      if (drag?.id !== e.pointerId) return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if (!drag.horizontal && Math.abs(dy)>12 && Math.abs(dy)>Math.abs(dx)) {drag=null;return;}
+      if (!drag.horizontal && Math.abs(dx)>10 && Math.abs(dx)>Math.abs(dy)*1.4) {
+        drag.horizontal=true;
+        body.setPointerCapture(e.pointerId);
       }
     };
     body.onpointerup = (e) => {
-      if (e.target.closest("input,textarea,button")) return;
-      if (startX === null) return;
-      const dx = e.clientX - startX,
-        dy = e.clientY - startY;
-      startX = null;
-      if (Math.abs(dx) < Math.abs(dy) * 1.4) return;
-      if (dx > 50) show("events");
-      else if (dx < -50) show("profile");
+      if (drag?.id !== e.pointerId) return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      drag=null;
+      if (Math.abs(dx)<Math.abs(dy)*1.4) return;
+      if (Math.abs(dx)>45) {suppressClick=true;setTimeout(()=>{suppressClick=false;},350);}
+      if (dx>45) show("events");
+      else if (dx < -45) show("profile");
     };
+    body.onpointercancel = () => {drag=null;};
+    body.onlostpointercapture = (e) => {if (e.target === body) drag=null;};
     show("profile");
   }
   function eventForm(personId, event) {

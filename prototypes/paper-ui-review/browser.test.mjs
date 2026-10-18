@@ -11,7 +11,13 @@ const check = (name, ok) => {
   console.log("PASS", name);
 };
 try {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch:true, isMobile:true });
+  const touch=await page.context().newCDPSession(page);
+  async function swipe(x1,y,x2) {
+    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x1,y}]});
+    for(let i=1;i<=12;i++) await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x1+(x2-x1)*i/12,y}]});
+    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const base = "http://127.0.0.1:" + server.address().port;
@@ -75,6 +81,12 @@ try {
         "示例人物 1",
   );
   const view = page.locator("[data-person-view]");
+  let personBox=await view.boundingBox();
+  await swipe(personBox.x+35,personBox.y+45,personBox.x+145);
+  check('real touch right swipe opens only the selected persons events',await page.locator('.ocean-event').count()===1 && (await view.innerText()).includes('一起交换书签'));
+  personBox=await view.boundingBox();
+  await swipe(personBox.x+145,personBox.y+30,personBox.x+35);
+  check('real touch left swipe restores person profile',(await view.innerText()).includes('第一印象'));
   await view.focus();
   await page.keyboard.press("ArrowRight");
   check(
@@ -215,6 +227,24 @@ try {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
   }
+  await page.evaluate(()=>document.documentElement.style.setProperty('--chat-font','16px'));
+  for(const slot of ['AI_PROFILE','USER_PROFILE','ANNIVERSARIES','INTIMACY_PROFILE']) {
+    await page.locator('[data-demo=stars]').click();
+    await page.locator(`[data-slot=${slot}]`).click();
+    await page.locator('.memory-text').dblclick();
+    const text='触摸保存验证 '+slot;
+    await page.locator('.anchor-editor textarea').fill(text);
+    await page.locator('.star-save').scrollIntoViewIfNeeded();
+    const b=await page.locator('.star-save').boundingBox();
+    const before=await page.evaluate(()=>window.YanlanPaperMock.writes.length);
+    await swipe(b.x+b.width-9,b.y+22,b.x+12);
+    await page.waitForFunction(n=>window.YanlanPaperMock.writes.length===n+1,before);
+    check('touch saves and reloads '+slot,(await page.locator('.memory-text').innerText())===text);
+    await page.keyboard.press('Escape');await page.keyboard.press('Escape');
+  }
+  await page.locator('[data-demo=stars]').click();
+  await page.locator('.memory-scene > header [data-back]').click();
+  check('memory back closes directly without river portal',await page.locator('.memory-scene,.memory-portal').count()===0);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.locator("[data-demo=sea]").click();
   check(

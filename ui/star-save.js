@@ -42,12 +42,13 @@
     };
     rail.onpointermove = (e) => {
       if (drag?.id !== e.pointerId) return;
-      paint((drag.box.right - e.clientX) / drag.box.width);
+      paint((drag.box.right - 12 - e.clientX) / Math.max(1, drag.box.width - 24));
     };
     rail.onpointerup = (e) => {
       if (drag?.id !== e.pointerId) return;
+      paint((drag.box.right - 12 - e.clientX) / Math.max(1, drag.box.width - 24));
       const full =
-        e.clientX <= drag.box.left + 2 &&
+        e.clientX <= drag.box.left + 14 &&
         progress >= 0.99 &&
         Math.abs(e.clientY - (drag.box.top + drag.box.height / 2)) <= 44;
       drag = null;
@@ -60,7 +61,8 @@
       drag = null;
       paint(0);
     };
-    rail.onlostpointercapture = () => {
+    rail.onlostpointercapture = (e) => {
+      if (e.target !== rail) return;
       if (drag) {
         drag = null;
         paint(0);
