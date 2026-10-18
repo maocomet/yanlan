@@ -263,6 +263,41 @@
       };
     });
   }
+  function setProviders(connections, externals) {
+    state.providers = [
+      ...(connections.provider_connections || []).map((r) => ({
+        id: "p:" + r.id,
+        name: r.name,
+        kind: r.provider,
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+      ...(externals.external_runtimes || []).map((r) => ({
+        id: "e:" + r.id,
+        name: r.name,
+        kind:
+          r.capabilities?.adapter === "claude-code"
+            ? "Claude Code"
+            : "external",
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+    ];
+  }
+  function setServers(servers) {
+    state.servers = (servers.mcp_servers || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      enabled: !!s.enabled,
+      tools: [],
+      _raw: s,
+    }));
+  }
   async function loadResources() {
     const epoch = sessionEpoch;
     const [agents, connections, externals, servers, avatars, me, pref] =
@@ -297,37 +332,8 @@
       label: a.original_name || "头像",
       src: "/api/v1/avatar-assets/" + enc(a.id) + "/content",
     }));
-    state.providers = [
-      ...(connections.provider_connections || []).map((r) => ({
-        id: "p:" + r.id,
-        name: r.name,
-        kind: r.provider,
-        url: r.base_url || "",
-        enabled: !!r.enabled,
-        models: [],
-        _raw: r,
-      })),
-      ...(externals.external_runtimes || []).map((r) => ({
-        id: "e:" + r.id,
-        name: r.name,
-        kind:
-          r.capabilities?.adapter === "claude-code"
-            ? "Claude Code"
-            : "external",
-        url: r.base_url || "",
-        enabled: !!r.enabled,
-        models: [],
-        _raw: r,
-      })),
-    ];
-    state.servers = (servers.mcp_servers || []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      url: s.url,
-      enabled: !!s.enabled,
-      tools: [],
-      _raw: s,
-    }));
+    setProviders(connections, externals);
+    setServers(servers);
     state.partners = agents
       .filter((a) => a.status === "active")
       .map((a) => ({
@@ -590,12 +596,22 @@
     await serial.catch(() => {});
     window.YanlanMemoryScene?.clearPrivateState();
     window.YanlanV03?.clearPrivateState();
-    if (
-      ["partners", "sessions", "providers", "servers"].includes(
-        page,
-      )
-    )
+    // These global lists must not depend on every partner's history, avatar or
+    // tool catalog. A slow unrelated read previously made their buttons appear inert.
+    const epoch = sessionEpoch;
+    if (page === "providers") {
+      const [connections, externals] = await Promise.all([
+        api("/provider-connections"), api("/external-runtimes"),
+      ]);
+      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+      setProviders(connections, externals);
+    } else if (page === "servers") {
+      const servers = await api("/mcp-servers");
+      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+      setServers(servers);
+    } else if (["partners", "sessions"].includes(page)) {
       await loadResources();
+    }
     if (
       next.pid &&
       [

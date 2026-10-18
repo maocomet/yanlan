@@ -314,6 +314,27 @@
     );
   }
   let navigationEpoch = 0;
+  let navigationStatus = null;
+  async function prepareNavigation(destination, ticket) {
+    navigationStatus?.remove();
+    const status = document.createElement("div");
+    status.className = "navigation-status";
+    status.setAttribute("role", "status");
+    status.textContent = "正在打开…";
+    const timer = setTimeout(() => {
+      if (ticket === navigationEpoch) {
+        navigationStatus = status;
+        document.body.append(status);
+      }
+    }, 150);
+    try {
+      await live.beforeNavigate(destination.page, destination);
+    } finally {
+      clearTimeout(timer);
+      status.remove();
+      if (navigationStatus === status) navigationStatus = null;
+    }
+  }
   async function go(pageName, opts = {}) {
     if (
       dirty &&
@@ -328,9 +349,9 @@
       destination = { ...route, page: pageName, ...opts };
     if (live) {
       try {
-        await live.beforeNavigate(pageName, destination);
+        await prepareNavigation(destination, ticket);
       } catch (error) {
-        notice(error.message);
+        if (ticket === navigationEpoch) notice(error.message);
         return;
       }
     }
@@ -368,9 +389,9 @@
     stack.pop();
     if (live) {
       try {
-        await live.beforeNavigate(destination.page, destination);
+        await prepareNavigation(destination, ticket);
       } catch (error) {
-        notice(error.message);
+        if (ticket === navigationEpoch) notice(error.message);
         return;
       }
     }

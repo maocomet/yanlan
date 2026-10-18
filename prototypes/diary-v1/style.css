@@ -2375,3 +2375,19 @@ html[data-reduced="true"] .thought-trigger[aria-busy="true"] {
 @keyframes ink-word-breathe {50%{opacity:.55}}
 @media (prefers-reduced-motion:reduce) {.ink-status-label{animation:none!important}}
 html[data-reduced=true] .ink-status-label {animation:none!important}
+
+/* Navigation stays usable while an authenticated list is loading. */
+.navigation-status {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 100;
+  padding: 8px 14px;
+  border-radius: 16px;
+  background: #f4f2ec;
+  color: #565850;
+  box-shadow: 0 2px 12px #34372e12;
+  font-size: 13px;
+  pointer-events: none;
+}

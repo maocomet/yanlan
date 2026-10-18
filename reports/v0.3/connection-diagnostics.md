@@ -59,3 +59,11 @@
 只读 DNS 检查：正式与备用的 Cloudflare IPv4 地址组不同；正式 HTTPS RR 提供 h3/h2 与 ECH，备用仅h2。这些是配置差异，不是已确认故障原因；没有继续调整 ECH、IPv6、DNS、整站安全或其他项目。
 
 当前无 Cloudflare 账户管理连接，已请求用户只读查看 maomao.im Security Events，筛选 Host=yanlan.maomao.im 最近一小时，反馈 Block/Managed Challenge 及规则名称。未请求任何凭证。安全事件可能采样且不是全部HTTP请求，因此没有事件不能证明链路无故障，也不能据此直接关闭防护。官方：[安全事件范围与采样](https://developers.cloudflare.com/waf/analytics/security-events/)。本次没有改代码、部署或重启服务。
+
+## 配对检查与源站收件编号
+
+用户确认未开启代理。安全事件中一个是其他主机的扫描请求，一个为本方早前Python只读探测；未找到对应手机Chrome的拦截证据，保持BIC等安全设置。没有匹配事件也不足以排除全部安全规则。
+
+新增 `/connection-check-v3`，从备用入口同页并行比较正式/备用各两次，避免分开测试的时间差。仅访问新公开 `/connection-probe?id=<96bit随机编号>`，不附带Cookie、不读账号聊天、不发模型请求；结果由用户自行复制。该公开端点只为两个精确入口Origin设置CORS/Timing-Allow-Origin，其他API的CORS及认证不变；不允许凭据，禁止缓存，每分钟最多120次。源站只记录随机编号、received/sent及处理耗时，便于后续匹配手机超时请求是否到达并完成服务器发送。sent仅表示服务器交付socket，不代表手机收到。合法编号之外400、其他方法405。
+
+隔离浏览器验证：两个域名拦截为虚构响应，正式503/断网不会隐藏备用结果；4个唯一编号、请求不带Cookie、陌生Origin无CORS授权、私人API仍401且无跨域授权、无浏览器异常；缓存隔离测试和lint通过。尚不能将诊断工具完成等同于正式入口问题修复。
