@@ -49,3 +49,13 @@
 检查发现诊断 HTML 的脚本引用尚未版本化，是本方遗漏；修正为独立 `/connection-check-v2` 页面别名、`/connection-check-v2.js?rev=<release>` 脚本路径，并在复制结果中显示“诊断版本：2”和资源版本。独立路径避免与旧无版本脚本混淆，模板全部替换版本占位符。正常/失败/版本标记/静态缓存隔离测试通过。
 
 查阅 [Cloudflare 官方协议排错](https://developers.cloudflare.com/speed/optimization/protocol/troubleshooting/protocol-troubleshooting/#chrome-stalls-or-fails-only-on-http3)：Chrome 在部分 HTTP/3 场景可出现长时间挂起，官方建议临时在 chrome://flags 禁用 QUIC 做对照；仅是下一项验证，不宣称当前用户已命中该问题。已请用户只调整手机 Chrome 的该项，Relaunch 后对比正式入口，测试后可恢复 Default。未擅自关闭整个 maomao.im 的 HTTP/3，未改其他项目或降低 HTTPS 校验。
+
+## 浏览器 QUIC 对照未改善，待面板证据
+
+用户反馈按上述对照后仍无法打开，故 HTTP/3 假设未获支持，不能声称已定位或已修复；已提示可恢复 Chrome Default。未追加其他浏览器实验开关。
+
+再次跨主机检查：CC 正式 health/v2 页面 HTTP200、TTFB约114/145ms；US2 正式 health HTTP200、约318ms；CC 备用约245～447ms、US2备用约335ms。正式隧道4连接、当前周期 request_errors=0，相关应用 active。用户到正式域名的间歇性超时仍存在，服务器采样不能替代用户实测。
+
+只读 DNS 检查：正式与备用的 Cloudflare IPv4 地址组不同；正式 HTTPS RR 提供 h3/h2 与 ECH，备用仅h2。这些是配置差异，不是已确认故障原因；没有继续调整 ECH、IPv6、DNS、整站安全或其他项目。
+
+当前无 Cloudflare 账户管理连接，已请求用户只读查看 maomao.im Security Events，筛选 Host=yanlan.maomao.im 最近一小时，反馈 Block/Managed Challenge 及规则名称。未请求任何凭证。安全事件可能采样且不是全部HTTP请求，因此没有事件不能证明链路无故障，也不能据此直接关闭防护。官方：[安全事件范围与采样](https://developers.cloudflare.com/waf/analytics/security-events/)。本次没有改代码、部署或重启服务。
