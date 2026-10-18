@@ -39,3 +39,5 @@
 进一步只读检查发现正式响应有 `Alt-Svc: h3=":443"; ma=86400`，备用无 Alt-Svc；服务器 curl 实际均为 HTTP/2。这只证明正式允许手机选择 HTTP/3，不证明该手机确实使用了 HTTP/3，也不证明它是根因。之前的隧道 HTTP/2 是 origin↔Cloudflare，与手机↔Cloudflare 两段不同。官方说明见 [HTTP/3 设置范围](https://developers.cloudflare.com/speed/optimization/protocol/http3/)。未操作 zone HTTP/3、其他 hostname 或全局安全设置。
 
 为验证该线索，诊断脚本追加 Resource Timing 的实际 nextHopProtocol、DNS、建连、等待首字节与下载时间；0可能为复用，未知不伪填真实数据。仍只检查公开资源、不带 Cookie。正常、503、网络失败及计时格式的隔离浏览器检查全部通过；等待手机正式入口的新报告。
+
+计时增强版本 `09518f46895dad54f75a1a2978b8dec2bc000843` 已仅更新前端部署。服务器侧真实 Chromium 打开正式诊断，报告完成、有阶段数据、实际协议 h3、零浏览器异常。这也说明不能泛称 HTTP/3 本身有故障；需要手机实测确认其协议与等待阶段。未更改任何 zone 级协议或安全设置。
