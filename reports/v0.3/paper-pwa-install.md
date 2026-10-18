@@ -25,3 +25,11 @@ Service Worker 不调用 Cache API，不保存离线聊天、附件、账号或�
 在正式域名刷新后进入「设置→应用信息」，确认顶部验收横幅消失，安装图标与小屋主题一致。Android Chrome/桌面 Chrome 或 Edge 点击安装并确认，退出后从桌面打开，检查是否进入当前新版并可继续登录聊天。iPhone Safari 按提示添加到主屏幕。检查取消安装、已有安装状态及刷新后的入口。
 
 自动化仅模拟安装事件，不等同于手机 OS 实际安装；真实桌面图标、iOS 添加流程、浏览器是否主动发出安装事件仍需人工验收。未执行模型请求。
+
+## 部署与回退
+
+实现提交 `b70267bc09c1032bb7120fde1a7e1bb93de5b474` 已推送 `codex/yanlan-paper-pwa`。仅通过已有更新脚本重启 `yanlan-paper-ui-review.service`，冻结目录同提交 SHA；后端仍运行此前版本，数据库、Worker、隧道和 DNS 未修改。
+
+正式 `https://yanlan.maomao.im` 首页、live.js、manifest、安装脚本、Worker 与两个 PNG 均 HTTP 200；PNG 校验和与提交文件相同，首页无验收横幅、manifest 指向 `/`，未登录访问 conversations 仍 HTTP 401。CC 后端/Worker/前端和 RikkaHub Gateway/Worker 均 active。此验证未登录真实账号，也未执行聊天或模型调用。
+
+上一前端冻结版本 `565873e42ca6a716fe168bf2aeec5f2257c85d25` 保留。回退时恢复新冻结目录中的 `previous-frontend-unit.txt` 至原前端 unit，daemon-reload 后仅重启该前端。已安装客户端仍可能保留根 Worker，但本版 Worker 无缓存/响应拦截，不会强制保留旧资源；必要时单独审查它的注销，不能清空站点数据导致用户草稿丢失。
