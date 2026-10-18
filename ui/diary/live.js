@@ -1689,8 +1689,6 @@
       root =
         document.querySelector("#app main") ||
         document.querySelector("#app .conversation");
-    document.querySelector(".prototype-note").textContent =
-      "檐岚 · CC 真实后端验收 · 正式域名未切换";
     if (route.page === "home") {
       const time = document.querySelector(".home-time");
       if (time)
@@ -1724,8 +1722,10 @@
       }
     }
     if (route.page === "info") {
+      root.querySelector(".page-intro p")?.remove();
       root.innerHTML =
-        "<p>新界面连接 CC 的 Yanlan 验收后端。</p><p>真实模型聊天会使用当前账号或供应商额度。正式域名尚未切换。</p><p>旧前端和原型仍保留，没有清空任何数据。</p>";
+        '<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><p>檐岚 · 你的小小 AI 小屋</p><button class="quiet" type="button" data-pwa-install>安装到桌面</button><p class="fineprint" data-pwa-status role="status" aria-live="polite">安装后，可以从桌面打开小屋。聊天仍需要网络连接。</p></section>';
+      window.YanlanInstall?.refresh();
     }
     if (route.page === "memory") {
       root

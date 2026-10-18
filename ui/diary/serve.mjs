@@ -125,6 +125,9 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     if (name === "/" || name === "/index.html") {
       let html = await readFile(path.join(demo, "index.html"), "utf8");
       html = html
+        .replace(/<div class="prototype-note">[\s\S]*?<\/div>/, "")
+        .replace('href="room.svg"', 'href="/pwa/icon.svg"')
+        .replace('</head>', '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/pwa/icon-192.png"><script src="/pwa/install.js" defer></script></head>')
         .replace(
           '<link rel="stylesheet" href="style.css" />',
           '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css">',
@@ -132,10 +135,6 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         .replace(
           '<script src="app.js"></script>',
           '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
-        )
-        .replace(
-          "檐岚日记本 · 独立交互原型 · 全部为示例数据",
-          "檐岚 · CC 后端验收",
         );
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -144,7 +143,11 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
-    if (
+    if (name === "/manifest.webmanifest")
+      file = path.join(root, "pwa/manifest.webmanifest");
+    else if (["/pwa/install.js", "/pwa/sw.js", "/pwa/icon.svg", "/pwa/icon-192.png", "/pwa/icon-512.png"].includes(name))
+      file = path.join(root, name.slice(1));
+    else if (
       [
         "/live.js",
         "/live.css",
@@ -191,11 +194,15 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
           ".js": "text/javascript; charset=utf-8",
           ".css": "text/css; charset=utf-8",
           ".svg": "image/svg+xml",
+          ".png": "image/png",
+          ".webmanifest": "application/manifest+json",
           ".woff2": "font/woff2",
           ".woff": "font/woff",
           ".ttf": "font/ttf",
         }[path.extname(file)] || "application/octet-stream";
-      res.writeHead(200, { "content-type": type, ...headers });
+      res.writeHead(200, { "content-type": type, ...headers,
+        ...(name === "/pwa/sw.js" ? { "service-worker-allowed": "/" } : {}),
+      });
       res.end(req.method === "HEAD" ? undefined : data);
     } catch {
       res.writeHead(404, headers);

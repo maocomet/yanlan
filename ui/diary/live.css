@@ -1,4 +1,12 @@
 /* Only the connected entry loads this sheet. Keep the approved diary rendering. */
+#app { min-height: 100dvh; }
+.chat-layout { min-height: calc(100dvh - 50px); }
+.conversation { height: calc(100dvh - 50px); }
+.partners-page { min-height: calc(100dvh - 56px); }
+.pwa-info { text-align: center; padding: 28px 16px; }
+.pwa-info img { border-radius: 22%; }
+.pwa-info [data-pwa-install] { padding: 12px 22px; background: #e1e9de; border: 0; border-radius: 46% 42% 45% 40% / 18% 22% 20% 24%; }
+.pwa-info .fineprint { max-width: 320px; margin: 18px auto; line-height: 1.8; }
 body[data-auth="login"] #floatingSpark {
   visibility: hidden;
 }

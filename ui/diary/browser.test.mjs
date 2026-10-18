@@ -681,6 +681,8 @@ try {
   p.setDefaultTimeout(15000);
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("dialog", (d) => d.accept());
+  // Keep the freely draggable pet in a known corner, away from reply controls.
+  await p.addInitScript(() => localStorage.setItem("yanlan.diary.live.spark.v1", JSON.stringify({x:8,y:90})));
   await p.goto(base);
   await p.locator("#live-login").waitFor();
   check(
@@ -1615,6 +1617,40 @@ try {
     "session cookie is not readable by JavaScript",
     await p.evaluate(() => !document.cookie.includes("yanlan_session")),
   );
+  await nav("settings");
+  await click("info");
+  await p.locator("[data-pwa-install]").waitFor();
+  check("formal entry removes acceptance banner", (await p.locator(".prototype-note").count()) === 0);
+  check("application info has real install action and no prototype disclaimer",
+    !(await p.locator("#app").innerText()).includes("独立原型") &&
+    (await p.locator('link[rel="manifest"]').getAttribute("href")) === "/manifest.webmanifest");
+  const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
+  check("PWA launches connected root with two install icons", manifest.start_url === "/" && manifest.scope === "/" && manifest.icons.length === 2);
+  for (const size of [192,512]) {
+    const icon = await fetch(base + `/pwa/icon-${size}.png`);
+    check(`PWA ${size}px PNG served`, icon.status === 200 && icon.headers.get("content-type") === "image/png");
+  }
+  const worker = await fetch(base + "/pwa/sw.js");
+  check("network-only worker can control root without caching private data", worker.headers.get("service-worker-allowed") === "/" && !(await worker.text()).includes("caches."));
+  await p.evaluate(() => {
+    const event = new Event("beforeinstallprompt", {cancelable:true});
+    event.prompt = async () => { window.installPromptCalls = (window.installPromptCalls || 0) + 1; };
+    event.userChoice = Promise.resolve({outcome:"dismissed"});
+    window.dispatchEvent(event);
+  });
+  await p.locator("[data-pwa-install]").click();
+  await p.waitForFunction(() => document.querySelector("[data-pwa-status]").textContent.includes("已取消"));
+  check("install invokes browser prompt once and handles cancellation", await p.evaluate(() => window.installPromptCalls === 1));
+  await p.locator("[data-pwa-install]").click();
+  check("consumed prompt falls back to browser instructions", (await p.locator("[data-pwa-status]").innerText()).includes("浏览器菜单"));
+  await p.evaluate(() => window.dispatchEvent(new Event("appinstalled")));
+  check("successful installation disables duplicate install", await p.locator("[data-pwa-install]").isDisabled());
+  await p.waitForFunction(async () => (await navigator.serviceWorker.getRegistration("/"))?.active?.scriptURL.endsWith("/pwa/sw.js"));
+  check("install worker registered for connected root", await p.evaluate(async () => (await navigator.serviceWorker.getRegistration("/"))?.scope === location.origin + "/"));
+  for (const width of [320,390,1280]) {
+    await p.setViewportSize({width,height:844});
+    check(`install page fits ${width}px`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth) && await p.locator("[data-pwa-install]").isVisible());
+  }
   await nav("settings");
   await click("live-logout");
   await p.locator("#live-login").waitFor();
