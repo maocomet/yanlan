@@ -125,6 +125,13 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       );
       return;
     }
+    if (name === "/connection-check") {
+      const html = (await readFile(path.join(root, "connection-check.html"), "utf8"))
+        .replace("__ASSET_REVISION__", assetVersion);
+      res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" });
+      res.end(req.method === "HEAD" ? undefined : html);
+      return;
+    }
     let file;
     if (name === "/" || name === "/index.html") {
       let html = await readFile(path.join(demo, "index.html"), "utf8");
@@ -160,6 +167,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     else if (
       [
         "/live.js",
+        "/connection-check.js",
         "/live.css",
         "/resources.js",
         "/memory.css",

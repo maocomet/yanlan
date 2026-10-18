@@ -1,0 +1,23 @@
+# 正式入口与备用入口连接对照
+
+用户反馈 Wi-Fi、流量访问正式域名均慢/经常打不开，但备用入口很快。两入口 HTML SHA256 相同，均指向 CC 新版前端；因此优先排查正式域名/隧道路径，不能继续简单归因于手机整体网速，也不能据服务器侧快就声称真机正常。
+
+## 观察与受控调整
+
+正式 `cloudflared-yanlan-cc-staging.service` 使用 auto，实际有 QUIC 指标；备用 `yanlan-paper-ui-review-tunnel.service` 明确使用 HTTP/2。正式隧道调整前 4 条连接，累计 request_errors=36、QUIC reordering_threshold lost_packets=56；这是累计计数，缺少时间窗口/总包数，不能据此认定当前故障由 QUIC 丢包引起。
+
+已备份原单元至 `/var/backups/yanlan/tunnel-http2-20261018T113757Z`，新增唯一 drop-in `/etc/systemd/system/cloudflared-yanlan-cc-staging.service.d/50-yanlan-http2.conf`：`TUNNEL_TRANSPORT_PROTOCOL=http2`，仅重连该 Yanlan 隧道。过滤后的新日志确认 protocol=http2，至少两条连接就绪；随后正式根页面 HTTP 200、服务器侧单次 TTFB 99ms。没有修改 DNS、安全规则、后端、数据库、Worker、备用隧道或其他项目。无法根据这个单次采样声称用户手机问题已修复。
+
+回退只需移除此份明确所属 drop-in，daemon-reload 并重启同一 Yanlan 专用隧道；不覆盖原 unit、不停止共享 Cloudflare 服务。若 HTTP/2 无改善，应继续调查客户端到 Cloudflare 的正式域名线路、域名安全策略或其他差异。QUIC 默认通常有性能优势，此调整仅是与快速备用入口对齐的可回退实验，不能泛化为 HTTP/2 总是更快。
+
+依据：[Cloudflare 隧道传输参数](https://developers.cloudflare.com/tunnel/reference/run-parameters/)。
+
+## 轻量检查页
+
+`/connection-check` 不加载字体、Spark、聊天界面或 PWA 注册脚本；只加载一个小脚本，分别测公开 health、auth/status 与公开 live.js。每次 5 个公开请求、单请求超时 10 秒；不发送 Cookie、不访问聊天/记忆/私人附件、结果不自动上传。显示状态码、时间与公开 Ray ID，复制由用户主动触发。可通过正式和备用两个域名分别打开。
+
+代码：`ui/diary/connection-check.html`、`.js`、`.test.mjs` 与现有 serve 路由。
+
+隔离 Chromium 测试通过：正常连接、后端 503 与网络失败分别显示，未携带虚构 Cookie，未访问任何私有 API，浏览器异常为零。静态缓存隔离测试、lint/typecheck 通过；没有修改已有聊天交互，不重复运行整套业务/数据库测试。
+
+用户验收需对比两份检查结果，或说明检查页本身无法打开。该页面不能直接证明登录后每条业务接口的速度；必要时后续再增加有明确隐私边界的初始化阶段计时。
