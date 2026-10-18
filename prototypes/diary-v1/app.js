@@ -206,7 +206,10 @@
     ],
   };
   let state;
-  if (live) state = await live.bootstrap();
+  if (live) {
+    try { state = await live.bootstrap(); }
+    catch { live.startupFailed(); return; }
+  }
   else {
     try {
       state = JSON.parse(localStorage.getItem(key));

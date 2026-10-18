@@ -111,7 +111,7 @@
     try {
       response = await fetch("/api/v1" + path, {
         ...options,
-        signal: options.signal || ((!options.method || options.method === "GET") ? AbortSignal.timeout(20000) : undefined),
+        signal: options.signal || ((!options.method || options.method === "GET" || path === "/auth/login" || path === "/auth/refresh") ? AbortSignal.timeout(20000) : undefined),
         body,
         headers,
         credentials: "same-origin",
@@ -208,7 +208,7 @@
     const root = document.getElementById("app");
     return new Promise((resolve) => {
       root.innerHTML =
-        '<main class="page login-page"><h1>回到小屋</h1><p>登录 CC 上的 Yanlan 验收环境</p><form class="form" id="live-login"><label>账号<span class="sketch-field"><input name="username" autocomplete="username" required></span></label><label>云端密码<span class="sketch-field"><input type="password" name="password" autocomplete="current-password" required></span></label><button class="primary">登录</button><p role="alert" data-login-error></p></form><p class="fineprint">这里连接真实验收数据，不会导入原型示例。正式域名尚未切换。</p></main>';
+        '<main class="page login-page"><h1>回到小屋</h1><p>登录你的檐岚小屋</p><form class="form" id="live-login"><label>账号<span class="sketch-field"><input name="username" autocomplete="username" required></span></label><label>云端密码<span class="sketch-field"><input type="password" name="password" autocomplete="current-password" required></span></label><button class="primary">登录</button><p role="alert" data-login-error></p></form><p class="fineprint">登录后继续与伙伴的聊天。</p></main>';
       root.querySelector("form").onsubmit = async (e) => {
         e.preventDefault();
         const f = e.target,
@@ -319,8 +319,9 @@
         _agent: a,
       }));
     for (const p of state.partners) {
-      await loadPartner(p.id);
-      await loadConversations(p.id);
+      // Independent reads: one network round trip rather than two per partner.
+      // Keep partners sequential because the shared server catalog is populated here.
+      await Promise.all([loadPartner(p.id), loadConversations(p.id)]);
     }
     state.last =
       prefs().last && state.conversations.some((c) => c.id === prefs().last)
@@ -567,7 +568,7 @@
     window.YanlanMemoryScene?.clearPrivateState();
     window.YanlanV03?.clearPrivateState();
     if (
-      ["partners", "sessions", "settings", "providers", "servers"].includes(
+      ["partners", "sessions", "providers", "servers"].includes(
         page,
       )
     )
@@ -587,14 +588,16 @@
     )
       await loadPartner(next.pid);
     if (page === "basic") {
-      for (const r of state.providers)
-        if (r.enabled) {
+      // The model picker only displays this partner's selected provider.
+      // Choosing another provider already loads its models in choose-provider.
+      const selected = state.providers.find((r) => r.id === state.partners.find((p) => p.id === next.pid)?.connectionId);
+      if (selected?.enabled) {
           try {
-            await loadModels(r);
+            await loadModels(selected);
           } catch {
-            r.models = [];
+            selected.models = [];
           }
-        }
+      }
     }
     if (page === "history") await loadConversations(next.pid);
     if (page === "chat") {
@@ -610,6 +613,8 @@
       await loginScreen();
     }
     document.body.dataset.auth = "ready";
+    const progress = document.querySelector("[data-boot-status]");
+    if (progress) progress.textContent = "正在读取伙伴和小屋设置…";
     try {
       await loadResources();
     } catch (e) {
@@ -631,8 +636,15 @@
           Array.isArray(saved.attachment_ids)) attempt = saved;
     } catch { /* Keep recovery storage untouched if it is unavailable. */ }
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
-    if (state.last) await loadChat(state.last);
+    if (state.last) {
+      if (progress) progress.textContent = "正在恢复上次聊天…";
+      await loadChat(state.last);
+    }
     return state;
+  }
+  function startupFailed() {
+    // Do not clear session storage/drafts or silently create another generation.
+    document.getElementById("app").innerHTML = '<main class="page boot-page"><h1>小屋暂时没连上</h1><p role="alert">网络连接较慢，或有一项资料读取失败。你的聊天和草稿没有被清除。</p><a href="/">重新连接小屋</a></main>';
   }
   function committed(route) {
     const p = state.partners.find((p) => p.id === route.pid);
@@ -1966,6 +1978,7 @@
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
     bootstrap,
+    startupFailed,
     initialRoute,
     attach,
     state,

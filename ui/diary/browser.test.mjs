@@ -972,8 +972,10 @@ try {
   );
   await click("back");
   await p.waitForURL("**/#partner");
+  const beforeBasicCalls = data.calls.length;
   await click("basic");
   await p.getByLabel("助手名字").fill("新名字");
+  check("basic page does not wait for unrelated provider model lists", !data.calls.slice(beforeBasicCalls).some(c=>c.path === "/claude-code/models"));
   await p.waitForFunction(
     () =>
       document.querySelector("#basic-status").textContent === "已保存到服务器",
@@ -1059,7 +1061,9 @@ try {
     "home displays backend daily usage",
     (await p.locator(".home-time").innerText()).includes("2 分钟"),
   );
+  const beforeSettingsCalls = data.calls.length;
   await nav("settings");
+  check("settings navigation skips full resource reload", !data.calls.slice(beforeSettingsCalls).some(c => c.path === "/agents" || c.path === "/provider-connections" || c.path === "/mcp-servers"));
   await click("servers");
   await p.locator("[data-action=server]").click();
   await p.locator("[data-header-editor]").waitFor();

@@ -1,5 +1,6 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url)),
@@ -24,6 +25,9 @@ const vendor = new Set([
 
 const csp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+// Frozen releases use their Git SHA; development servers get a fresh identity.
+const assetVersion = /^[a-f0-9]{40}$/.test(path.basename(repo))
+  ? path.basename(repo) : String(Date.now());
 export function makeConnectedServer({ backendPort = 4503 } = {}) {
   if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535)
     throw new Error("invalid loopback port");
@@ -136,6 +140,12 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
           '<script src="app.js"></script>',
           '<script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
+      html = html
+        .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page"><h1>小屋的灯还亮着</h1><p data-boot-status role="status">正在打开檐岚…</p><a href="/">重新打开</a></main></div>')
+        .replace(/<script\s+src="([^"]+)"[^>]*><\/script>/g,
+          (_, url) => `<script src="${url}?rev=${assetVersion}" defer></script>`)
+        .replace(/(<link rel="stylesheet" href=")([^"]+)(")/g,
+          (_, before, url, after) => `${before}${url}?rev=${assetVersion}${after}`);
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         ...headers,
@@ -188,7 +198,26 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       return;
     }
     try {
-      const data = await readFile(file);
+      let data = await readFile(file);
+      if (name === "/fonts/400.css" || name === "/shared/vendor/katex/katex.min.css")
+        data = Buffer.from(data.toString("utf8").replace(/url\((['"]?)([^)'"\s]+\.(?:woff2?|ttf))\1\)/g,
+          (_, quote, url) => `url(${quote}${url}?rev=${assetVersion}${quote})`));
+      // Only the public, fixed-path assets above reach here. HTML and /api/v1/*
+      // retain no-store; never cache authenticated avatars, attachments or SSE.
+      const worker = name === "/pwa/sw.js";
+      const versioned = new URL(req.url, "http://localhost").searchParams.get("rev") === assetVersion;
+      const etag = '"' + createHash("sha256").update(data).digest("hex") + '"';
+      const assetHeaders = { ...headers,
+        "cache-control": worker ? "no-store, no-transform"
+          : versioned ? "public, max-age=31536000, immutable"
+          : "public, max-age=0, must-revalidate",
+        etag,
+      };
+      if (!worker && req.headers["if-none-match"]?.split(",").some((v) => v.trim().replace(/^W\//, "") === etag || v.trim() === "*")) {
+        res.writeHead(304, assetHeaders);
+        res.end();
+        return;
+      }
       const type =
         {
           ".js": "text/javascript; charset=utf-8",
@@ -200,7 +229,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
           ".woff": "font/woff",
           ".ttf": "font/ttf",
         }[path.extname(file)] || "application/octet-stream";
-      res.writeHead(200, { "content-type": type, ...headers,
+      res.writeHead(200, { "content-type": type, ...assetHeaders,
         ...(name === "/pwa/sw.js" ? { "service-worker-allowed": "/" } : {}),
       });
       res.end(req.method === "HEAD" ? undefined : data);
