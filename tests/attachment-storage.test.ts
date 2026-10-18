@@ -181,3 +181,11 @@ describe('v0.2 Gate 3 · AttachmentStorage 流式写入与原子 rename', () => 
     expect(fileList(storage.resolvePath(''))).toHaveLength(0);
   });
 });
+
+it('bounded reads preserve complete small files and reject oversized files before reading into memory',async()=>{
+ const {storage}=makeStorage();const key=AttachmentStorage.generateStorageKey();
+ const bytes=Buffer.from('fictional UTF8 文件');
+ fs.writeFileSync(storage.resolvePath(key),bytes);
+ expect(await storage.readBytes(key,bytes.length)).toEqual(bytes);
+ expect(await storage.readBytes(key,bytes.length-1)).toBeUndefined();
+});

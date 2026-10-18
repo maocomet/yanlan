@@ -53,7 +53,7 @@ export class ContextAssembler {
     return new ContextAssembler({agentProfile:new AgentProfileRepository(client),
       triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
       historyBuilder:new HistoryBuilder({generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
-      ...(this.deps.attachmentParts ? {attachmentParts:{messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
+      ...(this.deps.attachmentParts ? {attachmentParts:{loadPlainText:this.deps.attachmentParts.loadPlainText,messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
   }
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {
     const profile = await this.deps.agentProfile.getByAgent(input.agentId);
@@ -73,6 +73,7 @@ export class ContextAssembler {
       const data = await loadTriggerAttachments(
         this.deps.attachmentParts,
         triggers.map((t) => t.id),
+        input.unsupportedAttachments === 'placeholder',
       );
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }

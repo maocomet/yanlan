@@ -1288,6 +1288,7 @@
       body: data,
     });
     uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
+    ui.notice("附件已上传；发送时会按模型能力读取，不能读取的保留为占位信息");
     await rendered(ui.route());
   }
   async function send(content) {
@@ -1545,6 +1546,8 @@
       else if (f.phase !== "replying") f.phase = "thinking";
       if (ui.route().cid === f.cid) ui.setGeneration({cid:f.cid,id:f.id,phase:f.phase});
     }
+    if (event === "generation.started" && data.input_attachments?.some(a=>a.processing_mode==='placeholder') && ui.route().cid===f.cid)
+      ui.notice("部分附件未提供给模型读取，已用附件占位信息继续对话");
     if (event === "tool.approval_required")
       ui.showSheet(
         "助手申请更换头像",

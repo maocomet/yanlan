@@ -189,7 +189,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
 
   // ── service factories（手工装配，注入 Gate 4a 附件 deps；不走 buildApp） ──
 
-  function makeAssembler(): ContextAssembler {
+  function makeAssembler(loadPlainText?: (asset:AttachmentAssetRow)=>Promise<string|null>): ContextAssembler {
     return new ContextAssembler({
       agentProfile: new AgentProfileRepository(t.db),
       triggerSelector: new TriggerSelector({ messages: new MessageRepository(t.db) }),
@@ -199,6 +199,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
         attachmentLinks: new GenerationAttachmentLinkRepository(t.db),
       }),
       attachmentParts: {
+        loadPlainText,
         messageAttachments: new MessageAttachmentRepository(t.db),
         assets: new AttachmentAssetRepository(t.db),
         derivatives: new AttachmentDerivativeRepository(t.db),
@@ -206,7 +207,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     });
   }
 
-  function makeCreateService(opts: { executor?: (id: string) => void | Promise<void> } = {}): GenerationCreateService {
+  function makeCreateService(opts: { executor?: (id: string) => void | Promise<void>;loadPlainText?:(asset:AttachmentAssetRow)=>Promise<string|null> } = {}): GenerationCreateService {
     return new GenerationCreateService({
       tx: new TransactionManager(t.db),
       conversationRepo: new ConversationRepository(t.db),
@@ -216,7 +217,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
       externalRuntimeConfigRepo: new ExternalRuntimeConfigRepository(t.db),
       providerModelRepo: new ProviderModelRepository(t.db),
       messageRepo: new MessageRepository(t.db),
-      assembler: makeAssembler(),
+      assembler: makeAssembler(opts.loadPlainText),
       executor: opts.executor,
       log: { info: () => {}, warn: () => {} },
     });
@@ -293,6 +294,22 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
   }
 
   // ── 用例 ──────────────────────────────────────────────────────
+  it.each(['deepseek-flash','deepseek-v4-pro'])('API %s: native images only where supported, text extraction and binary/PDF placeholders freeze correctly',async model=>{
+    const {agent,conv,message}=await seedChain({content:'fictional attachment request',assets:[{kind:'image',filename:'fictional.png'},{kind:'other',filename:'fictional.txt'},{kind:'pdf',filename:'fictional.pdf',mimeType:'application/pdf'},{kind:'other',filename:'fictional.docx'}]});
+    const connection=await new ProviderConnectionRepository(t.db).create({provider:'deepseek',name:'fictional',baseUrl:'https://api.deepseek.com',keyRef:'deepseek:sk_fictional',apiKeyCiphertext:Buffer.from('fictional-ciphertext'),enabled:1});
+    const configs=new RuntimeConfigRepository(t.db),config=(await configs.findByAgent(agent.id))!;
+    await configs.update(config.id,{runtimeType:'deepseek',providerConnectionId:connection.id,externalRuntimeConfigId:null,model,capabilities:{}});
+    const created=await makeCreateService({loadPlainText:async asset=>asset.originalName.endsWith('.txt')?'fictional extracted file':null}).create({conversationId:conv.id});
+    const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(created.generationId);
+    const parts=buildPartsFromFrozenLinks(links).get(message.id)!;
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toMatchObject(model==='deepseek-flash'?{type:'image'}:{type:'derived_text',source:'placeholder'});
+    expect(parts[1]).toMatchObject({type:'derived_text',source:'text_file',text:'fictional extracted file'});
+    expect(parts[2]).toMatchObject({type:'derived_text',source:'placeholder'});
+    expect(parts[3]).toMatchObject({type:'derived_text',source:'placeholder'});
+    expect(JSON.stringify(links)).not.toContain('data:image');
+  });
+
 
   it('e2e：一条消息同时有文字 + 图片 + PDF（支持模型）→ 有序 parts + attachment 快照冻结', async () => {
     const { conv, message, assets } = await seedChain({

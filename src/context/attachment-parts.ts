@@ -27,6 +27,7 @@ export interface AttachmentPartsDeps {
   messageAttachments: Pick<MessageAttachmentRepository, 'listByMessages'>;
   assets: Pick<AttachmentAssetRepository, 'listByIds'>;
   derivatives: Pick<AttachmentDerivativeRepository, 'listByAttachments'>;
+  loadPlainText?: (asset: AttachmentAssetRow) => Promise<string | null>;
 }
 
 /** jsonb metadata（drizzle 类型 unknown）→ part.metadata（Record | undefined）；非对象一律 undefined。 */
@@ -76,12 +77,14 @@ export interface TriggerAttachmentData {
   links: MessageAttachmentRow[];
   assets: AttachmentAssetRow[];
   derivatives: AttachmentDerivativeRow[];
+  plainTexts?: Map<string,string>;
 }
 
 /** 一次性装载触发消息的全部附件关联 + 资源 + 派生（避免 N+1）。 */
 export async function loadTriggerAttachments(
   deps: AttachmentPartsDeps,
   triggerIds: string[],
+  readPlainText = false,
 ): Promise<TriggerAttachmentData> {
   if (triggerIds.length === 0) return { links: [], assets: [], derivatives: [] };
   const links = await deps.messageAttachments.listByMessages(triggerIds);
@@ -89,7 +92,14 @@ export async function loadTriggerAttachments(
   if (assetIds.length === 0) return { links, assets: [], derivatives: [] };
   const assets = await deps.assets.listByIds(assetIds);
   const derivatives = await deps.derivatives.listByAttachments(assetIds);
-  return { links, assets, derivatives };
+  const plainTexts=new Map<string,string>();
+  let remaining=1024*1024;
+  if(readPlainText && deps.loadPlainText) for(const asset of assets){
+    if(asset.sizeBytes>remaining)continue;
+    const text=await deps.loadPlainText(asset);
+    if(text!==null){plainTexts.set(asset.id,text);remaining-=asset.sizeBytes;}
+  }
+  return { links, assets, derivatives, plainTexts };
 }
 
 /** Explicitly tell the text model that the attachment was not inspected. */
@@ -119,7 +129,7 @@ export function buildPartForAttachment(
     });
   }
   if (fallback) {
-    const supported=asset.kind==='image'?caps.image:asset.kind==='audio'?caps.audio:caps.file;
+    const supported=asset.kind==='image'?caps.image:asset.kind==='audio'?caps.audio:asset.kind==='pdf'?caps.file:false;
     if (!supported) {
       const derived=derivatives.find(d=>d.kind===(asset.kind==='pdf'?'pdf_text':'audio_transcript'));
       if (['pdf','audio'].includes(asset.kind) && derived?.status==='ready' && derived.textContent?.trim())
@@ -270,7 +280,10 @@ export function buildTriggerPartsByMessage(
     for (const l of links) {
       const asset = assetById.get(l.attachmentId);
       if (asset === undefined) continue; // 防御：FK restrict 下关联不应悬空
-      parts.push(buildPartForAttachment(asset, derivativeByAttachment.get(l.attachmentId) ?? [], caps, model, fallback));
+      const text=data.plainTexts?.get(asset.id);
+      if(fallback && text!==undefined && asset.status==='ready' && asset.ownerUserId!==null)
+        parts.push({type:'derived_text',attachmentId:asset.id,source:'text_file',text,filename:asset.originalName,sha256:asset.sha256,sizeBytes:asset.sizeBytes,processing_mode:'derived_text',metadata:{processing_mode:'derived_text',source_format:'utf8_text'}});
+      else parts.push(buildPartForAttachment(asset, derivativeByAttachment.get(l.attachmentId) ?? [], caps, model, fallback));
     }
     if (parts.length > 0) out.set(messageId, parts);
   }

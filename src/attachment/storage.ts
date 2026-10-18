@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
-import { readFile, rename, rm } from 'node:fs/promises';
+import { open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -265,10 +265,25 @@ export class AttachmentStorage {
    * 文件缺失 → undefined（调用方映射 `attachment_integrity_error`）。仅服务器内存瞬态，
    * **不落库 / 日志 / SSE**（§5.3 base64 边界）。
    */
-  async readBytes(storageKey: string): Promise<Buffer | undefined> {
+  async readBytes(storageKey: string, maxBytes?: number): Promise<Buffer | undefined> {
     try {
       const filePath = this.resolvePath(storageKey);
       this.assertRegularFile(filePath);
+      if(maxBytes!==undefined){
+        if(!Number.isSafeInteger(maxBytes)||maxBytes<0)return undefined;
+        const handle=await open(filePath,'r');
+        try {
+          if((await handle.stat()).size>maxBytes)return undefined;
+          const buffer=Buffer.alloc(maxBytes+1);
+          let offset=0;
+          while(offset<buffer.length){
+            const {bytesRead}=await handle.read(buffer,offset,buffer.length-offset,offset);
+            if(!bytesRead)break;
+            offset+=bytesRead;
+          }
+          return offset<=maxBytes ? buffer.subarray(0,offset) : undefined;
+        }finally{await handle.close();}
+      }
       return await readFile(filePath);
     } catch {
       return undefined;

@@ -1,3 +1,4 @@
+import { createPlainTextLoader } from '../attachment/plain-text.js';
 import {registerLastTurnRoutes} from '../routes/last-turn.js';
 import { UsageService } from "../usage/service.js";
 import { registerUsageRoutes } from "../routes/usage.js";
@@ -600,8 +601,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       triggerSelector,
       historyBuilder,
       // Gate 4a/4b：production 装配附件装载（Trigger 消息 message_attachment → 有序 content parts；
-      // 未装配 → 纯文本向后兼容。bytes 永远经受鉴权 content 端点读取，不走 Chat Core）。
+      // 未装配 → 纯文本向后兼容。仅受限 UTF-8 文本在组装时读取并冻结；原生附件字节仍在执行期读取）。
       attachmentParts: {
+        loadPlainText: createPlainTextLoader(attachmentStorage),
         messageAttachments: messageAttachmentRepo,
         assets: attachmentAssetRepo,
         derivatives: attachmentDerivativeRepo,

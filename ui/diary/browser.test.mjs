@@ -1583,6 +1583,25 @@ try {
     data.me?.avatar_asset_id === beforeAvatar &&
       data.agentAvatars.a1?.avatar_asset_id === beforePartner,
   );
+  // Browser upload/attachment-only submission is independent from native model modality.
+  const attachmentAgent=data.conversations.find(c=>c.id===cid).agent_id,originalAttachmentRuntime=data.runtime[attachmentAgent];
+  data.runtime[attachmentAgent]={...originalAttachmentRuntime,runtime_type:'deepseek',model:'deepseek-flash'};
+  data.pref.data.diary_v1.last=cid;
+  await p.reload();await p.locator('.conversation').waitFor();await p.getByLabel('发送消息',{exact:true}).waitFor();
+  for(const [name,mime] of [['fictional-note.txt','text/plain'],['fictional-image.png','image/png']]){
+    const attachmentId='fictional-upload-'+name;
+    await p.route('**/api/v1/attachments',route=>route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({attachment:{id:attachmentId,original_name:name,mime_type:mime,status:'ready'}})}));
+    const chooser=p.waitForEvent('filechooser');await click('attach');await (await chooser).setFiles({name,mimeType:mime,buffer:Buffer.from('fictional fixture upload')});
+    await p.locator('.live-uploads').filter({hasText:name}).waitFor();
+    const submission=p.waitForRequest(r=>r.method()==='POST' && /\/conversations\/[^/]+\/messages$/.test(new URL(r.url()).pathname));
+    const beforeFiles=data.generations.size;
+    await p.getByLabel('消息',{exact:true}).fill('');await click('send');
+    const sent=(await submission).postDataJSON();
+    await p.getByLabel('发送消息',{exact:true}).waitFor();
+    check('DeepSeek browser sends attachment-only '+name,sent.content==='' && sent.attachment_ids.includes(attachmentId) && data.generations.size===beforeFiles+1);
+    await p.unroute('**/api/v1/attachments');
+  }
+  data.runtime[attachmentAgent]=originalAttachmentRuntime;
   await nav("partners");
   delayNextAgent = true;
   await p.locator("[data-action=partner][data-id=a1]").first().click();
