@@ -31,6 +31,7 @@ const assetVersion = /^[a-f0-9]{40}$/.test(path.basename(repo))
 export function makeConnectedServer({ backendPort = 4503 } = {}) {
   if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535)
     throw new Error("invalid loopback port");
+  let probeWindow = 0, probeCount = 0;
   return http.createServer(async (req, res) => {
     const headers = {
       "cache-control": "no-store, no-transform",
@@ -114,6 +115,29 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.end();
       return;
     }
+    if (name === "/connection-probe") {
+      // Public health metadata only. Never extend this CORS policy to /api/v1/*.
+      const origin = req.headers.origin;
+      const allowed = ["https://yanlan.maomao.im", "https://dish-fall-mixed-proc.trycloudflare.com"].includes(origin);
+      const probeHeaders = { ...headers, "content-type": "application/json", vary: "Origin",
+        ...(allowed ? { "access-control-allow-origin": origin, "timing-allow-origin": origin } : {}),
+      };
+      const id = new URL(req.url, "http://localhost").searchParams.get("id") || "";
+      if (!/^[a-f0-9]{24}$/.test(id)) {
+        res.writeHead(400, probeHeaders);res.end('{"error":"invalid_probe_id"}');return;
+      }
+      const now = Date.now();
+      if (now - probeWindow > 60000) {probeWindow=now;probeCount=0;}
+      if (++probeCount > 120) {
+        res.writeHead(429, probeHeaders);res.end('{"error":"probe_rate_limit"}');return;
+      }
+      const started = performance.now();
+      console.log(JSON.stringify({type:"yanlan_connection_probe",id,phase:"received"}));
+      res.once("finish",()=>console.log(JSON.stringify({type:"yanlan_connection_probe",id,phase:"sent",ms:Math.round(performance.now()-started)})));
+      res.writeHead(200, probeHeaders);
+      res.end(req.method === "HEAD" ? undefined : JSON.stringify({probe_id:id,revision:assetVersion,server_ms:Math.round(performance.now()-started)}));
+      return;
+    }
     if (name === "/healthz") {
       res.writeHead(200, { "content-type": "application/json", ...headers });
       res.end(
@@ -125,10 +149,14 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       );
       return;
     }
-    if (name === "/connection-check" || name === "/connection-check-v2") {
-      const html = (await readFile(path.join(root, "connection-check.html"), "utf8"))
+    if (["/connection-check", "/connection-check-v2", "/connection-check-v3"].includes(name)) {
+      const pair = name === "/connection-check-v3";
+      let html = (await readFile(path.join(root, "connection-check.html"), "utf8"))
         .replaceAll("__ASSET_REVISION__", assetVersion);
-      res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" });
+      if (pair) html = html.replace("/connection-check-v2.js", "/connection-pair-v3.js");
+      res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8",
+        ...(pair ? {"content-security-policy": csp.replace("connect-src 'self'", "connect-src 'self' https://yanlan.maomao.im https://dish-fall-mixed-proc.trycloudflare.com")} : {}),
+      });
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
@@ -170,6 +198,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       [
         "/live.js",
         "/connection-check.js",
+        "/connection-pair-v3.js",
         "/live.css",
         "/resources.js",
         "/memory.css",
