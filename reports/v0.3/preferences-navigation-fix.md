@@ -20,3 +20,9 @@
 仅部署前端，不改数据库、Worker、Provider、记忆或权限。需要用户在手机/PWA 刷新后实际验收：聊天→小屋→滑到设置/伙伴/聊天并点击居中图标；再修改一个设置，重新进入确认保存。如果仍无反应，应继续区分轮播选择行为、网络延迟与后台保存状态，不把自动化通过当成真机已修复。
 
 原生客户端话题仅做解释，本轮没有创建 App 壳、手机工程或改变前后端架构。
+
+## 部署记录
+
+代码 `aedccf3bfe09088394b277135b98fbd401131ca0` 已推送并通过既有前端更新脚本部署；仅重启 `yanlan-paper-ui-review.service`。正式首页 HTTP 200 且引用新 revision，live.js HTTP 200 且哈希与提交一致，认证状态接口 200，未登录 conversations 401。Yanlan 后端/Worker、新前端与 RikkaHub Gateway/Worker 均 active。未登录真实账号执行偏好写入，真机导航和保存仍待用户验证。
+
+上一前端 `ff3b5507d202c9b43f14c3eb77339929d377eacd` 保留，unit 快照在新 release 的 `previous-frontend-unit.txt`。恢复该快照并只重启前端即可回退；数据库及后端无需回退。
