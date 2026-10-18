@@ -111,17 +111,6 @@
     document.body.append(panel);
     await render();
   }
-  async function navigate(next) {
-    if (busy) return;
-    oceanCleanup?.();
-    oceanCleanup = null;
-    card?.remove();
-    card = null;
-    zone = next;
-    query = "";
-    pageIndex = 0;
-    await render();
-  }
   async function render() {
     let memoryEnabled = false;
     const ticket = ++epoch,
