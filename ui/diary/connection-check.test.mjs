@@ -21,6 +21,7 @@ try {
  await page.locator('#copy:enabled').waitFor();
  assert.match(await page.locator('#result').innerText(),/入口连接 1：HTTP 200/);
  assert.match(await page.locator('#result').innerText(),/后端连接 1：HTTP 200/);
+ assert.match(await page.locator('#result').innerText(),/协议 .*；DNS \d+ms；建连 \d+ms；等待首字节/);
  assert.ok(requests.every(r=>r.path==='/api/v1/auth/status' && r.cookie===undefined));
  fail=true;await page.reload();await page.locator('#copy:enabled').waitFor();
  assert.match(await page.locator('#result').innerText(),/后端连接 1：HTTP 503/);
