@@ -165,7 +165,8 @@ const backend = http.createServer(async (req, res) => {
     return answer(res, 200, { recorded: true });
   if (path === "/me/preferences") {
     if (req.method === "PUT") {
-      if (data.pref && req.headers["if-match"] !== `"v${data.pref.version}"`)
+      // Simulate an edge stripping If-Match. Match the real route's body-version fallback.
+      if (data.pref && input.version !== data.pref.version)
         return answer(res, 409, { error: { code: "version_conflict" } });
       const merge = (a, b) => {
         for (const [k, v] of Object.entries(b)) {

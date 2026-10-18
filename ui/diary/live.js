@@ -34,6 +34,7 @@
     refreshPromise = null,
     preferences = null,
     serial = Promise.resolve(),
+    preferenceSerial = Promise.resolve(),
     nameTimer,
     nameTask = null,
     attempt = null;
@@ -189,16 +190,38 @@
     return task;
   }
   async function savePreferences(patch) {
-    return queue(async () => {
-      const current = (await api("/me/preferences")).preferences;
-      const result = await api("/me/preferences", {
-        method: "PUT",
-        headers: current ? { "If-Match": `"v${current.version}"` } : {},
-        body: { data: { diary_v1: patch }, merge: true },
-      });
-      preferences = result.preferences;
-      return preferences;
+    const epoch = sessionEpoch;
+    // Passive UI preferences must not occupy the queue awaited by navigation.
+    const task = preferenceSerial.catch(() => {}).then(async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        const current = (await api("/me/preferences")).preferences;
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        if (current && (!Number.isSafeInteger(current.version) || current.version < 1))
+          throw new Error("设置版本读取失败，请重新连接小屋");
+        try {
+          const result = await api("/me/preferences", {
+            method: "PUT",
+            signal: AbortSignal.timeout(20000),
+            headers: current ? { "If-Match": `"v${current.version}"` } : {},
+            // The API officially accepts a body version as well as If-Match.
+            // Preserve CAS even when an intermediary strips conditional headers.
+            body: { data: { diary_v1: patch }, merge: true,
+              ...(current ? { version: current.version } : {}),
+            },
+          });
+          if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+          preferences = result.preferences;
+          return preferences;
+        } catch (error) {
+          // Only a definite version conflict is safe to re-read and merge.
+          // Do not automatically replay timeouts or unknown write outcomes.
+          if (error.code !== "version_conflict" || attempt === 2) throw error;
+        }
+      }
     });
+    preferenceSerial = task;
+    return task;
   }
   function prefs() {
     return preferences?.data?.diary_v1 || {};
