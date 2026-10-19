@@ -47,8 +47,7 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
     @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy"));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
-        val db=vault.writableDatabase;db.beginTransaction()
-        try{vault.snapshot(call.getString("snapshot")?:error("snapshot"));vault.put("sync.cursor",call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");db.setTransactionSuccessful()}finally{db.endTransaction()};call.resolve()
+        vault.commitSnapshot(call.getString("snapshot")?:error("snapshot"),call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");call.resolve()
     }
     @PluginMethod fun request(call: PluginCall)=task(call){
         val r=network.request(call.getString("id")?:UUID.randomUUID().toString(),call.getString("path")?:error("path"),call.getString("method")?:"GET",call.getObject("headers")?:JSObject(),call.getString("body"))

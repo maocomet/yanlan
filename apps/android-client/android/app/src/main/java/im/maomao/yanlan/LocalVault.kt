@@ -72,6 +72,10 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
         requireUnlocked()
         return readableDatabase.rawQuery("SELECT value FROM records WHERE id=?", arrayOf(id(k))).use { if(it.moveToFirst())String(decrypt(k,it.getBlob(0)))else null }
     }
+    @Synchronized fun commitSnapshot(json: String, cursor: String) {
+        val db=writableDatabase;db.beginTransaction()
+        try{snapshot(json);put("sync.cursor",cursor);db.setTransactionSuccessful()}finally{db.endTransaction()}
+    }
     @Synchronized fun snapshot(json: String) {
         val data=org.json.JSONObject(json)
         val conversations=data.optJSONArray("conversations")?:org.json.JSONArray()
