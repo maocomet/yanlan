@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 
 class NativeNetwork(private val vault: LocalVault) {
     val calls=ConcurrentHashMap<String,Call>()
+    val cancellations=CancellationRegistry()
     private var cookies: List<Cookie> = emptyList()
     private val jar=object: CookieJar {
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -31,7 +32,7 @@ class NativeNetwork(private val vault: LocalVault) {
         val operationKey=if(method !in setOf("GET","HEAD") && Regex("/api/v1/(conversations|generations)/").containsMatchIn(p)) headers.keys().asSequence().firstOrNull{it.lowercase()=="idempotency-key"}?.let{headers.getString(it)} else null
         val operation=JSONObject().put("path",p).put("method",method).put("body",body).put("key",operationKey).put("status","outcome_unknown")
         if(operationKey!=null)vault.operation(operationKey,operation.toString())
-        val call=client.newCall(builder.build()); calls[id]=call
+        val call=client.newCall(builder.build()); calls[id]=call;cancellations.track(id){call.cancel()}
         try {
             call.execute().use { r ->
                 require(r.code !in 300..399) { "REDIRECT_REJECTED" }
@@ -60,7 +61,7 @@ class NativeNetwork(private val vault: LocalVault) {
                 if(cached!=null)return JSONObject().put("status",200).put("body",cached).put("cached",true)
             }
             throw e
-        } finally { calls.remove(id) }
+        } finally { calls.remove(id);cancellations.finish(id) }
     }
-    fun cancelAll(){calls.values.forEach{it.cancel()};calls.clear()}
+    fun cancelAll(){cancellations.clear();calls.values.forEach{it.cancel()};calls.clear()}
 }

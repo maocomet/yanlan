@@ -15,6 +15,7 @@ if (window.Capacitor?.isNativePlatform()) {
   if(options.signal?.aborted)throw options.signal.reason;
   if(!online && method==='GET' && cacheable(path)){const r=await plugin.cached({path});if(!r.found)throw new Error('这项资料尚未保存在本机，请联网后读取');return new Response(r.body,{status:200});}
   if(method!=='GET'&&method!=='HEAD'){if(!online&&!path.startsWith('/api/v1/auth/'))failOffline();await writes;}
+  if(options.signal?.aborted)throw options.signal.reason;
   const headers=Object.fromEntries(new Headers(options.headers||{}));
   const id=crypto.randomUUID();let aborted=false;
   const abort=()=>{aborted=true;void plugin.cancel({id});};options.signal?.addEventListener('abort',abort,{once:true});

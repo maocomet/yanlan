@@ -57,14 +57,14 @@ class YanlanNativePlugin: Plugin() {
         val r=network.request(call.getString("id")?:UUID.randomUUID().toString(),call.getString("path")?:error("path"),call.getString("method")?:"GET",call.getObject("headers")?:JSObject(),call.getString("body"))
         call.resolve(JSObject(r.toString()))
     }
-    @PluginMethod fun cancel(call: PluginCall){network.calls[call.getString("id")]?.cancel();call.resolve()}
+    @PluginMethod fun cancel(call: PluginCall){call.getString("id")?.let{network.cancellations.cancel(it)};call.resolve()}
     @PluginMethod fun stream(call: PluginCall)=task(call,streams){
         vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=NetworkPolicy.path(call.getString("path")?:error("path"))
         require(Regex("/api/v1/generations/[A-Za-z0-9_-]+/stream").matches(path))
         val b=Request.Builder().url(NetworkPolicy.ORIGIN+path).header("Accept","text/event-stream")
         val h=call.getObject("headers")?:JSObject();h.keys().forEach{k->require(k.lowercase()=="last-event-id");b.header(k,h.getString(k)?:error("header"))}
         val streamClient=network.client.newBuilder().callTimeout(0,TimeUnit.SECONDS).readTimeout(40,TimeUnit.SECONDS).build()
-        val native=streamClient.newCall(b.build());network.calls[id]=native
+        val native=streamClient.newCall(b.build());network.calls[id]=native;network.cancellations.track(id){native.cancel()}
         try{native.execute().use{r->
             require(r.isSuccessful && r.header("Content-Type")?.startsWith("text/event-stream")==true)
             call.resolve()
@@ -75,7 +75,7 @@ class YanlanNativePlugin: Plugin() {
             }
             notifyListeners("stream",JSObject().put("id",id).put("done",true))
         }}catch(_:Exception){notifyListeners("stream",JSObject().put("id",id).put("error",true));call.reject("回复流中断","STREAM_INTERRUPTED")}
-        finally{network.calls.remove(id)}
+        finally{network.calls.remove(id);network.cancellations.finish(id)}
     }
     @PluginMethod fun pickFile(call: PluginCall){
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -123,9 +123,9 @@ class YanlanNativePlugin: Plugin() {
             }
         }
         val req=Request.Builder().url(NetworkPolicy.ORIGIN+path).header("Idempotency-Key",key).post(progressBody).build()
-        val native=network.client.newCall(req);network.calls[id]=native
+        val native=network.client.newCall(req);network.calls[id]=native;network.cancellations.track(id){native.cancel()}
         try{native.execute().use{r->val text=r.body?.byteStream()?.use{String(readLimited(it,1024*1024))}?:"";vault.put("transfer:$fileId",JSONObject().put("fileId",fileId).put("path",path).put("key",key).put("status",if(r.isSuccessful)"confirmed" else "rejected").toString());call.resolve(JSObject().put("status",r.code).put("body",text))}}
-        finally{network.calls.remove(id)}
+        finally{network.calls.remove(id);network.cancellations.finish(id)}
     }
     @PluginMethod fun pendingOperations(call: PluginCall)=task(call){call.resolve(JSObject().put("operations",vault.journal("operations")))}
     @PluginMethod fun storageInfo(call: PluginCall)=task(call){vault.requireUnlocked();call.resolve(JSObject().put("databaseBytes",vault.privateBytes()).put("cacheBytes",File(context.cacheDir,"media").walkTopDown().filter{it.isFile}.sumOf{it.length()}).put("pendingFileBytes",File(context.filesDir,"pending-files").walkTopDown().filter{it.isFile}.sumOf{it.length()}))}
