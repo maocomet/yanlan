@@ -4,6 +4,9 @@ on:
     branches: ['codex/yanlan-android-*']
     paths: ['apps/android-client/**', 'ui/**', 'prototypes/diary-v1/**', '.github/workflows/android.yml']
   workflow_dispatch:
+concurrency:
+  group: yanlan-android-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -20,6 +23,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - run: npm ci --ignore-scripts
         working-directory: apps/android-client
