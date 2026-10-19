@@ -126,17 +126,38 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const time = t => t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "尚无记录";
   let filter = "all", scope = "hour", renderTimer;
+  const ranges = [["fault", "最近一次故障"], ["hour", "最近一小时"], ["day", "最近一天"]];
+  function picker(kind, label, value, options) {
+    const current = options.find(([key]) => key === value)?.[1];
+    return `<section class="diag-picker"><button type="button" class="diag-picker-trigger" data-diag-picker="${kind}" aria-expanded="false" aria-controls="diag-${kind}-options"><span>${label}</span><span class="diag-picker-current">${esc(current)} <i aria-hidden="true">⌄</i></span></button><div class="diag-picker-body" id="diag-${kind}-options" aria-hidden="true" inert><div class="diag-picker-clip"><div class="diag-picker-options" role="group" aria-label="${label}选项">${options.map(([key, name]) => `<button type="button" data-diag-option="${kind}" data-value="${key}" aria-pressed="${key === value}"><span>${esc(name)}</span><span aria-hidden="true">${key === value ? "✓" : ""}</span></button>`).join("")}</div></div></div></section>`;
+  }
+  function closePickers(except) {
+    document.querySelectorAll("[data-diag-picker]").forEach(button => {
+      const open = button === except;
+      button.setAttribute("aria-expanded", String(open));
+      const panel = document.getElementById(button.getAttribute("aria-controls"));
+      panel?.classList.toggle("is-open", open);
+      if (panel) { panel.inert = !open;panel.setAttribute("aria-hidden", String(!open)); }
+    });
+  }
   function content() {
     const s = core.snapshot(), visible = s.events.filter(e => filter === "all" || e.category === filter).slice(-100).reverse();
     const groups = new Map();for (const e of visible) { const id = e.generationId || e.trace || e.id;if (!groups.has(id)) groups.set(id, []);groups.get(id).push(e); }
     const latest = [...s.events].reverse().find(e => e.severity === "error");
-    return `<p class="diag-intro">给小屋留一页线索。只记连接与状态，不记对话。</p><section aria-label="运行状态" class="diag-status"><dl><div><dt>设备网络</dt><dd>${navigator.onLine ? "系统报告在线，服务需另行观测" : "系统报告离线"}</dd></div><div><dt>当前入口</dt><dd>${esc(window.YanlanNative ? window.YanlanNative.serviceOrigin || "原生后端入口尚未核对" : location.origin)}</dd></div><div><dt>最近连接结果</dt><dd>${esc(s.lastResult || "本次打开后尚未观测")}</dd></div><div><dt>最近成功连接</dt><dd>${time(s.lastSuccess)}</dd></div><div><dt>回复恢复</dt><dd>${esc(s.reconnect)}</dd></div><div><dt>本地记录</dt><dd>${s.persistence === "saved" ? "近期记录已保留" : "暂存内存，持久化尚未成功"} · 最多七天 / ${s.limit} 条</dd></div></dl></section><section aria-label="最近异常"><h2>最近的小插曲</h2><p>${latest ? `${esc(labels[latest.kind])} · ${time(latest.time)}` : "还没有记录到异常。没有记录不代表所有服务正常。"}</p></section><div class="diag-controls"><label>分类<select data-diag-filter aria-label="诊断分类"><option value="all">全部</option>${Object.entries(categoryNames).map(([k,v]) => `<option value="${k}" ${filter === k ? "selected" : ""}>${v}</option>`).join("")}</select></label><label>导出范围<select data-diag-range aria-label="导出范围">${[["fault","最近一次故障"],["hour","最近一小时"],["day","最近一天"]].map(([k,v]) => `<option value="${k}" ${scope === k ? "selected" : ""}>${v}</option>`).join("")}</select></label><button class="quiet" data-diag-export>导出报告 ↓</button><button class="quiet" data-diag-clear>清理本机记录</button></div><p role="status" data-diag-notice></p><h2>事件时间线 <small>${s.events.length} 条近期记录</small></h2><p class="fineprint">连接失败的 DNS / TCP / TLS 阶段：未知。不会自动重发消息或上传报告。</p><div class="diag-timeline">${[...groups].map(([id, list]) => `<details data-diag-group="${esc(id)}"><summary><span class="diag-dot ${list.some(e => e.severity === "error") ? "is-error" : ""}"></span>${esc(labels[list[0].kind])}<small>${time(list[0].time)} · ${list.length} 项</small></summary><ol>${list.sort((a,b) => a.time-b.time).map(e => `<li><strong>${esc(labels[e.kind])}</strong><time>${time(e.time)}</time><p>${esc([e.method,e.path,e.status ? "HTTP "+e.status : "",e.duration !== undefined ? e.duration+"ms" : "",e.seq !== undefined ? "序号 "+e.seq : "",e.retry !== undefined ? "重试 "+e.retry : "",e.count>1 ? "重复 "+e.count+" 次" : ""].filter(Boolean).join(" · "))}</p>${e.requestId ? `<small>request_id: ${esc(e.requestId)}</small>` : ""}${e.generationId ? `<small>generation_id: ${esc(e.generationId)}</small>` : ""}${e.frames?.length ? `<small>${e.frames.map(esc).join(" · ")}</small>` : ""}</li>`).join("")}</ol></details>`).join("") || '<div class="diag-empty"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M16 8q17-2 32 1l1 46-34-1z M23 21h16 M23 30h12 M24 42l5 4 12-12"/></svg><p>纸页还是空的。发生过的线索会留在这里。</p></div>'}</div>`;
+    return `<p class="diag-intro">给小屋留一页线索。只记连接与状态，不记对话。</p><section aria-label="运行状态" class="diag-status"><dl><div><dt>设备网络</dt><dd>${navigator.onLine ? "系统报告在线，服务需另行观测" : "系统报告离线"}</dd></div><div><dt>当前入口</dt><dd>${esc(window.YanlanNative ? window.YanlanNative.serviceOrigin || "原生后端入口尚未核对" : location.origin)}</dd></div><div><dt>最近连接结果</dt><dd>${esc(s.lastResult || "本次打开后尚未观测")}</dd></div><div><dt>最近成功连接</dt><dd>${time(s.lastSuccess)}</dd></div><div><dt>回复恢复</dt><dd>${esc(s.reconnect)}</dd></div><div><dt>本地记录</dt><dd>${s.persistence === "saved" ? "近期记录已保留" : "暂存内存，持久化尚未成功"} · 最多七天 / ${s.limit} 条</dd></div></dl></section><section aria-label="最近异常"><h2>最近的小插曲</h2><p>${latest ? `${esc(labels[latest.kind])} · ${time(latest.time)}` : "还没有记录到异常。没有记录不代表所有服务正常。"}</p></section><div class="diag-controls">${picker("filter", "分类", filter, [["all", "全部"], ...Object.entries(categoryNames)])}${picker("range", "导出时间范围", scope, ranges)}<div class="diag-control-actions"><button class="quiet" data-diag-export>导出报告 ↓</button><button class="quiet" data-diag-clear>清理本机记录</button></div></div><p role="status" data-diag-notice></p><h2>事件时间线 <small>${s.events.length} 条近期记录</small></h2><p class="fineprint">连接失败的 DNS / TCP / TLS 阶段：未知。不会自动重发消息或上传报告。</p><div class="diag-timeline">${[...groups].map(([id, list]) => `<details data-diag-group="${esc(id)}"><summary><span class="diag-dot ${list.some(e => e.severity === "error") ? "is-error" : ""}"></span>${esc(labels[list[0].kind])}<small>${time(list[0].time)} · ${list.length} 项</small></summary><ol>${list.sort((a,b) => a.time-b.time).map(e => `<li><strong>${esc(labels[e.kind])}</strong><time>${time(e.time)}</time><p>${esc([e.method,e.path,e.status ? "HTTP "+e.status : "",e.duration !== undefined ? e.duration+"ms" : "",e.seq !== undefined ? "序号 "+e.seq : "",e.retry !== undefined ? "重试 "+e.retry : "",e.count>1 ? "重复 "+e.count+" 次" : ""].filter(Boolean).join(" · "))}</p>${e.requestId ? `<small>request_id: ${esc(e.requestId)}</small>` : ""}${e.generationId ? `<small>generation_id: ${esc(e.generationId)}</small>` : ""}${e.frames?.length ? `<small>${e.frames.map(esc).join(" · ")}</small>` : ""}</li>`).join("")}</ol></details>`).join("") || '<div class="diag-empty"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M16 8q17-2 32 1l1 46-34-1z M23 21h16 M23 30h12 M24 42l5 4 12-12"/></svg><p>纸页还是空的。发生过的线索会留在这里。</p></div>'}</div>`;
   }
   function repaint() {
     const el = document.querySelector(".diagnostics-root");if (!el) return;
     const open = [...el.querySelectorAll("details[open]")].map(e => e.dataset.diagGroup);
-    const active = document.activeElement;if (active?.matches("[data-diag-range],[data-diag-filter]")) { active.blur(); }
-    el.innerHTML = content();el.querySelectorAll("details").forEach(d => { d.open = open.includes(d.dataset.diagGroup); });
+    // Keep the active accordion DOM, focus and scroll stable while observations arrive.
+    const controls = el.querySelector(".diag-controls"), active = document.activeElement;
+    const focusedControl = controls?.contains(active);
+    const positions = [...(controls?.querySelectorAll(".diag-picker-options") || [])].map(list => [list, list.scrollTop]);
+    el.innerHTML = content();
+    if (controls) el.querySelector(".diag-controls")?.replaceWith(controls);
+    el.querySelectorAll("details[data-diag-group]").forEach(d => { d.open = open.includes(d.dataset.diagGroup); });
+    if (focusedControl) active.focus({ preventScroll: true });
+    for (const [list, top] of positions) list.scrollTop = top;
   }
   core.subscribe(() => { clearTimeout(renderTimer);renderTimer = setTimeout(repaint, 100); });
   const api = { ...core, report(range) { const report=core.report(range);let entry="本地或未核对入口";try{const u=new URL(window.YanlanNative ? window.YanlanNative.serviceOrigin : location.origin);if(u.protocol==="https:" && /^(?:[a-z0-9-]+\.)?maomao\.im$/.test(u.hostname))entry=u.origin;}catch{}return {...report,client:{entry,deviceNetwork:navigator.onLine ? "系统报告在线，不能代表服务正常" : "系统报告离线"}}; }, page: () => `<main class="page quiet-page diagnostics-root">${content()}</main>`, stack: frames };
@@ -150,8 +171,28 @@
   }, true);
   window.addEventListener("unhandledrejection", e => core.event("promise.rejected", { category: "javascript", severity: "error", frames: frames(e.reason) }));
   window.addEventListener("pagehide", () => { void core.flush(); });
-  document.addEventListener("change", e => { if (e.target.matches("[data-diag-filter]")) { filter = e.target.value;repaint(); }if (e.target.matches("[data-diag-range]")) scope = e.target.value; });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const picker = e.target.closest(".diag-picker");
+    if (picker) { closePickers();picker.querySelector("[data-diag-picker]").focus();e.preventDefault(); }
+  });
   document.addEventListener("click", async e => {
+    const trigger = e.target.closest("[data-diag-picker]");
+    if (trigger) { closePickers(trigger.getAttribute("aria-expanded") === "true" ? null : trigger);return; }
+    const option = e.target.closest("[data-diag-option]");
+    if (option) {
+      const kind = option.dataset.diagOption, value = option.dataset.value;
+      if (kind === "filter" && (value === "all" || Object.hasOwn(categoryNames, value))) filter = value;
+      else if (kind === "range" && ranges.some(([key]) => key === value)) scope = value;
+      else return;
+      const container = option.closest(".diag-picker"), button = container.querySelector("[data-diag-picker]");
+      container.querySelectorAll("[data-diag-option]").forEach(item => {
+        const selected = item.dataset.value === value;item.setAttribute("aria-pressed", String(selected));item.lastElementChild.textContent = selected ? "✓" : "";
+      });
+      button.querySelector(".diag-picker-current").innerHTML = esc(option.firstElementChild.textContent) + ' <i aria-hidden="true">⌄</i>';
+      closePickers();button.focus({ preventScroll: true });repaint();return;
+    }
+    if (!e.target.closest(".diag-picker")) closePickers();
     const fileLink = e.target.closest("a.live-attachment");if (fileLink) core.event("file.delegated", {category:"file",path:fileLink.getAttribute("href"),phase:"unknown"});
     if (e.target.closest("[data-diag-open]")) { const app=document.getElementById("app");if(app)app.innerHTML = '<header class="topbar"><a href="/">返回小屋</a><h1>诊断与反馈</h1></header>'+api.page(); }
     if (e.target.closest("[data-diag-clear]")) { if (window.confirm("只清理这台设备的诊断记录？不会删除聊天、记忆或云端数据。")) { core.clear();await core.flush(); } }

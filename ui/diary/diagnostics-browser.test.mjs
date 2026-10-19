@@ -23,13 +23,29 @@ try{
  await p.evaluate(()=>window.YanlanDiagnostics.flush());await p.waitForTimeout(350);
  const saved=await p.evaluate(()=>localStorage.getItem('yanlan.diagnostics.v1'));assert.doesNotMatch(saved,/SECRET|PRIVATE|fixture/);assert.match(saved,/mcp.failed/);
  await p.locator('.diag-timeline summary').first().click();assert.equal(await p.locator('.diag-timeline details[open]').count(),1);
- await p.locator('[data-diag-filter]').selectOption('mcp');assert.match(await p.locator('.diag-timeline').innerText(),/工具调用异常/);
+ await p.locator('[data-diag-picker="filter"]').click();
+ assert.equal(await p.locator('[data-diag-picker="filter"]').getAttribute('aria-expanded'),'true');
+ // Live observations must not collapse an open picker or reset its scroll position.
+ await p.waitForTimeout(300);await p.locator('#diag-filter-options .diag-picker-options').evaluate(el=>el.scrollTop=80);
+ assert.ok(await p.locator('#diag-filter-options .diag-picker-options').evaluate(el=>el.scrollTop>0));
+ await p.evaluate(()=>window.YanlanDiagnostics.event('request.failed',{category:'http',severity:'error',status:500}));await p.waitForTimeout(400);
+ assert.equal(await p.locator('[data-diag-picker="filter"]').getAttribute('aria-expanded'),'true');
+ assert.ok(await p.locator('#diag-filter-options .diag-picker-options').evaluate(el=>el.scrollTop>0));
+ await p.locator('[data-diag-option="filter"][data-value="mcp"]').click();
+ assert.equal(await p.locator('[data-diag-picker="filter"]').getAttribute('aria-expanded'),'false');
+ assert.equal(await p.locator('[data-diag-option="filter"][data-value="mcp"]').getAttribute('aria-pressed'),'true');
+ await p.locator('[data-diag-picker="range"]').focus();await p.keyboard.press('Enter');
+ await p.locator('[data-diag-option="range"][data-value="day"]').click();
+ assert.match(await p.locator('[data-diag-picker="range"]').innerText(),/最近一天/);
+ await p.locator('[data-diag-picker="filter"]').click();await p.locator('[data-diag-picker="range"]').click();
+ assert.equal(await p.locator('[data-diag-picker="filter"]').getAttribute('aria-expanded'),'false');
+ await p.keyboard.press('Escape');assert.equal(await p.locator('[data-diag-picker="range"]').getAttribute('aria-expanded'),'false');assert.match(await p.locator('.diag-timeline').innerText(),/工具调用异常/);
  for(const width of [320,390,768,1280]){await p.setViewportSize({width,height:844});assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'diagnostics layout fits '+width);}
  await p.setViewportSize({width:390,height:844});await p.screenshot({path:'/tmp/yanlan-diagnostics-mobile.png',fullPage:true});
  const downloadPromise=p.waitForEvent('download');await p.locator('[data-diag-export]').click();const download=await downloadPromise;const stream=await download.createReadStream();let report='';for await(const c of stream)report+=c;
- assert.equal(JSON.parse(report).format,'yanlan.diagnostics.v1');assert.doesNotMatch(report,/SECRET|PRIVATE/);
+ assert.equal(JSON.parse(report).format,'yanlan.diagnostics.v1');assert.equal(JSON.parse(report).range,'day');assert.doesNotMatch(report,/SECRET|PRIVATE/);
  await p.evaluate(()=>navigator.serviceWorker.ready);await p.waitForFunction(()=>!!navigator.serviceWorker.controller);await context.setOffline(true);
- await p.goto(base);await p.locator('.diagnostics-root').waitFor();assert.match(await p.title(),/本机诊断/);assert.match(await p.locator('.diagnostics-root').innerText(),/请求未完成|工具调用异常/);
+ await p.goto(base);await p.locator('.diagnostics-root').waitFor();assert.match(await p.title(),/本机诊断/);await p.locator('[data-diag-picker=range]').click();await p.locator('[data-diag-option=range][data-value=fault]').click();assert.match(await p.locator('[data-diag-picker=range]').innerText(),/最近一次故障/);assert.match(await p.locator('.diagnostics-root').innerText(),/请求未完成|工具调用异常/);
  const cacheKeys=await p.evaluate(async()=>{const names=await caches.keys();const out=[];for(const n of names){const c=await caches.open(n);out.push(...(await c.keys()).map(r=>new URL(r.url).pathname));}return out;});
  assert.ok(cacheKeys.every(k=>/^\/diagnostics(?:-offline(?:\.js)?|\.js|\.css)$/.test(k)));assert.equal(cacheKeys.length,4);
  p.once('dialog',d=>d.accept());await p.locator('[data-diag-clear]').click();await p.waitForFunction(()=>JSON.parse(localStorage.getItem('yanlan.diagnostics.v1')).events.length===0);
