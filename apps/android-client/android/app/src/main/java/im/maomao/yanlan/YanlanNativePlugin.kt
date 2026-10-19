@@ -27,10 +27,11 @@ import java.util.concurrent.TimeUnit
 class YanlanNativePlugin: Plugin() {
     private var externalUI = false
     private val pool=Executors.newFixedThreadPool(4)
+    private val streams=Executors.newFixedThreadPool(4)
     lateinit var vault: LocalVault
     lateinit var network: NativeNetwork
     override fun load() { vault=LocalVault(context);network=NativeNetwork(vault) }
-    private fun task(call: PluginCall, fn: ()->Unit) { pool.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
+    private fun task(call: PluginCall, executor: java.util.concurrent.ExecutorService = pool, fn: ()->Unit) { executor.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
     @PluginMethod fun unlock(call: PluginCall) {
         val manager=context.getSystemService(KeyguardManager::class.java)
         if(!manager.isDeviceSecure){call.reject("请先设置 Android 系统锁屏，以保护私人资料","SYSTEM_LOCK_REQUIRED");return}
@@ -54,7 +55,7 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject(r.toString()))
     }
     @PluginMethod fun cancel(call: PluginCall){network.calls[call.getString("id")]?.cancel();call.resolve()}
-    @PluginMethod fun stream(call: PluginCall)=task(call){
+    @PluginMethod fun stream(call: PluginCall)=task(call,streams){
         vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=NetworkPolicy.path(call.getString("path")?:error("path"))
         require(Regex("/api/v1/generations/[A-Za-z0-9_-]+/stream").matches(path))
         val b=Request.Builder().url(NetworkPolicy.ORIGIN+path).header("Accept","text/event-stream")
@@ -143,7 +144,7 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("from",start).put("to",end).put("apps",rows).put("metric","cumulative_foreground_not_screen_on"))
     }
     override fun handleOnStop(){if(!externalUI){vault.lock();network.cancelAll();notifyListeners("locked",JSObject())}}
-    override fun handleOnDestroy(){network.cancelAll();pool.shutdownNow();vault.close()}
+    override fun handleOnDestroy(){network.cancelAll();pool.shutdownNow();streams.shutdownNow();vault.close()}
     companion object{
         fun readLimited(input:java.io.InputStream,limit:Int):ByteArray{val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192);while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=limit){"FILE_TOO_LARGE"};out.write(b,0,n)};return out.toByteArray()}
     }
