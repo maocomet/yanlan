@@ -2128,6 +2128,7 @@
   window.YanlanDiaryLive = {
     bootstrap,
     nativeReconnect,
+    nativeBack: () => { if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,

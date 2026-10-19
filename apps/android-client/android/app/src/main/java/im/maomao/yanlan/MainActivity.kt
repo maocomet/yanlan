@@ -15,7 +15,7 @@ class MainActivity: BridgeActivity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         onBackPressedDispatcher.addCallback(this,object: OnBackPressedCallback(true){
             override fun handleOnBackPressed(){
-                bridge.webView.evaluateJavascript("(function(){const d=document.querySelector('dialog[open]');if(d){d.close();return 'closed'};if(location.hash && location.hash!=='#home'){history.back();return 'back'};return 'exit'})()") { result -> if(result=="\"exit\"")moveTaskToBack(true) }
+                bridge.webView.evaluateJavascript("(function(){const d=document.querySelector('dialog[open]');if(d){d.close();return 'closed'};if(window.YanlanDiaryLive?.nativeBack()){return 'back'};return 'exit'})()") { result -> if(result=="\"exit\"")moveTaskToBack(true) }
             }
         })
     }
