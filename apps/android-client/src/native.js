@@ -1,5 +1,5 @@
 import { registerPlugin } from '@capacitor/core';
-import { apiPath } from './policy.js';
+import { apiPath, cacheable } from './policy.js';
 if (window.Capacitor?.isNativePlatform()) {
  const plugin=registerPlugin('YanlanNative'), originalFetch=window.fetch.bind(window);
  let writes=Promise.resolve(), ready=false, snapshotTimer, online=false;
@@ -13,6 +13,7 @@ if (window.Capacitor?.isNativePlatform()) {
   if(!new URL(raw,location.href).pathname.startsWith('/api/v1/'))return originalFetch(input,options);
   const path=apiPath(raw),method=(options.method||'GET').toUpperCase();
   if(options.signal?.aborted)throw options.signal.reason;
+  if(!online && method==='GET' && cacheable(path)){const r=await plugin.cached({path});if(!r.found)throw new Error('这项资料尚未保存在本机，请联网后读取');return new Response(r.body,{status:200});}
   if(method!=='GET'&&method!=='HEAD'){if(!online&&!path.startsWith('/api/v1/auth/'))failOffline();await writes;}
   const headers=Object.fromEntries(new Headers(options.headers||{}));
   const id=crypto.randomUUID();let aborted=false;

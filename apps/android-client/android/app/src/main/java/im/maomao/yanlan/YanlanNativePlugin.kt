@@ -49,6 +49,10 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
         vault.commitSnapshot(call.getString("snapshot")?:error("snapshot"),call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");call.resolve()
     }
+    @PluginMethod fun cached(call: PluginCall)=task(call){
+        require(vault.get("auth.loggedout")!="true");val path=NetworkPolicy.path(call.getString("path")?:error("path"));require(NetworkPolicy.cacheable(path))
+        val value=vault.get("http:$path");call.resolve(JSObject().put("found",value!=null).put("body",value))
+    }
     @PluginMethod fun request(call: PluginCall)=task(call){
         val r=network.request(call.getString("id")?:UUID.randomUUID().toString(),call.getString("path")?:error("path"),call.getString("method")?:"GET",call.getObject("headers")?:JSObject(),call.getString("body"))
         call.resolve(JSObject(r.toString()))

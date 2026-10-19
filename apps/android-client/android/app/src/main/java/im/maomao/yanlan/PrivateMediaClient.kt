@@ -18,7 +18,7 @@ class PrivateMediaClient(bridge: Bridge, private val plugin: YanlanNativePlugin)
         val p=uri.path.orEmpty()
         if(req.method!="GET" || !Regex("/api/v1/(avatar-assets|attachments)/[A-Za-z0-9_-]+/(content|thumbnail)").matches(p))return denied()
         return try {
-            plugin.vault.requireUnlocked()
+            plugin.vault.requireUnlocked();require(plugin.vault.get("auth.loggedout")!="true")
             val key=MessageDigest.getInstance("SHA-256").digest(p.toByteArray()).joinToString(""){"%02x".format(it)}
             val dir=File(view!!.context.cacheDir,"media").apply{mkdirs()};val cached=File(dir,key)
             val mime=plugin.vault.get("media.mime:$key")
