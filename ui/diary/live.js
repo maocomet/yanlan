@@ -100,7 +100,7 @@
     state.profile = { name: "猫猫" };
     document.querySelectorAll("dialog[open]").forEach((d) => d.close());
   }
-  async function request(path, options = {}, retry = true) {
+  async function request(path, options = {}, retry = true, observationTrace) {
     if (!path.startsWith("/") || path.startsWith("//"))
       throw new Error("接口路径无效");
     const headers = new Headers(options.headers || {});
@@ -115,7 +115,7 @@
     const signal = options.signal || AbortSignal.timeout(
       reading || path === "/auth/login" || path === "/auth/refresh" ? 20000 : 30000,
     );
-    const observation = diag?.begin(path, method, { retry: retry ? 0 : 1 });
+    const observation = diag?.begin(path, method, { retry: retry ? 0 : 1, trace: observationTrace });
     let response, data;
     try {
       response = await fetch("/api/v1" + path, {
@@ -151,7 +151,7 @@
       error.outcomeUnknown = !reading;
       throw error;
     }
-    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code });
+    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, generationId: data?.generation?.generation_id });
     if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, path });
     if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, path });
     if (response.status === 401 && retry && !path.startsWith("/auth/")) {
@@ -170,7 +170,7 @@
           },
         )
         .finally(() => (refreshPromise = null));
-      if (await refreshPromise) return request(path, options, false);
+      if (await refreshPromise) return request(path, options, false, observation?.trace);
       if (authenticated) {
         privateClear();
         void loginScreen().then(() => location.reload());

@@ -1,0 +1,38 @@
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { chromium } from '@playwright/test';
+import { makeConnectedServer } from './serve.mjs';
+const backend=http.createServer((req,res)=>{res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({authenticated:true,agents:[],provider_connections:[],external_runtimes:[],mcp_servers:[],avatar_assets:[],avatar:null,preferences:null}));});
+await new Promise(r=>backend.listen(0,'127.0.0.1',r));const server=makeConnectedServer({backendPort:backend.address().port});await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
+const browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:390,height:844},acceptDownloads:true});
+try{
+ const p=await context.newPage();const errors=[];p.on('pageerror',e=>{errors.push(e.message);console.error(e.stack);});await p.goto(base);await p.locator('.home').waitFor();
+ const diag=p.locator('[data-shortcut="diagnostics"]');await p.evaluate(()=>document.fonts.ready);await p.waitForTimeout(300);
+ await p.locator('[data-action=shortcut-next]').click();await p.waitForFunction(()=>{const el=document.querySelector('.home-carousel');return el?.querySelector('[aria-current=true]')?.dataset.shortcut==='diagnostics' && Math.abs(el.scrollLeft-el.clientWidth)<1;});
+ await diag.click();await p.locator('.diagnostics-root').waitFor();
+ assert.match(await p.locator('.diagnostics-root').innerText(),/运行|当前入口/);
+ // Drive the *real* request wrapper, never production and never model endpoints.
+ await p.route('**/api/v1/mcp-servers/fixture/tools',r=>r.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:{code:'SECRET',request_id:'req-8',user_message:'PRIVATE_TOOL_PARAM'}})}));
+ await p.evaluate(()=>window.YanlanDiaryLive.api('/mcp-servers/fixture/tools').catch(()=>{}));
+ await p.route('**/api/v1/attachments',r=>r.abort('failed'));
+ await p.evaluate(()=>window.YanlanDiaryLive.api('/attachments',{method:'POST',body:{secret:'PRIVATE_FILE'}}).catch(()=>{}));
+ for(const status of [401,403,429,500]){
+  await p.route('**/api/v1/fixture',r=>r.fulfill({status,contentType:'application/json',body:'{"error":{"user_message":"PRIVATE"}}'}));
+  await p.evaluate(()=>window.YanlanDiaryLive.api('/fixture',{},false).catch(()=>{}));await p.unroute('**/api/v1/fixture');
+ }
+ await p.evaluate(()=>window.YanlanDiagnostics.flush());await p.waitForTimeout(350);
+ const saved=await p.evaluate(()=>localStorage.getItem('yanlan.diagnostics.v1'));assert.doesNotMatch(saved,/SECRET|PRIVATE|fixture/);assert.match(saved,/mcp.failed/);
+ await p.locator('.diag-timeline summary').first().click();assert.equal(await p.locator('.diag-timeline details[open]').count(),1);
+ await p.locator('[data-diag-filter]').selectOption('mcp');assert.match(await p.locator('.diag-timeline').innerText(),/工具调用异常/);
+ for(const width of [320,390,768,1280]){await p.setViewportSize({width,height:844});assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'diagnostics layout fits '+width);}
+ await p.setViewportSize({width:390,height:844});await p.screenshot({path:'/tmp/yanlan-diagnostics-mobile.png',fullPage:true});
+ const downloadPromise=p.waitForEvent('download');await p.locator('[data-diag-export]').click();const download=await downloadPromise;const stream=await download.createReadStream();let report='';for await(const c of stream)report+=c;
+ assert.equal(JSON.parse(report).format,'yanlan.diagnostics.v1');assert.doesNotMatch(report,/SECRET|PRIVATE/);
+ await p.evaluate(()=>navigator.serviceWorker.ready);await p.waitForFunction(()=>!!navigator.serviceWorker.controller);await context.setOffline(true);
+ await p.goto(base);await p.locator('.diagnostics-root').waitFor();assert.match(await p.title(),/本机诊断/);assert.match(await p.locator('.diagnostics-root').innerText(),/请求未完成|工具调用异常/);
+ const cacheKeys=await p.evaluate(async()=>{const names=await caches.keys();const out=[];for(const n of names){const c=await caches.open(n);out.push(...(await c.keys()).map(r=>new URL(r.url).pathname));}return out;});
+ assert.ok(cacheKeys.every(k=>/^\/diagnostics(?:-offline(?:\.js)?|\.js|\.css)$/.test(k)));assert.equal(cacheKeys.length,4);
+ p.once('dialog',d=>d.accept());await p.locator('[data-diag-clear]').click();await p.waitForFunction(()=>JSON.parse(localStorage.getItem('yanlan.diagnostics.v1')).events.length===0);
+ await context.setOffline(false);await p.goto(base);await p.locator('.home').waitFor();assert.equal(await p.locator('[data-shortcut=partners]').count(),1);
+ assert.deepEqual(errors,[]);console.log('PASS: real navigation/request hooks; HTTP/network/MCP faults; private-value redaction; filter/timeline/export; offline restart; bounded public-only SW cache; clear; home regression.');
+}finally{await browser.close();server.closeAllConnections();backend.closeAllConnections();await Promise.all([new Promise(r=>server.close(r)),new Promise(r=>backend.close(r))]);}

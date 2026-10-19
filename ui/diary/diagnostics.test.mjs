@@ -24,6 +24,12 @@ test('generation, SSE recovery and MCP faults correlate by safe generation ID wi
  const d=create();for(const kind of ['sse.connecting','sse.interrupted','sse.recovering','sse.recovered','mcp.failed','generation.failed'])d.event(kind,{generationId:gen,category:kind.startsWith('sse')?'sse':'generation',seq:4,severity:kind.endsWith('failed')?'error':'info',payload:{content:'PRIVATE'}});
  const r=d.report('fault');assert.equal(r.events.length,6);assert.equal(d.snapshot().reconnect,'已恢复事件读取');assert.doesNotMatch(JSON.stringify(r),/PRIVATE|payload/);await d.flush();
 });
+test('retry shares its actual request trace and generation acknowledgement links the earlier send',async()=>{
+ const d=create();const first=d.begin('/conversations/private/generations','POST');d.end(first,{status:401});
+ const retry=d.begin('/conversations/private/generations','POST',{retry:1,trace:first.trace});d.end(retry,{status:201,generationId:gen});
+ assert.equal(new Set(d.snapshot().events.map(e=>e.trace)).size,1);assert.ok(d.snapshot().events.every(e=>e.generationId===gen));
+ const read=d.begin('/generations/'+gen+'/events?after_seq=4');d.end(read,{failed:true});assert.equal(d.snapshot().events.at(-1).generationId,gen);await d.flush();
+});
 test('file errors record only endpoint shape; cancelled requests are not failures',async()=>{
  const d=create();d.event('file.failed',{category:'file',severity:'error',path:'/attachments/private-name/content',file:'PRIVATE'});
  const t=d.begin('/attachments','POST');d.end(t,{failed:true,cancelled:true});assert.equal(d.snapshot().events.at(-1).severity,'info');assert.doesNotMatch(JSON.stringify(d.report('day')),/PRIVATE|private-name/);await d.flush();

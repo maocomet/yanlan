@@ -84,13 +84,14 @@
       } catch { return undefined; }
     }
     function begin(path, method = "GET", options = {}) {
-      const token = { path: route(path), method, trace: uuid(), time: now(), retry: options.retry || 0, generationId: safeId(options.generationId), recorded: !["GET", "HEAD"].includes(method) };
+      const token = { path: route(path), method, trace: safeId(options.trace) || uuid(), time: now(), retry: options.retry || 0, generationId: safeId(options.generationId) || safeId(String(path).match(/\/generations\/([^/?]+)/)?.[1]), recorded: !["GET", "HEAD"].includes(method) };
       if (token.recorded) event("request.started", token);
       return token;
     }
     function end(token, fields = {}) {
       if (!token) return;
       const status = fields.status;
+      const generationId = safeId(fields.generationId);if (generationId) { token.generationId = generationId;for (const e of events) if(e.trace === token.trace)e.generationId = generationId; }
       const bad = !!fields.failed || status >= 400;
       if (bad && !token.recorded) {
         const started = clean({ ...token, kind: "request.started", id: uuid(), category: "observation" });
@@ -144,6 +145,7 @@
   window.addEventListener("offline", () => core.event("network.offline", { category: "network" }));
   window.addEventListener("error", e => {
     if (e.error) core.event("javascript.error", { category: "javascript", severity: "error", frames: frames(e.error) });
+    else if (e.target?.tagName === "SCRIPT") core.event("javascript.error", { category:"javascript",severity:"error" });
     else if (e.target?.tagName === "IMG" && e.target.getAttribute("src")?.startsWith("/api/v1/")) core.event("file.failed", { category: "file", severity: "error", path: e.target.getAttribute("src") });
   }, true);
   window.addEventListener("unhandledrejection", e => core.event("promise.rejected", { category: "javascript", severity: "error", frames: frames(e.reason) }));

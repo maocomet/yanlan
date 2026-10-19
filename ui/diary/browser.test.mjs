@@ -673,8 +673,6 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = "http://127.0.0.1:" + server.address().port;
 const browser = await chromium.launch({
   headless: true,
-  executablePath:
-    "/tmp/yanlan-v03-browsers/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
 });
 try {
   const touchAudit = process.env.YANLAN_TOUCH_AUDIT === "1";
@@ -1416,6 +1414,7 @@ try {
     (await p.locator(".thought").last().innerText()).split("公开摘要第一段")
       .length === 2,
   );
+  check("diagnostics observes actual SSE interruption and recovery without reply payloads", await p.evaluate(() => { const e=window.YanlanDiagnostics.snapshot().events;return e.some(x=>x.kind==="sse.interrupted") && e.some(x=>x.kind==="sse.recovered") && !JSON.stringify(e).includes("paper-ui-long-stream"); }));
   await p.unroute("**/generations/*/stream");
   await p.reload();
   await p.locator(".conversation").waitFor();
@@ -1656,7 +1655,9 @@ try {
     check(`PWA ${size}px PNG served`, icon.status === 200 && icon.headers.get("content-type") === "image/png");
   }
   const worker = await fetch(base + "/pwa/sw.js");
-  check("network-only worker can control root without caching private data", worker.headers.get("service-worker-allowed") === "/" && !(await worker.text()).includes("caches."));
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  const cachedDiagnosticPaths = await p.evaluate(async () => { const paths=[];for(const key of await caches.keys()){ const c=await caches.open(key);paths.push(...(await c.keys()).map(r=>new URL(r.url).pathname)); }return paths.sort(); });
+  check("worker controls root and caches only four public diagnostic assets, never private data", worker.headers.get("service-worker-allowed") === "/" && JSON.stringify(cachedDiagnosticPaths) === JSON.stringify(["/diagnostics-offline","/diagnostics-offline.js","/diagnostics.css","/diagnostics.js"].sort()));
   await p.evaluate(() => {
     const event = new Event("beforeinstallprompt", {cancelable:true});
     event.prompt = async () => { window.installPromptCalls = (window.installPromptCalls || 0) + 1; };
