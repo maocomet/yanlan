@@ -8,10 +8,8 @@ import android.security.keystore.KeyProperties
 import android.app.KeyguardManager
 import java.security.KeyStore
 import java.security.MessageDigest
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /** SQLite contains only opaque record identifiers and AES-GCM authenticated ciphertext. */
 class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanlan-private.db", null, 2) {
@@ -63,18 +61,14 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
     fun lock() { unlocked=false;until=0 }
     private fun id(k: String)=MessageDigest.getInstance("SHA-256").digest(k.toByteArray()).joinToString(""){"%02x".format(it)}
     fun encrypt(k: String, bytes: ByteArray): ByteArray {
-        requireUnlocked()
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());cipher.updateAAD(k.toByteArray())
-        return cipher.iv+cipher.doFinal(bytes)
+        requireUnlocked();return CipherEnvelope.encrypt(key(),k,bytes)
     }
     fun decrypt(k: String, bytes: ByteArray): ByteArray {
-        requireUnlocked();require(bytes.size>=28)
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)));cipher.updateAAD(k.toByteArray())
-        return cipher.doFinal(bytes.copyOfRange(12,bytes.size))
+        requireUnlocked();return CipherEnvelope.decrypt(key(),k,bytes)
     }
     @Synchronized fun put(k: String, value: String) {
         require(k.length<=500 && value.toByteArray().size<=24*1024*1024)
-        writableDatabase.execSQL("INSERT OR REPLACE INTO records(id,value) VALUES(?,?)", arrayOf(id(k),encrypt(id(k),value.toByteArray())))
+        writableDatabase.execSQL("INSERT OR REPLACE INTO records(id,value) VALUES(?,?)", arrayOf(id(k),encrypt(k,value.toByteArray())))
     }
     @Synchronized fun get(k: String): String? {
         requireUnlocked()
