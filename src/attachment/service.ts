@@ -15,7 +15,7 @@ import {
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { detectAttachmentType } from './mime.js';
-import { probeAudioDuration, probeImageDimensions, probePdfPages } from './probe.js';
+import { probeAudioDuration, probeUploadedImageDimensions, probePdfPages } from './probe.js';
 import { AttachmentStorage } from './storage.js';
 import type {
   AttachmentKind,
@@ -158,9 +158,11 @@ export class AttachmentService {
     const derivatives: DerivativeDraft[] = [];
     try {
       if (kind === 'image') {
-        const dims = probeImageDimensions(
+        const dims = await probeUploadedImageDimensions(
+          this.deps.storage.tempPathFor(storageKey),
           stats.header,
           mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
+          { timeoutMs: this.probeTimeoutMs, scanLimitBytes: this.probeScanLimitBytes },
         );
         const pixels = dims.width * dims.height;
         if (pixels > this.limits.maxImagePixels) {

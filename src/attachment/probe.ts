@@ -1,5 +1,6 @@
 import { open, type FileHandle } from 'node:fs/promises';
 import { parseImageDimensions, type ImageDimensions } from '../avatar/mime.js';
+import { AppError } from '../errors/AppError.js';
 
 /**
  * v0.2 Gate 3 派生处理·基本探测（任务书 §4.2 / Gate 0 D3）：
@@ -49,6 +50,48 @@ async function readFull(fh: FileHandle, buf: Buffer, position: number): Promise<
 /** 图片解码（尺寸解析）：复用 avatar 的魔数/尺寸解析器；失败抛 AppError（图片破损 → 拒绝上传）。 */
 export function probeImageDimensions(header: Buffer, mimeType: 'image/png' | 'image/jpeg' | 'image/webp'): ImageDimensions {
   return parseImageDimensions(header, mimeType);
+}
+
+/** JPEG APP/EXIF segments can precede SOF by megabytes. Seek over them instead
+ * of interpreting the 512-byte MIME sniff window as the complete image header.
+ * Bounded reads, scan distance, segment count and elapsed time remain enforced.
+ */
+export async function probeUploadedImageDimensions(
+  filePath: string, header: Buffer, mimeType: 'image/png' | 'image/jpeg' | 'image/webp', opts: ProbeOptions,
+): Promise<ImageDimensions> {
+  if (mimeType !== 'image/jpeg') return probeImageDimensions(header, mimeType);
+  const fail = (): never => { throw new AppError('validation_error', {
+    message: 'JPEG header is invalid, incomplete or exceeds the bounded scan limit',
+    userMessage: '无法读取 JPEG 尺寸；图片可能损坏或元数据过大，请重新导出图片后上传',
+  }); };
+  if (header[0] !== 0xff || header[1] !== 0xd8) return fail();
+  const fh = await open(filePath, 'r');
+  try {
+    const size = (await fh.stat()).size;
+    const limit = Math.min(size, opts.scanLimitBytes);
+    const deadline = Date.now() + opts.timeoutMs;
+    let pos = 2;
+    const read = async (n: number): Promise<Buffer> => {
+      if (pos + n > limit || Date.now() > deadline) return fail();
+      const bytes = Buffer.alloc(n); await readFull(fh, bytes, pos); pos += n; return bytes;
+    };
+    for (let segments = 0; segments < 4096; segments++) {
+      if ((await read(1))[0] !== 0xff) return fail();
+      let marker = 0xff, fills = 0;
+      while (marker === 0xff && fills++ < 256) marker = (await read(1))[0]!;
+      if (marker === 0xff || marker === 0x00 || marker === 0xda || marker === 0xd9) return fail();
+      if (marker === 0x01 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      const lengthBytes = await read(2), length = lengthBytes.readUInt16BE();
+      if (length < 2 || pos + length - 2 > limit) return fail();
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (length < 7) return fail();
+        const dimensions = await read(5);
+        return parseImageDimensions(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, marker]), lengthBytes, dimensions]), mimeType);
+      }
+      pos += length - 2;
+    }
+    return fail();
+  } finally { await fh.close(); }
 }
 
 // ── PDF 页数探测 ─────────────────────────────────────────────────────────────
