@@ -44,8 +44,8 @@ class YanlanNativePlugin: Plugin() {
         if(result.resultCode!=Activity.RESULT_OK){call.reject("解锁已取消","LOCAL_LOCKED");return}
         task(call){vault.unlock();call.resolve()}
     }
-    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
-    @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy"));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
+    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
+    @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events"));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
         vault.commitSnapshot(call.getString("snapshot")?:error("snapshot"),call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");call.resolve()
     }
@@ -134,6 +134,15 @@ class YanlanNativePlugin: Plugin() {
     @ActivityCallback private fun exportResult(call: PluginCall?,result: ActivityResult){externalUI=false;if(call==null)return;val uri=result.data?.data;if(result.resultCode!=Activity.RESULT_OK||uri==null){call.reject("导出已取消");return};task(call){
         val data=JSONObject().put("format",1).put("snapshot",vault.get("ui.snapshot")).put("pending",vault.get("send.pending")).put("operations",vault.journal("operations")).put("memory_versions",vault.journal("memory_versions"))
         context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(data.toString().toByteArray())};call.resolve()
+    }}
+    @PluginMethod fun exportDiagnostics(call: PluginCall){
+        val report=call.getString("report")?:run{call.reject("无报告");return}
+        if(report.length>512*1024 || JSONObject(report).optString("format")!="yanlan.diagnostics.v1"){call.reject("报告格式无效");return}
+        externalUI=true;startActivityForResult(call,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"yanlan-diagnostics.json"),"diagnosticsResult")
+    }
+    @ActivityCallback private fun diagnosticsResult(call: PluginCall?,result: ActivityResult){externalUI=false;if(call==null)return;val uri=result.data?.data;if(result.resultCode!=Activity.RESULT_OK||uri==null){call.reject("导出已取消");return};task(call){
+        val report=call.getString("report")?:error("report");require(report.length<=512*1024)
+        context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(report.toByteArray())};call.resolve()
     }}
     @PluginMethod fun usagePermission(call: PluginCall){
         activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))

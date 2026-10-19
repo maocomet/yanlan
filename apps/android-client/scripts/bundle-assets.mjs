@@ -18,7 +18,7 @@ html=html.replace('</head>',`<meta http-equiv="Content-Security-Policy" content=
 await writeFile(path.join(out,'index.html'),html);
 const copies=[['prototypes/diary-v1/style.css','style.css'],['prototypes/diary-v1/app.js','app.js'],['prototypes/diary-v1/pencil-switch.js','pencil-switch.js'],['prototypes/diary-v1/vendor','vendor'],['prototypes/diary-v1/room.svg','room.svg'],['ui/diary/pwa/icon.svg','pwa/icon.svg'],['ui/vendor','shared/vendor'],['ui/vendor/fonts/lxgw-wenkai','fonts'],['ui/spark-demo/dist-pet/spark-pet.js','spark-pet.js'],['ui/memory-scene.js','memory.js']];
 for(const f of ['richtext.js','paper-stream.js','reply-usage.js','relationship-stars.js','star-save.js'])copies.push(['ui/'+f,'shared/'+f]);
-for(const f of ['live.js','resources.js','usage.js','last-turn.js','memory.css','live.css'])copies.push(['ui/diary/'+f,f]);
+for(const f of ['diagnostics.js','diagnostics.css','live.js','resources.js','usage.js','last-turn.js','memory.css','live.css'])copies.push(['ui/diary/'+f,f]);
 for(const [src,dst]of copies){await mkdir(path.dirname(path.join(out,dst)),{recursive:true}); await cp(path.join(repo,src),path.join(out,dst),{recursive:true});}
 await cp(path.join(root,'src/native.css'),path.join(out,'native.css'));
 await build({entryPoints:[path.join(root,'src/native.js')],bundle:true,format:'iife',outfile:path.join(out,'native.js'),target:'chrome100',minify:false});
