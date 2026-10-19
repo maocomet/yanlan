@@ -135,9 +135,10 @@ class YanlanNativePlugin: Plugin() {
         val data=JSONObject().put("format",1).put("snapshot",vault.get("ui.snapshot")).put("pending",vault.get("send.pending")).put("operations",vault.journal("operations")).put("memory_versions",vault.journal("memory_versions"))
         context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(data.toString().toByteArray())};call.resolve()
     }}
+    @PluginMethod fun diagnosticContext(call: PluginCall){call.resolve(JSObject().put("origin",NetworkPolicy.ORIGIN))}
     @PluginMethod fun exportDiagnostics(call: PluginCall){
         val report=call.getString("report")?:run{call.reject("无报告");return}
-        if(report.length>512*1024 || JSONObject(report).optString("format")!="yanlan.diagnostics.v1"){call.reject("报告格式无效");return}
+        if(report.length>512*1024 || runCatching{JSONObject(report).optString("format")}.getOrNull()!="yanlan.diagnostics.v1"){call.reject("报告格式无效");return}
         externalUI=true;startActivityForResult(call,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"yanlan-diagnostics.json"),"diagnosticsResult")
     }
     @ActivityCallback private fun diagnosticsResult(call: PluginCall?,result: ActivityResult){externalUI=false;if(call==null)return;val uri=result.data?.data;if(result.resultCode!=Activity.RESULT_OK||uri==null){call.reject("导出已取消");return};task(call){

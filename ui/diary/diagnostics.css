@@ -29,3 +29,5 @@
 @keyframes diag-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .diag-timeline ol { animation: none; } }
 html[data-reduced=true] .diag-timeline ol { animation: none; }
+
+.diagnostics-root .fineprint { font-family: inherit; }
