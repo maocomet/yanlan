@@ -1,0 +1,31 @@
+.diagnostics-root { max-width: 42rem; margin-inline: auto; padding-bottom: 6rem; }
+.diag-intro { color: var(--muted, #77776e); font-size: .9rem; }
+.diagnostics-root h2 { font-size: 1rem; font-weight: 500; margin: 1.5rem 0 .65rem; }
+.diagnostics-root h2 small { font-size: .75rem; color: #77776e; font-weight: 400; }
+.diag-status dl { margin: 1.4rem 0; }
+.diag-status dl div { display: flex; align-items: baseline; gap: .8rem; padding: .55rem 0; border-bottom: 1px solid #6662; }
+.diag-status dt { flex: 0 0 7rem; color: #77776e; font-size: .85rem; }
+.diag-status dd { margin: 0; font-size: .85rem; overflow-wrap: anywhere; }
+.diag-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.diag-controls label { display: grid; gap: .3rem; font-size: .8rem; }
+.diag-controls select { background: transparent; color: inherit; border: 0; border-bottom: 1px solid #8886; border-radius: 0; padding: .5rem .2rem; font: inherit; min-height: 44px; }
+.diag-controls button { min-height: 44px; padding-inline: .4rem; }
+.diag-timeline details { margin: .7rem 0; padding: .65rem 0; border-bottom: 1px solid #6662; }
+.diag-timeline summary { cursor: pointer; min-height: 44px; list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .9rem; }
+.diag-timeline summary::after { content: '⌄'; margin-left: auto; color: #85857c; }
+.diag-timeline details[open] summary::after { content: '⌃'; }
+.diag-timeline small { font-size: .72rem; color: #77776e; overflow-wrap: anywhere; }
+.diag-timeline summary small { flex-basis: 100%; padding-left: 1rem; }
+.diag-dot { width: .45rem; height: .45rem; border-radius: 50%; background: #99a790; }
+.diag-dot.is-error { background: #bc9a7d; }
+.diag-timeline ol { border-left: 1px dashed #b1afa2; padding-left: 1rem; margin-left: .2rem; list-style: none; animation: diag-reveal 220ms ease-out; }
+.diag-timeline li { padding: .4rem 0 .85rem; font-size: .8rem; }
+.diag-timeline li strong { font-weight: 500; }
+.diag-timeline li time { display: block; color: #77776e; font-size: .72rem; }
+.diag-timeline li p { margin: .25rem 0; overflow-wrap: anywhere; }
+.diag-timeline li small { display: block; }
+.diag-empty { padding: 2rem .5rem; color: #85857c; text-align: center; font-size: .9rem; }
+.diag-empty svg { width: 4rem; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+@keyframes diag-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .diag-timeline ol { animation: none; } }
+html[data-reduced=true] .diag-timeline ol { animation: none; }

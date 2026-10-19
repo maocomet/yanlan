@@ -1,0 +1,163 @@
+/* Local, opt-in export only. Never accept arbitrary text, URLs, headers or payloads. */
+(() => {
+  "use strict";
+  const DAY = 86400000, LIMIT = 400, BYTES = 256 * 1024;
+  const kinds = new Set(["request.started", "request.completed", "request.failed", "network.online", "network.offline", "sse.connecting", "sse.connected", "sse.interrupted", "sse.recovering", "sse.recovered", "generation.completed", "generation.failed", "generation.aborted", "message.failed", "mcp.failed", "file.failed", "file.delegated", "javascript.error", "promise.rejected"]);
+  const categories = new Set(["network", "timeout", "http", "generation", "message", "sse", "mcp", "file", "javascript", "cancelled", "observation"]);
+  const codes = new Set(["network_timeout", "network_interrupted", "invalid_api_response", "authentication_error", "session_invalid", "forbidden", "rate_limit", "validation_error", "version_conflict", "generation_in_progress", "backend_unavailable"]);
+  const safeId = v => typeof v === "string" && /^(?:[a-z]+[-_])?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v) || typeof v === "string" && /^req-[a-z0-9]{1,12}$/.test(v) ? v : undefined;
+  function route(value) {
+    // Whitelist *shapes*, never persist caller-controlled path segments or query strings.
+    const p = String(value || "").split(/[?#]/)[0];
+    if (p === "/healthz" || p === "/connection-probe") return p;
+    const api = p.startsWith("/api/v1/") ? p.slice(7) : p;
+    const parts = api.split("/").filter(Boolean);
+    const roots = new Set(["auth", "me", "agents", "conversations", "generations", "attachments", "avatar-assets", "mcp-servers", "provider-connections", "external-runtimes", "tool-approvals", "sync", "devices"]);
+    const words = new Set(["status", "session", "login", "logout", "refresh", "preferences", "usage", "runtime", "settings", "tool-catalog", "messages", "generations", "events", "stream", "abort", "retry", "content", "download", "tools", "test", "models", "bootstrap", "changes", "decision", "revisions", "activate", "memory", "memories", "people", "profile", "search", "append"]);
+    if (!roots.has(parts[0])) return "other";
+    return "/api/v1/" + parts.slice(0, 6).map((s, i) => i === 0 || words.has(s) ? s : ":id").join("/");
+  }
+  function frames(error) {
+    return [...String(error?.stack || "").matchAll(/\b(live|app|native|resources|memory|last-turn|diagnostics)\.js:(\d{1,7}):(\d{1,7})/g)].slice(0, 5).map(m => `${m[1]}.js:${m[2]}:${m[3]}`);
+  }
+  function create({ now = Date.now, storage = null, uuid = () => globalThis.crypto?.randomUUID?.() || "local-" + Math.random().toString(36).slice(2) } = {}) {
+    let events = [], listeners = [], timer, persistence = storage ? "loading" : "memory", saving = Promise.resolve(), epoch = 0;
+    let lastSuccess = null, lastResult = null, reconnect = "尚未观测", observationTime = null;
+    const clean = raw => {
+      if (!raw || !kinds.has(raw.kind)) return null;
+      const t = Number(raw.time);
+      if (!Number.isFinite(t) || t < now() - 7 * DAY || t > now() + 60000) return null;
+      const e = { id: typeof raw.id === "string" && /^(?:[a-f0-9-]{36}|local-[a-z0-9]{1,20})$/.test(raw.id) ? raw.id : uuid(), time: t, kind: raw.kind, category: categories.has(raw.category) ? raw.category : "observation", severity: raw.severity === "error" ? "error" : "info", count: Math.min(9999, Math.max(1, Number(raw.count) || 1)) };
+      for (const k of ["requestId", "generationId", "trace"]) if (safeId(raw[k])) e[k] = raw[k];
+      if (raw.path) e.path = route(raw.path);
+      if (["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(raw.method)) e.method = raw.method;
+      for (const k of ["duration", "seq", "retry"]) if (Number.isSafeInteger(raw[k]) && raw[k] >= 0) e[k] = Math.min(raw[k], 1e9);
+      if (Number.isInteger(raw.status) && raw.status >= 100 && raw.status <= 599) e.status = raw.status;
+      if (codes.has(raw.code)) e.code = raw.code;
+      if (raw.phase === "unknown") e.phase = "unknown";
+      if (Array.isArray(raw.frames)) e.frames = raw.frames.filter(s => /^(live|app|native|resources|memory|last-turn|diagnostics)\.js:\d{1,7}:\d{1,7}$/.test(s)).slice(0, 5);
+      return e;
+    };
+    function trim() {
+      events = events.filter(e => e.time >= now() - 7 * DAY).slice(-LIMIT);
+      while (events.length && JSON.stringify(events).length * 2 > BYTES) events.shift();
+    }
+    function notify() { for (const fn of listeners) try { fn(); } catch { /* Diagnostics must never affect chat. */ } }
+    function persist() {
+      clearTimeout(timer);
+      timer = setTimeout(() => { void flush(); }, 250);
+    }
+    async function flush() {
+      clearTimeout(timer);trim();
+      if (!storage) return;
+      const adapter = storage, data = JSON.stringify({ version: 1, events, meta: { lastSuccess, lastResult, observationTime } });
+      saving = saving.catch(() => {}).then(() => adapter.save(data)).then(() => { persistence = "saved"; }, () => { persistence = "memory"; });
+      await saving;notify();
+    }
+    async function useStorage(adapter) {
+      storage = adapter;const ticket = ++epoch;
+      try {
+        const raw = await adapter.load();
+        if (ticket !== epoch) return;
+        if (raw && raw.length > 512 * 1024) throw Error("bounds");
+        const parsed = raw ? JSON.parse(raw) : { events: [] };
+        if (parsed.version !== undefined && parsed.version !== 1) throw Error("version");
+        if (!Array.isArray(parsed.events) || parsed.events.length > 2000) throw Error("bounds");
+        const merged = [...parsed.events.map(clean).filter(Boolean), ...events];
+        const meta = parsed.meta || {};
+        if (!observationTime && Number.isFinite(meta.observationTime) && meta.observationTime <= now() && meta.observationTime >= now()-7*DAY) { observationTime = meta.observationTime;lastSuccess = Number.isFinite(meta.lastSuccess) && meta.lastSuccess <= now() && meta.lastSuccess >= now()-7*DAY ? meta.lastSuccess : null;lastResult = /^(已收到完整响应|请求已取消|HTTP [1-5][0-9]{2}|连接或读取超时（阶段未知）|连接或读取失败（阶段未知）)$/.test(meta.lastResult) ? meta.lastResult : null; }
+        events = [...new Map(merged.map(e => [e.id, e])).values()].sort((a, b) => a.time - b.time);trim();persistence = "saved";
+      } catch { persistence = "memory"; }
+      notify();persist();
+    }
+    function event(kind, fields = {}) {
+      try {
+        const e = clean({ ...fields, kind, time: now(), id: uuid() });if (!e) return;
+        // Coalesce only uncorrelated global errors; request/session timelines retain identities.
+        const prior = events.at(-1);
+        if (!e.trace && !e.generationId && prior && prior.kind === e.kind && prior.path === e.path && JSON.stringify(prior.frames) === JSON.stringify(e.frames) && now() - prior.time < 10000) { prior.count = Math.min(9999, prior.count + 1);prior.time = now(); }
+        else events.push(e);
+        if (kind === "sse.recovering") reconnect = "正在找回原回复";
+        if (kind === "sse.recovered") reconnect = "已恢复事件读取";
+        if (kind === "sse.interrupted") reconnect = "回复连接中断";
+        trim();notify();persist();return e;
+      } catch { return undefined; }
+    }
+    function begin(path, method = "GET", options = {}) {
+      const token = { path: route(path), method, trace: uuid(), time: now(), retry: options.retry || 0, generationId: safeId(options.generationId), recorded: !["GET", "HEAD"].includes(method) };
+      if (token.recorded) event("request.started", token);
+      return token;
+    }
+    function end(token, fields = {}) {
+      if (!token) return;
+      const status = fields.status;
+      const bad = !!fields.failed || status >= 400;
+      if (bad && !token.recorded) {
+        const started = clean({ ...token, kind: "request.started", id: uuid(), category: "observation" });
+        if (started) events.push(started);
+      }
+      const cancelled = fields.cancelled;
+      const category = cancelled ? "cancelled" : fields.timeout ? "timeout" : !status ? "network" : bad ? "http" : "observation";
+      if (bad || token.recorded) event(bad ? "request.failed" : "request.completed", { ...token, ...fields, duration: Math.max(0, Math.round(now() - token.time)), category, severity: bad && !cancelled ? "error" : "info", phase: "unknown" });
+      observationTime = now();lastResult = cancelled ? "请求已取消" : bad ? status ? "HTTP " + status : fields.timeout ? "连接或读取超时（阶段未知）" : "连接或读取失败（阶段未知）" : "已收到完整响应";
+      if (!bad) lastSuccess = now();notify();persist();
+    }
+    function snapshot() { trim();return { events: events.map(e => ({ ...e })), persistence, lastSuccess, lastResult, observationTime, reconnect, retentionDays: 7, limit: LIMIT }; }
+    function report(range = "hour") {
+      trim();let selected;
+      if (range === "fault") {
+        const last = [...events].reverse().find(e => e.severity === "error");
+        selected = last ? events.filter(e => last.generationId ? e.generationId === last.generationId : last.trace ? e.trace === last.trace : e.id === last.id) : [];
+      } else selected = events.filter(e => e.time >= now() - (range === "day" ? DAY : 3600000));
+      return { format: "yanlan.diagnostics.v1", generatedAt: new Date(now()).toISOString(), range: ["fault", "hour", "day"].includes(range) ? range : "hour", notice: "仅本机真实观测；连接故障阶段未知；不含聊天、文件、凭证或模型内容。", events: selected.map(clean).filter(Boolean) };
+    }
+    function clear() { ++epoch;events = [];lastSuccess = null;lastResult = null;observationTime = null;reconnect = "尚未观测";notify();persist(); }
+    if (storage) void useStorage(storage);
+    return { event, begin, end, snapshot, report, clear, useStorage, flush, subscribe(fn) { listeners.push(fn);return () => { listeners = listeners.filter(f => f !== fn); }; } };
+  }
+  globalThis.YanlanDiagnosticsCore = { create, route, frames };
+  if (typeof window === "undefined" || !window.document) return;
+  const native = window.Capacitor?.isNativePlatform?.() || !!window.androidBridge;
+  const core = create();
+  if (!native) void core.useStorage({ load: () => localStorage.getItem("yanlan.diagnostics.v1"), save: value => localStorage.setItem("yanlan.diagnostics.v1", value) });
+  const labels = { "request.started": "请求发出", "request.completed": "请求完成", "request.failed": "请求未完成", "network.online": "系统报告网络在线", "network.offline": "系统报告网络离线", "sse.connecting": "连接回复事件流", "sse.connected": "收到回复事件", "sse.interrupted": "事件流中断", "sse.recovering": "按原事件序号恢复", "sse.recovered": "已恢复事件读取", "generation.completed": "回复已结束", "generation.failed": "回复生成失败", "generation.aborted": "回复已停止", "message.failed": "消息提交未确认", "mcp.failed": "工具调用异常", "file.failed": "文件传输异常", "file.delegated": "附件交给浏览器打开（结果未知）", "javascript.error": "界面脚本异常", "promise.rejected": "未处理的异步异常" };
+  const categoryNames = { network: "网络", timeout: "超时", http: "HTTP", generation: "生成", message: "发送", sse: "回复连接", mcp: "工具", file: "文件", javascript: "界面", cancelled: "取消", observation: "观测" };
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const time = t => t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "尚无记录";
+  let filter = "all", scope = "hour", renderTimer;
+  function content() {
+    const s = core.snapshot(), visible = s.events.filter(e => filter === "all" || e.category === filter).slice(-100).reverse();
+    const groups = new Map();for (const e of visible) { const id = e.generationId || e.trace || e.id;if (!groups.has(id)) groups.set(id, []);groups.get(id).push(e); }
+    const latest = [...s.events].reverse().find(e => e.severity === "error");
+    return `<p class="diag-intro">给小屋留一页线索。只记连接与状态，不记对话。</p><section aria-label="运行状态" class="diag-status"><dl><div><dt>设备网络</dt><dd>${navigator.onLine ? "系统报告在线，服务需另行观测" : "系统报告离线"}</dd></div><div><dt>当前入口</dt><dd>${esc(location.origin)}</dd></div><div><dt>最近连接结果</dt><dd>${esc(s.lastResult || "本次打开后尚未观测")}</dd></div><div><dt>最近成功连接</dt><dd>${time(s.lastSuccess)}</dd></div><div><dt>回复恢复</dt><dd>${esc(s.reconnect)}</dd></div><div><dt>本地记录</dt><dd>${s.persistence === "saved" ? "近期记录已保留" : "暂存内存，持久化尚未成功"} · 最多七天 / ${s.limit} 条</dd></div></dl></section><section aria-label="最近异常"><h2>最近的小插曲</h2><p>${latest ? `${esc(labels[latest.kind])} · ${time(latest.time)}` : "还没有记录到异常。没有记录不代表所有服务正常。"}</p></section><div class="diag-controls"><label>分类<select data-diag-filter aria-label="诊断分类"><option value="all">全部</option>${Object.entries(categoryNames).map(([k,v]) => `<option value="${k}" ${filter === k ? "selected" : ""}>${v}</option>`).join("")}</select></label><label>导出范围<select data-diag-range aria-label="导出范围">${[["fault","最近一次故障"],["hour","最近一小时"],["day","最近一天"]].map(([k,v]) => `<option value="${k}" ${scope === k ? "selected" : ""}>${v}</option>`).join("")}</select></label><button class="quiet" data-diag-export>导出报告 ↓</button><button class="quiet" data-diag-clear>清理本机记录</button></div><p role="status" data-diag-notice></p><h2>事件时间线 <small>${s.events.length} 条近期记录</small></h2><p class="fineprint">连接失败的 DNS / TCP / TLS 阶段：未知。不会自动重发消息或上传报告。</p><div class="diag-timeline">${[...groups].map(([id, list]) => `<details data-diag-group="${esc(id)}"><summary><span class="diag-dot ${list.some(e => e.severity === "error") ? "is-error" : ""}"></span>${esc(labels[list[0].kind])}<small>${time(list[0].time)} · ${list.length} 项</small></summary><ol>${list.sort((a,b) => a.time-b.time).map(e => `<li><strong>${esc(labels[e.kind])}</strong><time>${time(e.time)}</time><p>${esc([e.method,e.path,e.status ? "HTTP "+e.status : "",e.duration !== undefined ? e.duration+"ms" : "",e.seq !== undefined ? "序号 "+e.seq : "",e.retry !== undefined ? "重试 "+e.retry : "",e.count>1 ? "重复 "+e.count+" 次" : ""].filter(Boolean).join(" · "))}</p>${e.requestId ? `<small>request_id: ${esc(e.requestId)}</small>` : ""}${e.generationId ? `<small>generation_id: ${esc(e.generationId)}</small>` : ""}${e.frames?.length ? `<small>${e.frames.map(esc).join(" · ")}</small>` : ""}</li>`).join("")}</ol></details>`).join("") || '<div class="diag-empty"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M16 8q17-2 32 1l1 46-34-1z M23 21h16 M23 30h12 M24 42l5 4 12-12"/></svg><p>纸页还是空的。发生过的线索会留在这里。</p></div>'}</div>`;
+  }
+  function repaint() {
+    const el = document.querySelector(".diagnostics-root");if (!el) return;
+    const open = [...el.querySelectorAll("details[open]")].map(e => e.dataset.diagGroup);
+    const active = document.activeElement;if (active?.matches("[data-diag-range],[data-diag-filter]")) { active.blur(); }
+    el.innerHTML = content();el.querySelectorAll("details").forEach(d => { d.open = open.includes(d.dataset.diagGroup); });
+  }
+  core.subscribe(() => { clearTimeout(renderTimer);renderTimer = setTimeout(repaint, 100); });
+  const api = { ...core, page: () => `<main class="page quiet-page diagnostics-root">${content()}</main>`, stack: frames };
+  window.YanlanDiagnostics = api;
+  window.addEventListener("online", () => core.event("network.online", { category: "network" }));
+  window.addEventListener("offline", () => core.event("network.offline", { category: "network" }));
+  window.addEventListener("error", e => {
+    if (e.error) core.event("javascript.error", { category: "javascript", severity: "error", frames: frames(e.error) });
+    else if (e.target?.tagName === "IMG" && e.target.getAttribute("src")?.startsWith("/api/v1/")) core.event("file.failed", { category: "file", severity: "error", path: e.target.getAttribute("src") });
+  }, true);
+  window.addEventListener("unhandledrejection", e => core.event("promise.rejected", { category: "javascript", severity: "error", frames: frames(e.reason) }));
+  window.addEventListener("pagehide", () => { void core.flush(); });
+  document.addEventListener("change", e => { if (e.target.matches("[data-diag-filter]")) { filter = e.target.value;repaint(); }if (e.target.matches("[data-diag-range]")) scope = e.target.value; });
+  document.addEventListener("click", async e => {
+    const fileLink = e.target.closest("a.live-attachment");if (fileLink) core.event("file.delegated", {category:"file",path:fileLink.getAttribute("href"),phase:"unknown"});
+    if (e.target.closest("[data-diag-open]")) { const app=document.getElementById("app");if(app)app.innerHTML = '<header class="topbar"><a href="/">返回小屋</a><h1>诊断与反馈</h1></header>'+api.page(); }
+    if (e.target.closest("[data-diag-clear]")) { if (window.confirm("只清理这台设备的诊断记录？不会删除聊天、记忆或云端数据。")) { core.clear();await core.flush(); } }
+    if (!e.target.closest("[data-diag-export]")) return;
+    try {
+      const report = JSON.stringify(core.report(scope), null, 2);
+      if (window.YanlanNative?.exportDiagnostics) await window.YanlanNative.exportDiagnostics(report);
+      else { const url = URL.createObjectURL(new Blob([report], { type: "application/json" }));const a = document.createElement("a");a.href = url;a.download = "yanlan-diagnostics-"+new Date().toISOString().replace(/[:.]/g,"-")+".json";a.click();setTimeout(() => URL.revokeObjectURL(url), 60000); }
+    } catch { const notice = document.querySelector("[data-diag-notice]");if (notice) notice.textContent = "导出未完成，记录仍保留在本机。"; }
+  });
+})();

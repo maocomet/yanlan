@@ -297,7 +297,7 @@
     '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 30q13-13 25-21l25 21 M14 26l1 29q16 2 34-1l1-28 M27 55V36h12v19 M44 16v-6h6v12"/></svg>';
   function header(title) {
     const chatting = route.page === "chat",
-      primary = ["partners", "sessions", "settings", "appearance"].includes(
+      primary = ["partners", "sessions", "diagnostics", "settings", "appearance"].includes(
         route.page,
       );
     const left = chatting
@@ -862,8 +862,9 @@
         "M23 10h19l8 19H15z M32 29v21 M22 52q11-3 22 0 M53 13l5-3 M55 22h6 M8 22H3 M12 12l-5-3",
     },
   ];
+  homeIconCatalog.push({ id: "diagnostics", label: "诊断", paths: "M13 9q18-2 35 1l1 44-35 1z M22 22l4 4 7-9 M22 37h17 M22 44h11 M41 22a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M46 34l7 8" });
   const homeShortcuts = [
-    ...["chat", "appearance", "partners", "settings"].map((id) =>
+    ...["partners", "chat", "diagnostics", "settings", "appearance"].map((id) =>
       homeIconCatalog.find((item) => item.id === id),
     ),
     {
@@ -1557,6 +1558,7 @@
       account,
       gallery,
       info,
+      diagnostics: () => header("诊断与反馈") + (window.YanlanDiagnostics?.page() || '<main class="page"><p>诊断模块尚未加载。</p></main>'),
     };
     app.innerHTML = (views[route.page] || chat)();
     document.documentElement.dataset.reduced = String(state.reduced);
@@ -1595,6 +1597,7 @@
         ["home", "小屋", "回到窗边"],
         ["sessions", "聊天", "所有会话"],
         ["partners", "伙伴", "认识与了解"],
+        ["diagnostics", "诊断", "本机记录与反馈"],
         ["settings", "设置", "小屋的共用设置"],
       ]
         .map(

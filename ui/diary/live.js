@@ -1,6 +1,7 @@
 /* Real-backend transport for the diary renderer. No demo records or browser-held credentials. */
 (() => {
   "use strict";
+  const diag = window.YanlanDiagnostics;
   const enc = encodeURIComponent;
   const esc = (v) =>
     String(v ?? "").replace(
@@ -114,6 +115,7 @@
     const signal = options.signal || AbortSignal.timeout(
       reading || path === "/auth/login" || path === "/auth/refresh" ? 20000 : 30000,
     );
+    const observation = diag?.begin(path, method, { retry: retry ? 0 : 1 });
     let response, data;
     try {
       response = await fetch("/api/v1" + path, {
@@ -139,15 +141,19 @@
         data = {};
       }
     } catch (cause) {
-      if (cause.code === "invalid_api_response") throw cause;
+      if (cause.code === "invalid_api_response") { diag?.end(observation, { failed: true, status: response?.status, code: cause.code });throw cause; }
       const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
       const error = new Error(reading
         ? timedOut ? "读取超时，服务器未及时响应；请重试打开" : "读取时网络连接中断，请重试打开"
         : timedOut ? "提交超时，保存结果尚未确认；请先核对，不要重复提交" : "提交时网络连接中断，保存结果尚未确认；请先核对，不要重复提交");
+      diag?.end(observation, { failed: true, timeout: timedOut, cancelled: cause.name === "AbortError" && options.signal?.aborted });
       error.code = timedOut ? "network_timeout" : "network_interrupted";
       error.outcomeUnknown = !reading;
       throw error;
     }
+    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code });
+    if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, path });
+    if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, path });
     if (response.status === 401 && retry && !path.startsWith("/auth/")) {
       refreshPromise ??= request(
         "/auth/refresh",
@@ -630,6 +636,7 @@
       return;
     }
     if (window.YanlanNative && !authenticated) return;
+    if (page === "diagnostics") return; // Local diagnostics must remain reachable offline.
     await flushName();
     await serial.catch(() => {});
     window.YanlanMemoryScene?.clearPrivateState();
@@ -790,7 +797,7 @@
   }
   function startupFailed() {
     // Do not clear session storage/drafts or silently create another generation.
-    document.getElementById("app").innerHTML = '<main class="page boot-page"><h1>小屋暂时没连上</h1><p role="alert">网络连接较慢，或有一项资料读取失败。你的聊天和草稿没有被清除。</p><a href="/">重新连接小屋</a></main>';
+    document.getElementById("app").innerHTML = '<main class="page boot-page"><h1>小屋暂时没连上</h1><p role="alert">网络连接较慢，或有一项资料读取失败。你的聊天和草稿没有被清除。</p><a href="/">重新连接小屋</a><button class="quiet" data-diag-open>查看本机诊断</button></main>';
   }
   function committed(route) {
     window.YanlanNative?.persist(state);
@@ -1442,11 +1449,12 @@
       data = new FormData();
     data.append("file", file);
     pendingStatus("附件上传中…");
-    const r = file.nativeFileId ? await window.YanlanNative.uploadAttachment(file.nativeFileId) : await api("/attachments", {
+    let r;
+    try { r = file.nativeFileId ? await window.YanlanNative.uploadAttachment(file.nativeFileId) : await api("/attachments", {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: data,
-    });
+    }); } catch (error) { diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status });throw error; }
     uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
     ui.notice("附件已上传；发送时会按模型能力读取，不能读取的保留为占位信息");
     await rendered(ui.route());
@@ -1544,6 +1552,7 @@
       if (flow.cancel) await stopFlow(flow);
       if (flows.get(cid) === flow) void follow(flow).catch(report);
     } catch (e) {
+      diag?.event("message.failed", { category: "message", severity: "error", generationId: flow.id, status: e.status, code: e.code });
       if (epoch !== sessionEpoch || !authenticated) return;
       flows.delete(cid);
       if (e.status >= 400 && e.status < 500) {
@@ -1644,6 +1653,7 @@
       return false;
     }
     if (flows.get(f.cid) !== f) return true;
+    if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq });f.diagnosticTerminal = true; }
     await loadChat(f.cid);
     if (flows.get(f.cid) !== f) return true;
     f.controller?.abort();
@@ -1664,6 +1674,9 @@
     if (flows.get(f.cid) !== f) return;
     if (id && Number(id) <= f.lastSeq) return;
     if (id) f.lastSeq = Number(id);
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq });
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) f.diagnosticTerminal = true;
+    if (event === "tool.failed" || event === "tool.error" || (event === "tool.completed" && (data.is_error || data.error || data.status === "failed"))) diag?.event("mcp.failed", { category: "mcp", severity: "error", generationId: f.id, seq: f.lastSeq });
     const c = state.conversations.find((c) => c.id === f.cid);
     if (!c) return;
     let m = data.message_id && c.messages.find((m) => m.id === data.message_id);
@@ -1717,6 +1730,8 @@
   }
   async function pollEvents(f) {
     let failures = 0;
+    diag?.event("sse.recovering", { category: "sse", generationId: f.id, seq: f.lastSeq });
+    let recovered = false;
     while (flows.get(f.cid) === f) {
       try {
         const page = await api(
@@ -1727,6 +1742,7 @@
             "&limit=100",
         );
         if (flows.get(f.cid) !== f) return;
+        if (!recovered) { diag?.event("sse.recovered", { category: "sse", generationId: f.id, seq: f.lastSeq });recovered = true; }
         for (const e of page.events)
           processEvent(f, e.type, e.payload, String(e.seq));
         failures = 0;
@@ -1761,8 +1777,10 @@
         if (await finish(f)) return;
         f.controller = new AbortController();
         let received = false, lastReceived = Date.now();
+        diag?.event(tries ? "sse.recovering" : "sse.connecting", { category: "sse", generationId: f.id, seq: f.lastSeq, retry: tries });
         const watchdog = setInterval(() => {
           if (Date.now() - lastReceived > (received ? 20000 : 3500)) {
+            diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
             f.polling = true;
             f.controller?.abort();
           }
@@ -1781,13 +1799,14 @@
             await api("/auth/session");
             throw new Error("登录已失效");
           }
-          if (!r.ok) throw new Error("回复流暂时不可用");
+          if (!r.ok) { diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, status: r.status, seq: f.lastSeq });throw new Error("回复流暂时不可用"); }
           const reader = r.body.getReader(),
             decoder = new TextDecoder();
           let buffer = "";
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            if (!received) diag?.event(tries ? "sse.recovered" : "sse.connected", { category: "sse", generationId: f.id, seq: f.lastSeq });
             received = true;
             lastReceived = Date.now();
             buffer += decoder.decode(value, { stream: true });
@@ -1817,6 +1836,7 @@
           }
         } catch (e) {
           if (e.name === "AbortError" && !f.polling) return;
+          diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
         } finally {
           clearInterval(watchdog);
         }
@@ -1825,6 +1845,7 @@
           return;
         }
         if (await finish(f)) return;
+        diag?.event("sse.recovering", { category: "sse", generationId: f.id, seq: f.lastSeq, retry: tries + 1 });
         pendingStatus("回复连接中断，正在按事件序号恢复…");
         await new Promise((r) => setTimeout(r, 500 * (tries + 1)));
       }
