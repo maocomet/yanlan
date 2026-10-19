@@ -2,7 +2,7 @@
 
 本目录复用真实网页版渲染器和业务绑定，Capacitor加载APK内部资源，无远程server.url。不是Android全功能完成声明。架构与阶段边界见 ../../reports/android/architecture.md。
 
-构建需要Node22+、Java21、AndroidSDK36、build-tools35。不需要生产密钥。
+构建需要Python3、Node22+、Java21、AndroidSDK36、build-tools35。不需要生产密钥。
 
 ```
 cd apps/android-client
