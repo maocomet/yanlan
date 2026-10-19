@@ -31,11 +31,19 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
         sql.split(';').filter{it.isNotBlank()}.forEach{db.execSQL(it)}
     }
     @Synchronized fun operation(key: String, json: String) {
-        writableDatabase.execSQL("INSERT OR REPLACE INTO operations(id,payload) VALUES(?,?)",arrayOf(id(key),encrypt("operation:$key",json.toByteArray())))
+        writableDatabase.execSQL("INSERT OR REPLACE INTO operations(id,payload) VALUES(?,?)",arrayOf(id(key),encrypt(id(key),json.toByteArray())))
     }
     @Synchronized fun rememberVersion(path: String, value: String) {
         val hash=id(value);val k="memory:$path:$hash"
-        writableDatabase.execSQL("INSERT OR IGNORE INTO memory_versions(id,payload) VALUES(?,?)",arrayOf(id(k),encrypt(k,value.toByteArray())))
+        writableDatabase.execSQL("INSERT OR IGNORE INTO memory_versions(id,payload) VALUES(?,?)",arrayOf(id(k),encrypt(id(k),value.toByteArray())))
+    }
+    @Synchronized fun journal(table: String): org.json.JSONArray {
+        require(table in setOf("operations","memory_versions"));requireUnlocked()
+        val out=org.json.JSONArray()
+        readableDatabase.rawQuery("SELECT id,payload FROM $table",null).use{cursor ->
+            while(cursor.moveToNext())out.put(org.json.JSONObject().put("id",cursor.getString(0)).put("data",String(decrypt(cursor.getString(0),cursor.getBlob(1)))))
+        }
+        return out
     }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -66,7 +74,7 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
     }
     @Synchronized fun put(k: String, value: String) {
         require(k.length<=500 && value.toByteArray().size<=24*1024*1024)
-        writableDatabase.execSQL("INSERT OR REPLACE INTO records(id,value) VALUES(?,?)", arrayOf(id(k),encrypt(k,value.toByteArray())))
+        writableDatabase.execSQL("INSERT OR REPLACE INTO records(id,value) VALUES(?,?)", arrayOf(id(k),encrypt(id(k),value.toByteArray())))
     }
     @Synchronized fun get(k: String): String? {
         requireUnlocked()
