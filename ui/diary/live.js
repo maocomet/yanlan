@@ -697,9 +697,10 @@
     window.YanlanNative.status(true);
     try {
       const delta = await window.YanlanNative.sync();
+      let chatChecked = false;
       if (!state.partners.length || delta.reset || !delta.next_since) {
         await loadResources();
-        if (state.last) await loadChat(state.last);
+        if (state.last) {await loadChat(state.last);chatChecked = true;}
       } else {
         for (const agent of delta.agents || []) {
           let partner = state.partners.find(p => p.id === agent.id);
@@ -712,7 +713,7 @@
           const old = state.conversations.find(c => c.id === row.id);
           state.conversations = state.conversations.filter(c => c.id !== row.id);
           if (!row.deleted_at) state.conversations.push(mapConversation(row, old));
-          if (row.id === state.last && !row.deleted_at) await loadChat(row.id);
+          if (row.id === state.last && !row.deleted_at) {await loadChat(row.id);chatChecked = true;}
         }
         if (delta.providers?.length) setProviders(await api("/provider-connections"),await api("/external-runtimes"));
         if (delta.mcps?.length) setServers(await api("/mcp-servers"));
@@ -727,6 +728,10 @@
           if (removed.entity_type === "conversation") state.conversations=state.conversations.filter(c=>c.id!==removed.entity_id);
           // Memory data is deliberately not mutated by this metadata feed.
         }
+      }
+      if (state.last && !chatChecked && state.conversations.some(c => c.id === state.last)) {
+        const recovery = await api("/conversations/" + enc(state.last) + "/generation-state");
+        if (recovery.active_generation) await loadChat(state.last);
       }
       await window.YanlanNative.commitSync(state,delta);
       ui?.render();
