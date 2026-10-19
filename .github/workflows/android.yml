@@ -11,6 +11,8 @@ permissions:
   contents: read
 jobs:
   debug-candidate:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -35,6 +37,8 @@ jobs:
         working-directory: apps/android-client/android
       - run: python3 apps/android-client/scripts/apk-report.py apps/android-client/android/app/build/outputs/apk/development/debug/app-development-debug.apk > android-build-report.json
       - uses: actions/upload-artifact@v4
+        id: artifact
+        continue-on-error: true
         with:
           name: yanlan-debug-only-${{ github.sha }}
           path: |
@@ -42,3 +46,18 @@ jobs:
             android-build-report.json
             apps/android-client/android/app/build/reports/
           retention-days: 7
+      - name: Private draft fallback when Actions artifact storage is unavailable
+        if: steps.artifact.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('android-debug-notes.md').write_text("檐岚普通 Debug 候选，仅供虚构资料测试。不是正式发布，也不是固定签名的长期内测渠道。\n\nCI 每个新运行的 Debug 签名可能不同，不能承诺跨运行覆盖升级。请等待固定 preview 签名配置后再长期使用。\n\nAPK 已包含本地完整 UI；原生认证、加密、离线与文件功能仍需真机验收。构建与证书信息见附带 JSON。没有修改正式后端、DNS 或运行单元。\n",encoding='utf-8')
+          PY
+          gh release create "android-debug-$BUILD_SHA" --target "$BUILD_SHA" --draft --prerelease --title "檐岚 Debug 候选 $BUILD_SHA" --notes-file android-debug-notes.md apps/android-client/android/app/build/outputs/apk/development/debug/app-development-debug.apk android-build-report.json
