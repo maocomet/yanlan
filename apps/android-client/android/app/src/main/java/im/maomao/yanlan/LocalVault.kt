@@ -72,5 +72,21 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
         requireUnlocked()
         return readableDatabase.rawQuery("SELECT value FROM records WHERE id=?", arrayOf(id(k))).use { if(it.moveToFirst())String(decrypt(k,it.getBlob(0)))else null }
     }
+    @Synchronized fun snapshot(json: String) {
+        val data=org.json.JSONObject(json)
+        val conversations=data.optJSONArray("conversations")?:org.json.JSONArray()
+        val db=writableDatabase;val ownTransaction=!db.inTransaction()
+        if(ownTransaction)db.beginTransaction()
+        try{
+            for(i in 0 until conversations.length()){
+                val c=conversations.getJSONObject(i);val id=c.getString("id")
+                val messages=c.optJSONArray("messages")
+                if(messages!=null && (messages.length()>0 || get("chat:$id")==null))put("chat:$id",messages.toString())
+                c.put("messages",org.json.JSONArray())
+            }
+            put("ui.snapshot",data.toString())
+            if(ownTransaction)db.setTransactionSuccessful()
+        }finally{if(ownTransaction)db.endTransaction()}
+    }
     fun privateBytes()=context.getDatabasePath("yanlan-private.db").length()
 }

@@ -621,6 +621,14 @@
     await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
   }
   async function beforeNavigate(page, next) {
+    if (window.YanlanNative && page === "chat") {
+      const conversation = state.conversations.find(c => c.id === next.cid);
+      if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
+      if (authenticated) setTimeout(() => void loadChat(next.cid).then(() => {
+        if (ui?.route().cid === next.cid) ui.render();
+      }).catch(report), 0);
+      return;
+    }
     if (window.YanlanNative && !authenticated) return;
     await flushName();
     await serial.catch(() => {});

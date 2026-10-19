@@ -34,13 +34,14 @@ if (window.Capacitor?.isNativePlatform()) {
  };
  window.YanlanNative={
   plugin,
-  async restore(){message('本地小屋已打开 · 解锁后读取私人资料');try{await plugin.unlock();ready=true;const data=await get('ui.snapshot');const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:()=>location.reload()});return null;}},
+  async restore(){message('本地小屋已打开 · 解锁后读取私人资料');try{await plugin.unlock();ready=true;const data=await get('ui.snapshot');if(data?.last){const c=data.conversations?.find(c=>c.id===data.last);if(c)c.messages=(await get('chat:'+data.last))||[];}const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:()=>location.reload()});return null;}},
   status(value){online=value;message(value?'已连接云端':'离线资料 · 未发送内容只保存在本机',value?{label:'本地存储',run:()=>this.storage()}:{label:'登录 / 重新连接',run:()=>window.YanlanDiaryLive?.nativeReconnect()});},
   persist(state){if(!ready)return;clearTimeout(snapshotTimer);snapshotTimer=setTimeout(()=>{void put('ui.snapshot',state).catch(()=>message('本地保存失败，请勿关闭应用'));},250);},
   pending(value){if(!ready)throw new Error('请先解锁本地存储');return put('send.pending',value);},
   async file(){return plugin.pickFile();},
   async uploadAttachment(fileId){const r=await plugin.upload({id:crypto.randomUUID(),path:'/api/v1/attachments',headers:{'idempotency-key':crypto.randomUUID()},fileId});const data=JSON.parse(r.body);if(r.status>=400)throw new Error(data.error?.user_message||'附件上传未完成，文件保留在本机');return data;},
   async storage(){const s=await plugin.storageInfo();const d=document.getElementById('sheet');document.getElementById('sheet-title').textContent='本地存储';const body=document.getElementById('sheet-body');body.replaceChildren();const p=document.createElement('p');p.textContent=`加密数据库 ${s.databaseBytes} 字节，媒体缓存 ${s.cacheBytes} 字节，已选文件 ${s.pendingFileBytes} 字节。草稿和待核对发送不随缓存清除。`;body.append(p);for(const [label,run]of [['清除可重新下载的媒体缓存',()=>plugin.clearCache()],['导出本地资料（系统选择位置，明文文件）',()=>plugin.exportData()]]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>run().catch(()=>message('操作未完成，资料保持原样'));body.append(b);}d.showModal();},
+  async readChat(cid){return (await get("chat:"+cid))||[];},
   async afterLogin(){const saved=await get("ui.snapshot");const pending=await get("send.pending");this.restoredPending=pending;return saved;},
   async commitSync(state,delta){writes=writes.then(()=>plugin.commitSync({snapshot:JSON.stringify(state),cursor:delta.reset?null:(delta.next_since||delta.wall)}));await writes;},
   async sync(){if(!online)return;let cursor=await get('sync.cursor');const r=await fetch('/api/v1/sync/'+(cursor?'changes?since='+encodeURIComponent(cursor):'bootstrap'));if(!r.ok)throw new Error('同步未完成');const {sync}=await r.json();return sync;},
