@@ -34,7 +34,7 @@ if (window.Capacitor?.isNativePlatform()) {
  };
  window.YanlanNative={
   plugin,
-  async restore(){message('本地小屋已打开 · 解锁后读取私人资料');try{await plugin.unlock();ready=true;const data=await get('ui.snapshot');const pending=await get('send.pending');sessionStorage.removeItem('yanlan.diary.live.pending.v1');if(pending)sessionStorage.setItem('yanlan.diary.live.pending.v1',JSON.stringify(pending));return data;}catch{message('本地资料已锁定',{label:'解锁',run:()=>location.reload()});return null;}},
+  async restore(){message('本地小屋已打开 · 解锁后读取私人资料');try{await plugin.unlock();ready=true;const data=await get('ui.snapshot');const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:()=>location.reload()});return null;}},
   status(value){online=value;message(value?'已连接云端':'离线资料 · 未发送内容只保存在本机',value?{label:'本地存储',run:()=>this.storage()}:{label:'登录 / 重新连接',run:()=>window.YanlanDiaryLive?.nativeReconnect()});},
   persist(state){if(!ready)return;clearTimeout(snapshotTimer);snapshotTimer=setTimeout(()=>{void put('ui.snapshot',state).catch(()=>message('本地保存失败，请勿关闭应用'));},250);},
   pending(value){if(!ready)throw new Error('请先解锁本地存储');return put('send.pending',value);},

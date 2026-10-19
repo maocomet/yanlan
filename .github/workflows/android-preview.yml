@@ -8,6 +8,10 @@ on:
         type: number
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: yanlan-fixed-preview
+  cancel-in-progress: false
 jobs:
   preview:
     environment: android-preview

@@ -46,7 +46,7 @@
   function saveAttempt() {
     // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
     // If storage is unavailable, refuse the write rather than lose retry identity.
-    if (window.YanlanNative) void window.YanlanNative.pending(attempt).catch(report);
+    if (window.YanlanNative) {void window.YanlanNative.pending(attempt).catch(report);return;}
     if (attempt) sessionStorage.setItem(pendingKey, JSON.stringify(attempt));
     else sessionStorage.removeItem(pendingKey);
   }
@@ -728,7 +728,7 @@
       const saved = await window.YanlanNative.restore();
       if (saved) Object.assign(state, saved);
       document.body.dataset.auth = "ready";
-      try {attempt = JSON.parse(sessionStorage.getItem(pendingKey) || "null");} catch { /* Preserve native pending record. */ }
+      attempt = window.YanlanNative.restoredPending || null;
       window.YanlanNative.status(false);
       setTimeout(() => void nativeReconnect(false), 0);
       // Never wait for the server before showing the locally bundled interface.
@@ -2007,12 +2007,11 @@
   function rememberUI() {
     window.YanlanNative?.persist(state);
     if (!authenticated) return;
-    try {
-      sessionStorage.setItem(
-        "yanlan.diary.live.drafts.v1",
-        JSON.stringify(state.drafts),
-      );
-    } catch {}
+    if (!window.YanlanNative) {
+      try {
+        sessionStorage.setItem("yanlan.diary.live.drafts.v1", JSON.stringify(state.drafts));
+      } catch {}
+    }
     const value = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (value !== remembered) {
       remembered = value;
