@@ -36,3 +36,5 @@ apps/android-client/android/.idea/
 !apps/android-client/android/app/src/main/assets/
 apps/android-client/android/app/src/main/assets/*
 !apps/android-client/android/app/src/main/assets/local-migrations/
+
+apps/android-client/android/.kotlin/
