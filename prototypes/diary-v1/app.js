@@ -1523,7 +1523,7 @@
   let carouselCleanup = null,
     modeCleanup = null;
   function render() {
-    if (live && !live.isAuthenticated()) return;
+    if (live && !live.isAuthenticated() && !window.YanlanNative) return;
     if (live) live.committed(route);
     const previousList = document.getElementById("messages"),
       previousScroll = previousList?.scrollTop || 0,

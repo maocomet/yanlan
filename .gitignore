@@ -21,3 +21,18 @@ data/
 npm-debug.log*
 *.tmp
 .DS_Store
+
+# Android builds, private signing and device configuration
+apps/android-client/www/
+apps/android-client/android/.gradle/
+apps/android-client/android/**/build/
+apps/android-client/android/app/src/main/assets/
+apps/android-client/android/local.properties
+apps/android-client/android/.idea/
+*.jks
+*.keystore
+**/google-services.json
+**/signing.properties
+!apps/android-client/android/app/src/main/assets/
+apps/android-client/android/app/src/main/assets/*
+!apps/android-client/android/app/src/main/assets/local-migrations/

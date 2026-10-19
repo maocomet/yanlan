@@ -1,0 +1,7 @@
+{
+  "appId": "im.maomao.yanlan",
+  "appName": "檐岚",
+  "webDir": "www",
+  "server": { "hostname": "localhost", "androidScheme": "https", "cleartext": false },
+  "android": { "allowMixedContent": false, "webContentsDebuggingEnabled": false, "backgroundColor": "#f5f5f2" }
+}

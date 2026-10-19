@@ -46,6 +46,7 @@
   function saveAttempt() {
     // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
     // If storage is unavailable, refuse the write rather than lose retry identity.
+    if (window.YanlanNative) void window.YanlanNative.pending(attempt).catch(report);
     if (attempt) sessionStorage.setItem(pendingKey, JSON.stringify(attempt));
     else sessionStorage.removeItem(pendingKey);
   }
@@ -620,6 +621,7 @@
     await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
   }
   async function beforeNavigate(page, next) {
+    if (window.YanlanNative && !authenticated) return;
     await flushName();
     await serial.catch(() => {});
     window.YanlanMemoryScene?.clearPrivateState();
@@ -671,7 +673,68 @@
       await loadChat(next.cid);
     }
   }
+  async function nativeReconnect(interactive = true) {
+    if (!window.YanlanNative) return;
+    try {
+      await api("/auth/session", {}, false);
+    } catch (error) {
+      if (error.status !== 401 || !interactive) {authenticated = false;window.YanlanNative.status(false);return;}
+      await loginScreen();
+    }
+    authenticated = true;
+    document.body.dataset.auth = "ready";
+    window.YanlanNative.status(true);
+    try {
+      const delta = await window.YanlanNative.sync();
+      if (!state.partners.length || delta.reset || !delta.next_since) {
+        await loadResources();
+        if (state.last) await loadChat(state.last);
+      } else {
+        for (const agent of delta.agents || []) {
+          let partner = state.partners.find(p => p.id === agent.id);
+          if (agent.status !== "active") {state.partners = state.partners.filter(p => p.id !== agent.id);continue;}
+          if (!partner) {partner = {id:agent.id,name:agent.name,emoji:agent.name.slice(0,1),about:"",prompt:"",model:"尚未配置",tools:{},servers:{},_agent:agent};state.partners.push(partner);}
+          partner.name = agent.name;partner._agent = agent;
+          await loadPartner(agent.id);
+        }
+        for (const row of delta.conversations || []) {
+          const old = state.conversations.find(c => c.id === row.id);
+          state.conversations = state.conversations.filter(c => c.id !== row.id);
+          if (!row.deleted_at) state.conversations.push(mapConversation(row, old));
+          if (row.id === state.last && !row.deleted_at) await loadChat(row.id);
+        }
+        if (delta.providers?.length) setProviders(await api("/provider-connections"),await api("/external-runtimes"));
+        if (delta.mcps?.length) setServers(await api("/mcp-servers"));
+        if (delta.preferences) {
+          preferences=delta.preferences;
+          state.profile.name=prefs().profile?.name || "猫猫";
+          state.reduced=!!prefs().reduced;state.sparkEnabled=prefs().sparkEnabled!==false;
+          state.fontSize=Number.isInteger(prefs().fontSize)?Math.min(100,Math.max(1,prefs().fontSize)):16;
+        }
+        if (delta.user_avatar) state.profile.avatar=delta.user_avatar.avatar_asset_id;
+        for (const removed of delta.deleted || []) {
+          if (removed.entity_type === "conversation") state.conversations=state.conversations.filter(c=>c.id!==removed.entity_id);
+          // Memory data is deliberately not mutated by this metadata feed.
+        }
+      }
+      await window.YanlanNative.commitSync(state,delta);
+      ui?.render();
+      window.YanlanNative.persist(state);
+    } catch (error) {window.YanlanNative.status(false);report(error);}
+  }
   async function bootstrap() {
+    if (window.YanlanNative) {
+      document.body.dataset.mode = "live";
+      const saved = await window.YanlanNative.restore();
+      if (saved) Object.assign(state, saved);
+      document.body.dataset.auth = "ready";
+      try {attempt = JSON.parse(sessionStorage.getItem(pendingKey) || "null");} catch { /* Preserve native pending record. */ }
+      window.YanlanNative.status(false);
+      setTimeout(() => void nativeReconnect(false), 0);
+      // Never wait for the server before showing the locally bundled interface.
+      // Authentication is explicit, cached data is not proof of a valid session.
+      return state;
+    }
     document.body.dataset.mode = "live";
     try {
       await api("/auth/session", {}, false);
@@ -714,6 +777,7 @@
     document.getElementById("app").innerHTML = '<main class="page boot-page"><h1>小屋暂时没连上</h1><p role="alert">网络连接较慢，或有一项资料读取失败。你的聊天和草稿没有被清除。</p><a href="/">重新连接小屋</a></main>';
   }
   function committed(route) {
+    window.YanlanNative?.persist(state);
     const p = state.partners.find((p) => p.id === route.pid);
     if (p?._locals)
       localCatalog.splice(
@@ -1060,11 +1124,12 @@
     )
       return handled(() => window.YanlanMemoryScene.open(p.id, { zone: id }));
     if (a === "attach")
-      return handled(() => {
+      return handled(async () => {
         if (flows.has(ui.route().cid))
           throw new Error("当前回复结束后再添加附件");
         if (p._runtime?.runtime_type === "external")
           throw new Error("Claude P 原生图片和附件输入尚未进入本轮支持范围");
+        if (window.YanlanNative) {await uploadAttachment(await window.YanlanNative.file());return;}
         const input = document.createElement("input");
         input.type = "file";
         input.onchange = () =>
@@ -1361,7 +1426,7 @@
       data = new FormData();
     data.append("file", file);
     pendingStatus("附件上传中…");
-    const r = await api("/attachments", {
+    const r = file.nativeFileId ? await window.YanlanNative.uploadAttachment(file.nativeFileId) : await api("/attachments", {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: data,
@@ -1372,6 +1437,7 @@
   }
   async function send(content) {
     const cid = ui.route().cid;
+    if (window.YanlanNative && !authenticated) {state.drafts[cid] = content;window.YanlanNative.persist(state);ui.notice("草稿已保存在本机，请连接云端后手动发送");return;}
     if (!cid || flows.has(cid)) return;
     if (lastTurnUI?.busy.has(cid)) {
       ui.notice("请等待这一轮修改保存完成");
@@ -1939,6 +2005,7 @@
   });
   memoryObserver.observe(document.body, { childList: true, subtree: true });
   function rememberUI() {
+    window.YanlanNative?.persist(state);
     if (!authenticated) return;
     try {
       sessionStorage.setItem(
@@ -2008,7 +2075,7 @@
     recovering = true;
     try {
       // Replay only the previously submitted request with its original idempotency keys.
-      if (attempt?.generationRequested && !flows.has(attempt.cid))
+      if (!window.YanlanNative && attempt?.generationRequested && !flows.has(attempt.cid))
         await submitAttempt(attempt);
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
       const cid = ui.route().cid;
@@ -2045,6 +2112,8 @@
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
     bootstrap,
+    nativeReconnect,
+    nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,
     attach,

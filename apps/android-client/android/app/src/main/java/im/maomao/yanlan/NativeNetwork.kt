@@ -1,0 +1,66 @@
+package im.maomao.yanlan
+
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class NativeNetwork(private val vault: LocalVault) {
+    val calls=ConcurrentHashMap<String,Call>()
+    private var cookies: List<Cookie> = emptyList()
+    private val jar=object: CookieJar {
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            vault.requireUnlocked()
+            val raw=vault.get("auth.cookies")?:"[]"
+            return JSONArray(raw).let { a -> (0 until a.length()).mapNotNull { Cookie.parse(url,a.getString(it)) } }.filter { it.expiresAt>System.currentTimeMillis() && it.matches(url) }
+        }
+        override fun saveFromResponse(url: HttpUrl, values: List<Cookie>) { cookies=values.filter { it.name=="yanlan_session" };if(cookies.isNotEmpty())vault.put("auth.cookies",JSONArray(cookies.map{it.toString()}).toString()) }
+    }
+    val client=OkHttpClient.Builder().cookieJar(jar).followRedirects(false).followSslRedirects(false)
+        .connectTimeout(15,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS).callTimeout(40,TimeUnit.SECONDS).build()
+    fun request(id: String,path: String,method: String,headers: JSONObject,body: String?): JSONObject {
+        vault.requireUnlocked();require(method in NetworkPolicy.methods)
+        val p=NetworkPolicy.path(path)
+        val builder=Request.Builder().url(NetworkPolicy.ORIGIN+p)
+        headers.keys().forEach { k -> require(k.lowercase() in NetworkPolicy.headers);builder.header(k,headers.getString(k)) }
+        val entity=if(method in setOf("GET","HEAD"))null else (body?:"").toRequestBody("application/json".toMediaTypeOrNull())
+        builder.method(method,entity)
+        val operationKey=if(method !in setOf("GET","HEAD") && Regex("/api/v1/(conversations|generations)/").containsMatchIn(p)) headers.keys().asSequence().firstOrNull{it.lowercase()=="idempotency-key"}?.let{headers.getString(it)} else null
+        val operation=JSONObject().put("path",p).put("method",method).put("body",body).put("key",operationKey).put("status","outcome_unknown")
+        if(operationKey!=null)vault.operation(operationKey,operation.toString())
+        val call=client.newCall(builder.build()); calls[id]=call
+        try {
+            call.execute().use { r ->
+                require(r.code !in 300..399) { "REDIRECT_REJECTED" }
+                val text=r.body?.byteStream()?.use { String(YanlanNativePlugin.readLimited(it,24*1024*1024)) }?:""
+                if(p=="/api/v1/auth/login" && r.isSuccessful){
+                    val user=JSONObject(text).getJSONObject("user").getString("id")
+                    val previous=vault.get("auth.owner")
+                    if(previous!=null && previous!=user){vault.put("auth.cookies","[]");error("ACCOUNT_MISMATCH_LOCAL_DATA_RETAINED")}
+                    vault.put("auth.owner",user)
+                }
+                if(method=="GET" && r.isSuccessful && NetworkPolicy.cacheable(p)){
+                    if(p.contains("/memories") || p.contains("/memory/")){
+                        vault.get("http:$p")?.let{vault.rememberVersion(p,it)};vault.rememberVersion(p,text)
+                    }
+                    vault.put("http:$p",text)
+                }
+                if(operationKey!=null)vault.operation(operationKey,operation.put("status",if(r.isSuccessful)"confirmed" else "rejected").put("http_status",r.code).toString())
+                if(p=="/api/v1/auth/logout" && r.isSuccessful){vault.put("auth.cookies","[]");vault.lock()}
+                if(r.code==401 && !p.startsWith("/api/v1/auth/"))vault.put("auth.cookies","[]")
+                return JSONObject().put("status",r.code).put("body",text)
+            }
+        } catch(e: java.io.IOException) {
+            // GET fallback is explicitly marked; never replay writes or models.
+            if(method=="GET" && NetworkPolicy.cacheable(p) && !call.isCanceled()) {
+                val cached=vault.get("http:$p")
+                if(cached!=null)return JSONObject().put("status",200).put("body",cached).put("cached",true)
+            }
+            throw e
+        } finally { calls.remove(id) }
+    }
+    fun cancelAll(){calls.values.forEach{it.cancel()};calls.clear()}
+}

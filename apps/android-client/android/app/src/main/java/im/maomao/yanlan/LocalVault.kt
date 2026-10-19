@@ -1,0 +1,76 @@
+package im.maomao.yanlan
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.app.KeyguardManager
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** SQLite contains only opaque record identifiers and AES-GCM authenticated ciphertext. */
+class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanlan-private.db", null, 2) {
+    private val alias = "yanlan.local.v1"
+    @Volatile var unlocked = false
+    private var until = 0L
+    override fun onCreate(db: SQLiteDatabase) {
+        migration(db,1);migration(db,2)
+    }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        // Fail closed rather than wiping unsynchronised drafts on unknown schema.
+        require(old >= 1 && new <= 2) { "Unsupported local migration" }; for(v in old+1..new)migration(db,v)
+    }
+    override fun onDowngrade(db: SQLiteDatabase, old: Int, new: Int) { error("Local data downgrade is not supported") }
+    private fun migration(db: SQLiteDatabase, version: Int) {
+        val sql=context.assets.open("local-migrations/%03d.sql".format(version)).bufferedReader().use{it.readText()}
+        sql.split(';').filter{it.isNotBlank()}.forEach{db.execSQL(it)}
+    }
+    @Synchronized fun operation(key: String, json: String) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO operations(id,payload) VALUES(?,?)",arrayOf(id(key),encrypt("operation:$key",json.toByteArray())))
+    }
+    @Synchronized fun rememberVersion(path: String, value: String) {
+        val hash=id(value);val k="memory:$path:$hash"
+        writableDatabase.execSQL("INSERT OR IGNORE INTO memory_versions(id,payload) VALUES(?,?)",arrayOf(id(k),encrypt(k,value.toByteArray())))
+    }
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!store.containsAlias(alias)) {
+            require(context.getSystemService(KeyguardManager::class.java).isDeviceSecure) { "SYSTEM_LOCK_REQUIRED" }
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setUserAuthenticationRequired(true).setUserAuthenticationValidityDurationSeconds(300).build())
+                generateKey()
+            }
+        }
+        return store.getKey(alias, null) as SecretKey
+    }
+    fun unlock() { key(); unlocked=true; until=System.currentTimeMillis()+300_000 }
+    fun requireUnlocked() { check(unlocked && System.currentTimeMillis()<until) { "LOCAL_LOCKED" } }
+    fun lock() { unlocked=false;until=0 }
+    private fun id(k: String)=MessageDigest.getInstance("SHA-256").digest(k.toByteArray()).joinToString(""){"%02x".format(it)}
+    fun encrypt(k: String, bytes: ByteArray): ByteArray {
+        requireUnlocked()
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());cipher.updateAAD(k.toByteArray())
+        return cipher.iv+cipher.doFinal(bytes)
+    }
+    fun decrypt(k: String, bytes: ByteArray): ByteArray {
+        requireUnlocked();require(bytes.size>=28)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)));cipher.updateAAD(k.toByteArray())
+        return cipher.doFinal(bytes.copyOfRange(12,bytes.size))
+    }
+    @Synchronized fun put(k: String, value: String) {
+        require(k.length<=500 && value.toByteArray().size<=24*1024*1024)
+        writableDatabase.execSQL("INSERT OR REPLACE INTO records(id,value) VALUES(?,?)", arrayOf(id(k),encrypt(k,value.toByteArray())))
+    }
+    @Synchronized fun get(k: String): String? {
+        requireUnlocked()
+        return readableDatabase.rawQuery("SELECT value FROM records WHERE id=?", arrayOf(id(k))).use { if(it.moveToFirst())String(decrypt(k,it.getBlob(0)))else null }
+    }
+    fun privateBytes()=context.getDatabasePath("yanlan-private.db").length()
+}
