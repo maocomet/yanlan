@@ -40,7 +40,7 @@ class NativeNetwork(private val vault: LocalVault) {
                     val user=JSONObject(text).getJSONObject("user").getString("id")
                     val previous=vault.get("auth.owner")
                     if(previous!=null && previous!=user){vault.put("auth.cookies","[]");error("ACCOUNT_MISMATCH_LOCAL_DATA_RETAINED")}
-                    vault.put("auth.owner",user)
+                    vault.put("auth.owner",user);vault.put("auth.loggedout","false")
                 }
                 if(method=="GET" && r.isSuccessful && NetworkPolicy.cacheable(p)){
                     if(p.contains("/memories") || p.contains("/memory/")){
@@ -49,7 +49,7 @@ class NativeNetwork(private val vault: LocalVault) {
                     vault.put("http:$p",text)
                 }
                 if(operationKey!=null)vault.operation(operationKey,operation.put("status",if(r.isSuccessful)"confirmed" else "rejected").put("http_status",r.code).toString())
-                if(p=="/api/v1/auth/logout" && r.isSuccessful){vault.put("auth.cookies","[]");vault.lock()}
+                if(p=="/api/v1/auth/logout" && r.isSuccessful){vault.put("auth.cookies","[]");vault.put("auth.loggedout","true");vault.lock()}
                 if(r.code==401 && !p.startsWith("/api/v1/auth/"))vault.put("auth.cookies","[]")
                 return JSONObject().put("status",r.code).put("body",text)
             }

@@ -681,6 +681,9 @@
       if (error.status !== 401 || !interactive) {authenticated = false;window.YanlanNative.status(false);return;}
       await loginScreen();
     }
+    const local = await window.YanlanNative.afterLogin();
+    if (local && !state.partners.length) Object.assign(state, local);
+    attempt = window.YanlanNative.restoredPending || attempt;
     authenticated = true;
     document.body.dataset.auth = "ready";
     window.YanlanNative.status(true);

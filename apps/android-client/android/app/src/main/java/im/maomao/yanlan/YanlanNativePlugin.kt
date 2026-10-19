@@ -44,7 +44,7 @@ class YanlanNativePlugin: Plugin() {
         if(result.resultCode!=Activity.RESULT_OK){call.reject("解锁已取消","LOCAL_LOCKED");return}
         task(call){vault.unlock();call.resolve()}
     }
-    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy"));call.resolve(JSObject().put("value",vault.get(k)))}
+    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy"));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
     @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy"));vault.put(k,call.getString("value")?:error("value"));call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
         val db=vault.writableDatabase;db.beginTransaction()
