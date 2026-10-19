@@ -2,8 +2,8 @@
 (() => {
   "use strict";
   const DAY = 86400000, LIMIT = 400, BYTES = 256 * 1024;
-  const kinds = new Set(["request.started", "request.completed", "request.failed", "network.online", "network.offline", "sse.connecting", "sse.connected", "sse.interrupted", "sse.recovering", "sse.recovered", "generation.completed", "generation.failed", "generation.aborted", "message.failed", "mcp.failed", "file.failed", "file.delegated", "javascript.error", "promise.rejected"]);
-  const categories = new Set(["network", "timeout", "http", "generation", "message", "sse", "mcp", "file", "javascript", "cancelled", "observation"]);
+  const kinds = new Set(["request.started", "request.completed", "request.failed", "network.online", "network.offline", "sse.connecting", "sse.connected", "sse.interrupted", "sse.recovering", "sse.recovered", "generation.completed", "generation.failed", "generation.aborted", "message.failed", "mcp.failed", "tool.failed", "file.failed", "file.delegated", "javascript.error", "promise.rejected"]);
+  const categories = new Set(["network", "timeout", "http", "generation", "message", "sse", "mcp", "tool", "file", "javascript", "cancelled", "observation"]);
   const codes = new Set(["network_timeout", "network_interrupted", "invalid_api_response", "authentication_error", "session_invalid", "forbidden", "rate_limit", "validation_error", "version_conflict", "generation_in_progress", "backend_unavailable"]);
   const safeId = v => typeof v === "string" && /^(?:[a-z]+[-_])?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v) || typeof v === "string" && /^req-[a-z0-9]{1,12}$/.test(v) ? v : undefined;
   function route(value) {
@@ -121,8 +121,8 @@
   const native = window.Capacitor?.isNativePlatform?.() || !!window.androidBridge;
   const core = create();
   if (!native) void core.useStorage({ load: () => localStorage.getItem("yanlan.diagnostics.v1"), save: value => localStorage.setItem("yanlan.diagnostics.v1", value) });
-  const labels = { "request.started": "请求发出", "request.completed": "请求完成", "request.failed": "请求未完成", "network.online": "系统报告网络在线", "network.offline": "系统报告网络离线", "sse.connecting": "连接回复事件流", "sse.connected": "收到回复事件", "sse.interrupted": "事件流中断", "sse.recovering": "按原事件序号恢复", "sse.recovered": "已恢复事件读取", "generation.completed": "回复已结束", "generation.failed": "回复生成失败", "generation.aborted": "回复已停止", "message.failed": "消息提交未确认", "mcp.failed": "工具调用异常", "file.failed": "文件传输异常", "file.delegated": "附件交给浏览器打开（结果未知）", "javascript.error": "界面脚本异常", "promise.rejected": "未处理的异步异常" };
-  const categoryNames = { network: "网络", timeout: "超时", http: "HTTP", generation: "生成", message: "发送", sse: "回复连接", mcp: "工具", file: "文件", javascript: "界面", cancelled: "取消", observation: "观测" };
+  const labels = { "request.started": "请求发出", "request.completed": "请求完成", "request.failed": "请求未完成", "network.online": "系统报告网络在线", "network.offline": "系统报告网络离线", "sse.connecting": "连接回复事件流", "sse.connected": "收到回复事件", "sse.interrupted": "事件流中断", "sse.recovering": "按原事件序号恢复", "sse.recovered": "已恢复事件读取", "generation.completed": "回复已结束", "generation.failed": "回复生成失败", "generation.aborted": "回复已停止", "message.failed": "消息提交未确认", "mcp.failed": "MCP 工具调用异常", "tool.failed": "其他或归属未核对的工具异常", "file.failed": "文件传输异常", "file.delegated": "附件交给浏览器打开（结果未知）", "javascript.error": "界面脚本异常", "promise.rejected": "未处理的异步异常" };
+  const categoryNames = { network: "网络", timeout: "超时", http: "HTTP", generation: "生成", message: "发送", sse: "回复连接", mcp: "MCP 工具", tool: "其他工具", file: "文件", javascript: "界面", cancelled: "取消", observation: "观测" };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const time = t => t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "尚无记录";
   let filter = "all", scope = "hour", renderTimer;

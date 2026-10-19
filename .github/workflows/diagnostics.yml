@@ -21,7 +21,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run typecheck && npm run lint && npm run build
-      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/cache.test.mjs ui/diary/network-errors.test.mjs ui/diary/connection-check.test.mjs ui/diary/paired-connection.test.mjs
+      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs ui/diary/network-errors.test.mjs ui/diary/connection-check.test.mjs ui/diary/paired-connection.test.mjs
       - run: node ui/diary/diagnostics-browser.test.mjs
       - run: node ui/diary/resource-navigation.test.mjs
       - run: node ui/diary/browser.test.mjs
