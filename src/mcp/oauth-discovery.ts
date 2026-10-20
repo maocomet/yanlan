@@ -24,14 +24,20 @@ export async function resourceChallenge(resource: URL, fetchImpl: typeof fetch):
             const chunk = await reader.read();if (chunk.done) break;
             bytes += chunk.value.byteLength;if (bytes > 65536) return {};
             text += decoder.decode(chunk.value, { stream: true });
-            let data: unknown;
-            try { data = JSON.parse(text); }
+            const values: unknown[] = [];
+            try { values.push(JSON.parse(text)); }
             catch {
-              const event = text.split(/\r?\n\r?\n/)[0] ?? '';
-              try { data = JSON.parse(event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')); } catch { continue; }
+              const frames = text.split(/\r?\n\r?\n/);
+              for (const event of frames.slice(0, -1)) {
+                const payload = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+                if (payload) { try { values.push(JSON.parse(payload)); } catch { /* Wait only for an actual initialize result. */ } }
+              }
+              if (/^\s*(?:event:|data:|id:|:)/.test(text)) text = frames.at(-1) ?? '';
             }
-            const result = data as { jsonrpc?: string; id?: string; result?: { protocolVersion?: string }; error?: unknown } | null;
-            return { unprotected: result?.jsonrpc === '2.0' && result.id === 'yanlan-auth-check' && !result.error && typeof result.result?.protocolVersion === 'string' };
+            for (const value of values) {
+              const result = value as { jsonrpc?: string; id?: string; result?: { protocolVersion?: string }; error?: unknown } | null;
+              if (result?.id === 'yanlan-auth-check') return { unprotected: result.jsonrpc === '2.0' && !result.error && typeof result.result?.protocolVersion === 'string' };
+            }
           }
         } finally { await reader?.cancel(); }
         return {};
@@ -78,7 +84,7 @@ export async function discoverOAuth(
   checkPolicy(resource);
   let challenge: Awaited<ReturnType<typeof resourceChallenge>> = {};
   try { challenge = await resourceChallenge(resource, fetchImpl); }
-  catch (error) { if (error instanceof AppError) throw error; /* Servers without GET still support well-known discovery. */ }
+  catch (error) { if (error instanceof AppError) throw error; /* Failed probes may still have valid well-known metadata. */ }
   const first = async (urls: URL[]) => {
     let allMissing = true;
     for (const url of urls) {

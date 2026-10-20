@@ -76,6 +76,14 @@ describe('automatic MCP OAuth discovery', () => {
     const f = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => init?.method === 'DELETE' ? new Response(null, { status: 204 }) : new Response('event: message\ndata: {"jsonrpc":"2.0","id":"yanlan-auth-check","result":{"protocolVersion":"2025-03-26"}}\n\n', { headers: { 'mcp-session-id': 'fictional-own-session' } }));
     expect(await resourceChallenge(new URL(resource), f)).toMatchObject({ unprotected: true });expect(f.mock.calls[1]?.[1]?.method).toBe('DELETE');
   });
+  it('skips SSE heartbeats and notifications before the actual initialize result', async () => {
+    const stream = new ReadableStream<Uint8Array>({start(controller) {
+      for (const text of [': heartbeat\n\n', 'data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n', 'event: message\ndata: {"jsonrpc":"2.0","id":"yanlan-auth-check","result":{"protocolVersion":"2025-03-26"}}\n\n']) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    }});
+    const f: typeof fetch = vi.fn(async () => new Response(stream, {headers:{'content-type':'text/event-stream'}}));
+    expect(await resourceChallenge(new URL(resource), f)).toMatchObject({unprotected:true});
+  });
   it('rejects private challenge destinations and duplicate challenge parameters', async () => {
     for (const header of ['Bearer resource_metadata="https://127.0.0.1/meta"', 'Bearer resource_metadata="https://mcp.example/a", resource_metadata="https://mcp.example/b"']) {
       await expect(resourceChallenge(new URL(resource), vi.fn(async () => new Response(null, { status: 401, headers: { 'www-authenticate': header } })))).rejects.toThrow();
