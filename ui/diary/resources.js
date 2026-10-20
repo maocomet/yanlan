@@ -207,7 +207,7 @@
     const button = row.querySelector("[data-mcp-oauth]"), toggle = row.querySelector("[data-mcp-toggle]"), note = row.querySelector("[data-oauth-discovery]"), retry = row.querySelector("[data-mcp-check]");
     if (!button) return;
     const ready = state.state === "none" || state.state === "manual" || state.authenticated;
-    toggle.hidden = !ready;button.hidden = state.state !== "oauth" || !!state.authenticated;
+    toggle.hidden = !(ready || (state.state === "unknown" && state.keep_switch !== false));button.hidden = state.state !== "oauth" || !!state.authenticated;
     button.disabled = state.can_authorize === false;button.textContent = "OAuth 认证";
     note.textContent = ready || (state.state === "oauth" && state.can_authorize !== false) ? "" : state.message || "认证状态未确认";
     retry.hidden = ready || (state.state === "oauth" && state.can_authorize !== false);
@@ -235,7 +235,7 @@
       }
       if (row.isConnected) paintMcpAuth(row, cached.data);
     } catch {
-      if (row.isConnected) paintMcpAuth(row, { state: "unknown", message: "认证状态未确认，连接设置未改变" });
+      if (row.isConnected) paintMcpAuth(row, { state: "unknown", keep_switch: item._raw.auth_type !== "oauth", message: "认证状态未确认，连接设置未改变" });
     } finally { row.dataset.oauthChecking = "false"; }
   }
   function servers(root, items, host) {

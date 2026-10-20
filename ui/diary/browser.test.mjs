@@ -1143,7 +1143,7 @@ try {
   check('anonymous MCP handshake hides OAuth and shows the enable switch',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible());
   data.fixtureOAuthDiscovery='unknown';await reloadMcp();
   await p.locator('[data-mcp-row="s1"] [data-mcp-check]').waitFor({state:'visible'});
-  check('unknown auth is not presented as anonymous or authorized',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible() && !await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible());
+  check('unknown auth preserves the real enable control with an explicit uncertainty note',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible() && await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible() && (await p.locator('[data-mcp-row="s1"] [data-oauth-discovery]').innerText()).length > 0);
   data.fixtureOAuthDiscovery='oauth';await p.locator('[data-mcp-row="s1"] [data-mcp-check]').click();
   await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').waitFor({state:'visible'});
   check('OAuth-required server replaces its enable switch with authorization',await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible() && !await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible());
