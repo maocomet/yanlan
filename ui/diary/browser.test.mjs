@@ -1709,7 +1709,7 @@ try {
   await nav('settings');await click('storage');
   await p.locator('[data-storage-summary]').waitFor();
   await p.waitForFunction(()=>document.querySelector('[data-storage-summary]')?.textContent.includes('已用'));
-  check('storage page reports real numeric usage and protects linked files',await p.locator('[data-storage-delete][disabled]').count()===1);
+  check('storage page reports real numeric usage and explains reference protection',await p.locator('[data-storage-delete][disabled]').count()===1 && await p.locator('[data-storage-delete][disabled]').innerText()==='使用中' && (await p.locator('[data-file=storage-linked]').innerText()).includes('请先删除引用它的聊天'));
   await p.locator('[data-storage-delete]:not([disabled])').click();
   await p.waitForFunction(()=>document.querySelectorAll('[data-storage-delete]').length===1);
   check('storage deletion refreshes quota without touching linked files',data.fixtureStorageFiles.length===1);

@@ -327,11 +327,12 @@
         if(!append)list.replaceChildren();
         for(const file of data.files){
           const row=document.createElement('div');row.className='storage-file row';row.dataset.file=file.id;
-          row.innerHTML='<div class="row-body"><strong>'+esc(file.original_name || '未命名附件')+'</strong><small>'+esc(bytes(file.size_bytes))+' · '+esc(file.referenced?'聊天使用中':file.status==='ready'?'未被聊天引用':file.status==='delete_pending'?'清理中':file.status)+'</small></div><button type="button" class="quiet danger" data-storage-delete '+(file.can_delete?'':'disabled')+'>删除</button>';
+          const unavailable = file.referenced ? '使用中' : file.status==='delete_pending' ? '清理中' : '暂不可删';
+          row.innerHTML='<div class="row-body"><strong>'+esc(file.original_name || '未命名附件')+'</strong><small>'+esc(bytes(file.size_bytes))+' · '+esc(file.referenced?'请先删除引用它的聊天':file.status==='ready'?'未被聊天引用':file.status==='delete_pending'?'清理中':file.status)+'</small></div><button type="button" class="quiet danger" data-storage-delete '+(file.can_delete?'':'disabled')+'>'+esc(file.can_delete?'删除':unavailable)+'</button>';
           row.querySelector('button').onclick=async()=>{
-            const button=row.querySelector('button');if(button.disabled)return;button.disabled=true;
+            const button=row.querySelector('button');if(button.disabled)return;button.disabled=true;button.textContent='删除中…';
             try{await host.api('/attachments/'+enc(file.id),{method:'DELETE'});await load();}
-            catch(error){host.ui.notice(error.message);button.disabled=false;}
+            catch(error){host.ui.notice(error.message);button.disabled=false;button.textContent='删除';}
           };list.append(row);
         }
         if(!list.children.length)list.innerHTML='<p class="zero">还没有附件，小屋很轻。</p>';

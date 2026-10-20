@@ -209,6 +209,11 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
         (CASE WHEN data#>>'{diary_v1,last}'=${id} THEN data #- ARRAY['diary_v1','last'] ELSE data END)
         #- ARRAY['diary_v1','conversations',${id}] #- ARRAY['diary_v1','active',${id}],
         version=version+1,updated_at=now() WHERE user_id=${userId}`);
+      // A selected reply RESTRICTs deleting its generation. Remove only this
+      // conversation's selections first; sibling cascade order is not guaranteed.
+      // This remains in the same transaction, including audit and tombstone writes.
+      await client.execute(sql`DELETE FROM chat_turn_selection
+        WHERE message_id IN (SELECT id FROM message WHERE conversation_id=${id})`);
       await repo.delete(id); // Existing FKs cascade messages/revisions/generations/events/snapshots/bindings.
       await new SyncTombstoneRepository(client).record('conversation', id);
       await new AuditLogRepository(client).create({ actor: 'user', action: 'conversation.purge', targetType: 'conversation', targetId: id, after: { permanently_deleted: true }, requestId: req.id, ip: req.ip });
