@@ -64,6 +64,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       await repo.update(id, { authType: 'oauth', status: 'disconnected' });
       await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.configure', targetType: 'mcp_server', targetId: id, after: { auth_type: 'oauth' }, requestId: req.id, ip: req.ip });
     });
+    deps.discovery?.unregisterServer(id);
     deps.syncNotifier?.bump();return { authorization: { needs_authorization: true } };
   });
   app.post('/api/v1/mcp-servers/:id/oauth/start', async (req) => {

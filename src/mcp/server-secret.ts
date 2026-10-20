@@ -150,6 +150,8 @@ export class McpServerSecretService {
       transport: string;
       status: McpStatus;
       enabled: number;
+      authTokenRef: null;
+      authTokenCiphertext: null;
     }> = {};
     if (patch.name !== undefined) {
       const name = patch.name.trim();
@@ -160,6 +162,11 @@ export class McpServerSecretService {
     if (patch.url !== undefined) {
       if (!isHttpUrl(patch.url.trim())) throw new AppError('validation_error', { message: 'url 非法（需 http(s) URL）' });
       upd.url = patch.url.trim();
+      const existing = await this.repo.findById(id);
+      if (existing?.authType === 'oauth' && new URL(existing.url).href !== new URL(upd.url).href) {
+        this.oauth?.invalidateServer(id);
+        upd.authTokenRef = null;upd.authTokenCiphertext = null;upd.status = 'disconnected';
+      }
     }
     if (patch.transport !== undefined) {
       if (!MCP_TRANSPORTS.includes(patch.transport as McpTransport)) {
@@ -249,7 +256,7 @@ export class McpServerSecretService {
       authToken = await this.getDecryptedAuthToken(server);
     } catch {
       const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
-      return { server: updated, result: { status: 'error', detail: '存储的 auth_token 解密失败' } };
+      return { server: updated, result: { status: 'error', detail: server.authType === 'oauth' ? 'OAuth 尚未完成、已失效或地址已变更，请重新认证' : '存储的 auth_token 解密失败' } };
     }
     try {
       await mcpInitialize({

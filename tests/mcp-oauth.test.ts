@@ -89,3 +89,4 @@ it('allows a separately allowlisted authorization origin and still binds the res
  const service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example','https://auth.example'],fetchImpl);
  const started=await service.start('s1','u1');expect(new URL(started.authorizationUrl).origin).toBe('https://auth.example');expect(new URL(started.authorizationUrl).searchParams.get('resource')).toBe(h.row.url);
 });
+it('never returns an OAuth access token after the MCP resource URL changes',async()=>{const h=harness(),started=await h.service.start('s1','u1');await h.service.callback({state:new URL(started.authorizationUrl).searchParams.get('state')!,code:'fictional-code'});h.row.url='https://brain.example/other-resource';await expect(h.service.accessToken(h.row)).rejects.toThrow(/resource changed/);expect(await h.service.status(h.row)).toMatchObject({needsAuthorization:true,connected:false});});

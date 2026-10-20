@@ -9,7 +9,7 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 const REFRESH_EARLY_MS = 60_000;
 
-type TokenBundle = { access_token: string; refresh_token?: string; token_type: 'Bearer'; expires_at?: number; client_id: string; token_endpoint: string; issuer: string; scope?: string };
+type TokenBundle = { access_token: string; refresh_token?: string; token_type: 'Bearer'; expires_at?: number; client_id: string; token_endpoint: string; issuer: string; resource: string; scope?: string };
 type PendingAuthorization = { serverId: string; userKey: string; redirectUri: string; verifier: string; clientId: string; tokenEndpoint: string; issuer: string; resource: string; createdAt: number };
 export type OAuthMutationContext = { requestId?: string; ip?: string };
 export type OAuthCredentialPatch = { authTokenRef: string | null; authTokenCiphertext: Buffer | null; status: 'connected' | 'disconnected' | 'error' };
@@ -186,7 +186,7 @@ export class McpOAuthService {
     for (const url of urls) {
       try { return await this.requestJson(url); } catch { /* Only fixed same-origin metadata fallbacks. */ }
     }
-    throw new AppError('provider_unconfigured', { message: 'OAuth metadata discovery failed' });
+    throw new AppError('provider_unconfigured', { message: 'OAuth endpoint metadata discovery failed' });
   }
   private async requestJson(url: URL, init?: RequestInit): Promise<Record<string, unknown>> {
     try { return await fetchJson(this.fetchImpl, url, init); }
@@ -195,8 +195,8 @@ export class McpOAuthService {
 
   private async refresh(server: MCPServerRow, bundle: TokenBundle): Promise<string> {
     try {
-      const raw = await fetchJson(this.fetchImpl, new URL(bundle.token_endpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'refresh_token', refresh_token: bundle.refresh_token!, client_id: bundle.client_id, resource: server.url }) });
-      const next = this.tokenBundle(raw, { clientId: bundle.client_id, tokenEndpoint: bundle.token_endpoint, issuer: bundle.issuer }, bundle.refresh_token);
+      const raw = await fetchJson(this.fetchImpl, new URL(bundle.token_endpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'refresh_token', refresh_token: bundle.refresh_token!, client_id: bundle.client_id, resource: bundle.resource }) });
+      const next = this.tokenBundle(raw, { clientId: bundle.client_id, tokenEndpoint: bundle.token_endpoint, issuer: bundle.issuer, resource: bundle.resource }, bundle.refresh_token);
       await this.persist(server.id, next, {}, 'rotated');
       return next.access_token;
     } catch (error) {
@@ -209,9 +209,9 @@ export class McpOAuthService {
     }
   }
 
-  private tokenBundle(raw: Record<string, unknown>, source: Pick<PendingAuthorization, 'clientId' | 'tokenEndpoint' | 'issuer'>, fallbackRefreshToken?: string): TokenBundle {
+  private tokenBundle(raw: Record<string, unknown>, source: Pick<PendingAuthorization, 'clientId' | 'tokenEndpoint' | 'issuer' | 'resource'>, fallbackRefreshToken?: string): TokenBundle {
     if (typeof raw.access_token !== 'string' || raw.access_token === '' || (raw.token_type !== undefined && String(raw.token_type).toLowerCase() !== 'bearer')) throw new AppError('provider_unconfigured', { message: 'OAuth token response 非法' });
-    return { access_token: raw.access_token, token_type: 'Bearer', client_id: source.clientId, token_endpoint: source.tokenEndpoint, issuer: source.issuer, ...(typeof raw.refresh_token === 'string' ? { refresh_token: raw.refresh_token } : fallbackRefreshToken !== undefined ? { refresh_token: fallbackRefreshToken } : {}), ...(typeof raw.expires_in === 'number' && raw.expires_in > 0 ? { expires_at: this.now() + raw.expires_in * 1000 } : {}), ...(typeof raw.scope === 'string' ? { scope: raw.scope } : {}) };
+    return { access_token: raw.access_token, token_type: 'Bearer', client_id: source.clientId, token_endpoint: source.tokenEndpoint, issuer: source.issuer, resource: source.resource, ...(typeof raw.refresh_token === 'string' ? { refresh_token: raw.refresh_token } : fallbackRefreshToken !== undefined ? { refresh_token: fallbackRefreshToken } : {}), ...(typeof raw.expires_in === 'number' && raw.expires_in > 0 ? { expires_at: this.now() + raw.expires_in * 1000 } : {}), ...(typeof raw.scope === 'string' ? { scope: raw.scope } : {}) };
   }
   private async persist(id: string, bundle: TokenBundle, context: OAuthMutationContext, kind: 'authorized' | 'rotated' = 'authorized'): Promise<void> {
     const ciphertext = await this.secrets.encrypt(JSON.stringify(bundle));
@@ -224,7 +224,9 @@ export class McpOAuthService {
   }
   private async read(server: MCPServerRow): Promise<TokenBundle> {
     const plaintext = await this.secrets.decrypt(server.authTokenCiphertext!.toString('utf8'));
-    return JSON.parse(plaintext) as TokenBundle;
+    const bundle = JSON.parse(plaintext) as TokenBundle;
+    if (bundle.resource !== strictHttpsUrl(server.url).href) throw new AppError('provider_unconfigured', { message: 'OAuth resource changed; reauthorization required' });
+    return bundle;
   }
   private async oauthServer(id: string): Promise<MCPServerRow> {
     const server = await this.repo.findById(id);
