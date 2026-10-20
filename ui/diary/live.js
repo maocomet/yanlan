@@ -1265,7 +1265,7 @@
               url: get("url"),
               transport: "streamable-http",
               auth_type: "none",
-              enabled: true,
+              enabled: false,
             },
           });
           serverId = result.mcp_server.id;

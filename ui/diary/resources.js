@@ -76,7 +76,7 @@
         try {
           await api(path, { method: "PATCH", body: { enabled: wanted } });
           item.enabled = wanted;
-          const oauthButton = root.querySelector("[data-mcp-oauth]");if (oauthButton) oauthButton.disabled = !wanted;
+          const oauthButton = root.querySelector("[data-mcp-oauth]");if (oauthButton) { root.dispatchEvent(new Event("mcp-enabled")); }
           if (note) note.textContent = "已保存到服务器";
         } catch (error) {
           input.checked = item.enabled;
@@ -181,7 +181,7 @@
         await host.api(path + "/oauth/configure", { method: "POST", body: {} });
         item._raw.auth_type = "oauth";
       }
-      const result = await host.api(path + "/oauth/start", { method: "POST", body: {} });
+      const result = await host.api(path + "/oauth/start", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
       const url = new URL(result.authorization.url);
       if (url.protocol !== "https:" || url.username || url.password) throw new Error("认证地址无效");
       popup.location.replace(url.href);
@@ -195,20 +195,71 @@
           const state = await host.api(path + "/oauth/status");
           if (state.authorization?.connected) {
             clearInterval(timer);oauthTimers.delete(item.id);item._raw.needs_authorization = false;
-            const button = row.querySelector("[data-mcp-oauth]");if (button) button.textContent = "重新认证";
+            paintMcpAuth(row, { state: "oauth", authenticated: true });
             host.ui.notice("OAuth 认证已完成；可以测试连接");
           }
         } catch { clearInterval(timer);oauthTimers.delete(item.id); } finally { reading = false; }
       }, 2000);oauthTimers.set(item.id, timer);
     } catch (error) { popup.close();host.ui.notice(error.message); } finally { oauthStarting.delete(item.id); }
   }
+  const oauthDiscoveryCache = new Map();
+  function paintMcpAuth(row, state) {
+    const button = row.querySelector("[data-mcp-oauth]"), toggle = row.querySelector("[data-mcp-toggle]"), note = row.querySelector("[data-oauth-discovery]"), retry = row.querySelector("[data-mcp-check]");
+    if (!button) return;
+    const ready = state.state === "none" || state.state === "manual" || state.authenticated;
+    toggle.hidden = !ready;button.hidden = state.state !== "oauth" || !!state.authenticated;
+    button.disabled = state.can_authorize === false;button.textContent = "OAuth 认证";
+    note.textContent = ready || (state.state === "oauth" && state.can_authorize !== false) ? "" : state.message || "认证状态未确认";
+    retry.hidden = ready || (state.state === "oauth" && state.can_authorize !== false);
+  }
+  async function checkOAuth(row, item, host, force = false) {
+    const button = row.querySelector("[data-mcp-oauth]"), note = row.querySelector("[data-oauth-discovery]");
+    if (!button || row.dataset.oauthChecking === "true") return;
+    row.dataset.oauthChecking = "true";
+    const key = item.id + "|" + item.url;
+    try {
+      if (item._raw.auth_type === "oauth") {
+        const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/status");
+        if (!row.isConnected) return;
+        item._raw.needs_authorization = !result.authorization?.connected;
+        paintMcpAuth(row, { state: "oauth", authenticated: !!result.authorization?.connected, can_authorize: result.authorization?.can_authorize, message: "需管理员一次性配置檐岚回调地址" });
+        return;
+      }
+      note.textContent = "检查认证…";
+      let cached = oauthDiscoveryCache.get(key);
+      if (force || !cached || Date.now() - cached.at > 60000) {
+        const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/discover", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
+        cached = { at: Date.now(), data: result.discovery };
+        if (oauthDiscoveryCache.size >= 100) oauthDiscoveryCache.delete(oauthDiscoveryCache.keys().next().value);
+        oauthDiscoveryCache.set(key, cached);
+      }
+      if (row.isConnected) paintMcpAuth(row, cached.data);
+    } catch {
+      if (row.isConnected) paintMcpAuth(row, { state: "unknown", message: "认证状态未确认，连接设置未改变" });
+    } finally { row.dataset.oauthChecking = "false"; }
+  }
   function servers(root, items, host) {
+    const pending = [];
     for (const row of root.querySelectorAll("[data-mcp-row]")) {
       const item = items.find(s => s.id === row.dataset.mcpRow);
       const { toggle } = context(row, host);
       toggle(item, "/mcp-servers/" + enc(item.id));
       row.querySelector("[data-mcp-oauth]")?.addEventListener("click", () => void authorize(item, host));
+      row.querySelector("[data-mcp-check]")?.addEventListener("click", () => void checkOAuth(row, item, host, true));
+      row.addEventListener("mcp-enabled", () => void checkOAuth(row, item, host, true));
+      pending.push(() => row.isConnected && checkOAuth(row, item, host));
     }
+    // At most two metadata checks at a time; leaving this page stops starting more.
+    const work = async () => { while (pending.length && root.isConnected) await pending.shift()(); };
+    void work();void work();
+    const statusTimer = setInterval(() => {
+      if (!root.isConnected) { clearInterval(statusTimer);return; }
+      if (document.hidden) return;
+      for (const row of root.querySelectorAll("[data-mcp-row]")) {
+        const item = items.find(s => s.id === row.dataset.mcpRow);
+        if (item?._raw.auth_type === "oauth") void checkOAuth(row, item, host);
+      }
+    }, 30000);
   }
   async function server(root, item, host) {
     const { api } = host, path = "/mcp-servers/" + enc(item.id);
@@ -237,6 +288,7 @@
         if (!value && name.toLowerCase() !== row.dataset.originalName.toLowerCase() && row.dataset.configured === "true") throw new Error("修改请求头名称后，需要重新填写它的值");
         return { name, ...(value || row.dataset.configured !== "true" ? { value } : {}) };
       }).filter(Boolean);
+      oauthDiscoveryCache.delete(item.id + "|" + item.url);
       try { await api(path + "/headers", { method: "PUT", body: { headers } }); }
       finally { rows.querySelectorAll("[name=header-value]").forEach(input => input.value = ""); }
       try {

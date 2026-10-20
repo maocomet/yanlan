@@ -1,7 +1,7 @@
 name: Upload MCP and chat regression
 on:
   push:
-    branches: ['codex/yanlan-upload-mcp-chat-*']
+    branches: ['codex/yanlan-upload-mcp-chat-*', 'codex/yanlan-mcp-oauth-discovery']
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,7 +47,7 @@ jobs:
           try { await migrate(drizzle(pool), {migrationsFolder:'drizzle'}); } finally { await pool.end(); }
           JS
       - run: npx vitest run tests/upload-boundaries.db.test.ts tests/conversation-purge.db.test.ts tests/mcp-oauth-route.test.ts tests/attachment-route.test.ts tests/conversation-message.test.ts tests/last-turn.test.ts --maxWorkers=1
-      - run: npx vitest run tests/log.test.ts tests/config.test.ts tests/mcp-oauth.test.ts tests/attachment-probe.test.ts tests/attachment-mime.test.ts --maxWorkers=2
+      - run: npx vitest run tests/log.test.ts tests/config.test.ts tests/mcp-oauth.test.ts tests/oauth-discovery.test.ts tests/v03-network-headers.test.ts tests/attachment-probe.test.ts tests/attachment-mime.test.ts --maxWorkers=2
       - run: node --test ui/diary/upload-proxy.test.mjs ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs
       - run: node ui/diary/diagnostics-browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node ui/diary/browser.test.mjs
       - name: Record safety scope

@@ -355,6 +355,8 @@ const backend = http.createServer(async (req, res) => {
     return answer(res, 200, { test: { status: "error" } });
   if (path === "/mcp-servers/s1/tools/refresh")
     return answer(res, 200, { refresh: { status: "error", tool_count: -1 } });
+  if (path === "/mcp-servers/s1/oauth/discover") return answer(res,200,{discovery:{state:data.fixtureOAuthDiscovery || 'oauth',can_authorize:!data.fixtureOAuthDiscovery || data.fixtureOAuthDiscovery==='oauth',callback_configured:true,message:'Fictional authentication observation'}});
+  if (path === "/mcp-servers/s1/oauth/status") return answer(res,200,{authorization:{connected:!!data.fixtureOAuthConnected,needs_authorization:!data.fixtureOAuthConnected}});
   if (path === "/mcp-servers/s1/oauth/configure") { data.servers[0].auth_type='oauth';return answer(res,200,{authorization:{needs_authorization:true}}); }
   if (path === "/mcp-servers/s1/oauth/start") return answer(res,200,{authorization:{url:'https://oauth.fixture.example/authorize?state=fictional-only'}});
   if (path === "/mcp-servers/s1" && req.method === "PATCH") {
@@ -1135,8 +1137,29 @@ try {
   );
   await click("back");
   await p.context().route('https://oauth.fixture.example/**',r=>r.fulfill({status:200,contentType:'text/html',body:'<p>Fictional OAuth authorization page</p>'}));
+  const reloadMcp = async () => { await p.reload();await p.locator('#app .topbar').waitFor();await nav('settings');await click('servers'); };
+  data.fixtureOAuthDiscovery='none';await reloadMcp();
+  await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').waitFor({state:'visible'});
+  check('anonymous MCP handshake hides OAuth and shows the enable switch',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible());
+  data.fixtureOAuthDiscovery='unknown';await reloadMcp();
+  await p.locator('[data-mcp-row="s1"] [data-mcp-check]').waitFor({state:'visible'});
+  check('unknown auth is not presented as anonymous or authorized',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible() && !await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible());
+  data.fixtureOAuthDiscovery='oauth';await p.locator('[data-mcp-row="s1"] [data-mcp-check]').click();
+  await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').waitFor({state:'visible'});
+  check('OAuth-required server replaces its enable switch with authorization',await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible() && !await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible());
   const popupPromise=p.waitForEvent('popup');await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').click();const popup=await popupPromise;await popup.waitForURL('https://oauth.fixture.example/**');
   check('OAuth list action opens authorization page using backend flow',data.servers[0].auth_type==='oauth' && data.calls.some(c=>c.path.endsWith('/oauth/start')));await popup.close();
+  data.fixtureOAuthConnected=true;
+  await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').waitFor({state:'visible'});
+  check('successful OAuth replaces authorization with the existing enable switch',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible());
+  const nameBox=await p.locator('[data-mcp-row="s1"] > .row').boundingBox(),switchBox=await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').boundingBox();
+  check('MCP name and enable switch occupy the same row',nameBox && switchBox && Math.abs(nameBox.y+nameBox.height/2-switchBox.y-switchBox.height/2)<8);
+  data.fixtureOAuthConnected=false;await reloadMcp();
+  await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').waitFor({state:'visible'});
+  check('reauthorization replaces the enable switch again',!await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').isVisible());
+  data.fixtureOAuthConnected=true;await reloadMcp();
+  await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').waitFor({state:'visible'});
+  await p.screenshot({path:'/tmp/yanlan-mcp-oauth-state-switch.png'});
   await p.locator('[data-mcp-row="s1"] [name=enabled]').uncheck();
   await p.waitForFunction(()=>document.querySelector('[data-mcp-row="s1"] .switch-save-status')?.textContent.includes('服务器'));
   check(
@@ -1226,7 +1249,7 @@ try {
   await p.locator("[data-edit-mcp]").waitFor();
   check(
     "native MCP creation opens persisted server without navigation deadlock",
-    data.servers.at(-1).name === "新纸页 MCP" &&
+    data.servers.at(-1).name === "新纸页 MCP" && data.servers.at(-1).enabled === false &&
       (await p.locator("[data-edit-mcp] [name=name]").inputValue()) ===
         "新纸页 MCP",
   );
