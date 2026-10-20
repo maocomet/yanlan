@@ -71,7 +71,7 @@ npx vitest run tests/upload-boundaries.db.test.ts tests/conversation-purge.db.te
 npx vitest run tests/log.test.ts tests/config.test.ts tests/mcp-oauth.test.ts tests/attachment-probe.test.ts tests/attachment-mime.test.ts --maxWorkers=2
 ```
 
-## 待用户批准的部署与回滚
+## 部署与回滚（发布前方案，当前状态见末尾）
 
 本轮尚未正式发布。上次批准仅针对诊断中心前端，不能用它替代本轮后端发布许可。
 
@@ -92,3 +92,7 @@ npx vitest run tests/log.test.ts tests/config.test.ts tests/mcp-oauth.test.ts te
 另已准备前端与后端冻结候选、文件SHA-256清单；后端从源码编译到全新目录，避免旧dist残留。依赖锁与现有生产后端逐字节一致，复用原冻结依赖只读路径，不安装或修改生产依赖。编译产物已在独立测试库完成health 200、未认证401、新路由注册检查；这仍是隔离验证，不是正式生产验收。
 
 候选未被现有服务引用，未修改正式路由、数据库或服务配置。完整日志和截图只保存在私有运维目录；正式发布及真实OAuth验证仍待用户确认和具体MCP地址。
+
+## 2026-10-20 正式发布更新
+
+用户随后明确批准本轮前后端发布及 GitHub 提交。现正式前后端为4914da4，旧目录保留，没有执行正式数据库迁移；上述“未发布/待批准”仅描述候选准备时点。发布验证、檐岚 Worker 原有依赖导致的联动重启、尚待真实验收及本轮回滚方式见[正式发布记录](production-release.md)。OAuth真实验证仍需要具体MCP地址。
