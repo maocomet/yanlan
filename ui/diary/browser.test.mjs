@@ -59,6 +59,7 @@ const fixture = () => ({
         role: "assistant",
         content: "旧消息正文",
         reasoning: "已有公开摘要",
+        created_at: "2026-10-18T19:00:00Z",
         conversation_seq: 1,
       },
     ],
@@ -740,6 +741,7 @@ try {
       "旧消息正文",
     ) && !(await p.locator("body").innerText()).includes("窗边还留着一点月光"),
   );
+  check('historical assistant without generation usage still shows its real timestamp',await p.locator('[data-message=m0] .reply-time').count()===1 && await p.locator('[data-message=m0] .reply-usage').count()===0);
   check(
     "live state never stores credentials or mock records",
     await p.evaluate(

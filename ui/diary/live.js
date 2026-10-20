@@ -1998,11 +1998,11 @@
     if (route.page === "chat") {
       for (const m of state.conversations.find((c) => c.id === route.cid)
         ?.messages || []) {
-        if (m.role !== "assistant" || !m.generationId) continue;
+        if (m.role !== "assistant" || (!m.generationId && !m.createdAt)) continue;
         const article = [...root.querySelectorAll("article.message")].find(
           (n) => n.dataset.message === m.id,
         );
-        if (article) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt);
+        if (article) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
       }
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);

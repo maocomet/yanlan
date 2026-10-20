@@ -11,7 +11,7 @@
     const pad = n => String(n).padStart(2, "0");
     return `${d.getFullYear()}.${pad(d.getMonth()+1)}.${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}`;
   }
-  function footer(article, usage, createdAt) {
+  function footer(article, usage, createdAt, showUsage = true) {
     let root = article.querySelector(".reply-footer");
     if (!root) {
       root = document.createElement("div");
@@ -21,6 +21,7 @@
     let meta = root.querySelector(".reply-meta");
     if (!meta) { meta = document.createElement("span");meta.className = "reply-meta";root.prepend(meta); }
     let label = root.querySelector(".reply-usage");
+    if (showUsage) {
     if (!label) {
       label = document.createElement("small");
       label.className = "reply-usage";
@@ -35,6 +36,7 @@
       label.title += "；输入为未缓存＋缓存读取＋缓存写入的总量，缓存读取为其中一部分";
     if (usage?.accuracy === "estimated")
       label.textContent = "≈ " + label.textContent;
+    } else label?.remove();
     let time = root.querySelector(".reply-time");
     if (createdAt && timestamp(createdAt)) {
       if (!time) { time = document.createElement("time");time.className = "reply-time";meta.append(time); }
