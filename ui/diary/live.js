@@ -495,7 +495,7 @@
       id: c.id,
       partner: c.agent_id,
       title: meta.title || c.title || "新的一页",
-      archived: !!meta.archived,
+      archived: typeof meta.archived === "boolean" ? meta.archived : c.status === "archived",
       lastOpenedAt: meta.opened_at,
       messages: old?.messages || [],
       _raw: c,
@@ -1177,9 +1177,11 @@
       if (!c?.archived) throw new Error("仅支持删除已归档聊天");
       if (flows.has(cid) || attempt?.cid === cid) throw new Error("请先确认发送或回复已结束");
       if (!confirm("永久删除这段聊天及其消息和回复版本？此操作不可恢复；不会删除伙伴、记忆或其他会话。")) return;
+      await serial.catch(() => {});
       await api("/conversations/" + enc(cid) + "/permanent", { method: "DELETE", body: { confirmation: cid } });
       state.conversations = state.conversations.filter(c => c.id !== cid);delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);
       if (state.last === cid) state.last = state.conversations[0]?.id || null;
+      preferences = (await api("/me/preferences")).preferences;
       rememberUI();await ui.closeSheet();await ui.go("sessions");
     });
     if (a === "archive")

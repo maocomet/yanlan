@@ -186,9 +186,11 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
     await deps.tx.tx(async client => {
       const repo = new ConversationRepository(client), conv = await repo.lockById(id);
       if (!conv) return; // Idempotent repeated deletion; no message can be recreated by this route.
+      await client.execute(sql`SELECT user_id FROM user_preferences WHERE user_id=${userId} FOR UPDATE`);
       const pref = await new UserPreferencesRepository(client).getByUser(userId);
       const diary = (pref?.data as Record<string, unknown> | undefined)?.diary_v1 as { conversations?: Record<string, { archived?: boolean }> } | undefined;
-      if (conv.status !== 'archived' && diary?.conversations?.[id]?.archived !== true)
+      const archived = diary?.conversations?.[id]?.archived;
+      if (!(typeof archived === 'boolean' ? archived : conv.status === 'archived'))
         throw new AppError('invalid_state', { message: 'only archived conversations can be purged', userMessage: '请先归档这段聊天' });
       if (await new GenerationRepository(client).findActiveByConversation(id))
         throw new AppError('generation_in_progress', { message: 'generation is active', userMessage: '请先停止回复并确认结束，再删除聊天' });
@@ -203,6 +205,10 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
           OR resource_id IN (SELECT id FROM message WHERE conversation_id=${id})
           OR resource_id IN (SELECT id FROM generation WHERE conversation_id=${id})
           OR left(scope,length(${'POST /api/v1/conversations/' + id + '/'}))=${'POST /api/v1/conversations/' + id + '/'}`);
+      if (pref) await client.execute(sql`UPDATE user_preferences SET data=
+        (CASE WHEN data#>>'{diary_v1,last}'=${id} THEN data #- ARRAY['diary_v1','last'] ELSE data END)
+        #- ARRAY['diary_v1','conversations',${id}] #- ARRAY['diary_v1','active',${id}],
+        version=version+1,updated_at=now() WHERE user_id=${userId}`);
       await repo.delete(id); // Existing FKs cascade messages/revisions/generations/events/snapshots/bindings.
       await new SyncTombstoneRepository(client).record('conversation', id);
       await new AuditLogRepository(client).create({ actor: 'user', action: 'conversation.purge', targetType: 'conversation', targetId: id, after: { permanently_deleted: true }, requestId: req.id, ip: req.ip });
