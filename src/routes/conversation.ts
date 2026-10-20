@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm';
+import { currentUserId } from './session-guard.js';
 import type { FastifyInstance } from 'fastify';
 import { readAgentConfigurationState } from '../agent/configuration-state.js';
 import { AppError } from '../errors/AppError.js';
@@ -6,6 +8,9 @@ import {
   AgentProfileRepository,
   AttachmentAssetRepository,
   ConversationRepository,
+  UserPreferencesRepository,
+  SyncTombstoneRepository,
+  AuditLogRepository,
   GenerationRepository,
   MessageAttachmentRepository,
   MessageRepository,
@@ -165,6 +170,44 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
         .reverse()
         .map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
     };
+  });
+
+  // Explicit opt-in purge, separate from legacy soft delete. Never delete a running run.
+  app.delete('/api/v1/conversations/:id/permanent', {
+    schema: { body: { type: 'object', required: ['confirmation'], additionalProperties: false,
+      properties: { confirmation: { type: 'string', minLength: 1, maxLength: 128 } } } },
+  }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { confirmation } = req.body as { confirmation: string };
+    if (confirmation !== id) throw new AppError('validation_error', { message: 'conversation confirmation mismatch' });
+    const userId = currentUserId(req);
+    if (!userId) throw new AppError('session_invalid', { message: 'device session required' });
+    if (!deps.tx) throw new AppError('provider_unconfigured', { message: 'transaction unavailable' });
+    await deps.tx.tx(async client => {
+      const repo = new ConversationRepository(client), conv = await repo.lockById(id);
+      if (!conv) return; // Idempotent repeated deletion; no message can be recreated by this route.
+      const pref = await new UserPreferencesRepository(client).getByUser(userId);
+      const diary = (pref?.data as Record<string, unknown> | undefined)?.diary_v1 as { conversations?: Record<string, { archived?: boolean }> } | undefined;
+      if (conv.status !== 'archived' && diary?.conversations?.[id]?.archived !== true)
+        throw new AppError('invalid_state', { message: 'only archived conversations can be purged', userMessage: '请先归档这段聊天' });
+      if (await new GenerationRepository(client).findActiveByConversation(id))
+        throw new AppError('generation_in_progress', { message: 'generation is active', userMessage: '请先停止回复并确认结束，再删除聊天' });
+      const cc = await client.execute(sql`SELECT 1 FROM cc_session_binding WHERE conversation_id=${id}
+        AND (status IN ('running','rotating') OR active_generation_id IS NOT NULL)
+        UNION ALL SELECT 1 FROM cc_generation_run WHERE conversation_id=${id} AND status IN ('planned','running') LIMIT 1`);
+      if (cc.rows.length) throw new AppError('generation_in_progress', { message: 'Claude run not confirmed terminal', userMessage: 'Claude 会话仍在运行或状态待确认，请先确认停止后再删除' });
+      // Preserve idempotency keys as content-free tombstones: replay must not resurrect deleted chats.
+      await client.execute(sql`UPDATE idempotency_record SET response_status=410,
+        response_snapshot='{"error":{"code":"not_found","user_message":"聊天已永久删除"}}'::jsonb
+        WHERE resource_id=${id}
+          OR resource_id IN (SELECT id FROM message WHERE conversation_id=${id})
+          OR resource_id IN (SELECT id FROM generation WHERE conversation_id=${id})
+          OR left(scope,length(${'POST /api/v1/conversations/' + id + '/'}))=${'POST /api/v1/conversations/' + id + '/'}`);
+      await repo.delete(id); // Existing FKs cascade messages/revisions/generations/events/snapshots/bindings.
+      await new SyncTombstoneRepository(client).record('conversation', id);
+      await new AuditLogRepository(client).create({ actor: 'user', action: 'conversation.purge', targetType: 'conversation', targetId: id, after: { permanently_deleted: true }, requestId: req.id, ip: req.ip });
+    });
+    deps.syncNotifier?.bump();reply.code(204);return reply.send();
   });
 
   // 会话软删（第三关 §5.1 / 5.1 Review）：只置 deleted_at，不物理删除；
