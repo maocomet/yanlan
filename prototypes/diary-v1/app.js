@@ -310,7 +310,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -697,7 +697,7 @@
     const id = m.id || `${conv().id}-${index}`,
       thoughtId = "thought-" + id,
       open = expandedThoughts.has(id);
-    const thinking = m.role === "assistant" && (m.thought || m.pending);
+    const thinking = m.role === "assistant" && (m.thought || (m.pending && generation?.phase !== "sending"));
     return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
   }
   function generationLabel() {
@@ -709,7 +709,7 @@
   function syncGenerationMarker() {
     const list = document.getElementById("messages");
     if (!list) return;
-    const active = generation?.cid === route.cid && !generation.paused && generation.phase !== "sending";
+    const active = generation?.cid === route.cid && !generation.paused;
     for (const indicator of list.querySelectorAll(".ink-status")) {
       indicator.dataset.phase = generation?.phase || "thinking";
       const label = indicator.querySelector(".ink-status-label");
@@ -824,7 +824,7 @@
         items
           .map((c) => {
             const p = state.partners.find((p) => p.id === c.partner);
-            return `<div class="row"><button class="row-main" data-action="open-chat" data-id="${c.id}">${av(p)}<span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(p.name)} · ${esc(c.messages.at(-1)?.text.slice(0, 35) || "还没有消息")}</small></span></button><button class="session-more icon" data-action="conversation-actions" data-id="${c.id}" aria-label="${esc(c.title)}的会话操作">···</button></div>`;
+            return `<div class="row"><button class="row-main" data-action="open-chat" data-id="${c.id}">${av(p)}<span class="row-body"><strong>${esc(c.title)}</strong><small>${esc(p.name)} · ${esc(c.messages.at(-1)?.text.slice(0, 35) || "还没有消息")}</small></span></button>${c.archived ? `<div class="archive-wheel" role="group" aria-label="${esc(c.title)}的归档操作"><button data-action="restore-conversation" data-id="${esc(c.id)}">恢复</button><button class="danger" data-action="delete-conversation" data-id="${esc(c.id)}">删除</button></div>` : `<button class="session-more icon" data-action="conversation-actions" data-id="${c.id}" aria-label="${esc(c.title)}的会话操作">···</button>`}</div>`;
           })
           .join("") || '<p class="zero">这里还没有会话。</p>'
       }`,
@@ -1344,10 +1344,12 @@
       row("我的资料与账号安全", "头像、设备与手势锁", "account") +
         row("模型与连接", "共享 Provider 与 Claude P", "providers") +
         row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
+        row("文件存储", "附件用量与文件清理", "storage") +
         row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
         row("应用信息", "同步、安装与更新", "info"),
     );
   }
+  function storage() { return page("文件存储", "", '<div data-storage-page role="status">正在读取附件存储…</div>'); }
   function providers() {
     return page(
       "模型与连接",
@@ -1561,6 +1563,7 @@
       servers,
       server,
       appearance,
+      storage,
       account,
       gallery,
       info,
@@ -1965,6 +1968,7 @@
         "appearance",
         "account",
         "gallery",
+        "storage",
         "info",
         "settings",
         "partners",

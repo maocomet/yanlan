@@ -998,6 +998,7 @@
       window.YanlanPencilSwitch.sync(input);
     }
   }
+  const conversationMutations = new Set();
   function handled(fn) {
     void Promise.resolve().then(fn).catch(report);
     return true;
@@ -1173,16 +1174,26 @@
       });
     if (a === "stop") return handled(stop);
     if (a === "delete-conversation") return handled(async () => {
-      const cid = ui.route().cid, c = state.conversations.find(c => c.id === cid);
+      const cid = id || ui.route().cid, c = state.conversations.find(c => c.id === cid);
       if (!c?.archived) throw new Error("仅支持删除已归档聊天");
       if (flows.has(cid) || attempt?.cid === cid) throw new Error("请先确认发送或回复已结束");
-      if (!confirm("永久删除这段聊天及其消息和回复版本？此操作不可恢复；不会删除伙伴、记忆或其他会话。")) return;
+      if (conversationMutations.has(cid)) return;
+      conversationMutations.add(cid);
+      try {
       await serial.catch(() => {});
       await api("/conversations/" + enc(cid) + "/permanent", { method: "DELETE", body: { confirmation: cid } });
       state.conversations = state.conversations.filter(c => c.id !== cid);delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);
       if (state.last === cid) state.last = state.conversations[0]?.id || null;
       preferences = (await api("/me/preferences")).preferences;
       rememberUI();await ui.closeSheet();await ui.go("sessions");
+      } finally { conversationMutations.delete(cid); }
+    });
+    if (a === "restore-conversation") return handled(async () => {
+      const c = state.conversations.find(c => c.id === id);
+      if (!c?.archived || conversationMutations.has(id)) return;
+      conversationMutations.add(id);
+      try { await savePreferences({ conversations: { [id]: { archived: false } } });c.archived = false;ui.render(); }
+      finally { conversationMutations.delete(id); }
     });
     if (a === "archive")
       return handled(async () => {
@@ -1997,6 +2008,8 @@
       await window.YanlanDiaryResources[route.page](editor, item, host);
     }
 
+    if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
+
     if (route.page === "chat") {
       for (const m of state.conversations.find((c) => c.id === route.cid)
         ?.messages || []) {
@@ -2004,7 +2017,7 @@
         const article = [...root.querySelectorAll("article.message")].find(
           (n) => n.dataset.message === m.id,
         );
-        if (article) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
+        if (article && !(flows.get(route.cid) && ((flows.get(route.cid).id && flows.get(route.cid).id === m.generationId) || article.querySelector(".ink-status")))) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
       }
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);

@@ -348,6 +348,11 @@ const backend = http.createServer(async (req, res) => {
       ],
       next_cursor: null,
     });
+  if(path==='/attachments/storage'){
+    data.fixtureStorageFiles ??= [{id:'storage-unused',original_name:'fictional.png',size_bytes:74*1024,referenced:false,can_delete:true,status:'ready'},{id:'storage-linked',original_name:'linked-fictional.txt',size_bytes:300*1024,referenced:true,can_delete:false,status:'ready'}];
+    return answer(res,200,{storage:{used_bytes:data.fixtureStorageFiles.reduce((a,f)=>a+f.size_bytes,0),total_bytes:2147483648,max_file_bytes:67108864,next_cursor:null},files:data.fixtureStorageFiles});
+  }
+  if(path==='/attachments/storage-unused' && req.method==='DELETE'){data.fixtureStorageFiles=data.fixtureStorageFiles.filter(f=>f.id!=='storage-unused');return answer(res,204,{});}
   if (
     path === "/mcp-servers/s1/test" ||
     path === "/provider-connections/p1/test"
@@ -807,7 +812,7 @@ try {
   await click("send");
   await p.getByLabel("停止生成", { exact: true }).waitFor();
   await p.waitForFunction(()=>document.querySelector('.message.user:last-of-type .user-message-meta')?.textContent.includes('发送中') || [...document.querySelectorAll('.user-message-meta')].some(n=>n.textContent.includes('发送中')));
-  check('user message precedes assistant waiting UI while submitting',await p.locator('.message.user').last().innerText().then(t=>t.includes('first-live-protocol-message')) && await p.locator('[data-waiting]').count()===0);
+  check('user message precedes assistant waiting UI while submitting',await p.locator('.message.user').last().innerText().then(t=>t.includes('first-live-protocol-message')) && await p.locator('[data-waiting]').count()===1 && await p.locator('[data-waiting] .ink-status-label').innerText().then(t=>t==='发送中'));
   await p.unroute('**/conversations/*/messages');
   await p.getByLabel("发送消息", { exact: true }).waitFor();
   check(
@@ -1701,8 +1706,15 @@ try {
     await p.setViewportSize({width,height:844});
     check(`install page fits ${width}px`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth) && await p.locator("[data-pwa-install]").isVisible());
   }
+  await nav('settings');await click('storage');
+  await p.locator('[data-storage-summary]').waitFor();
+  await p.waitForFunction(()=>document.querySelector('[data-storage-summary]')?.textContent.includes('已用'));
+  check('storage page reports real numeric usage and protects linked files',await p.locator('[data-storage-delete][disabled]').count()===1);
+  await p.locator('[data-storage-delete]:not([disabled])').click();
+  await p.waitForFunction(()=>document.querySelectorAll('[data-storage-delete]').length===1);
+  check('storage deletion refreshes quota without touching linked files',data.fixtureStorageFiles.length===1);
   data.conversations.push({id:'purge-fixture',agent_id:'a1',title:'Only fictional archive to delete',status:'active'});data.messages['purge-fixture']=[];data.pref.data.diary_v1.conversations['purge-fixture']={archived:true};
-  await nav('chat');await click('archived');await p.locator('[data-action=conversation-actions][data-id="purge-fixture"]').click();await p.locator('[data-action=delete-conversation]').click();await waitUntil(()=>!data.conversations.some(c=>c.id==='purge-fixture'));
+  await nav('chat');await click('archived');await p.locator('[data-action=delete-conversation][data-id="purge-fixture"]').click();await waitUntil(()=>!data.conversations.some(c=>c.id==='purge-fixture'));
   check('archive menu permanently deletes only chosen fixture conversation',!data.conversations.some(c=>c.id==='purge-fixture') && data.conversations.length>0);
   await nav("settings");
   await click("live-logout");

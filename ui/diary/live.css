@@ -157,3 +157,10 @@ body[data-mode="live"] .composer-note {
 .reply-footer{flex-wrap:nowrap}
 .reply-meta{min-width:0;flex:1;line-height:1.6}
 .reply-meta .reply-time{margin-left:.6em}
+
+/* Inline archive actions: scrolling only selects a visible action; only a click executes it. */
+.archive-wheel{flex:0 0 58px;height:44px;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:thin;border-block:1px dashed var(--rule);border-radius:8px;overscroll-behavior:contain}
+.archive-wheel button{display:block;width:100%;height:44px;min-height:44px;padding:0;font-size:13px;scroll-snap-align:start;background:transparent;border:0}
+.reply-footer{animation:reply-meta-appear 220ms ease-out}
+@keyframes reply-meta-appear{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.reply-footer{animation:none}}

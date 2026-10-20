@@ -1,7 +1,7 @@
 name: Upload MCP and chat regression
 on:
   push:
-    branches: ['codex/yanlan-upload-mcp-chat-*', 'codex/yanlan-mcp-oauth-discovery']
+    branches: ['codex/yanlan-upload-mcp-chat-*', 'codex/yanlan-mcp-oauth-discovery', 'codex/yanlan-chat-upload-acceptance']
   workflow_dispatch:
 permissions:
   contents: read

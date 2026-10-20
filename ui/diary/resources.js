@@ -315,5 +315,31 @@
     };
     await loadHeaders();
   }
-  window.YanlanDiaryResources = { provider, server, servers, authorize };
+  async function storage(root, host) {
+    const bytes = n => Number(n) >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : Number(n) >= 1048576 ? (n / 1048576).toFixed(2) + " MiB" : (n / 1024).toFixed(1) + " KiB";
+    root.innerHTML = '<p data-storage-summary role="status">正在读取…</p><p class="fineprint">云端附件用量，不含头像与本机缓存。聊天或生成快照仍使用的文件暂受保护；删除对应聊天后可清理。删除只影响选中的附件。</p><button class="quiet" data-storage-refresh>刷新</button><div data-storage-files></div><button class="quiet" data-storage-more hidden>更多文件</button>';
+    const list=root.querySelector('[data-storage-files]'), summary=root.querySelector('[data-storage-summary]'), more=root.querySelector('[data-storage-more]');let cursor=null,busy=false;
+    async function load(append=false) {
+      if(busy)return;busy=true;more.disabled=true;
+      try {
+        const data=await host.api('/attachments/storage'+(append&&cursor?'?cursor='+enc(cursor):''));if(!root.isConnected)return;
+        summary.textContent='已用 '+bytes(data.storage.used_bytes)+' / '+bytes(data.storage.total_bytes)+' · 单文件 '+bytes(data.storage.max_file_bytes);
+        if(!append)list.replaceChildren();
+        for(const file of data.files){
+          const row=document.createElement('div');row.className='storage-file row';row.dataset.file=file.id;
+          row.innerHTML='<div class="row-body"><strong>'+esc(file.original_name || '未命名附件')+'</strong><small>'+esc(bytes(file.size_bytes))+' · '+esc(file.referenced?'聊天使用中':file.status==='ready'?'未被聊天引用':file.status==='delete_pending'?'清理中':file.status)+'</small></div><button type="button" class="quiet danger" data-storage-delete '+(file.can_delete?'':'disabled')+'>删除</button>';
+          row.querySelector('button').onclick=async()=>{
+            const button=row.querySelector('button');if(button.disabled)return;button.disabled=true;
+            try{await host.api('/attachments/'+enc(file.id),{method:'DELETE'});await load();}
+            catch(error){host.ui.notice(error.message);button.disabled=false;}
+          };list.append(row);
+        }
+        if(!list.children.length)list.innerHTML='<p class="zero">还没有附件，小屋很轻。</p>';
+        cursor=data.storage.next_cursor;more.hidden=!cursor;
+      }catch(error){if(root.isConnected)summary.textContent='读取失败：'+error.message;}
+      finally{busy=false;more.disabled=false;}
+    }
+    root.querySelector('[data-storage-refresh]').onclick=()=>void load();more.onclick=()=>void load(true);await load();
+  }
+  window.YanlanDiaryResources = { provider, server, servers, authorize, storage };
 })();
