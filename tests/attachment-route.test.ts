@@ -422,6 +422,9 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
     });
     expect(msgRes.statusCode).toBe(201);
 
+    const overview=await app.inject({url:'/api/v1/attachments/storage',headers:AUTH});
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json().files.find((file:{id:string})=>file.id===id)).toMatchObject({referenced:true,can_delete:false});
     const key = await storageKeyOf(id);
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
     expect(del.statusCode).toBe(409);
@@ -540,6 +543,9 @@ runIfDb('v0.2 Gate 3b · 附件 API 路由与消息关联（chat_backend_test）
       direction: 'input',
       snapshot: { attachment_id: id, sha256: asset!.sha256, mime_type: asset!.mimeType },
     });
+    const overview=await app.inject({url:'/api/v1/attachments/storage',headers:AUTH});
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json().files.find((file:{id:string})=>file.id===id)).toMatchObject({referenced:true,can_delete:false});
     const key = await storageKeyOf(id);
     const del = await app.inject({ method: 'DELETE', url: `/api/v1/attachments/${id}`, headers: AUTH });
     expect(del.statusCode).toBe(409);

@@ -110,7 +110,7 @@ export class AttachmentAssetRepository extends BaseRepository {
 
   /** 计费状态的用户级权威总量；调用方必须先锁 user_account 行。 */
   async listStorage(ownerUserId: string, cursor?: string) {
-    return this.db.select({asset: attachmentAsset, referenced: sql<boolean>`exists(select 1 from message_attachment ma where ma.attachment_id = ${attachmentAsset.id}) or exists(select 1 from generation_attachment_link ga where ga.attachment_id = ${attachmentAsset.id})`})
+    return this.db.select({asset: attachmentAsset, referenced: sql<boolean>`exists(select 1 from message_attachment ma where ma.attachment_id = attachment_asset.id) or exists(select 1 from generation_attachment_link ga where ga.attachment_id = attachment_asset.id)`})
       .from(attachmentAsset).where(and(eq(attachmentAsset.ownerUserId, ownerUserId),sql`${attachmentAsset.status} <> 'deleted'`,cursor ? lt(attachmentAsset.id,cursor) : undefined)).orderBy(desc(attachmentAsset.id)).limit(51);
   }
 
