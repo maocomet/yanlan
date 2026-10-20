@@ -687,12 +687,18 @@
     });
     fitComposer(app.querySelector(".composer textarea"));
   }
+  function messageTime(value) {
+    if (!value) return "";
+    const date = new Date(value);if (!Number.isFinite(date.getTime())) return "";
+    const pad = n => String(n).padStart(2, "0");
+    return `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}`;
+  }
   function message(m, index) {
     const id = m.id || `${conv().id}-${index}`,
       thoughtId = "thought-" + id,
       open = expandedThoughts.has(id);
     const thinking = m.role === "assistant" && (m.thought || m.pending);
-    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span>` : ""}${m.pending ? inkStatus() : ""}</article>`;
+    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
   }
   function generationLabel() {
     return ({sending:"发送中", replying:"回复中", stopping:"停止中"})[generation?.phase] || "思考中";
@@ -703,7 +709,7 @@
   function syncGenerationMarker() {
     const list = document.getElementById("messages");
     if (!list) return;
-    const active = generation?.cid === route.cid && !generation.paused;
+    const active = generation?.cid === route.cid && !generation.paused && generation.phase !== "sending";
     for (const indicator of list.querySelectorAll(".ink-status")) {
       indicator.dataset.phase = generation?.phase || "thinking";
       const label = indicator.querySelector(".ink-status-label");
@@ -1361,7 +1367,7 @@
     return page(
       "MCP 连接",
       "管理共享连接，伙伴授权在伙伴工具页。",
-      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-server">＋ 添加连接</button></div>${state.servers.map((s) => row(s.name, s.enabled ? "示例连接 · 已启用" : "示例连接 · 已停用", "server", `data-id="${s.id}"`)).join("")}`,
+      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-server">＋ 添加连接</button></div>${state.servers.map((s) => `<div class="mcp-connection-row" data-mcp-row="${esc(s.id)}">${row(s.name, s.enabled ? "共享连接 · 已启用" : "共享连接 · 已停用", "server", `data-id="${esc(s.id)}"`)}<div class="mcp-connection-actions">${live && s._raw?.auth_type !== "bearer" ? `<button type="button" class="quiet" data-mcp-oauth ${s.enabled ? "" : "disabled"}>${s._raw?.auth_type === "oauth" && !s._raw?.needs_authorization ? "重新认证" : "OAuth 认证"}</button>` : ""}<label class="switch">启用<input type="checkbox" name="enabled" ${s.enabled ? "checked" : ""}></label></div></div>`).join("")}`,
     );
   }
   function server() {
@@ -2176,7 +2182,8 @@
       return showSheet(
         "这一页聊天",
         row("重命名", "仅修改当前示例会话", "rename") +
-          row(conv().archived ? "取消归档" : "归档", "保留示例消息", "archive"),
+          row(conv().archived ? "取消归档" : "归档", "保留聊天", "archive") +
+          (live && conv().archived ? row("删除聊天", "不可恢复；删除此会话及消息", "delete-conversation") : ""),
       );
     }
     if (a === "rename")
@@ -2442,7 +2449,7 @@
           }
           syncGenerationMarker();
           if (article) {
-            if (!article.querySelector("[data-last-turn-editor]"))
+            if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
               renderChatText(
                 article.querySelector(".message-text"),
                 m.text,

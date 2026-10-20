@@ -159,6 +159,7 @@ const backend = http.createServer(async (req, res) => {
     logged = false;
     return answer(res, 200, {});
   }
+  if (path === "/attachments/limits") return answer(res,200,{limits:{max_file_bytes:64*1024*1024,max_image_pixels:120000000}});
   if (path === "/me/usage/today")
     return answer(res, 200, { usage: { seconds: 125, timezone: "UTC" } });
   if (path === "/me/usage/heartbeat")
@@ -353,6 +354,8 @@ const backend = http.createServer(async (req, res) => {
     return answer(res, 200, { test: { status: "error" } });
   if (path === "/mcp-servers/s1/tools/refresh")
     return answer(res, 200, { refresh: { status: "error", tool_count: -1 } });
+  if (path === "/mcp-servers/s1/oauth/configure") { data.servers[0].auth_type='oauth';return answer(res,200,{authorization:{needs_authorization:true}}); }
+  if (path === "/mcp-servers/s1/oauth/start") return answer(res,200,{authorization:{url:'https://oauth.fixture.example/authorize?state=fictional-only'}});
   if (path === "/mcp-servers/s1" && req.method === "PATCH") {
     Object.assign(data.servers[0], input);
     return answer(res, 200, { mcp_server: data.servers[0] });
@@ -402,6 +405,8 @@ const backend = http.createServer(async (req, res) => {
     data.messages[conversation.id] = [];
     return answer(res, 201, { conversation });
   }
+  const purgeMatch=path.match(/^\/conversations\/([^/]+)\/permanent$/);
+  if(purgeMatch && req.method==='DELETE') { const id=purgeMatch[1];if(input.confirmation!==id)return answer(res,400,{});data.conversations=data.conversations.filter(c=>c.id!==id);delete data.messages[id];res.writeHead(204);return res.end(); }
   m = path.match(/^\/conversations\/([^/]+)\/generation-state$/);
   if (m) {
     const active = [...data.generations.values()].find(g => g.cid === m[1] && ["pending","running","streaming"].includes(g.status));
@@ -455,6 +460,7 @@ const backend = http.createServer(async (req, res) => {
       id: "m" + next++,
       role: "user",
       content: input.content,
+      created_at: "2026-10-18T20:23:00Z",
       conversation_seq: data.messages[cid].length + 1,
     };
     data.messages[cid].push(message);
@@ -502,6 +508,7 @@ const backend = http.createServer(async (req, res) => {
         role: "assistant",
         content: "",
         reasoning: "",
+        created_at: "2026-10-18T20:23:10Z",
         conversation_seq: data.messages[cid].length + 1,
       },
       g = {
@@ -795,8 +802,8 @@ try {
     .fill("first-live-protocol-message");
   await click("send");
   await p.getByLabel("停止生成", { exact: true }).waitFor();
-  await p.getByText('发送中',{exact:true}).waitFor();
-  check('API sending label reflects pending user submission',await p.locator('.ink-status-label').innerText()==='发送中');
+  await p.waitForFunction(()=>document.querySelector('.message.user:last-of-type .user-message-meta')?.textContent.includes('发送中') || [...document.querySelectorAll('.user-message-meta')].some(n=>n.textContent.includes('发送中')));
+  check('user message precedes assistant waiting UI while submitting',await p.locator('.message.user').last().innerText().then(t=>t.includes('first-live-protocol-message')) && await p.locator('[data-waiting]').count()===0);
   await p.unroute('**/conversations/*/messages');
   await p.getByLabel("发送消息", { exact: true }).waitFor();
   check(
@@ -1085,7 +1092,7 @@ try {
   check("settings navigation skips full resource reload", !data.calls.slice(beforeSettingsCalls).some(c => c.path === "/agents" || c.path === "/provider-connections" || c.path === "/mcp-servers"));
   await click("servers");
   await p.locator("[data-action=server]").click();
-  await p.locator("[data-header-editor]").waitFor();
+  await p.locator("[data-header-editor] [name=header-name]").waitFor();
   check(
     "global MCP editor loads real header fields",
     (await p.locator("[name=header-name]").count()) === 1 &&
@@ -1098,28 +1105,12 @@ try {
   );
   await p.screenshot({ path: "/tmp/yanlan-diary-unified-mcp.png" });
   await p.locator("[data-test]").click();
-  await p.waitForFunction(() =>
-    document
-      .querySelector("[data-resource-status]")
-      ?.textContent.includes("error"),
-  );
-  check(
-    "MCP failed test is not presented as connected",
-    (await p.locator("[data-resource-status]").innerText()).includes("error"),
-  );
-  await p.locator("[data-discover]").click();
-  await p.waitForFunction(() =>
-    document
-      .querySelector("[data-discovered-tools]")
-      ?.textContent.includes("error"),
-  );
-  check(
-    "MCP discovery displays backend error state",
-    (await p.locator("[data-discovered-tools]").innerText()).includes("error"),
-  );
+  await p.waitForFunction(()=>document.querySelector('[data-test]')?.textContent==='×');
+  check('MCP failure shows cross and safe failure detail',await p.locator('[data-test-error]').innerText().then(t=>t.length>0));
+  check('MCP editor removes independent discover and duplicate header-save controls',await p.locator('[data-discover]').count()===0 && await p.getByRole('button',{name:'加密保存请求头'}).count()===0);
   await p.locator("[name=header-name]").fill("X-Fixture");
   await p.locator("[name=header-value]").fill("fictional-header-value");
-  await p.getByRole("button", { name: "加密保存请求头" }).click();
+  await p.getByRole("button", { name: "保存连接", exact:true }).click();
   await p.waitForFunction(() =>
     document
       .querySelector("[name=header-value]")
@@ -1130,7 +1121,7 @@ try {
     data.headers[0].value === "fictional-header-value" &&
       (await p.locator("[name=header-value]").inputValue()) === "",
   );
-  await p.getByRole("button", { name: "加密保存请求头" }).click();
+  await p.getByRole("button", { name: "保存连接", exact:true }).click();
   await p.waitForFunction(() =>
     document
       .querySelector("[data-resource-status]")
@@ -1140,12 +1131,12 @@ try {
     "unchanged masked header preserves server value",
     data.headers[0].value === "fictional-header-value",
   );
-  await p.locator("[name=live-global-mcp]").uncheck();
-  await p.waitForFunction(() =>
-    document
-      .querySelector("[data-live-global-mcp] .switch-save-status")
-      .textContent.includes("服务器"),
-  );
+  await click("back");
+  await p.context().route('https://oauth.fixture.example/**',r=>r.fulfill({status:200,contentType:'text/html',body:'<p>Fictional OAuth authorization page</p>'}));
+  const popupPromise=p.waitForEvent('popup');await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').click();const popup=await popupPromise;await popup.waitForURL('https://oauth.fixture.example/**');
+  check('OAuth list action opens authorization page using backend flow',data.servers[0].auth_type==='oauth' && data.calls.some(c=>c.path.endsWith('/oauth/start')));await popup.close();
+  await p.locator('[data-mcp-row="s1"] [name=enabled]').uncheck();
+  await p.waitForFunction(()=>document.querySelector('[data-mcp-row="s1"] .switch-save-status')?.textContent.includes('服务器'));
   check(
     "global MCP setting uses global API not partner link",
     data.servers[0].enabled === false && data.links.a1[0].enabled === false,
@@ -1321,6 +1312,11 @@ try {
   check('API accepted generation shows thinking stage',await p.locator('.ink-status-label').innerText()==='思考中');
   await p.getByText('回复中',{exact:true}).waitFor();
   check('API text delta changes status to replying',await p.locator('.ink-status-label').innerText()==='回复中');
+  const userBubble = p.locator('.message.user').last().locator('.message-text');
+  const beforeBubble = await userBubble.boundingBox();await p.waitForTimeout(300);const afterBubble = await userBubble.boundingBox();
+  check('assistant stream does not stretch the user bubble',Math.abs(beforeBubble.height-afterBubble.height)<1 && Math.abs(beforeBubble.width-afterBubble.width)<1);
+  check('regenerate is absent while a generation is active',await p.getByRole('button',{name:'重新生成',exact:true}).count()===0);
+
   await p.reload();
   await p.locator(".conversation").waitFor();
   await p.getByLabel("发送消息", { exact: true }).waitFor();
@@ -1329,6 +1325,9 @@ try {
     (await p.locator(".message-text").last().innerText()).replace(/\s/g, "") ===
       "这是真实协议的模拟回复",
   );
+  check('user timestamp appears under avatar',await p.locator('.message.user').last().locator('time').getAttribute('datetime')==='2026-10-18T20:23:00Z');
+  check('assistant timestamp shares footer with usage and regenerate',await p.locator('.message.assistant').last().locator('.reply-footer .reply-time').count()===1 && await p.locator('.message.assistant').last().locator('.reply-footer .regenerate-icon').count()===1);
+  await p.screenshot({path:'/tmp/yanlan-polish-chat.png',fullPage:true});
   // Force the no-SSE path while keeping a local fake provider. No real model request.
   await p.route('**/generations/*/stream',async route=>{await new Promise(r=>setTimeout(r,4200));await route.abort().catch(()=>{});});
   await p.getByLabel("消息", { exact: true }).fill("paper-ui-long-stream");
@@ -1677,6 +1676,9 @@ try {
     await p.setViewportSize({width,height:844});
     check(`install page fits ${width}px`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth) && await p.locator("[data-pwa-install]").isVisible());
   }
+  data.conversations.push({id:'purge-fixture',agent_id:'a1',title:'Only fictional archive to delete',status:'active'});data.messages['purge-fixture']=[];data.pref.data.diary_v1.conversations['purge-fixture']={archived:true};
+  await nav('chat');await click('archived');await p.locator('[data-action=conversation-actions][data-id="purge-fixture"]').click();await p.locator('[data-action=delete-conversation]').click();await waitUntil(()=>!data.conversations.some(c=>c.id==='purge-fixture'));
+  check('archive menu permanently deletes only chosen fixture conversation',!data.conversations.some(c=>c.id==='purge-fixture') && data.conversations.length>0);
   await nav("settings");
   await click("live-logout");
   await p.locator("#live-login").waitFor();

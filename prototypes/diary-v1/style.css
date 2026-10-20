@@ -2391,3 +2391,9 @@ html[data-reduced=true] .ink-status-label {animation:none!important}
   font-size: 13px;
   pointer-events: none;
 }
+
+/* Keep user bubbles stable when only the assistant receives streaming chunks. */
+.message.user {width:fit-content;align-content:start;align-self:flex-end}
+.message.user .message-text {width:fit-content;align-self:start;white-space:pre-wrap;overflow-wrap:anywhere}
+.user-message-meta {grid-column:1 / -1;grid-row:2;justify-self:end;text-align:right;color:var(--muted);font-size:var(--thought-font,12.48px);line-height:1.6;font-weight:400}
+.thought:empty::before {content:none}

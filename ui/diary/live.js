@@ -482,6 +482,7 @@
       text: m.content || "",
       thought: m.reasoning || "",
       usage: m.usage,
+      createdAt: m.created_at || null,
       generationId: m.generation_id,
       attachments: m.attachments || [],
       seq: m.conversation_seq,
@@ -1171,6 +1172,16 @@
         void rendered(ui.route());
       });
     if (a === "stop") return handled(stop);
+    if (a === "delete-conversation") return handled(async () => {
+      const cid = ui.route().cid, c = state.conversations.find(c => c.id === cid);
+      if (!c?.archived) throw new Error("仅支持删除已归档聊天");
+      if (flows.has(cid) || attempt?.cid === cid) throw new Error("请先确认发送或回复已结束");
+      if (!confirm("永久删除这段聊天及其消息和回复版本？此操作不可恢复；不会删除伙伴、记忆或其他会话。")) return;
+      await api("/conversations/" + enc(cid) + "/permanent", { method: "DELETE", body: { confirmation: cid } });
+      state.conversations = state.conversations.filter(c => c.id !== cid);delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);
+      if (state.last === cid) state.last = state.conversations[0]?.id || null;
+      rememberUI();await ui.closeSheet();await ui.go("sessions");
+    });
     if (a === "archive")
       return handled(async () => {
         const c = state.conversations.find((c) => c.id === ui.route().cid);
@@ -1447,14 +1458,20 @@
     if (!file) return;
     const cid = ui.route().cid,
       data = new FormData();
+    let limits;
+    try { limits = (await api("/attachments/limits")).limits; }
+    catch (error) { if (error.status !== 404) throw error; } // Older backends remain usable.
+    if (Number.isFinite(file.size) && limits && file.size > limits.max_file_bytes)
+      throw new Error(`文件超过服务器上限 ${(limits.max_file_bytes / 1024 / 1024).toFixed(1)} MiB，请缩小文件`);
     data.append("file", file);
     pendingStatus("附件上传中…");
     let r;
     try { r = file.nativeFileId ? await window.YanlanNative.uploadAttachment(file.nativeFileId) : await api("/attachments", {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
+      signal: AbortSignal.timeout(5 * 60 * 1000),
       body: data,
-    }); } catch (error) { diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status });throw error; }
+    }); } catch (error) { if (error.status === 413 && (!error.message || /上传失败|413|请求体/.test(error.message))) error.message = "上传被大小或图片像素限制拒绝（413），请缩小文件后重试";diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status });throw error; }
     uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
     ui.notice("附件已上传；发送时会按模型能力读取，不能读取的保留为占位信息");
     await rendered(ui.route());
@@ -1503,6 +1520,11 @@
     if (!Number.isFinite(current.createdAt) || Date.now() - current.createdAt > 23 * 3600000)
       throw new Error("这次发送结果待核对，已超过安全重试窗口；请先查看会话记录，不会自动重发");
     saveAttempt();
+    const c = state.conversations.find(c => c.id === cid);
+    const optimisticId = "sending-" + current.messageKey;
+    if (c && !current.message && !c.messages.some(m => m.id === optimisticId))
+      c.messages.push({ id: optimisticId, role: "user", text: content, thought: "", createdAt: new Date(current.createdAt).toISOString(), delivery: "sending", attachments: uploads.get(cid) || [] });
+    state.drafts[cid] = "";
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
     ui.setGeneration({ cid, phase: "sending" });
@@ -1555,6 +1577,11 @@
       diag?.event("message.failed", { category: "message", severity: "error", generationId: flow.id, status: e.status, code: e.code });
       if (epoch !== sessionEpoch || !authenticated) return;
       flows.delete(cid);
+      const optimistic = c?.messages.find(m => m.id === optimisticId);
+      if (optimistic) {
+        if (e.status >= 400 && e.status < 500 && !current.message) c.messages = c.messages.filter(m => m.id !== optimisticId);
+        else optimistic.delivery = "unconfirmed";
+      }
       if (e.status >= 400 && e.status < 500) {
         current.generationRequested = false;
         saveAttempt();
@@ -1948,6 +1975,7 @@
       window.YanlanPencilSwitch.enhance(f);
     }
     if (route.page === "servers") {
+      window.YanlanDiaryResources.servers(root, state.servers, { api, ui });
       root
         .querySelectorAll(".row small")
         .forEach(
@@ -1974,7 +2002,7 @@
         const article = [...root.querySelectorAll("article.message")].find(
           (n) => n.dataset.message === m.id,
         );
-        if (article) window.YanlanReplyUsage.footer(article, m.usage);
+        if (article) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt);
       }
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);

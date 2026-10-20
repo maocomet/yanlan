@@ -72,7 +72,7 @@
         index = versions.findIndex(
           (v) => v.generation_id === turn.selected_generation_id,
         );
-      if (!versions.length) return;
+      if (!versions.length || this.host.active(cid)) return;
       const nav = document.createElement("nav");
       nav.className = "reply-versions";
       nav.setAttribute("aria-label", "最后一轮回复版本");

@@ -1,0 +1,55 @@
+name: Upload MCP and chat regression
+on:
+  push:
+    branches: ['codex/yanlan-upload-mcp-chat-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upload-mcp-chat-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolated-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only-not-a-real-secret
+          POSTGRES_DB: yanlan_polish_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_polish_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_polish_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only-not-a-real-secret@127.0.0.1:5432/yanlan_polish_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck && npm run lint && npm run build
+      - name: Migrate only ephemeral CI database
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';
+          import { drizzle } from 'drizzle-orm/node-postgres';
+          import { migrate } from 'drizzle-orm/node-postgres/migrator';
+          const url = new URL(process.env.TEST_DATABASE_URL);
+          if (url.hostname !== '127.0.0.1' || url.pathname !== '/yanlan_polish_test') throw Error('Unsafe test database');
+          const pool = new pg.Pool({connectionString:url.href});
+          try { await migrate(drizzle(pool), {migrationsFolder:'drizzle'}); } finally { await pool.end(); }
+          JS
+      - run: npx vitest run tests/upload-boundaries.db.test.ts tests/conversation-purge.db.test.ts tests/mcp-oauth-route.test.ts tests/attachment-route.test.ts tests/conversation-message.test.ts tests/last-turn.test.ts --maxWorkers=1
+      - run: npx vitest run tests/log.test.ts tests/config.test.ts tests/mcp-oauth.test.ts tests/attachment-probe.test.ts tests/attachment-mime.test.ts --maxWorkers=2
+      - run: node --test ui/diary/upload-proxy.test.mjs ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs
+      - run: node ui/diary/diagnostics-browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node ui/diary/browser.test.mjs
+      - name: Record safety scope
+        if: always()
+        run: echo 'Fictional isolated fixtures only; no production access, model calls, deployment, signing or release.' >> "$GITHUB_STEP_SUMMARY"
