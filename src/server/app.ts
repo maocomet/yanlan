@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { createPlainTextLoader } from '../attachment/plain-text.js';
 import {registerLastTurnRoutes} from '../routes/last-turn.js';
 import { UsageService } from "../usage/service.js";
@@ -806,9 +807,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         {
           authorized: async (serverId, patch, context) => {
             await tx.tx(async (client) => {
+              await client.execute(sql`SELECT id FROM mcp_server WHERE id=${serverId} FOR UPDATE`);
               const repo = new MCPServerRepository(client);
               const current = await repo.findById(serverId);
-              if (current === undefined || current.authType !== 'oauth' || current.enabled !== 1) {
+              if (current === undefined || current.authType !== 'oauth' || current.enabled !== context.expectedEnabled || new URL(current.url).href !== context.expectedResource) {
                 throw new AppError('forbidden', { message: 'OAuth server 已删除、停用或改变认证类型' });
               }
               await repo.update(serverId, patch);

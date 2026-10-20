@@ -126,7 +126,23 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
     expect(JSON.stringify({ attempts: attempts.map((response) => response.json()), audit })).not.toMatch(/must never escape|route-(?:access|refresh)-secret/u);
     await instance.close();
   });
-  it('explicitly enables OAuth only without conflicting credentials and rejects disabled authorization', async () => {
+  it('discovery requires authentication and same-origin CSRF, preserves existing headers and makes no mutation', async () => {
+    const instance=app();
+    try {
+      const created=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'discovery-fixture',url:'https://brain.example/mcp',enabled:false}});
+      const id=created.json().mcp_server.id;const path=`/api/v1/mcp-servers/${id}/oauth/discover`;
+      expect((await instance.inject({method:'POST',url:path})).statusCode).toBe(401);
+      expect((await instance.inject({method:'POST',url:path,headers:{...AUTH,origin:'https://evil.example'}})).statusCode).toBe(403);
+      const before=seq(instance);const response=await instance.inject({method:'POST',url:path,headers:AUTH});
+      expect(response.statusCode).toBe(200);expect(response.json().discovery).toMatchObject({state:'oauth',can_authorize:true});
+      expect(seq(instance)).toBe(before);expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({enabled:0,authType:'none',authTokenRef:null});
+      await t.pool.query(`INSERT INTO mcp_headers_v03(server_id,ciphertext,names) VALUES($1,'fictional-not-credentials','["Authorization"]'::jsonb)`,[id]);
+      expect((await instance.inject({method:'POST',url:path,headers:AUTH})).json().discovery.state).toBe('manual');
+      expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({enabled:0,authType:'none'});
+    } finally {await instance.close();}
+  });
+
+  it('explicitly configures OAuth without conflicting credentials and authorizes before enabling', async () => {
     const instance=app();
     try {
       const created=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'enable-fixture',url:'https://brain.example/mcp',auth_type:'none'}});
@@ -135,7 +151,9 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
       expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${id}/oauth/configure`,headers:AUTH})).statusCode).toBe(200);
       expect((await new MCPServerRepository(t.db).findById(id))?.authType).toBe('oauth');
       await new MCPServerRepository(t.db).update(id,{enabled:0});
-      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${id}/oauth/start`,headers:AUTH})).statusCode).toBe(409);
+      const disabledState = await state(instance, id);
+      expect((await instance.inject({method:'GET',url:`/api/v1/mcp-oauth/callback?state=${disabledState}&code=fixture-code`})).statusCode).toBe(200);
+      expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({enabled:0,authType:'oauth'});
       const bearer=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'bearer-fixture',url:'https://brain.example/mcp',auth_type:'bearer',auth_token:'fictional-only'}});
       expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${bearer.json().mcp_server.id}/oauth/configure`,headers:AUTH})).statusCode).toBe(409);
       const custom=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'header-fixture',url:'https://brain.example/mcp'}});

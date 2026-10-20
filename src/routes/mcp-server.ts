@@ -47,6 +47,15 @@ const STATUSES = ['disconnected', 'connected', 'error'] as const;
  * 写操作记 AuditLog（DTO 无 Secret）。
  */
 export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRouteDeps): void {
+  app.post('/api/v1/mcp-servers/:id/oauth/discover', async req => {
+    if (!deps.oauth) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const { id } = req.params as { id: string };
+    const server = await deps.service.findById(id);
+    if (!server) throw new AppError('not_found', { message: 'mcp_server not found' });
+    const rows = await deps.tx.tx(client => client.execute(sql`SELECT names FROM mcp_headers_v03 WHERE server_id=${id}`));
+    if (JSON.stringify(rows.rows[0]?.names ?? []).toLowerCase().includes('authorization')) return { discovery: { state: 'manual', can_authorize: false, message: '保留现有 Authorization 请求头认证' } };
+    return { discovery: await deps.oauth.discover(server) };
+  });
   app.post('/api/v1/mcp-servers/:id/oauth/configure', async req => {
     const { id } = req.params as { id: string };
     await deps.tx.tx(async client => {
@@ -103,6 +112,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
     return {
       authorization: {
         needs_authorization: status.needsAuthorization,
+        can_authorize: deps.oauth.configurationReady(server),
         connected: status.connected,
         expiry_available: status.expiryAvailable,
         error_category: status.errorCategory ?? null,

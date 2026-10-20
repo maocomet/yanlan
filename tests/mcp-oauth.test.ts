@@ -14,14 +14,14 @@ function harness(){
 }
 
 describe('MCP OAuth service',()=>{
- it('rejects resource origins not explicitly allowed before network access',async()=>{
+ it('preserves an explicitly configured administrator origin restriction before network access',async()=>{
   const h=harness(),fetchImpl=vi.fn();
-  const service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',[],fetchImpl as any);
+  const service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://different.example'],fetchImpl as any);
   await expect(service.start('s1','u1')).rejects.toThrow(/allowlist/u);
   expect(fetchImpl).not.toHaveBeenCalled();
  });
  it('uses PKCE S256, resource binding and one-time state without leaking verifier',async()=>{const h=harness(),start=await h.service.start('s1','u1');const u=new URL(start.authorizationUrl);expect(u.searchParams.get('code_challenge_method')).toBe('S256');expect(u.searchParams.get('resource')).toBe(h.row.url);expect(u.searchParams.get('code_verifier')).toBeNull();const state=u.searchParams.get('state')!;await h.service.callback({state,code:'one-time-code'});await expect(h.service.callback({state,code:'again'})).rejects.toThrow(/state/u);expect(JSON.stringify(await h.service.status(h.row))).not.toContain('secret-access');});
- it('rejects cross-origin authorization servers',async()=>{const h=harness();h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(JSON.stringify({resource:h.row.url,authorization_servers:['https://evil.example']}),{status:200})) as any);await expect(h.service.start('s1','u1')).rejects.toThrow(/origin authorization/u);});
+ it('rejects cross-origin authorization servers',async()=>{const h=harness();h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(JSON.stringify({resource:h.row.url,authorization_servers:['https://evil.example']}),{status:200})) as any);await expect(h.service.start('s1','u1')).rejects.toThrow(/allowlist/u);});
  it('rejects expired and wrong state before token exchange',async()=>{
   const h=harness();let now=0;h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],(h.service as any).fetchImpl,()=>now);
   const start=await h.service.start('s1','u1'),state=new URL(start.authorizationUrl).searchParams.get('state')!;
@@ -48,7 +48,7 @@ describe('MCP OAuth service',()=>{
  it('fails closed when a metadata response exceeds the body limit',async()=>{
   const h=harness();
   h.service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],vi.fn(async()=>new Response(`{"padding":"${'x'.repeat(70_000)}"}`,{status:200})) as any);
-  await expect(h.service.start('s1','u1')).rejects.toThrow(/OAuth endpoint/u);
+  await expect(h.service.start('s1','u1')).rejects.toMatchObject({code:'provider_unconfigured'});
  });
  it('single-flights refresh and rotates encrypted bundle',async()=>{const h=harness(),start=await h.service.start('s1','u1'),state=new URL(start.authorizationUrl).searchParams.get('state')!;await h.service.callback({state,code:'c'});const ciphertext=h.row.authTokenCiphertext.toString('utf8');const bundle=JSON.parse(await new InMemorySecretStore(key).decrypt(ciphertext));bundle.expires_at=0;h.row.authTokenCiphertext=Buffer.from(await new InMemorySecretStore(key).encrypt(JSON.stringify(bundle)));const before=h.requests.filter(x=>x.url.endsWith('/token')).length;const [a,b]=await Promise.all([h.service.accessToken(h.row),h.service.accessToken(h.row)]);expect(a).toBe('secret-access');expect(b).toBe('secret-access');expect(h.requests.filter(x=>x.url.endsWith('/token')).length-before).toBe(1);});
  it('separates initial authorization from silent refresh rotation persistence',async()=>{

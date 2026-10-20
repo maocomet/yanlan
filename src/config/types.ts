@@ -93,7 +93,7 @@ export interface AppConfig {
   toolRuntimeToken?: string;
   /** 固定 MCP OAuth callback；仅允许 HTTPS 或 loopback HTTP，客户端请求不得覆盖。 */
   mcpOauthRedirectUri?: string;
-  /** MCP OAuth discovery/token 唯一允许的资源 origin；缺省空数组表示 OAuth start fail-closed。 */
+  /** 可选 OAuth origin 限制；非空时保留管理员允许列表，空数组使用公开 HTTPS + DNS 绑定校验自动发现。 */
   mcpOauthAllowedOrigins?: string[];
   /** 经真实 tools/list 验证的只读记忆 MCP；两者同时配置才启用 breath_search 专属过滤。 */
   memoryRecallMcpServerName?: string;
