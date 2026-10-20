@@ -83,3 +83,9 @@ describe('MCP OAuth service',()=>{
   h.row.cachedTools={tools:[{name:'write',read_only_hint:false}]};expect(toMcpServerDto(h.row).read_only).toBe(false);
  });
 });
+
+it('allows a separately allowlisted authorization origin and still binds the resource and PKCE',async()=>{
+ const h=harness();const fetchImpl=vi.fn(async(input:any)=>{const url=String(input);if(url.includes('oauth-protected-resource'))return new Response(JSON.stringify({resource:h.row.url,authorization_servers:['https://auth.example/tenant']}));if(url.includes('oauth-authorization-server'))return new Response(JSON.stringify({issuer:'https://auth.example/tenant',authorization_endpoint:'https://auth.example/authorize',token_endpoint:'https://auth.example/token',registration_endpoint:'https://auth.example/register',code_challenge_methods_supported:['S256']}));if(url.endsWith('/register'))return new Response(JSON.stringify({client_id:'fictional-public-client'}));throw new Error('unexpected');}) as any;
+ const service=new McpOAuthService(h.repo as any,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example','https://auth.example'],fetchImpl);
+ const started=await service.start('s1','u1');expect(new URL(started.authorizationUrl).origin).toBe('https://auth.example');expect(new URL(started.authorizationUrl).searchParams.get('resource')).toBe(h.row.url);
+});

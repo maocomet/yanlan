@@ -1,3 +1,4 @@
+import { publicProviderFetch } from '../network/public-fetch.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { AppError } from '../errors/AppError.js';
 import type { MCPServerRepository, MCPServerRow } from '../repository/mcp-server.js';
@@ -81,23 +82,39 @@ export class McpOAuthService {
     private readonly secrets: SecretStore,
     private readonly redirectUri: string | undefined,
     private readonly allowedOrigins: readonly string[] = [],
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = publicProviderFetch,
     private readonly now: () => number = Date.now,
     private readonly persister?: McpOAuthPersister,
   ) {}
 
+  validateConfiguration(server: Pick<MCPServerRow, 'url' | 'enabled'>): void {
+    if (server.enabled !== 1) throw new AppError('invalid_state', { message: 'MCP server disabled', userMessage: '请先启用此 MCP 连接，再认证' });
+    if (!this.redirectUri) throw new AppError('provider_unconfigured', { message: 'MCP_OAUTH_REDIRECT_URI 未配置' });
+    fixedRedirectUrl(this.redirectUri);
+    const resource = strictHttpsUrl(server.url);
+    if (!this.allowedOrigins.includes(resource.origin)) throw new AppError('provider_unconfigured', { message: 'MCP OAuth resource origin 未加入 allowlist' });
+  }
+
   async start(serverId: string, userKey: string): Promise<{ authorizationUrl: string; expiresAt: Date }> {
     const server = await this.oauthServer(serverId);
-    const callback = fixedRedirectUrl(this.redirectUri ?? '');
+    this.validateConfiguration(server);
+    const callback = fixedRedirectUrl(this.redirectUri!);
+    for (const [state, pending] of this.pending) if (this.now() - pending.createdAt > STATE_TTL_MS) this.pending.delete(state);
+    if (this.pending.size >= 100) throw new AppError('rate_limit', { message: 'too many pending OAuth requests' });
     const resource = strictHttpsUrl(server.url);
-    if (!this.allowedOrigins.includes(resource.origin)) {
-      throw new AppError('provider_unconfigured', { message: 'MCP OAuth resource origin 未加入 allowlist' });
-    }
-    const resourceMetadata = await this.requestJson(new URL(`/.well-known/oauth-protected-resource${resource.pathname}`, resource));
+    const resourceMetadata = await this.firstMetadata([
+      new URL(`/.well-known/oauth-protected-resource${resource.pathname}`, resource),
+      new URL('/.well-known/oauth-protected-resource', resource),
+    ]);
     if (resourceMetadata.resource !== resource.href || !Array.isArray(resourceMetadata.authorization_servers) || resourceMetadata.authorization_servers.length !== 1 || typeof resourceMetadata.authorization_servers[0] !== 'string') throw new AppError('provider_unconfigured', { message: 'OAuth protected resource metadata 非法' });
     const issuer = strictHttpsUrl(resourceMetadata.authorization_servers[0]);
-    if (issuer.origin !== resource.origin) throw new AppError('provider_unconfigured', { message: '跨 origin authorization server 未加入 allowlist' });
-    const metadata = await this.requestJson(new URL('/.well-known/oauth-authorization-server', issuer));
+    if (issuer.origin !== resource.origin && !this.allowedOrigins.includes(issuer.origin)) throw new AppError('provider_unconfigured', { message: '跨 origin authorization server 未加入 allowlist' });
+    const issuerPath = issuer.pathname.replace(/\/$/, '');
+    const metadata = await this.firstMetadata([
+      new URL('/.well-known/oauth-authorization-server' + issuerPath, issuer),
+      new URL('/.well-known/openid-configuration' + issuerPath, issuer),
+      ...(issuerPath ? [new URL(issuerPath + '/.well-known/openid-configuration', issuer)] : []),
+    ]);
     if (strictHttpsUrl(String(metadata.issuer ?? '')).href !== issuer.href) throw new AppError('provider_unconfigured', { message: 'Authorization Server issuer 不匹配' });
     const authorizationEndpoint = strictHttpsUrl(String(metadata.authorization_endpoint ?? ''));
     const tokenEndpoint = strictHttpsUrl(String(metadata.token_endpoint ?? ''));
@@ -113,6 +130,8 @@ export class McpOAuthService {
     this.pending.set(state, { serverId, userKey, redirectUri: callback, verifier, clientId: registered.client_id, tokenEndpoint: tokenEndpoint.href, issuer: issuer.href, resource: resource.href, createdAt: this.now() });
     const authorizationUrl = new URL(authorizationEndpoint);
     for (const [key, value] of Object.entries({ response_type: 'code', client_id: registered.client_id, redirect_uri: callback, state, code_challenge: challenge, code_challenge_method: 'S256', resource: resource.href })) authorizationUrl.searchParams.set(key, value);
+    if (Array.isArray(resourceMetadata.scopes_supported) && resourceMetadata.scopes_supported.length <= 32 && resourceMetadata.scopes_supported.every(s => typeof s === 'string' && /^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/.test(s)))
+      authorizationUrl.searchParams.set('scope', resourceMetadata.scopes_supported.join(' '));
     return { authorizationUrl: authorizationUrl.href, expiresAt: new Date(this.now() + STATE_TTL_MS) };
   }
 
@@ -136,7 +155,7 @@ export class McpOAuthService {
   async status(server: MCPServerRow): Promise<OAuthStatus> {
     if (server.authType !== 'oauth') return { needsAuthorization: false, connected: server.authType === 'none' || server.authTokenRef !== null, expiryAvailable: false };
     if (server.authTokenCiphertext === null || server.authTokenRef === null) return { needsAuthorization: true, connected: false, expiryAvailable: false };
-    try { const bundle = await this.read(server); return { needsAuthorization: false, connected: true, expiryAvailable: bundle.expires_at !== undefined }; }
+    try { const bundle = await this.read(server);const expired = bundle.expires_at !== undefined && bundle.expires_at <= this.now() && !bundle.refresh_token;return { needsAuthorization: expired, connected: !expired, expiryAvailable: bundle.expires_at !== undefined }; }
     catch { return { needsAuthorization: true, connected: false, expiryAvailable: false, errorCategory: 'authorization_failed' }; }
   }
 
@@ -163,6 +182,12 @@ export class McpOAuthService {
     for (const [state, pending] of this.pending) if (pending.serverId === serverId) this.pending.delete(state);
   }
 
+  private async firstMetadata(urls: URL[]): Promise<Record<string, unknown>> {
+    for (const url of urls) {
+      try { return await this.requestJson(url); } catch { /* Only fixed same-origin metadata fallbacks. */ }
+    }
+    throw new AppError('provider_unconfigured', { message: 'OAuth metadata discovery failed' });
+  }
   private async requestJson(url: URL, init?: RequestInit): Promise<Record<string, unknown>> {
     try { return await fetchJson(this.fetchImpl, url, init); }
     catch { throw new AppError('provider_unconfigured', { message: 'OAuth endpoint 不可用或响应不符合安全契约' }); }

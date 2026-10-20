@@ -126,4 +126,23 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
     expect(JSON.stringify({ attempts: attempts.map((response) => response.json()), audit })).not.toMatch(/must never escape|route-(?:access|refresh)-secret/u);
     await instance.close();
   });
+  it('explicitly enables OAuth only without conflicting credentials and rejects disabled authorization', async () => {
+    const instance=app();
+    try {
+      const created=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'enable-fixture',url:'https://brain.example/mcp',auth_type:'none'}});
+      const id=created.json().mcp_server.id;
+      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${id}/oauth/configure`})).statusCode).toBe(401);
+      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${id}/oauth/configure`,headers:AUTH})).statusCode).toBe(200);
+      expect((await new MCPServerRepository(t.db).findById(id))?.authType).toBe('oauth');
+      await new MCPServerRepository(t.db).update(id,{enabled:0});
+      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${id}/oauth/start`,headers:AUTH})).statusCode).toBe(409);
+      const bearer=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'bearer-fixture',url:'https://brain.example/mcp',auth_type:'bearer',auth_token:'fictional-only'}});
+      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${bearer.json().mcp_server.id}/oauth/configure`,headers:AUTH})).statusCode).toBe(409);
+      const custom=await instance.inject({method:'POST',url:'/api/v1/mcp-servers',headers:AUTH,payload:{name:'header-fixture',url:'https://brain.example/mcp'}});
+      const customId=custom.json().mcp_server.id;
+      await t.pool.query("INSERT INTO mcp_headers_v03(server_id,ciphertext,names) VALUES($1,'fixture-not-a-credential','[\"Authorization\"]'::jsonb)",[customId]);
+      expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${customId}/oauth/configure`,headers:AUTH})).statusCode).toBe(400);
+    } finally { await instance.close(); }
+  });
+
 });

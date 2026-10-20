@@ -34,6 +34,12 @@ export function loggerOptions(config: Pick<AppConfig, 'logLevel' | 'logRedact'>)
   const opts: LoggerOptions = {
     level: config.logLevel,
     base: { service: SERVICE_NAME, version: SERVICE_VERSION },
+    serializers: {
+      req: (req: { method?: string; url?: string; headers?: Record<string, unknown> }) => ({
+        method: req.method, url: req.url?.split('?')[0],
+        // OAuth callback codes/state and custom-header values never enter request logs.
+      }),
+    },
   };
   if (config.logRedact) {
     opts.redact = { paths: REDACT_PATHS, censor: '***' };

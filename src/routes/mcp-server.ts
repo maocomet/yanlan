@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
@@ -46,6 +47,25 @@ const STATUSES = ['disconnected', 'connected', 'error'] as const;
  * 写操作记 AuditLog（DTO 无 Secret）。
  */
 export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRouteDeps): void {
+  app.post('/api/v1/mcp-servers/:id/oauth/configure', async req => {
+    const { id } = req.params as { id: string };
+    await deps.tx.tx(async client => {
+      await client.execute(sql`SELECT id FROM mcp_server WHERE id=${id} FOR UPDATE`);
+      const repo = new MCPServerRepository(client), server = await repo.findById(id);
+      if (!server) throw new AppError('not_found', { message: 'mcp_server not found' });
+      if (!deps.oauth) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+      deps.oauth.validateConfiguration(server);
+      if (server.authType === 'oauth') return;
+      if (server.authType !== 'none' || server.authTokenRef !== null)
+        throw new AppError('invalid_state', { message: 'existing credential cannot be replaced', userMessage: '已有独立认证凭据，请新建 OAuth 连接' });
+      const rows = await client.execute(sql`SELECT names FROM mcp_headers_v03 WHERE server_id=${id}`);
+      if (JSON.stringify(rows.rows[0]?.names ?? []).toLowerCase().includes('authorization'))
+        throw new AppError('validation_error', { message: 'Authorization header conflicts with OAuth', userMessage: '请先移除自定义 Authorization 请求头，再使用 OAuth' });
+      await repo.update(id, { authType: 'oauth', status: 'disconnected' });
+      await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.configure', targetType: 'mcp_server', targetId: id, after: { auth_type: 'oauth' }, requestId: req.id, ip: req.ip });
+    });
+    deps.syncNotifier?.bump();return { authorization: { needs_authorization: true } };
+  });
   app.post('/api/v1/mcp-servers/:id/oauth/start', async (req) => {
     if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
     const { id } = req.params as { id: string };
@@ -68,7 +88,10 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
     if (typeof query.state !== 'string' || query.state === '') throw new AppError('forbidden', { message: 'OAuth state 缺失' });
     await deps.oauth.callback({ state: query.state, code: query.code, error: query.error }, { requestId: req.id, ip: req.ip });
     reply.header('cache-control', 'no-store');
-    return { authorization: { status: 'connected' } };
+    reply.header('referrer-policy', 'no-referrer');
+    if (!req.headers.accept?.includes('text/html')) return { authorization: { status: 'connected' } };
+    reply.type('text/html; charset=utf-8');
+    return '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><title>认证完成</title><p>OAuth 认证已完成。请关闭此页，返回檐岚继续。</p></html>';
   });
   app.get('/api/v1/mcp-servers/:id/oauth/status', async (req) => {
     if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });

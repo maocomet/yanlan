@@ -1,3 +1,4 @@
+import { redactSensitiveText } from '../log/redact.js';
 import { AppError } from '../errors/AppError.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { MCPServerRepository, type MCPServerRow } from '../repository/index.js';
@@ -259,7 +260,7 @@ export class McpServerSecretService {
         fetchImpl: this.clientDeps.fetchImpl,
       });
     } catch (err) {
-      const detail = err instanceof McpError ? err.message : 'MCP 连接测试失败';
+      const detail = err instanceof McpError ? redactSensitiveText(err.message) : 'MCP 连接测试失败';
       const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
       return { server: updated, result: { status: 'error', detail } };
     }
