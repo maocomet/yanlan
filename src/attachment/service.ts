@@ -131,6 +131,12 @@ export class AttachmentService {
     this.probeScanLimitBytes = deps.probeScanLimitBytes ?? PROBE_SCAN_LIMIT_BYTES;
   }
 
+  async storageOverview(ownerUserId: string, cursor?: string) {
+    const rows = await this.deps.assetRepo.listStorage(ownerUserId,cursor);
+    const usedBytes = await this.deps.assetRepo.sumQuotaSizeBytes(ownerUserId);
+    return {usedBytes,totalBytes:this.limits.totalStorageBytes,maxFileBytes:this.limits.maxFileBytes,files:rows.slice(0,50),nextCursor:rows.length>50 ? rows[49]?.asset.id : null};
+  }
+
   async uploadStream(input: AttachmentUploadInput): Promise<AttachmentUploadResult> {
     const id = ulid();
     const storageKey = AttachmentStorage.generateStorageKey();
@@ -302,6 +308,7 @@ export class AttachmentService {
         if (used + stats.bytes > this.limits.totalStorageBytes) {
           throw new AppError('payload_too_large', {
             message: `附件总存储超限（${used + stats.bytes} > ${this.limits.totalStorageBytes}）`,
+            userMessage: `附件存储空间不足，已用 ${(used / 1024 / 1024).toFixed(1)} MiB，总配额 ${(this.limits.totalStorageBytes / 1024 / 1024).toFixed(1)} MiB，请到文件存储清理`,
           });
         }
         const asset = await assets.create({

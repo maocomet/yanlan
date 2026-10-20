@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { attachmentAsset } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
+import { AppError } from '../errors/AppError.js';
 import { BaseRepository } from './base.js';
 
 /** attachment_asset 行（v0.2 Gate 3 §4.1）。 */
@@ -108,6 +109,11 @@ export class AttachmentAssetRepository extends BaseRepository {
   }
 
   /** 计费状态的用户级权威总量；调用方必须先锁 user_account 行。 */
+  async listStorage(ownerUserId: string, cursor?: string) {
+    return this.db.select({asset: attachmentAsset, referenced: sql<boolean>`exists(select 1 from message_attachment ma where ma.attachment_id = ${attachmentAsset.id}) or exists(select 1 from generation_attachment_link ga where ga.attachment_id = ${attachmentAsset.id})`})
+      .from(attachmentAsset).where(and(eq(attachmentAsset.ownerUserId, ownerUserId),sql`${attachmentAsset.status} <> 'deleted'`,cursor ? lt(attachmentAsset.id,cursor) : undefined)).orderBy(desc(attachmentAsset.id)).limit(51);
+  }
+
   async sumQuotaSizeBytes(ownerUserId: string): Promise<number> {
     const [row] = await this.db
       .select({ total: sql<number>`coalesce(sum(${attachmentAsset.sizeBytes}), 0)` })
@@ -116,7 +122,9 @@ export class AttachmentAssetRepository extends BaseRepository {
         eq(attachmentAsset.ownerUserId, ownerUserId),
         sql`${attachmentAsset.status} in ('uploaded','processing','pending_publish','ready')`,
       ));
-    return row?.total ?? 0;
+    const total = Number(row?.total ?? 0);
+    if (!Number.isSafeInteger(total) || total < 0) throw new AppError('internal_error', { message: '附件存储计数非法' });
+    return total;
   }
 
   /** 兼容既有测试/运维统计；正式配额写路径使用 sumQuotaSizeBytes。 */
@@ -125,7 +133,9 @@ export class AttachmentAssetRepository extends BaseRepository {
       .select({ total: sql<number>`coalesce(sum(${attachmentAsset.sizeBytes}), 0)` })
       .from(attachmentAsset)
       .where(sql`${attachmentAsset.status} in ('uploaded','processing','pending_publish','ready')`);
-    return row?.total ?? 0;
+    const total = Number(row?.total ?? 0);
+    if (!Number.isSafeInteger(total) || total < 0) throw new AppError('internal_error', { message: '附件存储计数非法' });
+    return total;
   }
 
   async updateStatus(id: string, from: string | string[], status: string): Promise<AttachmentAssetRow | undefined> {
