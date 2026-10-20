@@ -54,6 +54,7 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
   app.post(
     '/api/v1/avatar-assets',
     {
+      bodyLimit: Math.ceil(deps.service.maxUploadBytes / 3) * 4 + 64 * 1024,
       schema: {
         body: {
           type: 'object',

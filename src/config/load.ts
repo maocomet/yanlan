@@ -14,9 +14,9 @@ export const DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR = 10;
 export const DEFAULT_MODEL_DISCOVERY_TTL_SECONDS = 21600;
 /** Gate 0 D6 / 任务书 §4.2：附件目录与限额缺省值（配置化不写死）。 */
 export const DEFAULT_ATTACHMENT_DIR = './data/attachments';
-export const DEFAULT_ATTACHMENT_MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const DEFAULT_ATTACHMENT_MAX_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB; below common ingress request ceilings
 export const DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST = 5;
-export const DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS = 40 * 1000 * 1000; // 40 MP
+export const DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS = 120 * 1000 * 1000; // 120 MP; modern high-resolution phone images
 export const DEFAULT_ATTACHMENT_MAX_PDF_PAGES = 200;
 export const DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS = 600; // 10 分钟
 export const DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB

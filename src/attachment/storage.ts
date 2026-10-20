@@ -98,6 +98,7 @@ export class AttachmentStorage {
           cb(
             new AppError('payload_too_large', {
               message: `附件超过单文件大小上限（${maxBytes} bytes）`,
+              userMessage: `文件超过单文件上限 ${(maxBytes / 1024 / 1024).toFixed(1)} MiB，请缩小文件后上传`,
             }),
           );
           return;

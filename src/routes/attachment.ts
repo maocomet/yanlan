@@ -24,6 +24,10 @@ export interface AttachmentRouteDeps {
  * 鉴权：全端点要求有效 device session，并按 `attachment_asset.owner_user_id` fail-closed；仅 ready 可读。
  */
 export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentRouteDeps): void {
+  app.get('/api/v1/attachments/limits', async (req) => {
+    requireSession(req);
+    return { limits: { max_file_bytes: deps.limits.maxFileBytes, max_image_pixels: deps.limits.maxImagePixels, max_pdf_pages: deps.limits.maxPdfPages, max_audio_seconds: deps.limits.maxAudioSeconds } };
+  });
   app.post('/api/v1/attachments', async (req, reply) => {
     const ownerUserId = requireSession(req).userId;
     if (!req.isMultipart()) {

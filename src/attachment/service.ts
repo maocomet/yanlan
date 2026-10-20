@@ -169,6 +169,7 @@ export class AttachmentService {
           await this.deps.storage.removeTemp(storageKey);
           throw new AppError('payload_too_large', {
             message: `图片像素超限（${pixels} > ${this.limits.maxImagePixels}）`,
+            userMessage: `图片像素超过上限 ${Math.round(this.limits.maxImagePixels / 1000000)} MP，请缩小图片后上传`,
           });
         }
         metadata.width = dims.width;

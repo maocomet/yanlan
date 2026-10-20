@@ -101,6 +101,8 @@ export class AvatarService {
     this.maxBytes = deps.maxBytes ?? AVATAR_MAX_UPLOAD_BYTES;
   }
 
+  get maxUploadBytes(): number { return this.maxBytes; }
+
   async upload(input: AvatarUploadInput): Promise<AvatarUploadResult> {
     const dataBase64 = input.dataBase64.trim();
     if (dataBase64 === '') {

@@ -48,6 +48,16 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       return;
     }
     if (name.startsWith("/api/v1/")) {
+      const limit = name === "/api/v1/attachments" && req.method === "POST" ? 65 * 1024 * 1024 : 32 * 1024 * 1024;
+      let rejected = false;
+      const tooLarge = () => {
+        rejected = true;
+        if (!res.headersSent) {
+          res.writeHead(413, { ...headers, "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ error: { code: "payload_too_large", user_message: `上传请求超过代理上限 ${Math.floor(limit / 1024 / 1024)} MiB，请缩小文件` } }));
+        }
+      };
+      if (Number(req.headers["content-length"]) > limit) { tooLarge();req.resume();return; }
       const forward = { host: req.headers.host };
       for (const key of [
         "cookie",
@@ -72,6 +82,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
           headers: forward,
         },
         (reply) => {
+          if (rejected) { reply.resume();return; }
           res.writeHead(reply.statusCode, { ...reply.headers, ...headers });
           res.flushHeaders();
           reply.pipe(res);
@@ -79,6 +90,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         },
       );
       upstream.on("error", () => {
+        if (rejected) return;
         if (!res.headersSent) {
           res.writeHead(502, {
             "content-type": "application/json",
@@ -99,12 +111,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       let size = 0;
       req.on("data", (data) => {
         size += data.length;
-        if (size > 32 * 1024 * 1024) {
-          upstream.destroy();
-          if (!res.headersSent) {
-            res.writeHead(413, headers);
-            res.end();
-          }
+        if (size > limit && !rejected) {
+          tooLarge();req.unpipe(upstream);upstream.destroy();req.resume();
         }
       });
       req.pipe(upstream);
