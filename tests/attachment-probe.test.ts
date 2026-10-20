@@ -3,7 +3,7 @@
  * - PDF 页数探测：/Count 优先、无 /Count 按 /Type /Page 统计、无可识别 → undefined；
  * - WAV / MP3 / MP4(M4A) / Ogg(Opus) 时长探测；
  * - 扫描限制（scanLimitBytes 太小 → 关键区段不在窗口内）→ undefined；
- * - 超时（timeoutMs=0 → 计时器先于 fs I/O 触发）→ undefined；
+ * - 超时（timeoutMs=0 → 预算耗尽，不启动 fs I/O）→ undefined；
  * - 未知 MIME / 非法头 → undefined（探测失败不影响原文件可下载）。
  */
 import fs from 'node:fs';
@@ -94,7 +94,7 @@ describe('v0.2 Gate 3 · probePdfPages', () => {
     await expect(probePdfPages(pdf, { timeoutMs: 2000, scanLimitBytes: 10 })).resolves.toBeUndefined();
   });
 
-  it('超时（timeoutMs=0，计时器先于 fs I/O 触发）→ undefined', async () => {
+  it('超时（timeoutMs=0，预算耗尽）→ undefined', async () => {
     const pdf = write('f.pdf', Buffer.alloc(1024 * 1024, 0x30)); // 1MB 文件保证 I/O 慢于 0ms 计时器
     await expect(probePdfPages(pdf, { timeoutMs: 0, scanLimitBytes: 16 * 1024 * 1024 })).resolves.toBeUndefined();
   });

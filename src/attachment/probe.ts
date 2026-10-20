@@ -17,6 +17,8 @@ export interface ProbeOptions {
 
 /** 超时 + 异常统一 → undefined（探测 best-effort；失败不代表上传失败）。 */
 function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  // An exhausted budget must not race fast file I/O against the next timer turn.
+  if (timeoutMs <= 0) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
