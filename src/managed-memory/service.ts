@@ -8,7 +8,6 @@ import type {
   MemoryRecallRequest,
   MemoryRecallSnapshot,
 } from "../memory-recall/types.js";
-import type { RuntimeToolDeclaration } from "../runtime/types.js";
 import type { ToolRegistry } from "../tools/registry.js";
 
 export const SECTIONS = [
@@ -507,72 +506,8 @@ export class ManagedMemoryService {
   }
 }
 
-export const MEMORY_TOOL_NAMES = [
-  "memory_search",
-  "memory_get",
-  "memory_create",
-  "memory_update",
-  "memory_append",
-  "memory_delete",
-  "memory_clear",
-  "memory_change_opinion",
-  "social_person_search",
-  "social_person_get",
-  "social_person_create",
-  "social_person_update",
-  "social_person_delete",
-  "social_event_create",
-  "social_event_update",
-  "social_event_delete",
-  "social_event_search",
-];
-const properties = {
-  id: { type: "string" },
-  person_id: { type: "string" },
-  query: { type: "string" },
-  title: { type: "string" },
-  content: { type: "string" },
-  new_content: { type: "string" },
-  reason: { type: "string" },
-  name: { type: "string" },
-  aliases: { type: "array", items: { type: "string" } },
-  owner: { type: "string", enum: ["ASSISTANT", "USER"] },
-  first_impression: { type: "string" },
-  opinion: { type: "string" },
-  met_how: { type: "string" },
-  contact: { type: "string" },
-  occurred_at: { type: "integer" },
-  section: { type: "string", enum: SECTIONS },
-  read_policy: { type: "string", enum: ["ALWAYS", "RECALL", "MANUAL"] },
-  keywords: { type: "array", items: { type: "string" } },
-};
-const memoryToolDescriptions: Record<string,string>={
-  memory_search:"查询或浏览当前助手的记忆。自动召回未找到相关内容时可查询，再用 memory_get 读取指定条目。",
-  memory_get:"读取一条完整记忆，包括追加记录和观点修订。",
-  memory_create:"创建非固定记忆，分类决定其空间和类型；固定资料使用 memory_update。RECALL 需要关键词。不要存储密码、Token、凭证或高度敏感个人资料。",
-  memory_update:"更新普通记忆；固定资料只更新内容，观点使用 memory_change_opinion。",
-  memory_append:"追加补充记录，时间由服务器记录。",
-  memory_delete:"删除非固定记忆；固定资料使用 memory_clear。",
-  memory_clear:"清空固定资料内容，保留槽位。",
-  memory_change_opinion:"修订观点，填写 new_content 和 reason；保留修订记录。",
-  social_person_search:"按姓名或别名查询人物。",
-  social_person_get:"读取人物详情和事件。",
-  social_person_create:"创建人物，owner 区分助手认识的人和用户认识的人；未知可选资料可省略。",
-  social_person_update:"更新人物资料，空值可清除可选资料。",
-  social_person_delete:"删除人物及其关联事件。",
-  social_event_create:"为 person_id 对应人物创建事件。",
-  social_event_update:"修改人物事件。",
-  social_event_delete:"删除人物事件。",
-  social_event_search:"查询人物事件。",
-};
-export const MEMORY_DECLARATIONS: RuntimeToolDeclaration[] =
-  MEMORY_TOOL_NAMES.map((name) => ({
-    name,
-    tool_kind: "builtin",
-    read_only_hint: name.endsWith("_search") || name.endsWith("_get"),
-    description: memoryToolDescriptions[name]!,
-    parameters: { type: "object", properties, additionalProperties: false },
-  }));
+export { MEMORY_TOOL_NAMES, MEMORY_DECLARATIONS } from './declarations.js';
+import { MEMORY_TOOL_NAMES, validateMemoryArguments } from './declarations.js';
 export function registerMemoryTools(
   registry: ToolRegistry,
   service: ManagedMemoryService,
@@ -589,8 +524,7 @@ export function registerMemoryTools(
         throw new AppError("validation_error", {
           message: "当前助手未启用新记忆系统",
         });
-      const o = object(req.arguments ?? {});
-      if (Object.keys(o).some((k) => !(k in properties))) fail("未知工具参数");
+      const o = validateMemoryArguments(name,req.arguments ?? {});
       const result =
         name === "memory_search"
           ? await service.list(id, optionalText(o.query, 200))
