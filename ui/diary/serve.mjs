@@ -185,7 +185,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page"><h1>小屋的灯还亮着</h1><p data-boot-status role="status">正在打开檐岚…</p><a href="/">重新打开</a></main></div>')
@@ -219,6 +219,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "/memory.css",
         "/usage.js",
         "/last-turn.js",
+        "/recall-panels.js",
       ].includes(name)
     )
       file = path.join(root, name.slice(1));

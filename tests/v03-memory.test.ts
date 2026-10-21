@@ -43,6 +43,11 @@ const url = resolveTestDatabaseUrl();
     afterAll(async () => {
       await t?.pool.end();
     });
+async function socialWrite(agentId:string,action:string,raw:Record<string,unknown>) {
+ let version:unknown;
+ if(action.endsWith('_update')||action.endsWith('_delete'))version=(await t.pool.query('select version from '+(action.startsWith('person_')?'social_person_v03':'social_event_v03')+' where id=$1 and agent_id=$2',[raw.id,agentId])).rows[0]?.version;
+ return s.social(agentId,action,{...raw,...(version?{expected_version:version}:{})});
+}
 async function write(agentId:string,action:string,raw:Record<string,unknown>) {
   const current=action==='create'?undefined:await s.get(agentId,String(raw.id));
   return s.mutate(agentId,action,{...raw,...(current?{expected_version:current.version}:{}),...(action==='change_opinion'?{change_kind:'change'}:{})});
@@ -270,11 +275,11 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
       );
     });
     it("social optional fields can be cleared and malformed values are rejected", async () => {
-      const p = (await s.social(a, "person_create", {
+      const p = (await socialWrite(a, "person_create", {
         name: "fictional",
         contact: "fictional contact",
       })) as { id: string };
-      await s.social(a, "person_update", {
+      await socialWrite(a, "person_update", {
         id: p.id,
         name: "renamed fixture",
         contact: "",
@@ -283,22 +288,22 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
         first_impression: "",
       });
       expect(
-        ((await s.social(a, "person_get", { id: p.id })) as { data: unknown })
+        ((await socialWrite(a, "person_get", { id: p.id })) as { data: unknown })
           .data,
       ).toMatchObject({ name: "renamed fixture", contact: "" });
       await expect(
-        s.social(a, "person_update", { id: p.id, contact: { bad: true } }),
+        socialWrite(a, "person_update", { id: p.id, contact: { bad: true } }),
       ).rejects.toThrow();
     });
     it("social event keyword recalls its person and event, and foreign ownership is rejected", async () => {
       await s.saveSettings(a, { memory: "managed", tools: {} });
-      const p = (await s.social(a, "person_create", {
+      const p = (await socialWrite(a, "person_create", {
         owner: "ASSISTANT",
         name: "虚构人物",
         aliases: ["fictional friend"],
         opinion: "fictional opinion",
       })) as { id: string };
-      await s.social(a, "event_create", {
+      await socialWrite(a, "event_create", {
         person_id: p.id,
         title: "虚构事件",
         content: "fictional event content",
@@ -309,15 +314,15 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
       expect(r.items.map((x) => x.content).join(" ")).toContain(
         "fictional event content",
       );
-      await expect(s.social(b, "person_get", { id: p.id })).rejects.toThrow();
+      await expect(socialWrite(b, "person_get", { id: p.id })).rejects.toThrow();
       await expect(
-        s.social(b, "event_create", {
+        socialWrite(b, "event_create", {
           person_id: p.id,
           title: "bad",
           content: "bad",
         }),
       ).rejects.toThrow();
-      await s.social(a, "person_delete", { id: p.id });
+      await socialWrite(a, "person_delete", { id: p.id });
       expect((await recall(a, "灯塔")).items).toEqual([]);
     });
     it("tool path enforces current agent and memory enablement", async () => {

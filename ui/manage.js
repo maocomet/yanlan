@@ -350,12 +350,13 @@
         ? ""
         : '<p class="v03-hint">这里还没有记忆。</p>';
       for (const m of rows) {
+        const fixed=m.fixed_slot||(m.section==='INTIMACY'&&m.keywords.includes('__yanlan_intimacy_preferences')?'INTIMACY':null);
         const card = document.createElement("article");
         card.className = "v03-card";
-        card.innerHTML = `<strong>${esc(m.fixed_slot ? label(m.fixed_slot) : m.title)}</strong><p class="v03-hint">${esc(label(m.section))} · ${esc(label(m.read_policy))}</p><p style="white-space:pre-wrap">${esc(m.content)}</p><div class="v03-actions">${button("查看与编辑", "data-edit")}</div>`;
+        card.innerHTML = `<strong>${esc(fixed ? label(fixed) : m.title)}</strong><p class="v03-hint">${esc(label(m.section))} · ${esc(label(m.read_policy))}</p><p style="white-space:pre-wrap">${esc(m.content)}</p><div class="v03-actions">${button("查看与编辑", "data-edit")}</div>`;
         card.querySelector("[data-edit]").onclick = action(async () => {
           const detail = (await api(base + "/" + enc(m.id))).memory;
-          card.innerHTML = `<h2>${esc(m.fixed_slot ? label(m.fixed_slot) : m.title)}</h2><form>${!m.fixed_slot ? field("标题", "edit-title", m.title) + field("关键词（逗号分隔）", "edit-keywords", m.keywords.join("，")) + "<label>读取规则<select name=edit-policy>" + ["ALWAYS", "RECALL", "MANUAL"].map((p) => "<option value=" + p + " " + (p === m.read_policy ? "selected" : "") + ">" + label(p) + "</option>").join("") + "</select></label>" : ""}${area("记忆正文", "body", detail.content)}${area("追加内容", "append")} ${m.type === "OPINION" ? area("观点变更原因（必填）", "reason") : ""}<div class="v03-actions"><button class="action">${m.type === "OPINION" ? "修订观点" : "保存正文"}</button>${button("追加", "data-append")}${button(m.fixed_slot ? "清空固定资料" : "删除这条记忆", "data-delete")}</div></form><details><summary>追加记录与最近三次观点修订</summary><pre style="white-space:pre-wrap">${esc(json({ appends: detail.appends, revisions: detail.revisions }))}</pre></details>`;
+          card.innerHTML = `<h2>${esc(fixed ? label(fixed) : m.title)}</h2><form>${!fixed ? field("标题", "edit-title", m.title) + field("关键词（逗号分隔）", "edit-keywords", m.keywords.join("，")) + "<label>读取规则<select name=edit-policy>" + ["ALWAYS", "RECALL", "MANUAL"].map((p) => "<option value=" + p + " " + (p === m.read_policy ? "selected" : "") + ">" + label(p) + "</option>").join("") + "</select></label>" : ""}${area("记忆正文", "body", detail.content)}${area("追加内容", "append")} ${m.type === "OPINION" ? area("观点变更原因（必填）", "reason") : ""}<div class="v03-actions"><button class="action">${m.type === "OPINION" ? "修订观点" : "保存正文"}</button>${button("追加", "data-append")}${button(fixed ? "清空固定资料" : "删除这条记忆", "data-delete")}</div></form><details><summary>追加记录与最近三次观点修订</summary><pre style="white-space:pre-wrap">${esc(json({ appends: detail.appends, revisions: detail.revisions }))}</pre></details>`;
           const f = card.querySelector("form");
           f.onsubmit = action(async () => {
             await api(
@@ -379,7 +380,7 @@
                     : {
                         id: m.id, expected_version:detail.version,
                         content: f.elements.namedItem("body").value,
-                        ...(!m.fixed_slot
+                        ...(!fixed
                           ? {
                               title: f.elements.namedItem("edit-title").value,
                               keywords: f.elements
@@ -406,13 +407,13 @@
           f.querySelector("[data-delete]").onclick = action(async () => {
             if (
               !confirm(
-                m.fixed_slot
+                fixed
                   ? "清空此固定资料？槽位会保留。"
                   : "删除这条记忆？此操作只影响当前助手。",
               )
             )
               return;
-            await api(base + "/" + (m.fixed_slot ? "clear" : "delete"), {
+            await api(base + "/" + (fixed ? "clear" : "delete"), {
               method: "POST",
               body: { id: m.id, expected_version:detail.version },
             });
@@ -467,7 +468,7 @@
             await api(base + "person_update", {
               method: "POST",
               body: {
-                id: p.id,
+                id: p.id, expected_version:d.version,
                 ...Object.fromEntries(new FormData(e.target)),
                 aliases: e.target.elements
                   .namedItem("aliases")
@@ -484,7 +485,7 @@
             if (!confirm("删除当前助手的此人物？其事件将退出召回。")) return;
             await api(base + "person_delete", {
               method: "POST",
-              body: { id: p.id },
+              body: { id: p.id, expected_version:d.version },
             });
             await render();
           },
@@ -497,7 +498,7 @@
             await api(base + "event_update", {
               method: "POST",
               body: {
-                id: event.id,
+                id: event.id, expected_version:event.version,
                 title: e.target.elements.namedItem("title").value,
                 content: e.target.elements.namedItem("content").value,
               },
@@ -508,7 +509,7 @@
             if (!confirm("删除此事件？")) return;
             await api(base + "event_delete", {
               method: "POST",
-              body: { id: event.id },
+              body: { id: event.id, expected_version:event.version },
             });
             await render();
           });

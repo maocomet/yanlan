@@ -71,6 +71,7 @@
   function privateClear() {
     usageTracker?.stop();
     lastTurnUI?.clear();
+    window.YanlanRecallPanels?.clearPrivateState();
     turns.clear();
     authenticated = false;
     sessionEpoch++;
@@ -1731,7 +1732,7 @@
       data.message_id
     ) {
       if (!m) {
-        m = { id: data.message_id, role: "assistant", text: "", thought: "" };
+        m = { id: data.message_id, role: "assistant", text: "", thought: "", generationId:f.id };
         c.messages.push(m);
       }
       if (event === "text.delta") {
@@ -2010,6 +2011,14 @@
 
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
+    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{
+      const current=ui.route();if(current.page!=='chat')return null;
+      const c=state.conversations.find(c=>c.id===current.cid);if(!c)return null;
+      const m=c.messages.find(m=>m.id===article.dataset.message),f=flows.get(c.id);
+      const waiting=article.hasAttribute('data-waiting');
+      return {cid:c.id,gid:m?.generationId||(waiting?f?.id:null),mid:article.dataset.message,agentId:c.partner,
+        pending:!!f&&(waiting||m?.generationId===f.id),reasoning:m?.thought||''};
+    }});
     if (route.page === "chat") {
       for (const m of state.conversations.find((c) => c.id === route.cid)
         ?.messages || []) {

@@ -575,6 +575,7 @@
   let chatFollow = true;
   const thoughtObservers = [];
   function renderChatText(element, raw, streaming = false) {
+    if(element?._reasoningElement)element=element._reasoningElement;
     if (window.YanlanPaperStream)
       return window.YanlanPaperStream.render(element, raw, streaming);
     if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw);
@@ -676,7 +677,7 @@
             !shell.hidden &&
             article
               .querySelector(".thought-trigger")
-              .getAttribute("aria-expanded") === "true" &&
+              ?.getAttribute("aria-expanded") === "true" &&
             shell.getAnimations().length
           )
             animateThought(shell, true);
@@ -696,7 +697,7 @@
   function message(m, index) {
     const id = m.id || `${conv().id}-${index}`,
       thoughtId = "thought-" + id,
-      open = expandedThoughts.has(id);
+      open = !window.YanlanRecallPanels?.active && expandedThoughts.has(id);
     const thinking = m.role === "assistant" && (m.thought || (m.pending && generation?.phase !== "sending"));
     return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
   }
@@ -743,7 +744,7 @@
               "beforeend",
               `<button class="thought-trigger" data-action="thought" aria-expanded="false" aria-busy="true" aria-controls="${esc(id)}">它在想…</button>`,
             );
-          article
+          if(!article.querySelector(".thought-shell"))article
             .querySelector(".message-head")
             .insertAdjacentHTML(
               "afterend",
@@ -754,7 +755,7 @@
           .querySelector(".thought-trigger")
           .setAttribute("aria-busy", "true");
         const shell = article.querySelector(".thought-shell");
-        if (expandedThoughts.has(article.dataset.message) && shell.hidden) {
+        if (!window.YanlanRecallPanels?.active && expandedThoughts.has(article.dataset.message) && shell.hidden) {
           article
             .querySelector(".thought-trigger")
             .setAttribute("aria-expanded", "true");
@@ -2422,6 +2423,7 @@
       clearDirty: () => {
         dirty = false;
       },
+      animatePanel:animateThought,
       setGeneration: (value) => {
         generation = value;
         syncGenerationMarker();
@@ -2435,7 +2437,7 @@
           list
             .querySelector("[data-waiting] .thought-trigger")
             ?.getAttribute("aria-expanded") === "true";
-        if (waitingOpen && c.messages.at(-1)?.role === "assistant")
+        if (!window.YanlanRecallPanels?.active && waitingOpen && c.messages.at(-1)?.role === "assistant")
           expandedThoughts.add(c.messages.at(-1).id);
         list.querySelector("[data-waiting]")?.remove();
         c.messages.forEach((m, index) => {
@@ -2463,11 +2465,12 @@
             if (thought) {
               const follow = thought._follow !== false;
               renderChatText(thought, m.thought || "", true);
-              if (follow) thought.scrollTop = thought.scrollHeight;
+              if (follow && thought.dataset.panel!=="recall") thought.scrollTop = thought.scrollHeight;
             }
           }
         });
         syncGenerationMarker();
+        window.YanlanRecallPanels?.refresh();
         if (chatFollow) list.scrollTop = list.scrollHeight;
       },
     });

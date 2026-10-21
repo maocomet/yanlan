@@ -40,6 +40,8 @@ export interface MemoryRecord {
   fixed_slot: string | null;
   append_epoch: number;
   version: number;
+  important?: boolean;
+  stored_read_policy?: string;
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
@@ -86,6 +88,16 @@ function space(section: string): string {
 export function isImportantMemory(m:Pick<MemoryRecord,'fixed_slot'|'section'|'keywords'>):boolean {
   return !!m.fixed_slot || (m.section==='INTIMACY'&&m.keywords.includes('__yanlan_intimacy_preferences'));
 }
+function memoryView(row:MemoryRecord):MemoryRecord {
+  return isImportantMemory(row)?{...row,important:true,stored_read_policy:row.read_policy,read_policy:'ALWAYS'}:{...row,important:false};
+}
+// Pre-epoch clear operations still have dated audits. Respect that recorded boundary
+// without deleting or rewriting their append rows; ambiguous legacy histories remain labelled.
+const legacyAppendLive=sql`(a.append_epoch>0 OR NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.memory_id=a.memory_id AND c.action='clear'
+  AND c.before_state->>'format' IS DISTINCT FROM '2' AND c.created_at>=a.created_at))`;
+const legacyRevisions=sql`(SELECT jsonb_agg(jsonb_build_object('old_content',r.old_content,'new_content',r.new_content,'reason',r.reason,'source',r.source))
+  FROM memory_revision_v03 r WHERE r.memory_id=memory_mutation_v03.memory_id AND r.created_at=memory_mutation_v03.created_at
+  AND memory_mutation_v03.before_state->>'format' IS DISTINCT FROM '2')`;
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 /** Independent PostgreSQL implementation of the documented memory behavior; no Android code or data is copied. */
@@ -136,16 +148,16 @@ export class ManagedMemoryService {
   async anchors(agentId:string):Promise<MemoryRecord[]> {
     await this.agent(agentId);
     const rows=await this.db.execute(sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND deleted_at IS NULL AND (fixed_slot IS NOT NULL OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb)) ORDER BY id`);
-    return rows.rows as unknown as MemoryRecord[];
+    return (rows.rows as unknown as MemoryRecord[]).map(memoryView);
   }
   async list(agentId: string, query = "", includeDeleted=false): Promise<MemoryRecord[]> {
     await this.agent(agentId);
     if (query.length > 200) fail("查询过长");
     const needle = query.toLowerCase();
     const r = await this.db.execute(
-      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND (${includeDeleted} OR m.deleted_at IS NULL) AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
+      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND (${includeDeleted} OR m.deleted_at IS NULL) AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
     );
-    return r.rows as unknown as MemoryRecord[];
+    return (r.rows as unknown as MemoryRecord[]).map(memoryView);
   }
 
 
@@ -156,7 +168,7 @@ export class ManagedMemoryService {
       WHERE agent_id=${agentId} AND deleted_at IS NULL
       AND (${o.space===undefined} OR space=${String(o.space??'')}) AND (${o.section===undefined} OR section=${String(o.section??'')})
       AND (${q}='' OR position(${q} in lower(title||' '||content||' '||keywords::text))>0
-        OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${q} in lower(a.content))>0))
+        OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} AND position(${q} in lower(a.content))>0))
       ORDER BY updated_at DESC,id DESC LIMIT ${limit}`)).rows;
   }
   private resultLimit(v:unknown,defaultLimit=20):number {
@@ -164,17 +176,17 @@ export class ManagedMemoryService {
     if(typeof v!=='number'||!Number.isInteger(v)||v<1||v>50)fail('limit必须为1到50');
     return v as number;
   }
-  async socialTool(agentId:string,action:string,raw:Record<string,unknown>):Promise<unknown> {
-    if(!['person_search','event_search','person_get'].includes(action))return this.social(agentId,action,raw);
+  async socialTool(agentId:string,action:string,raw:Record<string,unknown>,source='tool'):Promise<unknown> {
+    if(!['person_search','event_search','person_get'].includes(action))return this.social(agentId,action,raw,source);
     await this.agent(agentId);
     const limit=this.resultLimit(raw.limit),q=optionalText(raw.query,200).toLowerCase();
-    if(action==='person_search')return (await this.db.execute(sql`SELECT id,owner,data->>'name' AS name,data->'aliases' AS aliases,
+    if(action==='person_search')return (await this.db.execute(sql`SELECT id,version,owner,data->>'name' AS name,data->'aliases' AS aliases,
       left(coalesce(nullif(data->>'opinion',''),nullif(data->>'first_impression',''),data->>'met_how',''),180) AS summary
       FROM social_person_v03 WHERE agent_id=${agentId} AND deleted_at IS NULL
       AND (${raw.owner===undefined} OR owner=${String(raw.owner??'')})
       AND (${q}='' OR position(${q} in lower((data->>'name')||' '||coalesce((data->'aliases')::text,'')))>0)
       ORDER BY id DESC LIMIT ${limit}`)).rows;
-    if(action==='event_search')return (await this.db.execute(sql`SELECT e.id,e.person_id,e.title,left(e.content,180) AS snippet,e.occurred_at
+    if(action==='event_search')return (await this.db.execute(sql`SELECT e.id,e.version,e.person_id,e.title,left(e.content,180) AS snippet,e.occurred_at
       FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id
       WHERE e.agent_id=${agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL
       AND (${raw.person_id===undefined} OR e.person_id=${String(raw.person_id??'')})
@@ -183,7 +195,7 @@ export class ManagedMemoryService {
     const id=text(raw.id,100);
     const person=(await this.db.execute(sql`SELECT * FROM social_person_v03 WHERE id=${id} AND agent_id=${agentId} AND deleted_at IS NULL`)).rows[0];
     if(!person)throw new AppError('not_found',{message:'人物不属于当前助手'});
-    const events=(await this.db.execute(sql`SELECT id,title,${raw.event_id?sql`content`:sql`left(content,180) AS snippet`},occurred_at
+    const events=(await this.db.execute(sql`SELECT id,version,title,${raw.event_id?sql`content`:sql`left(content,180) AS snippet`},occurred_at
       FROM social_event_v03 WHERE person_id=${id} AND agent_id=${agentId} AND deleted_at IS NULL
       AND (${!raw.event_id} OR id=${String(raw.event_id??'')}) AND (${!raw.before} OR id<${String(raw.before??'')})
       ORDER BY id DESC LIMIT ${raw.event_id?1:limit+1}`)).rows;
@@ -204,16 +216,16 @@ export class ManagedMemoryService {
       throw new AppError("not_found", {
         message: "记忆不存在或不属于当前助手",
       });
-    const row = r.rows[0] as unknown as MemoryRecord;
+    const row = memoryView(r.rows[0] as unknown as MemoryRecord);
     if (lock) return row;
     const appends = await db.execute(
-      sql`SELECT id,content,created_at FROM memory_append_v03 WHERE memory_id=${id} AND append_epoch=${row.append_epoch} ORDER BY created_at,id`,
+      sql`SELECT a.id,a.content,a.created_at FROM memory_append_v03 a WHERE a.memory_id=${id} AND a.append_epoch=${row.append_epoch} AND ${legacyAppendLive} ORDER BY created_at,id`,
     );
-    const changes = await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE memory_id=${id} AND agent_id=${agentId} AND before_state->>'format'='2' AND action<>'create' AND action NOT LIKE 'user_opinion_%' ORDER BY id DESC LIMIT 3`);
+    const changes = await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE memory_id=${id} AND agent_id=${agentId} AND before_state->>'format'='2' AND before_state->'after'->>'append_epoch'=${String(row.append_epoch)} AND action NOT IN ('create','clear') AND coalesce(before_state->>'change_kind','')<>'withdrawal' AND action NOT LIKE 'user_opinion_%' ORDER BY (before_state->'after'->>'version')::integer DESC,id DESC LIMIT 3`);
     const revisions = changes.rows.length ? changes.rows.map(r=>{
       const p=object(r.before_state),before=p.before as Record<string,unknown>|null,after=p.after as Record<string,unknown>|null;
       return {id:r.id,operation:r.action,change_kind:p.change_kind,old_content:before?.content??'',new_content:after?.content??'',reason:p.reason,source:p.source,created_at:r.created_at};
-    }) : (await db.execute(sql`SELECT id,old_content,new_content,reason,source,created_at FROM memory_revision_v03 WHERE memory_id=${id} ORDER BY id DESC LIMIT 3`)).rows;
+    }) : row.append_epoch>0?[]:(await db.execute(sql`SELECT id,old_content,new_content,reason,source,created_at FROM memory_revision_v03 WHERE memory_id=${id} ORDER BY id DESC LIMIT 3`)).rows;
     return { ...row, appends: appends.rows, revisions };
   }
 
@@ -230,30 +242,40 @@ export class ManagedMemoryService {
     });
   }
 
+  async appendHistory(agentId:string,id:string,before?:string,limit=20) {
+    const current=await this.get(agentId,id,this.db,true,true);this.resultLimit(limit);
+    const rows=(await this.db.execute(sql`SELECT a.id,a.content,a.append_epoch,a.created_at,(a.append_epoch=${current.append_epoch} AND ${legacyAppendLive}) AS currently_active
+      FROM memory_append_v03 a WHERE memory_id=${id} AND (${!before} OR a.id<${before??''}) ORDER BY a.id DESC LIMIT ${limit+1}`)).rows;
+    return {items:rows.slice(0,limit),next_cursor:rows.length>limit?String(rows[limit-1]!.id):null};
+  }
   async history(agentId:string,id:string,before?:string,limit=20) {
     const current=await this.get(agentId,id,this.db,true,true);
     this.resultLimit(limit);
-    const rows=(await this.db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03
+    const rows=(await this.db.execute(sql`SELECT id,action,before_state,created_at,${legacyRevisions} AS legacy_revisions FROM memory_mutation_v03
       WHERE agent_id=${agentId} AND memory_id=${id} AND action NOT LIKE 'user_opinion_%'
-      AND (${before===undefined} OR id<${before??''}) ORDER BY id DESC LIMIT ${limit+1}`)).rows;
+      AND (${before===undefined} OR (CASE WHEN before_state->>'format'='2' THEN (before_state->'after'->>'version')::integer ELSE 0 END,id) <
+        (SELECT CASE WHEN c.before_state->>'format'='2' THEN (c.before_state->'after'->>'version')::integer ELSE 0 END,c.id FROM memory_mutation_v03 c WHERE c.id=${before??''} AND c.agent_id=${agentId} AND c.memory_id=${id}))
+      ORDER BY CASE WHEN before_state->>'format'='2' THEN (before_state->'after'->>'version')::integer ELSE 0 END DESC,id DESC LIMIT ${limit+1}`)).rows;
     return {current_version:current.version,items:rows.slice(0,limit).map(r=>this.historyEntry(r)),next_cursor:rows.length>limit?String(rows[limit-1]!.id):null};
   }
   private historyEntry(r:Record<string,unknown>) {
     const payload=object(r.before_state),modern=payload.format===2;
-    const before=modern?payload.before:payload;
-    const after=modern?payload.after:null;
-    return {id:r.id,operation:r.action,created_at:r.created_at,source:payload.source??'legacy_unknown',reason:payload.reason??'',
+    const original=Array.isArray(r.legacy_revisions)&&r.legacy_revisions.length===1?object(r.legacy_revisions[0]):null;
+    const before=modern?payload.before:original?{...payload,content:original.old_content}:payload;
+    const after=modern?payload.after:original?{content:original.new_content}:null;
+    return {id:r.id,operation:r.action,created_at:r.created_at,source:payload.source??original?.source??'legacy_unknown',reason:payload.reason??original?.reason??'',
       before,after,change_kind:payload.change_kind,restored_from:payload.restored_from,restorable:modern&&!!after,legacy:!modern};
   }
   async historyDetail(agentId:string,id:string,historyId:string,db:DbClient=this.db) {
     await this.get(agentId,id,db,true,true);
-    const r=(await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE id=${historyId} AND agent_id=${agentId} AND memory_id=${id} AND action NOT LIKE 'user_opinion_%'`)).rows[0];
+    const r=(await db.execute(sql`SELECT id,action,before_state,created_at,${legacyRevisions} AS legacy_revisions FROM memory_mutation_v03 WHERE id=${historyId} AND agent_id=${agentId} AND memory_id=${id} AND action NOT LIKE 'user_opinion_%'`)).rows[0];
     if(!r)throw new AppError('not_found',{message:'历史版本不存在'});
     return this.historyEntry(r);
   }
   async toolGet(agentId:string,o:Record<string,unknown>) {
     const id=text(o.id,100);
     if(o.history_id)return this.historyDetail(agentId,id,text(o.history_id,100));
+    if(o.view==='append_history')return this.appendHistory(agentId,id,o.before?text(o.before,100):undefined,this.resultLimit(o.limit));
     if(o.view==='history'){
       const page=await this.history(agentId,id,o.before?text(o.before,100):undefined,this.resultLimit(o.limit));
       return {...page,items:page.items.map(({before:prior,after,...r})=>({...r,old_snippet:String((prior as Record<string,unknown>|null)?.content??'').slice(0,180),new_snippet:String((after as Record<string,unknown>|null)?.content??'').slice(0,180)}))};
@@ -262,7 +284,7 @@ export class ManagedMemoryService {
   }
   private async checkpoint(agentId:string,id:string,db:DbClient,includeDeleted=false) {
     const memory=await this.get(agentId,id,db,true,includeDeleted);
-    const appends=(await db.execute(sql`SELECT id,content,created_at FROM memory_append_v03 WHERE memory_id=${id} AND append_epoch=${memory.append_epoch} ORDER BY created_at,id`)).rows;
+    const appends=(await db.execute(sql`SELECT a.id,a.content,a.created_at FROM memory_append_v03 a WHERE a.memory_id=${id} AND a.append_epoch=${memory.append_epoch} AND ${legacyAppendLive} ORDER BY created_at,id`)).rows;
     return {...memory,appends};
   }
   private async recordChange(db:DbClient,agentId:string,id:string,action:string,before:unknown,after:unknown,source:string,reason='',details:Record<string,unknown>={}) {
@@ -270,12 +292,12 @@ export class ManagedMemoryService {
       VALUES(${ulid()},${agentId},${id},${action},${JSON.stringify({format:2,before,after,source,reason,...details})}::jsonb)`);
   }
   private conflict():never {throw new AppError('conflict',{message:'记忆版本已变化，请重新读取后再修改',userMessage:'记忆已被更新，请重新读取后再保存'});}
-  private async proposal(db:DbClient,agentId:string,action:string,o:Record<string,unknown>) {
+  private async proposal(db:DbClient,agentId:string,action:string,o:Record<string,unknown>,source:string) {
     const count=(await db.execute(sql`SELECT count(*)::int AS n FROM memory_mutation_v03 p WHERE p.agent_id=${agentId} AND p.action='user_opinion_proposal' AND p.created_at>now()-interval '1 day'
       AND NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.agent_id=p.agent_id AND c.action='user_opinion_confirmed' AND c.before_state->>'proposal_id'=p.id)`)).rows[0]?.n;
     if(Number(count)>=50)throw new AppError('conflict',{message:'待确认观点过多，请用户先处理'});
     const id=ulid();await db.execute(sql`INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state)
-      VALUES(${id},${agentId},${String(o.id??id)},'user_opinion_proposal',${JSON.stringify({action,request:o,source:'tool'})}::jsonb)`);
+      VALUES(${id},${agentId},${String(o.id??id)},'user_opinion_proposal',${JSON.stringify({action,request:o,source,base_snapshot:action==='create'?null:await this.checkpoint(agentId,String(o.id),db)})}::jsonb)`);
     return {requires_user_confirmation:true,proposal_id:id,modified:false};
   }
   async proposals(agentId:string) {
@@ -283,6 +305,15 @@ export class ManagedMemoryService {
     return (await this.db.execute(sql`SELECT p.id,p.before_state,p.created_at FROM memory_mutation_v03 p WHERE p.agent_id=${agentId} AND p.action='user_opinion_proposal' AND p.created_at>now()-interval '1 day'
       AND NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.agent_id=p.agent_id AND c.action='user_opinion_confirmed' AND c.before_state->>'proposal_id'=p.id)
       ORDER BY p.id DESC LIMIT 50`)).rows;
+  }
+  async rejectProposal(agentId:string,id:string,userId:string) {
+    return this.db.transaction(async db=>{
+      const p=(await db.execute(sql`SELECT id,memory_id FROM memory_mutation_v03 WHERE id=${id} AND agent_id=${agentId} AND action='user_opinion_proposal' FOR UPDATE`)).rows[0];
+      if(!p)throw new AppError('not_found',{message:'观点提案不存在'});
+      const existing=(await db.execute(sql`SELECT id FROM memory_mutation_v03 WHERE action='user_opinion_confirmed' AND agent_id=${agentId} AND before_state->>'proposal_id'=${id}`)).rows;
+      if(!existing.length)await db.execute(sql`INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state) VALUES(${ulid()},${agentId},${String(p.memory_id)},'user_opinion_confirmed',${JSON.stringify({proposal_id:id,user_id:userId,outcome:'rejected'})}::jsonb)`);
+      return {decided:true};
+    });
   }
   async confirmProposal(agentId:string,id:string,userId:string) {
     return this.db.transaction(async db=>{
@@ -308,7 +339,7 @@ export class ManagedMemoryService {
       const policy=String(o.read_policy??'RECALL'),keys=keywords(o.keywords??[]),content=text(o.content),title=text(o.title,200);
       if(keys.some(k=>k.startsWith('__yanlan_')))fail('系统资料标记不能用于新建普通记忆');
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
-      if(section==='USER_OPINIONS'&&source==='tool')return this.proposal(db,agentId,action,o);
+      if(section==='USER_OPINIONS'&&!source.startsWith('user:'))return this.proposal(db,agentId,action,o,source);
       const id=ulid();
       await db.execute(sql`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) VALUES(${id},${agentId},${space(section)},${section},${OPINIONS.includes(section)?'OPINION':'NORMAL'},${title},${content},${JSON.stringify(keys)}::jsonb,${policy})`);
       await this.recordChange(db,agentId,id,action,null,await this.checkpoint(agentId,id,db),source);
@@ -317,7 +348,7 @@ export class ManagedMemoryService {
     const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
     if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
-    if(old.section==='USER_OPINIONS'&&source==='tool')return this.proposal(db,agentId,action,o);
+    if(old.section==='USER_OPINIONS'&&!source.startsWith('user:'))return this.proposal(db,agentId,action,o,source);
     let reason=typeof o.reason==='string'?o.reason:'';
     if(action==='append'){
       await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch) VALUES(${ulid()},${id},${text(o.content)},${old.append_epoch})`);
@@ -357,7 +388,8 @@ export class ManagedMemoryService {
         await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at) VALUES(${ulid()},${id},${String(item.content)},${old.append_epoch+1},${new Date(String(item.created_at))})`);
       if(old.type==='OPINION')await db.execute(sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${String(target!.content)},${reason},${source+':restore'})`);
     }
-    await db.execute(sql`UPDATE managed_memory SET version=version+1,updated_at=now() WHERE id=${id} AND agent_id=${agentId} AND version=${old.version}`);
+    const bumped=await db.execute(sql`UPDATE managed_memory SET version=version+1,updated_at=now() WHERE id=${id} AND agent_id=${agentId} AND version=${old.version} RETURNING version`);
+    if(bumped.rows.length!==1)this.conflict();
     const after=action==='delete'?{...old,deleted_at:new Date().toISOString(),version:old.version+1}:await this.checkpoint(agentId,id,db);
     await this.recordChange(db,agentId,id,action,old,after,source,reason,{change_kind:o.change_kind,restored_from:o.history_id});
     return action==='delete'?{deleted:true,version:old.version+1}:this.get(agentId,id,db);
@@ -366,6 +398,7 @@ export class ManagedMemoryService {
     agentId: string,
     action: string,
     raw: unknown,
+    source='tool',
   ): Promise<unknown> {
     await this.agent(agentId);
     const o = object(raw);
@@ -431,6 +464,7 @@ export class ManagedMemoryService {
             )
           ).rows,
         };
+      if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==r.rows[0]!.version)this.conflict();
       if (action.endsWith("_delete"))
         await db.execute(
           sql`UPDATE ${table} SET deleted_at=now(),updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
@@ -455,9 +489,9 @@ export class ManagedMemoryService {
           sql`UPDATE social_person_v03 SET data=${JSON.stringify(data)}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
         );
       } else fail("未知社交操作");
-      await db.execute(
-        sql`INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state) VALUES(${ulid()},${agentId},${id},${"social_" + action},${JSON.stringify(r.rows[0])}::jsonb)`,
-      );
+      const bumped=await db.execute(sql`UPDATE ${table} SET version=version+1 WHERE id=${id} AND agent_id=${agentId} AND version=${Number(o.expected_version)} RETURNING *`);
+      if(bumped.rows.length!==1)this.conflict();
+      await this.recordChange(db,agentId,id,'social_'+action,r.rows[0],bumped.rows[0],source);
       return { success: true, id };
     });
   }
@@ -496,7 +530,7 @@ export class ManagedMemoryService {
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
-      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch ORDER BY a.created_at,a.id`,
+      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} ORDER BY a.created_at,a.id`,
     );
     for (const memory of memories) {
       if(isImportantMemory(memory))memory.read_policy="ALWAYS";
@@ -631,8 +665,8 @@ export function registerMemoryTools(
           : name === "memory_get"
             ? await service.toolGet(id, o)
             : name.startsWith("social_")
-              ? await service.socialTool(id, name.slice(7), o)
-              : await service.mutate(id, name.slice(7), o);
+              ? await service.socialTool(id, name.slice(7), o,"tool:"+ctx.toolCallId)
+              : await service.mutate(id, name.slice(7), o,"tool:"+ctx.toolCallId);
       return { status: "completed", result };
     });
 }

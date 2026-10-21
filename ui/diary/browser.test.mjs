@@ -160,6 +160,15 @@ const backend = http.createServer(async (req, res) => {
     logged = false;
     return answer(res, 200, {});
   }
+  const recallRoute=path.match(/^\/conversations\/([^/]+)\/generations\/([^/]+)\/memory-snapshot$/);
+  if(recallRoute){
+    const g=data.generations.get(recallRoute[2]);if(!g||g.cid!==recallRoute[1])return answer(res,404,{error:{code:'not_found'}});
+    const memory=g.userContent==='paper-ui-no-reason'?{status:'disabled',items:[]}:{status:'available',items:[
+      {id:'fixture-always',title:'虚构固定资料',section:'AI_PROFILE',policy:'ALWAYS',content:'FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',memory_version:1},
+      {id:'fixture-recall',title:'虚构海边事件',section:'DAILY',policy:'RECALL',content:'FROZEN_PRIVATE_FIXTURE：仅供验收的虚构关键词记忆。',matched_keyword:'海边'},
+    ],truncated:false};
+    return answer(res,200,{generation_id:g.id,conversation_id:g.cid,agent_id:data.conversations.find(c=>c.id===g.cid).agent_id,memory});
+  }
   if (path === "/attachments/limits") return answer(res,200,{limits:{max_file_bytes:64*1024*1024,max_image_pixels:120000000}});
   if (path === "/me/usage/today")
     return answer(res, 200, { usage: { seconds: 125, timezone: "UTC" } });
@@ -270,6 +279,19 @@ const backend = http.createServer(async (req, res) => {
       data.links[id] = [{ mcp_server_id: "s1", enabled: input.enabled }];
       return answer(res, 200, { mcp_link: data.links[id][0] });
     }
+    if(suffix==='/memory-proposals')return answer(res,200,{proposals:data.fixtureProposals||[]});
+    const decision=suffix.match(/^\/memory-proposals\/([^/]+)\/(confirm|reject)$/);
+    if(decision&&req.method==='POST'){
+      const proposal=(data.fixtureProposals||[]).find(p=>p.id===decision[1]);
+      if(decision[2]==='confirm'&&proposal){const m=data.memories.find(m=>m.id===proposal.before_state.request.id);m.content=proposal.before_state.request.new_content;m.version++;}
+      data.fixtureProposals=(data.fixtureProposals||[]).filter(p=>p.id!==decision[1]);return answer(res,200,{decided:true});
+    }
+    const history=suffix.match(/^\/memories\/([^/]+)\/history$/);
+    if(history){const memory=data.memories.find(m=>m.id===history[1]);const all=data.fixtureHistory||[],start=url.searchParams.get('before')?all.findIndex(h=>h.id===url.searchParams.get('before'))+1:0;
+      return answer(res,200,{current_version:memory.version,items:all.slice(start,start+10),next_cursor:all.length>start+10?all[start+9].id:null});}
+    const restore=suffix.match(/^\/memories\/([^/]+)\/restore$/);
+    if(restore&&req.method==='POST'){const memory=data.memories.find(m=>m.id===restore[1]);if(input.expected_version!==memory.version)return answer(res,409,{error:{code:'conflict'}});
+      const h=data.fixtureHistory.find(h=>h.id===input.history_id);memory.content=h[input.side].content;memory.version++;data.fixtureRestoreRequest=input;return answer(res,200,{memory});}
     if (suffix === "/memories" || suffix === "/memories/anchors")
       return answer(res, 200, { memories: data.memories });
     if (suffix === "/memories/create") {
@@ -1074,6 +1096,10 @@ try {
       data.settings.a1.tools.memory_query === true &&
       data.settings.a2.memory === "off",
   );
+  data.memories=['AI_PROFILE','USER_PROFILE','ANNIVERSARIES','INTIMACY'].map(section=>({id:'fixture-'+section,agent_id:'a1',section,title:section,content:'虚构当前资料',type:'NORMAL',version:13,keywords:section==='INTIMACY'?['__yanlan_intimacy_preferences']:[],fixed_slot:section==='INTIMACY'?null:section,read_policy:'ALWAYS',appends:[],revisions:[]}));
+  data.memories.push({id:'fixture-user-opinion',agent_id:'a1',section:'USER_OPINIONS',title:'虚构用户观点',content:'虚构原观点',type:'OPINION',version:1,keywords:[],read_policy:'ALWAYS',fixed_slot:null,appends:[],revisions:[]});
+  data.fixtureHistory=Array.from({length:12},(_,i)=>({id:'history-'+i,operation:'update',created_at:'2026-10-21T01:00:00Z',source:'user:fixture',restorable:true,legacy:false,before:{content:'虚构历史修改前 '+(12-i),appends:[]},after:{content:'虚构历史修改后 '+(12-i),appends:[]}}));
+  data.fixtureProposals=[{id:'fixture-proposal',before_state:{base_snapshot:{content:'虚构原观点'},request:{id:'fixture-user-opinion',title:'虚构观点提案',expected_version:1,new_content:'用户确认的虚构新观点',reason:'仅为验收的虚构提案'}}}];
   await p.locator("[data-action=zone][data-id=stars]").click();
   await p.locator(".memory-scene").waitFor();
   check(
@@ -1088,6 +1114,23 @@ try {
         (n) => getComputedStyle(n).backgroundColor === "rgb(245, 245, 242)",
       ),
   );
+  await p.locator('[data-slot=AI_PROFILE]').click();await p.locator('.memory-text').waitFor();
+  await p.locator('.memory-card-actions summary').click();await p.locator('[data-history]').click();
+  await p.locator('[data-history-list] details').first().waitFor();await p.locator('[data-history-list] summary').first().click();
+  await p.screenshot({path:'/tmp/yanlan-memory-history-phone.png'});
+  await p.locator('[data-history-more]').click();await p.waitForFunction(()=>document.querySelectorAll('[data-history-list]>details').length===12);
+  check('memory history reads older pages on demand',await p.locator('[data-history-list]>details').count()===12);
+  await p.locator('[data-history-list]>details').first().getByRole('button',{name:'恢复修改后版本'}).click();
+  await p.waitForFunction(()=>document.querySelector('.memory-text')?.textContent==='虚构历史修改后 12');
+  check('history restore sends the displayed current version and affects only the selected memory',data.fixtureRestoreRequest.expected_version===13&&data.memories.find(m=>m.id==='fixture-USER_PROFILE').content==='虚构当前资料');
+  await p.keyboard.press('Escape');await p.locator('[data-proposals]').click();
+  await p.locator('.memory-card').getByRole('button',{name:'确认这次修改'}).waitFor();
+  check('user opinion proposal is shown before applying any change',data.memories.find(m=>m.id==='fixture-user-opinion').content==='虚构原观点');
+  await p.screenshot({path:'/tmp/yanlan-memory-confirmation-phone.png'});
+  await p.locator('.memory-card').getByRole('button',{name:'确认这次修改'}).click();
+  await p.getByText('没有待确认的观点。',{exact:true}).waitFor();
+  check('independent user confirmation applies the displayed proposal',data.memories.find(m=>m.id==='fixture-user-opinion').content==='用户确认的虚构新观点');
+  await p.keyboard.press('Escape');
   await p.screenshot({ path: "/tmp/yanlan-diary-unified-memory.png" });
   await p.locator(".memory-scene [data-live-home]").click();
   await p.waitForURL("**/#home");
@@ -1365,11 +1408,10 @@ try {
   await p.locator(".thought-trigger[aria-busy=true]").last().waitFor();
   const thinking = p.locator(".thought-trigger[aria-busy=true]").last();
   check(
-    "waiting entry appears before public reasoning tokens",
+    "pending generation expands the real reasoning panel by default before tokens",
     (await p.locator(".ink-status").count()) === 1 &&
-      (await thinking.getAttribute("aria-expanded")) === "false",
+      (await thinking.getAttribute("aria-expanded")) === "true",
   );
-  await thinking.click();
   await p.waitForFunction(() =>
     document
       .querySelector(".message.assistant:last-child .thought")
@@ -1379,6 +1421,19 @@ try {
     "real reasoning chunks arrive before body completes",
     !(await p.locator(".message-text").last().innerText()).includes('最后一行'),
   );
+  check('opening chat and receiving SSE do not fetch private recall snapshots',!data.calls.some(c=>c.path.endsWith('/memory-snapshot')));
+  const recallButton=p.locator('.message.assistant').last().locator('[data-action=recall]');
+  const headBefore=await p.locator('.message.assistant').last().locator('.message-head').boundingBox();
+  await recallButton.click();await p.locator('.message.assistant').last().locator('.recall-content').getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  check('recall and reasoning share exactly one panel with mutually exclusive aria state',await p.locator('.message.assistant').last().locator('.thought-shell').count()===1 && await recallButton.getAttribute('aria-expanded')==='true' && await thinking.getAttribute('aria-expanded')==='false');
+  await p.waitForFunction(()=>document.querySelector('.message.assistant:last-child .reasoning-content')?.textContent.includes('公开摘要 44'));
+  check('real reasoning accumulates while recall stays selected',await recallButton.getAttribute('aria-expanded')==='true' && await p.locator('.reasoning-content').last().isHidden());
+  const headAfter=await p.locator('.message.assistant').last().locator('.message-head').boundingBox();
+  check('panel switching does not change header dimensions',Math.abs(headBefore.height-headAfter.height)<1);
+  await p.screenshot({path:'/tmp/yanlan-memory-recall-phone.png'});
+  await thinking.click();
+  check('switching back reveals all accumulated real reasoning',await thinking.getAttribute('aria-expanded')==='true' && (await p.locator('.reasoning-content').last().innerText()).includes('公开摘要 44'));
+  check('private recall text never enters diagnostics or browser storage',await p.evaluate(()=>!JSON.stringify(window.YanlanDiagnostics.report('day')).includes('FROZEN_PRIVATE_FIXTURE') && !JSON.stringify({...localStorage,...sessionStorage}).includes('FROZEN_PRIVATE_FIXTURE')));
   await p.locator(".thought-trigger").last().click();
   await p.waitForFunction(() =>
     document
@@ -1452,6 +1507,19 @@ try {
     "reload restores saved public reasoning",
     (await p.locator(".thought").last().innerText()).includes("正文之后"),
   );
+  const readsBefore=data.calls.filter(c=>c.path.endsWith('/memory-snapshot')).length;
+  await p.route('**/memory-snapshot',r=>r.abort());
+  await p.locator('.message.assistant').last().locator('[data-action=recall]').click();
+  await p.locator('.recall-content').last().getByRole('button',{name:'重试',exact:true}).waitFor();
+  check('offline snapshot load has a retry state without resending chat',data.calls.filter(c=>c.path.endsWith('/memory-snapshot')).length===readsBefore);
+  await p.unroute('**/memory-snapshot');await p.locator('.recall-content').last().getByRole('button',{name:'重试',exact:true}).click();
+  await p.locator('.recall-content').last().getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  check('refresh retrieves the same generation snapshot on explicit click',data.calls.filter(c=>c.path.endsWith('/memory-snapshot')).length===readsBefore+1);
+  await p.emulateMedia({reducedMotion:'reduce'});
+  const reducedThought=p.locator('.message.assistant').last().locator('[data-action=thought]');await reducedThought.focus();await p.keyboard.press('Enter');
+  check('keyboard switches the common panel with reduced motion and correct aria state',await reducedThought.getAttribute('aria-expanded')==='true' && await p.locator('.thought-shell').last().evaluate(n=>n.getAnimations().length===0));
+  await p.emulateMedia({reducedMotion:'no-preference'});
+
   await p.route('**/generations/*/stream',async route=>{await new Promise(r=>setTimeout(r,4200));await route.abort().catch(()=>{});});
   // Drop more than the old four-retry budget. Complete on the server while offline.
   let networkBlocked=false, failFinalRead=false, finalReadFailures=0;
@@ -1489,6 +1557,10 @@ try {
   check('external mode uses thinking status after acceptance',await p.locator('.ink-status-label').innerText()==='思考中');
   await p.getByText('回复中',{exact:true}).waitFor();
   check('external public text delta changes status to replying',await p.locator('.ink-status-label').innerText()==='回复中');
+  await p.locator('.message.assistant').last().locator('[data-action=recall]').click();
+  await p.locator('.recall-content').last().getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  check('external reply recall is scoped to its own generation',await p.locator('.message.assistant').last().locator('[data-action=recall]').getAttribute('aria-expanded')==='true');
+
   data.pref.data.diary_v1.active={};
   await p.reload();await p.locator('.conversation').waitFor();
   await p.getByLabel('发送消息',{exact:true}).waitFor();
@@ -1520,9 +1592,12 @@ try {
     (await p
       .locator(".message.assistant")
       .last()
-      .locator(".thought-trigger,.thought")
+      .locator(".thought-trigger:visible,.reasoning-content:visible")
       .count()) === 0,
   );
+  await p.locator('.message.assistant').last().locator('[data-action=recall]').click();
+  await p.locator('.recall-content').last().getByText('该轮未启用记忆',{exact:true}).waitFor();
+  check('disabled memory has an accurate empty state and does not invent remembered content',!(await p.locator('.recall-content').last().innerText()).includes('FROZEN_PRIVATE_FIXTURE'));
   await p.getByLabel("消息", { exact: true }).fill("paper-ui-error");
   await click("send");
   await p.getByLabel("发送消息", { exact: true }).waitFor();
@@ -1718,6 +1793,7 @@ try {
   check('archive menu permanently deletes only chosen fixture conversation',!data.conversations.some(c=>c.id==='purge-fixture') && data.conversations.length>0);
   await nav("settings");
   await click("live-logout");
+  check('logout removes private recall DOM and leaves no persisted recall body',await p.evaluate(()=>!document.body.textContent.includes('FROZEN_PRIVATE_FIXTURE')&&!JSON.stringify({...localStorage,...sessionStorage}).includes('FROZEN_PRIVATE_FIXTURE')));
   await p.locator("#live-login").waitFor();
   check(
     "logout clears private screens and session drafts",

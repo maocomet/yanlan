@@ -166,3 +166,12 @@ body[data-mode="live"] .composer-note {
 .reply-footer{animation:reply-meta-appear 220ms ease-out}
 @keyframes reply-meta-appear{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.reply-footer{animation:none}}
+/* The same lightweight accordion hosts both public reasoning and private recall. */
+.message-head .recall-trigger{margin-left:0;font-size:11.5px;color:#7c8278;padding:4px 0;min-height:32px}
+.thought .reasoning-content[hidden],.thought .recall-content[hidden]{display:none!important}
+.recall-content{font-size:var(--thought-font);line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
+.recall-content h4{font-size:inherit;font-weight:500;margin:10px 0 4px}
+.recall-content small{display:block;font-size:.92em}
+.recall-item{margin:8px 0}
+.recall-text{white-space:pre-wrap;margin:3px 0}
+.message-head .thought-trigger:focus-visible,.message-head .recall-trigger:focus-visible{outline:1px dashed currentColor;outline-offset:3px}

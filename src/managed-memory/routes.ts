@@ -40,6 +40,10 @@ export function registerManagedMemoryRoutes(
     await authorize(req,reply);
     return {memories:await service.anchors(params(req.params).agentId)};
   });
+  app.get(base+'/memories/:id/append-history',async(req,reply)=>{
+    await authorize(req,reply);const p=params(req.params),q=req.query as {before?:string;limit?:string};
+    return service.appendHistory(p.agentId,p.id,q.before,Number(q.limit??20));
+  });
   app.get(base+'/memories/:id/history',async(req,reply)=>{
     await authorize(req,reply);const p=params(req.params),q=req.query as {before?:string;limit?:string};
     return service.history(p.agentId,p.id,q.before,Number(q.limit??20));
@@ -54,6 +58,10 @@ export function registerManagedMemoryRoutes(
   });
   app.get(base+'/memory-proposals',async(req,reply)=>{
     await authorize(req,reply);return {proposals:await service.proposals(params(req.params).agentId)};
+  });
+  app.post(base+'/memory-proposals/:id/reject',async(req,reply)=>{
+    const session=await authorize(req,reply),p=params(req.params);
+    return service.rejectProposal(p.agentId,p.id,session.userId);
   });
   app.post(base+'/memory-proposals/:id/confirm',async(req,reply)=>{
     const session=await authorize(req,reply),p=params(req.params);
@@ -73,6 +81,6 @@ export function registerManagedMemoryRoutes(
   app.post(base + "/social/:action", async (req,reply) => {
     await authorize(req,reply);
     const p = req.params as { agentId: string; action: string };
-    return { result: await service.social(p.agentId, p.action, req.body) };
+    return { result: await service.social(p.agentId, p.action, req.body,"user:"+requireSession(req).userId) };
   });
 }

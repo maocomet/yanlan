@@ -16,7 +16,7 @@ const event={title:string('事件标题',200),content:string('事件正文'),key
 const owner=enumeration('ASSISTANT是助手认识的人；USER是用户认识的人',['ASSISTANT','USER']);
 const specs:Array<[string,string,Record<string,Schema>,string[]]>= [
  ['memory_search','摘要搜索或浏览当前助手的记忆；完整内容通过 memory_get 读取。',{query:string('匹配标题、当前正文、关键词和有效追加内容',200),space:enumeration('记忆空间',['LINK','EXISTENCE','DAILY']),section:enumeration('分类',MEMORY_SECTIONS),limit},[]],
- ['memory_get','读取当前完整记忆、有效追加和最近三条修订；view=history 按需分页读取完整历史。',{id,view:enumeration('默认current；history读取历史',['current','history']),before:id,history_id:id,limit},['id']],
+ ['memory_get','读取当前完整记忆、有效追加和最近三条修订；view=history 按需分页读取完整历史。',{id,view:enumeration('默认current；history读取版本；append_history读取保留的全部追加历史',['current','history','append_history']),before:id,history_id:id,limit},['id']],
  ['memory_create','创建非固定记忆；空间及类型由分类派生。固定资料应更新，RECALL需关键词。',{section:enumeration('非固定分类',ordinary),...metadata,content:string('正文')},['section','title','content']],
  ['memory_update','更新普通记忆；固定资料仅更新正文和保留稳定元数据。观点使用 memory_change_opinion。',{id,expected_version:version,...metadata,content:string('新正文'),section:enumeration('非固定分类',ordinary)},['id','expected_version']],
  ['memory_append','向现有记忆追加补充记录，时间由服务器提供。',{id,expected_version:version,content:string('补充正文')},['id','expected_version','content']],
@@ -26,11 +26,11 @@ const specs:Array<[string,string,Record<string,Schema>,string[]]>= [
  ['social_person_search','按姓名或别名搜索当前助手认识的人，返回摘要。',{query:string('查询',200),owner,limit},[]],
  ['social_person_get','读取当前助手的人物详情及有界事件；event_id按需读取某个完整事件。',{id,event_id:id,limit,before:id},['id']],
  ['social_person_create','创建属于当前助手的人物，owner区分助手与用户的社交资料。',{owner,...person},['owner','name']],
- ['social_person_update','修改指定人物的已提供字段，空字符串或空列表清除可选资料。',{id,...person},['id']],
- ['social_person_delete','软删除当前助手的人物；其事件不再自动召回，历史保留。',{id},['id']],
+ ['social_person_update','修改指定人物的已提供字段，空字符串或空列表清除可选资料。',{id,expected_version:version,...person},['id','expected_version']],
+ ['social_person_delete','软删除当前助手的人物；其事件不再自动召回，历史保留。',{id,expected_version:version},['id','expected_version']],
  ['social_event_create','为当前助手的指定人物添加事件。',{person_id:id,...event},['person_id','title','content']],
- ['social_event_update','修改当前助手的已有事件中已提供的字段。',{id,...event},['id']],
- ['social_event_delete','软删除当前助手的指定事件，历史保留。',{id},['id']],
+ ['social_event_update','修改当前助手的已有事件中已提供的字段。',{id,expected_version:version,...event},['id','expected_version']],
+ ['social_event_delete','软删除当前助手的指定事件，历史保留。',{id,expected_version:version},['id','expected_version']],
  ['social_event_search','摘要搜索当前助手的人物事件，完整事件通过 social_person_get 按需读取。',{query:string('查询',200),person_id:id,limit},[]],
 ];
 export const MEMORY_TOOL_NAMES=specs.map(([name])=>name);

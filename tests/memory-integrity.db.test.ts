@@ -16,6 +16,7 @@ it('clear removes old append content from current reads and automatic recall wit
  await write(a,'append',{id:m.id,content:'fictional old append'});
  await write(a,'clear',{id:m.id});
  expect((await s.get(a,m.id)).appends).toEqual([]);
+ expect(JSON.stringify(await s.get(a,m.id))).not.toContain('fictional old');
  expect(JSON.stringify(await recall())).not.toContain('fictional old');
  expect((await t.pool.query('select count(*)::int n from memory_append_v03 where memory_id=$1',[m.id])).rows[0].n).toBe(1);
  await write(a,'update',{id:m.id,content:'fictional new body'});
@@ -78,4 +79,62 @@ it('all four important cards preserve identity, reject deletion and duplicate cr
  }
  await expect(write(a,'create',{section:'INTIMACY',title:'duplicate',content:'x',read_policy:'ALWAYS',keywords:['__yanlan_intimacy_preferences']})).rejects.toThrow();
  await s.ensureFixed(a);expect(await s.anchors(a)).toHaveLength(4);
+});
+it('stale user opinion proposals cannot overwrite an explicit newer edit and can be rejected',async()=>{
+ const m=await s.mutate(a,'create',{section:'USER_OPINIONS',title:'虚构社会观点',content:'initial',read_policy:'ALWAYS'},'user:fixture')as{id:string};
+ const p=await s.mutate(a,'change_opinion',{id:m.id,expected_version:1,new_content:'guess',reason:'claimed consent',change_kind:'change'})as{proposal_id:string};
+ await s.mutate(a,'change_opinion',{id:m.id,expected_version:1,new_content:'explicit user text',reason:'用户明确编辑',change_kind:'correction'},'user:fixture');
+ await expect(s.confirmProposal(a,p.proposal_id,'fixture')).rejects.toThrow();expect((await s.get(a,m.id)).content).toBe('explicit user text');
+ await s.rejectProposal(a,p.proposal_id,'fixture');expect(await s.proposals(a)).toEqual([]);
+ await s.confirmProposal(a,p.proposal_id,'fixture');expect((await s.get(a,m.id)).content).toBe('explicit user text');
+});
+it('distinguishes all opinion changes and withdrawal while retaining old append and opinion history',async()=>{
+ const m=await write(a,'create',{section:'AI_OPINIONS',title:'虚构哲学及审美',content:'first',read_policy:'ALWAYS'})as{id:string};
+ for(const kind of ['fact_update','correction','change'])await s.mutate(a,'change_opinion',{id:m.id,expected_version:(await s.get(a,m.id)).version,new_content:kind,reason:'fictional evidence '+kind,change_kind:kind});
+ await write(a,'append',{id:m.id,content:'past supplement'});
+ await s.mutate(a,'change_opinion',{id:m.id,expected_version:(await s.get(a,m.id)).version,new_content:'',reason:'明确撤回虚构观点',change_kind:'withdrawal'});
+ expect((await s.get(a,m.id)).appends).toEqual([]);expect((await s.get(a,m.id)).content).toBe('');
+ expect((await t.pool.query('select count(*)::int n from memory_revision_v03 where memory_id=$1',[m.id])).rows[0].n).toBe(4);
+ expect((await s.history(a,m.id)).items.filter(h=>h.operation==='change_opinion').map(h=>h.change_kind)).toEqual(['withdrawal','change','correction','fact_update']);
+});
+it('bounds social search and person event details without changing management responses',async()=>{
+ const person=await s.social(a,'person_create',{owner:'ASSISTANT',name:'fictional',opinion:'private full body '.repeat(60)})as{id:string};
+ for(let n=0;n<24;n++)await s.social(a,'event_create',{person_id:person.id,title:'event '+n,content:'long fictional event '.repeat(50),keywords:['fixture']});
+ const summaries=await s.socialTool(a,'event_search',{person_id:person.id})as Array<Record<string,unknown>>;expect(summaries).toHaveLength(20);expect(summaries.every(e=>!e.content&&String(e.snippet).length<=180)).toBe(true);
+ const detail=await s.socialTool(a,'person_get',{id:person.id,limit:2})as{events:unknown[];has_more:boolean};expect(detail.events).toHaveLength(2);expect(detail.has_more).toBe(true);
+ const full=await s.socialTool(a,'person_get',{id:person.id,event_id:summaries[0]!.id})as{events:Array<{content:string}>};expect(full.events[0]!.content.length).toBeGreaterThan(180);
+ expect((await s.social(a,'person_get',{id:person.id})as{events:unknown[]}).events).toHaveLength(24);
+});
+it('soft-deleted memories retain their history and can be restored without erasing the deletion audit',async()=>{
+ const m=await write(a,'create',{section:'DAILY',title:'fixture',content:'before deletion',read_policy:'ALWAYS'})as{id:string};
+ await write(a,'delete',{id:m.id});await expect(s.get(a,m.id)).rejects.toThrow();
+ const page=await s.history(a,m.id);expect(page.items[0]!.operation).toBe('delete');
+ await s.mutate(a,'restore',{id:m.id,expected_version:page.current_version,history_id:page.items[0]!.id},'user:fixture');
+ expect((await s.get(a,m.id)).content).toBe('before deletion');expect((await s.history(a,m.id)).items.map(h=>h.operation)).toEqual(['restore','delete','create']);
+});
+
+it('honors clears recorded before append epochs existed without erasing legacy append history',async()=>{
+ const m=(await s.anchors(a))[0]!;
+ await t.pool.query("insert into memory_append_v03(id,memory_id,content,created_at) values('legacy-append',$1,'old legacy supplement','2020-01-01')",[m.id]);
+ await t.pool.query("insert into memory_mutation_v03(id,agent_id,memory_id,action,before_state,created_at) values('legacy-clear',$1,$2,'clear',$3::jsonb,'2020-01-02')",[a,m.id,JSON.stringify({...m,content:'old legacy body'})]);
+ expect((await s.get(a,m.id)).appends).toEqual([]);expect(JSON.stringify(await recall())).not.toContain('old legacy');expect(await s.search(a,{query:'old legacy supplement'})).toEqual([]);
+ expect((await s.appendHistory(a,m.id)).items[0]).toMatchObject({content:'old legacy supplement',currently_active:false});
+ await write(a,'append',{id:m.id,content:'new legacy supplement'});expect(JSON.stringify((await s.get(a,m.id)).appends)).toContain('new legacy supplement');
+ expect(JSON.stringify((await s.get(a,m.id)).appends)).not.toContain('old legacy supplement');
+});
+it('returns the stored before/after/reason of legacy opinion revisions without inventing a restorable append snapshot',async()=>{
+ const m=await write(a,'create',{section:'AI_OPINIONS',title:'legacy fixture',content:'second',read_policy:'ALWAYS'})as{id:string};
+ const current=await s.get(a,m.id);
+ await t.pool.query("insert into memory_revision_v03(id,memory_id,old_content,new_content,reason,source,created_at) values('legacy-opinion-revision',$1,'first','second','legacy evidence','legacy-known-source','2020-01-01 00:00:00.123456+00')",[m.id]);
+ await t.pool.query("insert into memory_mutation_v03(id,agent_id,memory_id,action,before_state,created_at) values('legacy-opinion-mutation',$1,$2,'change_opinion',$3::jsonb,'2020-01-01 00:00:00.123456+00')",[a,m.id,JSON.stringify({...current,content:'first'})]);
+ const h=await s.historyDetail(a,m.id,'legacy-opinion-mutation');expect(h).toMatchObject({before:{content:'first'},after:{content:'second'},reason:'legacy evidence',source:'legacy-known-source',legacy:true,restorable:false});
+ await expect(s.mutate(a,'restore',{id:m.id,expected_version:current.version,history_id:h.id},'user:fixture')).rejects.toThrow();
+});
+it('protects person and event edits against stale overwrites without changing other assistants',async()=>{
+ const p=await s.social(a,'person_create',{owner:'ASSISTANT',name:'initial'})as{id:string;version:number};
+ const writes=await Promise.allSettled([s.social(a,'person_update',{id:p.id,expected_version:1,name:'one'}),s.social(a,'person_update',{id:p.id,expected_version:1,name:'two'})]);expect(writes.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+ const e=await s.social(a,'event_create',{person_id:p.id,title:'fixture',content:'fixture'})as{id:string;version:number};
+ await s.social(a,'event_update',{id:e.id,expected_version:e.version,title:'changed'});
+ await expect(s.social(a,'event_delete',{id:e.id,expected_version:e.version})).rejects.toThrow();
+ const detail=await s.social(a,'person_get',{id:p.id})as{version:number;events:Array<{id:string;title:string}>};expect(detail.version).toBe(2);expect(detail.events[0]!.title).toBe('changed');
 });
