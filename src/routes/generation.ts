@@ -80,7 +80,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...publicSnapshot,
     memory_recall: {
       ...safeMemory,
-      items: snapshot.memory_recall.items.map(item => ({ ...item, content: '[redacted]' })),
+      items: snapshot.memory_recall.items.map(item => ({ id:item.id, contentHash:item.contentHash,truncated:item.truncated, content: '[redacted]' })),
     },
   };
 }

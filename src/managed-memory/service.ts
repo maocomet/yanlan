@@ -514,6 +514,7 @@ export class ManagedMemoryService {
     }
     const candidates: Array<RecallPromptEntry & { policy?: string }> = memories
       .filter((m) => m.read_policy === "ALWAYS" && m.content)
+      .map(m=>({...m,policy:"ALWAYS",memoryVersion:m.version}))
       .sort(
         (a, b) =>
           (a.fixed_slot ? 0 : 1) - (b.fixed_slot ? 0 : 1) ||
@@ -558,18 +559,18 @@ export class ManagedMemoryService {
       )
         continue;
       recalled.push({
-        id: p.id,
+        id: p.id,title:String(p.data.name),section:"SOCIAL_PERSON",
         personId: p.id,matchedKeyword: String(names.find(n=>typeof n==='string'&&needle.includes(n.toLowerCase()))??hits[0]?.keywords.find(k=>needle.includes(k.toLowerCase()))??''),
         content: ['人物：'+p.data.name,Array.isArray(p.data.aliases)&&p.data.aliases.length?'别名：'+p.data.aliases.join('、'):'',...Object.entries({first_impression:'第一印象',opinion:'对人物的看法',met_how:'认识方式',contact:'联系方式'}).flatMap(([key,label])=>p.data[key]?[label+'：'+p.data[key]]:[])].filter(Boolean).join('\n').slice(0,hits.length?1500:4000),
       });
       for (const e of hits)
-        recalled.push({ id: e.id,personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase())), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
+        recalled.push({ id: e.id,title:e.title,section:"SOCIAL_EVENT",personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase())), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
     }
     for (const m of memories
       .filter((m) => m.read_policy === "RECALL")
       .sort((a, b) => a.id.localeCompare(b.id)))
       if (m.keywords.some((k) => needle.includes(k.toLowerCase())))
-        recalled.push({ id: m.id,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase())), content: m.content });
+        recalled.push({ id: m.id,title:m.title,section:m.section,memoryVersion:m.version,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase())), content: m.content });
     for (const item of recalled) {
       if (count >= 5 || recallBudget <= 0) {
         snapshot.truncated = true;
@@ -593,7 +594,7 @@ export class ManagedMemoryService {
       snapshot.truncated ||= truncated;
       (item.policy==='RECALL'?recallPromptItems:alwaysPromptItems).push({...item,content});
       snapshot.items.push({
-        id: item.id,
+        id: item.id,policy:item.policy==='RECALL'?'RECALL':'ALWAYS',title:item.title,section:item.section,matchedKeyword:item.matchedKeyword,personId:item.personId,eventId:item.eventId,memoryVersion:item.memoryVersion,
         content,
         contentHash: hash(content),
         truncated,

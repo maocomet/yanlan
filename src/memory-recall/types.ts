@@ -16,6 +16,13 @@ export interface MemoryRecallConfig extends MemoryRecallBudget {
 }
 
 export interface FrozenMemoryItem {
+  policy?: 'ALWAYS'|'RECALL';
+  title?: string;
+  section?: string;
+  matchedKeyword?: string;
+  personId?: string;
+  eventId?: string;
+  memoryVersion?: number;
   id: string;
   content: string;
   contentHash: string;

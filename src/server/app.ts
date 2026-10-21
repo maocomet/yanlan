@@ -1,3 +1,4 @@
+import { registerMemorySnapshotRoute } from '../managed-memory/snapshot-route.js';
 import { sql } from 'drizzle-orm';
 import { createPlainTextLoader } from '../attachment/plain-text.js';
 import {registerLastTurnRoutes} from '../routes/last-turn.js';
@@ -622,6 +623,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
     const managedMemory = new ManagedMemoryService(opts.db);
     registerManagedMemoryRoutes(app, managedMemory);
+    registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);
     app.get("/api/v1/agents/:agentId/tool-catalog", async (req) => {
       requireSession(req);

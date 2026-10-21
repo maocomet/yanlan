@@ -3,6 +3,9 @@
 // Rendering is independently implemented for Yanlan's frozen PostgreSQL snapshots.
 // License and attribution: docs/licenses/rikkahub-memory-prompts.md.
 export interface RecallPromptEntry {
+  title?: string;
+  section?: string;
+  memoryVersion?: number;
   id: string;
   content: string;
   matchedKeyword?: string;
