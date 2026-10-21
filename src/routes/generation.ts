@@ -64,6 +64,7 @@ export function toGenerationCreatedDto(result: GenerationCreateResult) {
 function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapshot']): GenerationCreateResult['runtimeSnapshot'] {
   const publicCc = snapshot.cc === undefined ? undefined : (() => {
     const safe = { ...snapshot.cc };
+    delete safe.previousBinding;
     delete safe.requestedSessionId;
     delete safe.forkedFromSessionId;
     return safe;

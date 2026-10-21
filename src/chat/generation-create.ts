@@ -441,6 +441,13 @@ export class GenerationCreateService {
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });
       ccPlan = planCcSession(ccBinding, configHash, input.forkedFromCcSessionId);
+      // Saved in the same transaction BEFORE the binding is replaced. No native transcript files are touched.
+      if(ccPlan.clearActiveSession&&ccBinding?.ccSessionId)ccPlan.previousBinding={
+        conversationId:ccBinding.conversationId,ccSessionId:ccBinding.ccSessionId,configHash:ccBinding.configHash,
+        status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
+        forkedFromConversationId:ccBinding.forkedFromConversationId,forkedFromSessionId:ccBinding.forkedFromSessionId,
+        createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
+      };
     }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
     const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {

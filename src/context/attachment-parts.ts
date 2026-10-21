@@ -282,7 +282,7 @@ export function buildTriggerPartsByMessage(
       const asset = assetById.get(l.attachmentId);
       if (asset === undefined) continue; // 防御：FK restrict 下关联不应悬空
       const text=data.plainTexts?.get(asset.id);
-      if(fallback && text!==undefined && asset.status==='ready' && asset.ownerUserId!==null)
+      if(text!==undefined && asset.status==='ready' && asset.ownerUserId!==null)
         parts.push({type:'derived_text',attachmentId:asset.id,source:'text_file',text,filename:asset.originalName,sha256:asset.sha256,sizeBytes:asset.sizeBytes,processing_mode:'derived_text',metadata:{processing_mode:'derived_text',source_format:text.startsWith('[ATTACHMENT_REFERENCE')?'utf8_text_reference':'utf8_text',raw_file_reference:text.startsWith('[ATTACHMENT_REFERENCE')}});
       else parts.push(buildPartForAttachment(asset, derivativeByAttachment.get(l.attachmentId) ?? [], caps, model, fallback));
     }

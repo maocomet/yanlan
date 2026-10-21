@@ -11,6 +11,8 @@ export interface FrozenCcSessionPlan {
   configHash: string;
   /** Config rotation must clear the old active binding before the new session is captured. */
   clearActiveSession?: boolean;
+  /** Private immutable pre-rotation binding, never returned by public DTOs. */
+  previousBinding?:Record<string,unknown>;
 }
 
 export function computeCcConfigHash(value: unknown): string {

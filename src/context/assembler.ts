@@ -74,7 +74,7 @@ export class ContextAssembler {
       const data = await loadTriggerAttachments(
         this.deps.attachmentParts,
         triggers.map((t) => t.id),
-        input.unsupportedAttachments === 'placeholder',
+        true, // Bounded UTF-8 is text, including CLI text contexts; native binary capability gates remain unchanged.
       );
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
