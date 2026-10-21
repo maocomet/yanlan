@@ -32,6 +32,7 @@ function buildConfigChecks(config: AppConfig): ConfigCheckItem[] {
 export async function registerHealthRoutes(app: FastifyInstance, deps: HealthDeps): Promise<void> {
   app.get('/healthz', async () => ({
     status: 'ok',
+    ...(deps.config.readOnlyMode?{mode:'read-only'}:{}),
     version: SERVICE_VERSION,
     build: BUILD_ID,
     uptime_s: Math.round((Date.now() - deps.startedAt.getTime()) / 1000),

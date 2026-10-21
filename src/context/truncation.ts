@@ -32,16 +32,19 @@ export function estimateTokens(text: string): number {
 /**
  * Gate 4a：content part 的确定性 token 估算。derived_text 的提取文本计入预算
  * （PDF 提取文本进入现有裁剪策略，**不绕过 ContextAssembler 窗口限制**，任务书 §5.3）；
- * 原生附件（image/file/audio）在 heuristic 中记 0（真正的视觉/音频 token 由 Provider usage 计，
- * 不在本地预算启发式内）。
+ * 原生附件使用保守的尺寸/字节估算；实际 token 数仍由 Provider 决定，并非本地精确分词。
  */
 export function estimateContentPartTokens(part: NormalizedContentPart): number {
-  return part.type === 'derived_text' ? estimateTokens(part.text) : 0;
+  if(part.type==='derived_text')return estimateTokens(part.text);
+  if(part.type==='image')return 256+512*Math.ceil(Number(part.metadata?.width??1024)/512)*Math.ceil(Number(part.metadata?.height??1024)/512);
+  if(part.type==='file'||part.type==='audio')return Math.max(512,Math.ceil((part.sizeBytes??2048)/2));
+  return 0;
 }
 
 /** 消息级 token 估算：文字 content + 各 part 派生文本。 */
 export function estimateMessageTokens(m: NormalizedInputMessage): number {
   let total = estimateTokens(m.content);
+  if(m.historyAfter)total+=estimateTokens(JSON.stringify(m.historyAfter));
   if (m.parts !== undefined) {
     for (const p of m.parts) total += estimateContentPartTokens(p);
   }
@@ -84,13 +87,11 @@ function roundCost(round: NormalizedInputMessage[]): number {
  *    `ContextBudgetExceededError`（fail-closed，不返回超预算的成功 Context）。
  * 2. 否则在剩余预算内，从**最近一轮往前整轮保留**（优先最近有效因果历史，保持轮内因果配对）。
  * 3. 第一个放不下的轮及其更早轮全部丢弃（不再尝试跨轮拆半，保轮内因果完整）。
- * 4. 特例：最新一轮单独就超预算（极端短预算 / 超长消息）→ 取该轮**最近后缀**兜底，
- *    仍保必保留项，尽量留最近历史。
+ * 4. 最新一轮也放不下时，不拆出孤立回复或工具结果；省略历史整轮并保留受保护输入。
  */
 export function truncateContext(input: TruncateInput): TruncateOutput {
   const spCost = estimateTokens(input.systemPrompt);
   const triggerCost = input.triggers.reduce((s, m) => s + estimateMessageTokens(m), 0);
-  const totalHistory = countAll(input.historyRounds);
 
   // 5.2 Review：protected context 超预算 → fail-closed（不截断必保留项、不返回部分 Context）。
   if (spCost + triggerCost > input.tokenBudget) {
@@ -121,25 +122,8 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
 
   let dropped = 0;
   if (i >= 0) {
-    if (keptRounds.length === 0) {
-      // 最新一轮（i === length-1）放不下 → 取该轮最近后缀兜底。
-      const round = input.historyRounds[i]!;
-      const suffix: NormalizedInputMessage[] = [];
-      let s = 0;
-      for (let j = round.length - 1; j >= 0; j -= 1) {
-        const c = estimateMessageTokens(round[j]!);
-        if (s + c <= budget) {
-          suffix.unshift(round[j]!);
-          s += c;
-        }
-      }
-      dropped = totalHistory - suffix.length;
-      keptRounds.push(suffix);
-      used = s;
-    } else {
-      // 第 i 轮（放不下）及更早轮全部丢弃。
-      dropped = countAll(input.historyRounds.slice(0, i + 1));
-    }
+    // Drop entire causal units. Never keep an answer after omitting its user/file/tool cause.
+    dropped = countAll(input.historyRounds.slice(0, i + 1));
   }
 
   keptRounds.reverse(); // 回到旧 → 新

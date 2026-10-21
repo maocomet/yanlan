@@ -117,7 +117,7 @@
       target = id,
       path = base();
     panel.dataset.zone = zone;
-    panel.innerHTML = `<header><button type="button" data-back aria-label="返回">‹ 返回</button><h1>${{ stars: "星空", sky: "天空", sea: "海洋" }[zone]}</h1>${zone !== "portal" ? '<div class="memory-header-tools"><button type="button" data-search aria-label="搜索记忆">⌕</button><button type="button" data-new disabled aria-label="新增记忆">＋</button></div>' : "<span></span>"}</header><p data-status role="status"></p><form class="memory-search" data-memory-search ${query ? "" : "hidden"}><input name="query" type="search" aria-label="查找记忆" value="${esc(query)}" placeholder="标题、内容或关键词"><button type="submit">查找</button><button type="button" data-clear-search>清除</button></form><main data-world></main>`;
+    panel.innerHTML = `<header><button type="button" data-back aria-label="返回">‹ 返回</button><h1>${{ stars: "星空", sky: "天空", sea: "海洋" }[zone]}</h1>${zone !== "portal" ? '<div class="memory-header-tools"><button type="button" data-search aria-label="搜索记忆">⌕</button><button type="button" data-new disabled aria-label="新增记忆">＋</button></div>' : "<span></span>"}</header><p data-status role="status"></p><form class="memory-search" data-memory-search ${query ? "" : "hidden"}><input name="query" type="search" aria-label="查找记忆" value="${esc(query)}" placeholder="标题、内容或关键词"><button type="submit">查找</button><button type="button" data-clear-search>清除</button></form><main data-world></main><footer class="memory-history-tools"><button type="button" data-proposals>待确认观点</button><button type="button" data-deleted-memories>已删除记忆</button></footer>`;
     panel.querySelector("[data-back]").onclick = () => {
       if (busy) return;
       clearPrivateState();
@@ -145,6 +145,8 @@
       }
     };
     panel.querySelector("[data-back]").focus();
+    panel.querySelector("[data-proposals]").onclick=()=>void opinionProposals();
+    panel.querySelector("[data-deleted-memories]").onclick=()=>void deletedMemories();
     panel.querySelector("[data-search]")?.addEventListener("click", () => {
       const f = panel.querySelector("[data-memory-search]");
       f.hidden = !f.hidden;
@@ -339,7 +341,8 @@
         : m.title,
       { plain: !!anchor },
     );
-    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${!anchor ? `<div class="memory-card-actions"><button type="button" data-edit>编辑</button><button type="button" data-append>追加</button><details><summary aria-label="更多操作">⋯</summary><button type="button" data-delete>${m.fixed_slot ? "清空内容" : "删除记忆"}</button></details></div>` : ""}<div data-revisions></div>`;
+    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor?'<button type="button" data-edit>编辑</button>':''}<button type="button" data-append>追加</button><button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button><button type="button" data-history>完整历史</button></details>`}<div data-revisions></div>`;
+    body.querySelector("[data-history]").onclick=()=>void memoryHistory(m.id);
     const text = body.querySelector(".memory-text");
     text.textContent = m.content || "双击开始记录";
     text.ondblclick = () => editMemory(body, m);
@@ -415,7 +418,7 @@
         void write(() =>
           api(base() + "/memories/append", {
             method: "POST",
-            body: { id: m.id, content },
+            body: { id: m.id, content, expected_version:m.version },
           }),
         );
       };
@@ -423,18 +426,68 @@
     body.querySelector("[data-delete]")?.addEventListener("click", () => {
       if (
         confirm(
-          m.fixed_slot
+          anchor
             ? "清空这份固定资料的内容？槽位会保留。"
             : "删除这条记忆？",
         )
       )
         void write(() =>
-          api(base() + "/memories/" + (m.fixed_slot ? "clear" : "delete"), {
+          api(base() + "/memories/" + (anchor ? "clear" : "delete"), {
             method: "POST",
-            body: { id: m.id },
+            body: { id: m.id, expected_version:m.version },
           }),
         );
     });
+  }
+  async function memoryHistory(memoryId,appendOnly=false) {
+    const target=showCard('记忆历史'),ticket=epoch;
+    target.innerHTML='<button type="button" data-history-kind>切换版本／追加历史</button><div data-history-list></div><button type="button" data-history-more>读取历史</button><p data-status role="status"></p>';
+    const list=target.querySelector('[data-history-list]'),more=target.querySelector('[data-history-more]');let cursor=null,version;
+    target.querySelector('[data-history-kind]').onclick=()=>void memoryHistory(memoryId,!appendOnly);
+    async function load(){
+      more.disabled=true;
+      try{
+        const page=await api(base()+'/memories/'+enc(memoryId)+(appendOnly?'/append-history?limit=10':'/history?limit=10')+(cursor?'&before='+enc(cursor):''));
+        if(ticket!==epoch||!target.isConnected)return;version=page.current_version;
+        for(const h of page.items){
+          if(appendOnly){const entry=document.createElement('p');entry.className='memory-history-text';entry.textContent=new Date(h.created_at).toLocaleString()+' · '+(h.currently_active?'当前有效':'历史保留')+'\n'+h.content;list.append(entry);continue;}
+          const entry=document.createElement('details'),heading=document.createElement('summary');heading.textContent=({create:'创建',update:'更新正文',append:'追加',clear:'清空',delete:'删除',restore:'恢复',change_opinion:'观点修订'}[h.operation]||h.operation)+' · '+new Date(h.created_at).toLocaleString();entry.append(heading);
+          const meta=document.createElement('small');meta.textContent=(String(h.source).startsWith('user:')?'用户操作':String(h.source).startsWith('tool')?'模型工具':h.source)+' · '+({fact_update:'事实更新',correction:'文字修正',change:'观点改变',withdrawal:'观点撤回'}[h.change_kind]||'')+' '+(h.reason||'');entry.append(meta);
+          for(const [side,label]of [['before','修改前'],['after','修改后']])if(h[side]){
+            const text=document.createElement('p');text.className='memory-history-text';text.textContent=label+'：'+(h[side].content||'（空）')+'\n'+(h[side].appends||[]).map(a=>'[追加] '+a.content).join('\n');entry.append(text);
+            if(!h.legacy&&!h[side].deleted_at){const restore=document.createElement('button');restore.type='button';restore.textContent='恢复'+label+'版本';restore.onclick=()=>void write(()=>api(base()+'/memories/'+enc(memoryId)+'/restore',{method:'POST',body:{history_id:h.id,side,expected_version:version,reason:'用户在历史页明确选择恢复'}}),()=>memoryCard(memoryId));entry.append(restore);}
+          }
+          if(h.legacy){const hint=document.createElement('small');hint.textContent='旧格式历史不完整，仅供查看，不推测缺失内容。';entry.append(hint);}
+          list.append(entry);
+        }
+        if(!list.children.length)list.textContent='还没有历史记录。';cursor=page.next_cursor;more.hidden=!cursor;more.textContent='更早的历史';
+      }catch(e){status(e.message,true);}finally{if(more.isConnected)more.disabled=false;}
+    }
+    more.onclick=()=>void load();await load();
+  }
+  async function opinionProposals(){
+    const target=showCard('待确认的用户观点'),ticket=epoch;target.innerHTML='<p>读取中…</p><p data-status role="status"></p>';
+    try{
+      const result=await api(base()+'/memory-proposals');if(ticket!==epoch||!target.isConnected)return;
+      target.replaceChildren();
+      if(!result.proposals.length){target.textContent='没有待确认的观点。';return;}
+      for(const p of result.proposals){const box=document.createElement('section'),data=p.before_state,request=data.request;
+        const title=document.createElement('h3');title.textContent=request.title||'用户观点修改';box.append(title);
+        const text=document.createElement('p');text.className='memory-history-text';text.textContent='原内容：'+(data.base_snapshot?.content||'（新增）')+'\n拟修改：'+(request.new_content??request.content??data.action)+'\n原因：'+(request.reason||'未提供')+'\n基于版本：'+(request.expected_version||'新增');box.append(text);
+        for(const [action,label]of [['confirm','确认这次修改'],['reject','不采纳']]){const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=()=>void write(()=>api(base()+'/memory-proposals/'+enc(p.id)+'/'+action,{method:'POST',body:{}}),()=>opinionProposals());box.append(button);}
+        target.append(box);
+      }
+      const note=document.createElement('p');note.dataset.status='';note.setAttribute('role','status');target.append(note);
+    }catch(e){status(e.message,true);}
+  }
+  async function deletedMemories(){
+    const target=showCard('已删除记忆'),ticket=epoch;
+    try{
+      const result=await api(base()+'/memories?include_deleted=true');if(ticket!==epoch||!target.isConnected)return;
+      target.replaceChildren();const rows=result.memories.filter(m=>m.deleted_at);
+      if(!rows.length)target.textContent='没有已删除的记忆。';
+      for(const m of rows){const button=document.createElement('button');button.type='button';button.textContent=m.title+' · 查看与恢复历史';button.onclick=()=>void memoryHistory(m.id);target.append(button);}
+    }catch(e){status(e.message,true);}
   }
   function updateMemory(m, content, title, keywords, policy, reason) {
     return api(
@@ -444,9 +497,9 @@
       {
         method: "POST",
         body: {
-          id: m.id,
+          id: m.id, expected_version:m.version,
           ...(m.type === "OPINION"
-            ? { new_content: content, reason }
+            ? { new_content: content, reason, change_kind:'change' }
             : { content }),
           title,
           keywords,
@@ -571,7 +624,7 @@
       e.preventDefault();
       const data = Object.fromEntries(new FormData(e.currentTarget));
       data.aliases = keys(data.aliases);
-      if (person) data.id = person.id;
+      if (person) {data.id = person.id;data.expected_version=person.version;}
       void write(() =>
         api(
           base() + "/social/" + (person ? "person_update" : "person_create"),
@@ -623,7 +676,7 @@
             void write(() =>
               api(base() + "/social/person_delete", {
                 method: "POST",
-                body: { id: p.id },
+                body: { id: p.id, expected_version:p.version },
               }),
             );
         };
@@ -695,7 +748,7 @@
           content: f.elements.content.value,
           keywords: keys(f.elements.keywords.value),
           ...(event
-            ? { id: event.id }
+            ? { id: event.id, expected_version:event.version }
             : {
                 person_id: personId,
                 ...(f.elements.occurred_at.value
@@ -715,7 +768,7 @@
         void write(() =>
           api(base() + "/social/event_delete", {
             method: "POST",
-            body: { id: event.id },
+            body: { id: event.id, expected_version:event.version },
           }),
         );
     });

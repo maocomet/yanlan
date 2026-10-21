@@ -726,3 +726,5 @@ html[data-reduced="true"] .relationship-stars * {
 .relationship-stars .memory-empty{color:var(--muted)}
 .memory-scene[data-zone=sea] [data-world]{display:flex;flex-direction:column;justify-content:center;min-height:calc(100dvh - 105px)}
 @media(prefers-reduced-motion:reduce){.ocean-strip{transition:none!important}}
+.memory-history-tools{display:flex;justify-content:center;gap:20px;padding:10px;font-size:12px}
+.memory-history-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--thought-font,12.5px);line-height:1.75}

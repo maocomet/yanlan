@@ -1,3 +1,4 @@
+import{assertWireBudget}from'../../context/wire-budget.js';
 import { deepSeekSupportsImages } from './capabilities.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
@@ -288,7 +289,7 @@ export class DeepSeekRuntime implements ChatRuntime {
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
   private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
     const messages: Array<Record<string, unknown>> = [{ role: 'system', content: req.systemPrompt }];
-    for (const m of req.messages) messages.push(this.buildWireMessage(m, req.model || this.model));
+    for (const m of req.messages){messages.push(this.buildWireMessage(m, req.model || this.model));if(m.historyAfter)messages.push(...toolContextToWireMessages(m.historyAfter));}
     // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
     // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
     if (req.toolContext !== undefined && req.toolContext.length > 0) {
@@ -355,10 +356,14 @@ export class DeepSeekRuntime implements ChatRuntime {
       if (k === 'tool_choice' && opts.tools === undefined) continue; // 无 tools 声明时不发 tool_choice
       params[k] = v;
     }
+    // The reserved output must also constrain the wire request, not merely local estimates.
+    if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
+    const boundedMessages=opts.messages??this.buildMessages(req);
+    assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {
       ...params,
       model: req.model || this.model,
-      messages: opts.messages ?? this.buildMessages(req),
+      messages: boundedMessages,
       stream,
     };
     // 6.2：工具声明仅显式注入（stream 路径 opts.tools；非流 generate 不注入，保持 5.x 行为）。

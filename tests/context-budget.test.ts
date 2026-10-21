@@ -1,0 +1,16 @@
+import{it,expect}from'vitest';
+import{resolveContextBudget}from'../src/context/budget.js';
+import{truncateContext}from'../src/context/truncation.js';
+import{fitAttachmentMessages}from'../src/context/attachment-reference.js';
+it('uses discovered model window and output/tool/safety reserves; unknown models remain explicit fallbacks',()=>{
+ const b=resolveContextBudget({contextLength:32768,params:{max_tokens:4096},capabilities:{context_window_tokens:900000},tools:[]});expect(b.source).toBe('model-metadata');expect(b.windowTokens).toBe(32768);expect(b.outputReserve).toBe(4096);expect(b.inputTokens+b.outputReserve+b.safetyReserve+b.toolReserve+b.noticeReserve).toBe(b.windowTokens);
+ expect(resolveContextBudget({params:{},capabilities:{},tools:[]}).source).toBe('conservative-fallback');expect(()=>resolveContextBudget({contextLength:1024,params:{max_tokens:2048},capabilities:{},tools:[]})).toThrow();
+});
+it('drops an entire oversized causal unit rather than keeping an orphaned assistant reply',()=>{
+ const result=truncateContext({systemPrompt:'',historyRounds:[[{messageId:'u',role:'user',content:'x'.repeat(1000)},{messageId:'a',role:'assistant',content:'short answer'}]],triggers:[{messageId:'next',role:'user',content:'next'}],tokenBudget:20});expect(result.messages.map(m=>m.messageId)).toEqual(['next']);expect(result.droppedHistoryCount).toBe(2);
+});
+it('keeps full attachment text when it fits; otherwise freezes a truthful reference and original extracted text',()=>{
+ const p={type:'derived_text' as const,attachmentId:'fictional-file',source:'text_file' as const,text:'fictional '.repeat(1000),filename:'fictional.html',processing_mode:'derived_text' as const};const message={messageId:'u',role:'user' as const,content:'edit',parts:[p]};
+ expect(fitAttachmentMessages([message],'source-gen',10000)[0]!.parts![0]).toMatchObject({text:p.text});
+ const part=fitAttachmentMessages([message],'source-gen',100)[0]!.parts![0];expect(part?.type).toBe('derived_text');if(part?.type!=='derived_text')throw Error('expected text');expect(part.text).toContain('read_attachment');expect(part.sourceText).toBe(p.text);expect(part.text).not.toContain(p.text);expect(part.metadata?.source_generation_id).toBe('source-gen');
+});

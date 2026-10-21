@@ -100,6 +100,8 @@ export interface ToolStartedPayload {
 }
 
 export interface ToolCompletedPayload {
+  /** Private wire result, stripped before SSE publication. */
+  model_result?:string;
   generation_id: string;
   tool_call_id: string;
   tool_name: string;

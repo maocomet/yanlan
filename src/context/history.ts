@@ -1,9 +1,12 @@
 import type {
   GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
-  GenerationRepository,
+  GenerationRepository,ToolCallRepository,GenerationEventRepository,
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
+import {withMemoryReference} from './memory-reference.js';
+import{buildToolTranscript,type ToolTranscript}from'./tool-transcript.js';
+import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
 
@@ -26,6 +29,8 @@ export type { FrozenAttachmentSnapshot } from './attachment-parts.js';
 
 /** HistoryBuilder 依赖的仓储窄接口（可注入真实仓储或测试 fake）。 */
 export interface HistoryBuilderDeps {
+  toolCalls?:Pick<ToolCallRepository,'listByGeneration'>;
+  events?:Pick<GenerationEventRepository,'listAfter'>;
   generations: Pick<GenerationRepository, 'listCompletedByConversation'>;
   links: Pick<GenerationMessageLinkRepository, 'listContextLinksByGeneration'>;
   /**
@@ -47,14 +52,17 @@ export class HistoryBuilder {
     const rounds: HistoryRound[] = [];
     for (const g of gens) {
       if (excludeGenerationId !== undefined && g.id === excludeGenerationId) continue;
-      const links = await this.deps.links.listContextLinksByGeneration(g.id);
+      const links = (await this.deps.links.listContextLinksByGeneration(g.id)).sort((a,b)=>Number(!a.isTrigger)-Number(!b.isTrigger)||a.seqInGeneration-b.seqInGeneration);
       // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
       const partsByMessage = await this.loadPartsByMessage(g.id);
+      const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
+      const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
       const messages = links
         .filter((l) => l.messageDeletedAt === null)
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
-          return {
+          const base={
+            sourceContent:l.contentSnapshot,
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
             content: l.contentSnapshot,
@@ -62,8 +70,20 @@ export class HistoryBuilder {
             isTrigger: l.isTrigger,
             seqInGeneration: l.seqInGeneration,
           };
+          return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
-      rounds.push({ generationId: g.id, messages });
+      let transcript=g.contextTranscript as ToolTranscript|null;
+      if(!transcript&&this.deps.toolCalls){
+        const calls=await this.deps.toolCalls.listByGeneration(g.id);
+        if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];
+          transcript=buildToolTranscript(calls.map(c=>({id:c.id,tool_name:c.toolName,arguments:c.arguments,status:c.status,result:c.result,error_detail:c.errorDetail,model_result:c.modelResult})),events.map(e=>({event_type:e.eventType,payload:e.payload,seq:e.seq})),g.status);
+          if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='text.delta'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
+        }
+      }
+      if(transcript?.schemaVersion===1&&transcript.pieces.length){
+        const trigger=messages.findLast(m=>m.isTrigger);
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({ status:g.status,generationId: g.id, messages });
     }
     return rounds;
   }
@@ -72,6 +92,6 @@ export class HistoryBuilder {
   private async loadPartsByMessage(generationId: string): Promise<Map<string, NormalizedContentPart[]>> {
     if (this.deps.attachmentLinks === undefined) return new Map();
     const links = await this.deps.attachmentLinks.listByGeneration(generationId);
-    return buildPartsFromFrozenLinks(links);
+    const parts=buildPartsFromFrozenLinks(links);for(const list of parts.values())for(const p of list)if(p.type==='derived_text')p.metadata={...p.metadata,source_generation_id:p.metadata?.source_generation_id??generationId};return parts;
   }
 }

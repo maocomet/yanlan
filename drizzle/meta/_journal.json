@@ -141,6 +141,48 @@
       "when": 1792195201000,
       "tag": "0019_turn_selection",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792540800000,
+      "tag": "0020_memory_append_epochs",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1792540801000,
+      "tag": "0021_memory_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1792540802000,
+      "tag": "0022_legacy_memory_clear_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1792540803000,
+      "tag": "0023_social_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1792540804000,
+      "tag": "0024_conversation_memory_initialization",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1792540805000,
+      "tag": "0025_context_tool_transcripts",
+      "breakpoints": true
     }
   ]
 }

@@ -1,3 +1,4 @@
+import{freezeRetryTools}from'../context/retry-tools.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn} from './turn-selection.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
@@ -171,6 +172,8 @@ export class GenerationRetryService {
           if(!current || current.content!==link.contentSnapshot || (selection.rows[0] && selection.rows[0].generation_id!==parent.id))throw new AppError('version_conflict',{message:'retry snapshot is no longer the selected message version; rebuild context'});
         }
         }
+        const retryTools=await freezeRetryTools(client,parent.id);
+        if(retryTools.length)childSnapshot.retry_tool_context=retryTools;else delete childSnapshot.retry_tool_context;
         const genRepo = new GenerationRepository(client);
         await genRepo.create({
           id: childId,

@@ -64,6 +64,7 @@ export function toGenerationCreatedDto(result: GenerationCreateResult) {
 function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapshot']): GenerationCreateResult['runtimeSnapshot'] {
   const publicCc = snapshot.cc === undefined ? undefined : (() => {
     const safe = { ...snapshot.cc };
+    delete safe.previousBinding;
     delete safe.requestedSessionId;
     delete safe.forkedFromSessionId;
     return safe;
@@ -72,6 +73,8 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...snapshot,
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
+  delete publicSnapshot.context_messages;
+  delete publicSnapshot.retry_tool_context;
   if (snapshot.memory_recall === undefined) return publicSnapshot;
   const safeMemory = { ...snapshot.memory_recall };
   delete safeMemory.renderedReference;
@@ -80,7 +83,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...publicSnapshot,
     memory_recall: {
       ...safeMemory,
-      items: snapshot.memory_recall.items.map(item => ({ ...item, content: '[redacted]' })),
+      items: snapshot.memory_recall.items.map(item => ({ id:item.id, contentHash:item.contentHash,truncated:item.truncated, content: '[redacted]' })),
     },
   };
 }

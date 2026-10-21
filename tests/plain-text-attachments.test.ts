@@ -13,13 +13,14 @@ it('decodes bounded UTF8 without trusting browser MIME and verifies bytes',async
 });
 it('does not read deleted, ownerless, oversized or unknown binary formats',async()=>{
  const readBytes=vi.fn(async()=>bytes),load=createPlainTextLoader({readBytes});
- for(const change of [{status:'deleted'},{ownerUserId:null},{sizeBytes:MAX_PLAIN_TEXT_BYTES+1},{originalName:'fictional.docx'}])expect(await load({...asset,...change} as AttachmentAssetRow)).toBeNull();
+ for(const change of [{status:'deleted'},{ownerUserId:null},{originalName:'fictional.docx'}])expect(await load({...asset,...change} as AttachmentAssetRow)).toBeNull();
+ expect(await load({...asset,sizeBytes:MAX_PLAIN_TEXT_BYTES+1})).toContain('over-256KiB-inline-limit');
  expect(readBytes).not.toHaveBeenCalled();
 });
 it('rejects binary and invalid UTF8 disguised as .txt rather than sending them as text',async()=>{
  for(const data of [Buffer.from([0,1,2]),Buffer.from([255,254,255])]){
   const load=createPlainTextLoader({readBytes:async()=>data});
-  expect(await load({...asset,sizeBytes:data.length,sha256:createHash('sha256').update(data).digest('hex')})).toBeNull();
+  const result=await load({...asset,sizeBytes:data.length,sha256:createHash('sha256').update(data).digest('hex')});expect(result).toContain('content_not_loaded');expect(result).toMatch(/invalid-utf8|binary-control/);
  }
 });
 it('freezes extracted text in ordered parts and restores the original snapshot without re-reading a file',async()=>{

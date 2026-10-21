@@ -165,6 +165,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8",
         ...(pair ? {"content-security-policy": csp.replace("connect-src 'self'", "connect-src 'self' https://yanlan.maomao.im https://dish-fall-mixed-proc.trycloudflare.com")} : {}),
       });
+      if(process.env.YANLAN_READ_ONLY==='1')html=html.replace('<body','<body data-read-only="true"').replace(/(<body[^>]*>)/,'$1<aside role="status" style="position:fixed;z-index:10000;top:0;left:0;right:0;padding:8px;background:#f4ead7;color:#51493d;text-align:center;font-size:12px">安全只读降级 · 聊天与记忆已保留，暂不能发送或修改</aside>');
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
@@ -185,7 +186,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page"><h1>小屋的灯还亮着</h1><p data-boot-status role="status">正在打开檐岚…</p><a href="/">重新打开</a></main></div>')
@@ -197,6 +198,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "content-type": "text/html; charset=utf-8",
         ...headers,
       });
+      if(process.env.YANLAN_READ_ONLY==='1')html=html.replace('<body','<body data-read-only="true"').replace(/(<body[^>]*>)/,'$1<aside role="status" style="position:fixed;z-index:10000;top:0;left:0;right:0;padding:8px;background:#f4ead7;color:#51493d;text-align:center;font-size:12px">安全只读降级 · 聊天与记忆已保留，暂不能发送或修改</aside>');
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
@@ -219,6 +221,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "/memory.css",
         "/usage.js",
         "/last-turn.js",
+        "/recall-panels.js",
       ].includes(name)
     )
       file = path.join(root, name.slice(1));

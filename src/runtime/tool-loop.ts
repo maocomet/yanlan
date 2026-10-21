@@ -1,4 +1,4 @@
-import { summarizeToolResult } from '../tools/summarize.js';
+import{modelToolResult}from'../context/tool-transcript.js';
 import { ulid } from '../types/ulid.js';
 import type {
   AdapterEventSink,
@@ -184,7 +184,9 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
     } else {
       result = { status: 'failed', error: { code: 'tool_error', message: 'no tool executor configured' } };
     }
+    const modelResult=modelToolResult(result.result??result.error??null,localToolCallId,result.status);
     await deps.sink('tool.completed', {
+      model_result:modelResult,
       generation_id: deps.generationId,
       tool_call_id: localToolCallId,
       tool_name: call.name,
@@ -207,7 +209,7 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
     messages.push({
       role: 'tool',
       tool_call_id: call.id,
-      content: JSON.stringify(summarizeToolResult(result.result ?? result.error ?? null).value),
+      content:modelResult,
     });
   }
   return { messages, aborted: deps.signal?.aborted === true };
@@ -228,22 +230,6 @@ function serializeToolCallArguments(args: unknown): string {
  * OpenAI 兼容 wire 消息（assistant tool_calls + tool 结果对），供 `buildMessages` 追加到
  * messages 末尾。无 toolContext → 返回空数组（调用方零影响，5.x 回归安全）。
  */
-export function toolContextToWireMessages(toolContext: NormalizedToolContextMessage[]): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = [];
-  for (const m of toolContext) {
-    if (m.role === 'assistant') {
-      out.push({
-        role: 'assistant',
-        content: m.content ?? null,
-        tool_calls: m.toolCalls.map((tc) => ({
-          id: tc.toolCallId,
-          type: 'function',
-          function: { name: tc.toolName, arguments: serializeToolCallArguments(tc.arguments) },
-        })),
-      });
-    } else {
-      out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
-    }
-  }
-  return out;
+export function toolContextToWireMessages(context: NormalizedToolContextMessage[]): Array<Record<string, unknown>> {
+ return context.map(m=>m.role==='tool'?{role:'tool',tool_call_id:m.toolCallId,content:m.content}:{role:'assistant',content:m.content??null,...(m.toolCalls.length?{tool_calls:m.toolCalls.map(tc=>({id:tc.toolCallId,type:'function',function:{name:tc.toolName,arguments:serializeToolCallArguments(tc.arguments)}}))}:{})});
 }

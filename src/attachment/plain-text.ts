@@ -8,15 +8,18 @@ const extensions = /\.(txt|md|markdown|csv|tsv|json|jsonl|log|yaml|yml|xml|html|
 export function createPlainTextLoader(storage: Pick<AttachmentStorage,'readBytes'>) {
   return async (asset:AttachmentAssetRow):Promise<string|null> => {
     if(asset.kind!=='other' || asset.status!=='ready' || !asset.ownerUserId ||
-       asset.sizeBytes>MAX_PLAIN_TEXT_BYTES || !extensions.test(asset.originalName)) return null;
+       !extensions.test(asset.originalName)) return null;
+    if(asset.sizeBytes>MAX_PLAIN_TEXT_BYTES)return plainTextReference(asset,'over-256KiB-inline-limit');
     const bytes=await storage.readBytes(asset.storageKey,MAX_PLAIN_TEXT_BYTES);
     if(!bytes || bytes.length!==asset.sizeBytes || createHash('sha256').update(bytes).digest('hex')!==asset.sha256)
       throw new AppError('attachment_invalid',{message:'text attachment integrity verification failed',userMessage:'附件完整性检查失败，请重新上传'});
     if(bytes.length>MAX_PLAIN_TEXT_BYTES)return null;
     try {
       const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text))return null;
+      if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text))return plainTextReference(asset,'binary-control-characters; not parsed as text');
       return text.trim()?text:null;
-    }catch{return null;}
+    }catch{return plainTextReference(asset,'invalid-utf8; content not parsed');}
   };
 }
+
+export function plainTextReference(asset:Pick<AttachmentAssetRow,'id'|'originalName'|'sha256'>,reason:string):string{return '[ATTACHMENT_REFERENCE '+JSON.stringify({attachment_id:asset.id,filename:asset.originalName,sha256:asset.sha256,content_not_loaded:true,read_tool:'read_attachment',reason})+']';}

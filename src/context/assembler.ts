@@ -1,4 +1,5 @@
-import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository} from '../repository/index.js';
+import{fitAttachmentMessages}from'./attachment-reference.js';
+import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository,ToolCallRepository,GenerationEventRepository} from '../repository/index.js';
 import type {DbClient} from '../db/db.js';
 import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 import {
@@ -9,7 +10,7 @@ import {
   type AttachmentPartsDeps,
 } from './attachment-parts.js';
 import { HistoryBuilder } from './history.js';
-import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext } from './truncation.js';
+import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext, estimateTokens,estimateMessageTokens } from './truncation.js';
 import { TriggerSelector } from './trigger-selector.js';
 import type { ContextAssembled, ContextAssembleInput } from './types.js';
 
@@ -52,7 +53,7 @@ export class ContextAssembler {
   withClient(client:DbClient):ContextAssembler {
     return new ContextAssembler({agentProfile:new AgentProfileRepository(client),
       triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
-      historyBuilder:new HistoryBuilder({generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
+      historyBuilder:new HistoryBuilder({toolCalls:new ToolCallRepository(client),events:new GenerationEventRepository(client),generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
       ...(this.deps.attachmentParts ? {attachmentParts:{loadPlainText:this.deps.attachmentParts.loadPlainText,messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
   }
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {
@@ -73,7 +74,7 @@ export class ContextAssembler {
       const data = await loadTriggerAttachments(
         this.deps.attachmentParts,
         triggers.map((t) => t.id),
-        input.unsupportedAttachments === 'placeholder',
+        true, // Bounded UTF-8 is text, including CLI text contexts; native binary capability gates remain unchanged.
       );
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
@@ -85,8 +86,16 @@ export class ContextAssembler {
     // （HistoryBuilder 已按 ordinal 归位），不被当前消息编辑 / 附件软删悄悄改写。
     const seen = new Set<string>();
     const historyRounds: NormalizedInputMessage[][] = [];
+    const interrupted=new Map<string,typeof rounds[number]['messages'][number]>();
     for (const round of rounds) {
-      if(input.excludeTriggerRounds && round.messages.some(m=>m.isTrigger && triggerIds.has(m.messageId)))continue;
+      const reused=round.messages.filter(m=>m.isTrigger&&triggerIds.has(m.messageId));
+      if(reused.length&&input.retainInterruptedTriggerHistory&&['failed','aborted'].includes(round.status??'')){
+        for(const old of reused){const current=triggers.find(t=>t.id===old.messageId);
+          if(current?.content===(old.sourceContent??old.content))interrupted.set(old.messageId,old);
+        }
+        continue;
+      }
+      if(input.excludeTriggerRounds&&reused.length)continue;
       const msgs: NormalizedInputMessage[] = [];
       for (const h of round.messages) {
         if (triggerIds.has(h.messageId)) continue;
@@ -95,6 +104,7 @@ export class ContextAssembler {
         msgs.push({
           messageId: h.messageId,
           role: h.role,
+          ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
           content: h.content,
           ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
           isTrigger: false,
@@ -108,17 +118,21 @@ export class ContextAssembler {
       return {
         messageId: t.id,
         role: 'user',
-        content: t.content,
+        content:interrupted.get(t.id)?.content??t.content,
+        ...(interrupted.get(t.id)?.historyAfter?{historyAfter:interrupted.get(t.id)!.historyAfter}:{}),
         ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
         isTrigger: true,
       };
     });
 
     const budget = input.tokenBudget ?? DEFAULT_CONTEXT_TOKEN_BUDGET;
+    const needsReferences=estimateTokens(systemPrompt)+[...historyRounds.flat(),...triggerMessages].reduce((n,m)=>n+estimateMessageTokens(m),0)>budget;
+    const fittedRounds=historyRounds.map(r=>fitAttachmentMessages(r,input.sourceGenerationId??'legacy',budget,needsReferences));
+    const fittedTriggers=fitAttachmentMessages(triggerMessages,input.sourceGenerationId??'legacy',budget,needsReferences);
     const { messages, droppedHistoryCount } = truncateContext({
       systemPrompt,
-      historyRounds,
-      triggers: triggerMessages,
+      historyRounds:fittedRounds,
+      triggers:fittedTriggers,
       tokenBudget: budget,
     });
 
@@ -136,6 +150,8 @@ export class ContextAssembler {
       messages,
       triggerMessageIds: triggers.map((t) => t.id),
       truncatedCount: droppedHistoryCount,
+      historyRounds:fittedRounds.filter(r=>r.some(m=>messages.includes(m))),
+      contextMetadata:{droppedRounds:fittedRounds.filter(r=>!r.some(m=>messages.includes(m))).length,retainedRounds:fittedRounds.filter(r=>r.some(m=>messages.includes(m))).length,compressedAttachments:messages.flatMap(m=>m.parts??[]).filter(p=>p.type==='derived_text'&&p.metadata?.content_omitted===true).length},
     };
   }
 
@@ -150,17 +166,17 @@ export class ContextAssembler {
     referenceContent: string | undefined,
     tokenBudget = DEFAULT_CONTEXT_TOKEN_BUDGET,
   ): ContextAssembled & { memoryReference?: string; memoryContextTruncated: boolean } {
-    if (referenceContent === undefined || referenceContent === '') {
-      return { ...assembled, memoryContextTruncated: false };
-    }
-    const triggers = assembled.messages.filter((m) => m.isTrigger === true);
-    const history = assembled.messages.filter((m) => m.isTrigger !== true);
+    const needsReferences=estimateTokens(assembled.systemPrompt)+assembled.messages.reduce((n,m)=>n+estimateMessageTokens(m),0)>tokenBudget;
+    const refit=(m:NormalizedInputMessage[])=>fitAttachmentMessages(m,'legacy',tokenBudget,needsReferences);
+    const triggers = refit(assembled.messages.filter((m) => m.isTrigger === true));
+    const history = refit(assembled.messages.filter((m) => m.isTrigger !== true));
     const syntheticId = 'memory-reference';
+    const grouped=assembled.historyRounds?.map(refit)??(history.length === 0 ? [] : [history]);
     const fitted = truncateContext({
       systemPrompt: assembled.systemPrompt,
-      historyRounds: history.length === 0 ? [] : [history],
+      historyRounds: grouped,
       triggers,
-      reference: { messageId: syntheticId, role: 'user', content: referenceContent, isTrigger: false },
+      ...(referenceContent?{reference:{messageId:syntheticId,role:'user' as const,content:referenceContent,isTrigger:false}}:{}),
       tokenBudget,
     });
     return {
@@ -169,6 +185,8 @@ export class ContextAssembler {
       truncatedCount: assembled.truncatedCount + fitted.droppedHistoryCount,
       ...(fitted.reference !== undefined ? { memoryReference: fitted.reference.content } : {}),
       memoryContextTruncated: fitted.referenceTruncated,
+      historyRounds:grouped.filter(r=>r.some(m=>fitted.messages.includes(m))),
+      contextMetadata:{droppedRounds:(assembled.contextMetadata?.droppedRounds??0)+grouped.filter(r=>!r.some(m=>fitted.messages.includes(m))).length,retainedRounds:grouped.filter(r=>r.some(m=>fitted.messages.includes(m))).length,compressedAttachments:fitted.messages.flatMap(m=>m.parts??[]).filter(p=>p.type==='derived_text'&&p.metadata?.content_omitted===true).length},
     };
   }
 }

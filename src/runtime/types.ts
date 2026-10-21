@@ -88,6 +88,8 @@ export type NormalizedContentPart =
       type: 'derived_text';
       attachmentId: string;
       source: 'pdf' | 'audio' | 'placeholder' | 'text_file';
+      /** Private immutable extracted source when wire text is an explicit reference. */
+      sourceText?:string;
       text: string;
       sha256?: string;
       /** 展示名（original_name，已清洗；SSE 附件元数据用）。 */
@@ -152,6 +154,8 @@ export function messageTextContent(m: NormalizedInputMessage): string {
 
 /** 输入：ContextAssembler 产出的完整 Model Context（因果顺序）。 */
 export interface NormalizedInputMessage {
+  /** Frozen chronological output/tool frames belonging to this historical user turn. */
+  historyAfter?: NormalizedToolContextMessage[];
   /** 本地 canonical message_id（Backend 所有；透传至 wire `message_id`）。 */
   messageId: string;
   role: 'user' | 'assistant' | 'system';
@@ -212,6 +216,8 @@ export interface RuntimeToolDeclaration {
 
 export interface NormalizedGenerateRequest {
   requestId?: string;
+  contextTokenBudget?:number;
+  outputTokenReserve?:number;
   /** 本地 canonical generation_id（Backend 所有）。 */
   generationId: string;
   conversationId: string;

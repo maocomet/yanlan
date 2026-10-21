@@ -65,6 +65,7 @@ export interface ExternalRuntimeAdapterOptions {
 }
 
 export type ExternalRuntimeControlEvent =
+  | {type:'context.compacted';generationId:string}
   | { type: 'session.captured'; generationId: string; sessionId: string; processId?: string }
   | { type: 'terminal'; generationId: string; status: 'completed' | 'failed' | 'aborted'; errorCode?: string; internalErrorCode?: string };
 
@@ -78,6 +79,7 @@ interface StreamContext {
   messageMap: Map<string, string>;
   /** external_tool_call_id → 本地 canonical tool_call_id。 */
   toolCallMap: Map<string, string>;
+  observedCompleted:Set<string>;
   messageIds: string[];
   usage: NormalizedUsage | null;
   error: { code: string; message: string } | null;
@@ -147,14 +149,18 @@ function normalizeRunStatus(s: string): RuntimeRunStatus {
 }
 
 function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): ExternalGenerateRequest {
-  const messages: ExternalInputMessage[] = req.messages.map((m) => ({
+  const messages: ExternalInputMessage[] = req.messages.flatMap((m) => [{
     role: m.role,
     // Gate 4b 防御：External 协议无多模态 content parts——附件消息经文本化兜底（derived_text 进
     // 文本；image/file/audio → 稳定占位标记），**不静默丢弃附件**（能力校验层已按外部声明门禁）。
     content: messageTextContent(m),
     message_id: m.messageId,
     is_trigger: m.isTrigger,
-  }));
+  } as ExternalInputMessage,...(m.historyAfter??[]).map((piece,index)=>({
+    role:piece.role,content:piece.role==='tool'?JSON.stringify({historical:true,tool_call_id:piece.toolCallId,result:piece.content}):JSON.stringify({historical:true,content:piece.content??'',tool_calls:piece.toolCalls}),
+    message_id:m.messageId+':history:'+index,is_trigger:false,
+  } as ExternalInputMessage))]);
+  for(const [index,piece] of (req.toolContext??[]).entries())messages.push({role:piece.role,content:JSON.stringify(piece),message_id:'retry-tool:'+index,is_trigger:false});
   return {
     request_id: req.requestId ?? ulid(),
     generation_id: req.generationId,
@@ -463,6 +469,7 @@ export class ExternalRuntimeAdapter {
       toolExecutor: deps.toolExecutor,
       messageMap: new Map(),
       toolCallMap: new Map(),
+      observedCompleted:new Set(),
       messageIds: [],
       usage: null,
       error: null,
@@ -658,6 +665,21 @@ export class ExternalRuntimeAdapter {
           seq: d.seq ?? ctx.messageIds.length,
         });
         break;
+      }
+      case 'context.compacted': {
+        await this.onControl?.({type:'context.compacted',generationId:g});break;
+      }
+      case 'tool.observed': {
+        // Native CLI has ALREADY executed these. Persist observations, never call the executor.
+        const d=data as Record<string,unknown>,externalId=d.external_tool_call_id;
+        if(typeof externalId!=='string')break;
+        if(d.phase==='started'&&typeof d.tool_name==='string'&&!ctx.toolCallMap.has(externalId)){
+          const id=ulid();ctx.toolCallMap.set(externalId,id);
+          await ctx.sink('tool.started',{generation_id:g,tool_call_id:id,tool_name:d.tool_name,tool_kind:'external',arguments:d.arguments,idempotency_key:'cli-observed:'+externalId});
+        }else if(d.phase==='completed'&&ctx.toolCallMap.has(externalId)&&!ctx.observedCompleted.has(externalId)){
+          ctx.observedCompleted.add(externalId);
+          await ctx.sink('tool.completed',{generation_id:g,tool_call_id:ctx.toolCallMap.get(externalId)!,tool_name:typeof d.tool_name==='string'?d.tool_name:'native_cli_tool',status:d.is_error===true?'failed':'completed',...(d.is_error===true?{error:d.result}:{result:d.result})});
+        }break;
       }
       case 'tool.call': {
         const d = data as Partial<ExternalToolCallEvent>;

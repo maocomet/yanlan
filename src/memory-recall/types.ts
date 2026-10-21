@@ -16,6 +16,13 @@ export interface MemoryRecallConfig extends MemoryRecallBudget {
 }
 
 export interface FrozenMemoryItem {
+  policy?: 'ALWAYS'|'RECALL';
+  title?: string;
+  section?: string;
+  matchedKeyword?: string;
+  personId?: string;
+  eventId?: string;
+  memoryVersion?: number;
   id: string;
   content: string;
   contentHash: string;
@@ -26,6 +33,8 @@ export type MemoryRecallStatus = 'disabled' | 'unsupported' | 'completed' | 'emp
 
 export interface MemoryRecallSnapshot {
   schemaVersion: 1;
+  initializationGenerationId?: string;
+  initializedThisGeneration?: boolean;
   mode: MemoryRecallMode;
   query: string | null;
   normalizedQuery: string | null;
@@ -48,6 +57,8 @@ export interface MemoryRecallSnapshot {
 }
 
 export interface MemoryRecallRequest {
+  includeAlways?: boolean;
+  fullAlways?: boolean;
   agentId: string;
   conversationId: string;
   modeConfig: unknown;

@@ -1,0 +1,139 @@
+import{mkdtemp,rm}from'node:fs/promises';
+import os from'node:os';import path from'node:path';
+import {beforeAll,beforeEach,afterEach,afterAll,it,expect,vi} from 'vitest';
+import {createTestDb,resolveTestDatabaseUrl,type TestDb}from './helpers/test-db.js';
+import {buildApp}from '../src/server/app.js';
+import {loadConfig}from '../src/config/load.js';
+import {InMemorySecretStore}from '../src/secret/SecretStore.js';
+import {RuntimeRegistry}from '../src/runtime/registry.js';
+import {OpenRouterRuntime}from '../src/runtime/openrouter/runtime.js';
+import {ManagedMemoryService}from '../src/managed-memory/service.js';
+import{UserAccountRepository,DeviceSessionRepository}from'../src/repository/index.js';
+import{DeviceSessionService}from'../src/auth/device-session.js';
+import {randomBytes}from'node:crypto';
+let files:string;
+let t:TestDb,app:ReturnType<typeof buildApp>,s:ManagedMemoryService,cookie:string,agent:string,cid:string;
+let requestedTool:{name:string;arguments:unknown}|null;
+let wires:Array<{messages:Array<{role:string;content:unknown;tool_calls?:unknown[]}>}>;
+beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);files=await mkdtemp(path.join(os.tmpdir(),'yanlan-context-files-'));});afterAll(async()=>{await t.pool.end();await rm(files,{recursive:true,force:true});});
+beforeEach(async()=>{
+ await t.truncateAll();wires=[];requestedTool=null;s=new ManagedMemoryService(t.db);
+ const u=await new UserAccountRepository(t.db).create({username:'fictional-context-owner',passwordHash:'unused-fixture-hash'});
+ cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(u.id,{})).token;
+ const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional-key',baseUrl:'https://fixture.example/v1',runtimeIdentity:'openai-compatible',fetchImpl:async(_url,init)=>{
+  const wire=JSON.parse(String(init?.body));wires.push(wire);
+  if(requestedTool&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'virtual-call',type:'function',function:{name:requestedTool.name,arguments:JSON.stringify(requestedTool.arguments)}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  return new Response('data: '+JSON.stringify({choices:[{delta:{content:'fictional response'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+ }}));
+ app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:files,AVATAR_DATA_DIR:files+'/avatars'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
+ agent=(await call('POST','/agents',{name:'虚构上下文伙伴',slug:'fictional-context'})).agent.id;
+ const provider=(await call('POST','/provider-connections',{provider:'openai-compatible',name:'fictional',base_url:'https://fixture.example/v1',api_key:'fictional-key'})).provider_connection;
+ await call('POST',`/provider-connections/${provider.id}/models/manual`,{model:'fixture-context',supports_tools:true});
+ await t.pool.query('UPDATE provider_model SET context_length=32768 WHERE provider_connection_id=$1',[provider.id]);
+ await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'openai-compatible',provider_connection_id:provider.id,model:'fixture-context',params:{},capabilities:{tools:true}});
+ await call('PUT',`/agents/${agent}/settings`,{memory:'managed',tools:{}});await call('POST',`/agents/${agent}/configuration/complete`,{});
+ cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
+});afterEach(async()=>{vi.restoreAllMocks();await app?.close();});
+async function call(method:'GET'|'POST'|'PUT',url:string,payload?:unknown){const r=await app.inject({method,url:'/api/v1'+url,headers:{cookie},payload:payload as never});if(r.statusCode>=400)throw Error(`${method} ${url} ${r.statusCode}: ${r.body}`);return r.json();}
+async function generate(content:string,attachmentIds?:string[]){const m=(await call('POST',`/conversations/${cid}/messages`,{content,...(attachmentIds?{attachment_ids:attachmentIds}:{})})).message;
+ const g=(await call('POST',`/conversations/${cid}/generations`,{message_ids:[m.id]})).generation.generation_id;
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[g])).rows[0].status,{timeout:10000}).toBe('completed');return {gid:g,mid:m.id};}
+it('initializes ALWAYS once and reconstructs second-round frozen RECALL through five actual provider requests',async()=>{
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'fictional-always-v1'},'user:fixture');
+ const memory=await s.mutate(agent,'create',{section:'DAILY',title:'virtual recall',content:'fictional-recall-v1',keywords:['pebble'],read_policy:'RECALL'},'user:fixture')as{id:string;version:number};
+ const ensure=vi.spyOn(ManagedMemoryService.prototype,'ensureFixed');
+ expect((await t.pool.query('SELECT memory_initialization FROM conversation WHERE id=$1',[cid])).rows[0].memory_initialization).toBeNull();
+ await generate('round one');await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version+1,content:'fictional-always-v2'},'user:fixture');
+ const second=await generate('round two pebble');await s.mutate(agent,'update',{id:memory.id,expected_version:memory.version,content:'fictional-recall-v2'},'user:fixture');
+ await generate('round three');await generate('round four');await generate('round five pebble');
+ expect(ensure).toHaveBeenCalledTimes(1);expect(wires).toHaveLength(5);
+ for(const wire of wires){const text=JSON.stringify(wire);expect(text).toContain('fictional-always-v1');expect(text).not.toContain('fictional-always-v2');expect(text.split('fictional-always-v1')).toHaveLength(2);}
+ expect(JSON.stringify(wires[2])).toContain('fictional-recall-v1');expect(JSON.stringify(wires[3])).toContain('fictional-recall-v1');
+ expect(JSON.stringify(wires[4])).toContain('fictional-recall-v2');expect(JSON.stringify(wires[4])).toContain('fictional-recall-v1');
+ const secondSnapshot=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[second.gid])).rows[0].runtime_snapshot;
+ expect(secondSnapshot.memory_recall.initializedThisGeneration).toBe(false);
+ const publicView=await call('GET','/generations/'+second.gid);expect(JSON.stringify(publicView)).not.toContain('fictional-always-v1');expect(publicView.generation.runtime_snapshot.context_messages).toBeUndefined();
+});
+it('rolls back initialization with rejected or failing first generation and serializes concurrent first creation',async()=>{
+ const m=(await call('POST',`/conversations/${cid}/messages`,{content:'fictional concurrent trigger'})).message;
+ const invoke=()=>app.inject({method:'POST',url:`/api/v1/conversations/${cid}/generations`,headers:{cookie},payload:{message_ids:[m.id]}});
+ const replies=await Promise.all([invoke(),invoke()]);expect(replies.filter(r=>r.statusCode===202)).toHaveLength(1);
+ const init=(await t.pool.query('SELECT memory_initialization FROM conversation WHERE id=$1',[cid])).rows[0].memory_initialization;
+ expect(init.generationId).toBe(replies.find(r=>r.statusCode===202)!.json().generation.generation_id);
+});
+
+it('keeps tool causality and complete large results through later turns, event pruning and scoped read-only access',async()=>{
+ const large=await s.mutate(agent,'create',{section:'DAILY',title:'virtual large record',content:'virtual-large-tail '+ '猫'.repeat(14000),read_policy:'MANUAL'},'user:fixture')as{id:string};
+ requestedTool={name:'memory_get',arguments:{id:large.id}};const first=await generate('first virtual tool request');requestedTool=null;
+ const tool=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[first.gid])).rows[0];expect(tool.status).toBe('completed');expect(JSON.stringify(tool.result)).toContain('猫'.repeat(14000));expect(tool.model_result).toContain('read_history_result');
+ const stored=(await t.pool.query('SELECT context_transcript FROM generation WHERE id=$1',[first.gid])).rows[0].context_transcript;expect(stored.source).toBe('event-sequence');
+ await t.pool.query('DELETE FROM generation_event WHERE generation_id=$1',[first.gid]); // only this disposable fictional fixture
+ await generate('second virtual request');await generate('third virtual request');
+ const last=wires.at(-1)!.messages;expect(last.map(m=>m.role)).toEqual(['system','user','assistant','tool','assistant','user','assistant','user']);expect(last[2]!.tool_calls).toHaveLength(1);expect(String(last[3]!.content)).toContain(tool.id);
+ requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id,offset:13000,limit:1000}};const fourth=await generate('read historical result, do not run original memory_get');requestedTool=null;
+ const read=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[fourth.gid])).rows[0];expect(read.status).toBe('completed');expect(read.result.historical).toBe(true);expect(read.result.text.length).toBeGreaterThan(0);
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
+ const savedCid=cid;cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
+ requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id}};const denied=await generate('other conversation must not read history');requestedTool=null;
+ const deniedCall=(await t.pool.query('SELECT status FROM tool_call WHERE generation_id=$1',[denied.gid])).rows[0];expect(deniedCall.status).toBe('failed');cid=savedCid;
+});
+
+async function upload(text:string,filename:string){const boundary='context-fictional-boundary';const r=await app.inject({method:'POST',url:'/api/v1/attachments',headers:{cookie,'content-type':`multipart/form-data; boundary=${boundary}`},payload:Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n${text}\r\n--${boundary}--\r\n`)});if(r.statusCode!==201)throw Error('Fictional upload failed '+r.statusCode);return r.json().attachment.id as string;}
+it('retains original HTML and its second version through a third editing request without overwriting frozen file inputs',async()=>{
+ const v1=await upload('<html>fictional-original-html-v1</html>','fictional-v1.html');await generate('first edit',[v1]);
+ const v2=await upload('<html>fictional-modified-html-v2</html>','fictional-v2.html');await generate('second edit',[v2]);await generate('third edit continues both versions');
+ const input=JSON.stringify(wires.at(-1));expect(input).toContain('fictional-original-html-v1');expect(input).toContain('fictional-modified-html-v2');
+ expect((await t.pool.query('SELECT count(*)::int n FROM attachment_asset')).rows[0].n).toBe(2);
+});
+it('keeps a file larger than the UTF-8 inline limit, sends an explicit reference, and reads its immutable fragment on demand',async()=>{
+ const file=await upload('virtual-large-original '+ '猫'.repeat(110000),'fictional-large.html');const first=await generate('first large edit',[file]);
+ expect(JSON.stringify(wires[0])).toContain('read_attachment');expect(JSON.stringify(wires[0])).not.toContain('猫'.repeat(10000));
+ requestedTool={name:'read_attachment',arguments:{attachment_id:file,source_generation_id:first.gid,offset:100000,limit:1000}};
+ const second=await generate('second edit reads original fragment');requestedTool=null;const callRow=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[second.gid])).rows[0];
+ expect(callRow.status,JSON.stringify(callRow.error_detail)).toBe('completed');expect(callRow.result.source).toBe('hash-verified-original');expect(callRow.result.text).toContain('猫');
+ await generate('third edit without attachment');expect(JSON.stringify(wires.at(-1))).toContain('read_attachment');expect(JSON.stringify(wires.at(-1))).toContain('source_generation_id');
+});
+
+it('rejects an over-budget first ALWAYS atomically, and initializes only after a later successful creation',async()=>{
+ await t.pool.query('UPDATE provider_model SET context_length=12000');
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'猫'.repeat(16000)},'user:fixture');
+ const m=(await call('POST',`/conversations/${cid}/messages`,{content:'fictional budget rollback'})).message;
+ const rejected=await app.inject({method:'POST',url:`/api/v1/conversations/${cid}/generations`,headers:{cookie},payload:{message_ids:[m.id]}});
+ expect(rejected.statusCode).toBe(422);expect(wires).toHaveLength(0);
+ expect((await t.pool.query('SELECT memory_initialization FROM conversation WHERE id=$1',[cid])).rows[0].memory_initialization).toBeNull();expect((await t.pool.query('SELECT count(*)::int n FROM generation')).rows[0].n).toBe(0);
+ await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version+1,content:'corrected fictional initialization'},'user:fixture');
+ const accepted=await call('POST',`/conversations/${cid}/generations`,{message_ids:[m.id]});expect(accepted.generation.generation_id).toBeTruthy();
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[accepted.generation.generation_id])).rows[0].status).toBe('completed');expect(JSON.stringify(wires)).toContain('corrected fictional initialization');
+});
+it('rebuilds edited last-turn recall from the new trigger and excludes discarded recall from later rounds',async()=>{
+ await s.mutate(agent,'create',{section:'DAILY',title:'old pebble memory',content:'fictional-discarded-recall',keywords:['pebble'],read_policy:'RECALL'},'user:fixture');
+ const first=await generate('pebble old trigger');const state=await call('GET',`/conversations/${cid}/last-turn`);
+ const edit=await call('POST',`/conversations/${cid}/last-turn/generate`,{message_id:first.mid,expected_content:'pebble old trigger',expected_version:state.version,content:'new quiet trigger'});
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[edit.generation.generation_id])).rows[0].status).toBe('completed');
+ expect(JSON.stringify(wires.at(-1))).not.toContain('fictional-discarded-recall');
+ await generate('round two after edit');await generate('round three after edit');
+ expect(JSON.stringify(wires.at(-1))).not.toContain('fictional-discarded-recall');expect(JSON.stringify(wires.at(-1))).not.toContain('pebble old trigger');
+ const original=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[first.gid])).rows[0].runtime_snapshot;expect(JSON.stringify(original.memory_recall)).toContain('fictional-discarded-recall');
+});
+it('paginates old result references beyond the most recent twenty without exposing their bodies',async()=>{
+ const first=await generate('fictional archive fixture');
+ const {ulid}=await import('../src/types/ulid.js');
+ for(let i=1;i<=25;i++)await t.pool.query("INSERT INTO tool_call(id,generation_id,call_seq,tool_name,tool_kind,arguments,result,status) VALUES($1,$2,$3,'fictional_archived_read','builtin','{}',$4::jsonb,'completed')",[ulid(),first.gid,i,JSON.stringify({private_fictional_body:'not-in-list-'+i})]);
+ requestedTool={name:'read_history_result',arguments:{}};const page1=await generate('list old references');requestedTool=null;
+ const result1=(await t.pool.query("SELECT result FROM tool_call WHERE generation_id=$1 AND tool_name='read_history_result'",[page1.gid])).rows[0].result;
+ expect(result1.items).toHaveLength(20);expect(result1.next_offset).toBe(20);expect(JSON.stringify(result1)).not.toContain('private_fictional_body');
+ requestedTool={name:'read_history_result',arguments:{offset:20}};const page2=await generate('next reference page');requestedTool=null;
+ const result2=(await t.pool.query("SELECT result FROM tool_call WHERE generation_id=$1 AND tool_name='read_history_result'",[page2.gid])).rows[0].result;
+ expect(result2.items).toHaveLength(5);expect(result2.next_offset).toBeNull();expect(new Set([...result1.items,...result2.items].map((x:{tool_call_id:string})=>x.tool_call_id)).size).toBe(25);
+});
+it('freezes retry tool observations and carries them into the following selected round without re-execution',async()=>{
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'fictional retry tool original'},'user:fixture');
+ requestedTool={name:'memory_get',arguments:{id:anchor.id}};const first=await generate('tool before retry');requestedTool=null;
+ const response=await call('POST',`/generations/${first.gid}/retry`,{});const retry=response.generation.generation_id;
+ expect(response.generation.runtime_snapshot.retry_tool_context).toBeUndefined();
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[retry])).rows[0].status).toBe('completed');
+ const stored=(await t.pool.query('SELECT context_transcript,runtime_snapshot FROM generation WHERE id=$1',[retry])).rows[0];expect(stored.runtime_snapshot.retry_tool_context.length).toBeGreaterThan(0);expect(JSON.stringify(stored.context_transcript)).toContain('memory_get');
+ await generate('next round after retry');await generate('one more round after retry');
+ const next=wires.at(-1)!.messages;expect(next.filter(m=>m.role==='tool')).toHaveLength(1);expect(next.filter(m=>m.tool_calls?.length)).toHaveLength(1);
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
+});

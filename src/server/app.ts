@@ -1,3 +1,7 @@
+import{applyReadOnlyGuard}from'./plugins/read-only.js';
+import{registerAttachmentReader}from'../context/attachment-reader.js';
+import{HISTORY_TOOL_DECLARATIONS,registerHistoryTools}from'../context/history-tools.js';
+import { registerMemorySnapshotRoute } from '../managed-memory/snapshot-route.js';
 import { sql } from 'drizzle-orm';
 import { createPlainTextLoader } from '../attachment/plain-text.js';
 import {registerLastTurnRoutes} from '../routes/last-turn.js';
@@ -422,6 +426,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       : undefined;
   const prefsRepo = opts.db !== undefined ? new UserPreferencesRepository(opts.db) : undefined;
   applyAuth(app, config, { sessionService });
+  if(config.readOnlyMode)applyReadOnlyGuard(app);
   // 8.0（8-2）rate limit：根作用域 onRequest hook（镜像 applyAuth 挂载）；缺省关闭。
   applyRateLimit(app, {
     enabled: opts.rateLimitEnabled ?? config.rateLimitEnabled ?? false,
@@ -596,7 +601,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
-    const historyBuilder = new HistoryBuilder({ generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
+    const historyBuilder = new HistoryBuilder({ toolCalls:toolCallRepo,events:eventRepo,generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
     const assembler = new ContextAssembler({
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
@@ -620,8 +625,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
-    const managedMemory = new ManagedMemoryService(opts.db);
+    const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
+    registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);
     app.get("/api/v1/agents/:agentId/tool-catalog", async (req) => {
       requireSession(req);
@@ -639,7 +645,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const linked = new Set(await mcpLinkRepo.listEnabledServerIds(id));
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,
+        ...MEMORY_DECLARATIONS,...HISTORY_TOOL_DECLARATIONS,
       ];
       const tools = local.map((t) => ({
         name: t.name,
@@ -692,6 +698,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const resolveTools = async (agentId: string) => {
       const settings = await managedMemory.settings(agentId);
       const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
+      tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
@@ -757,6 +764,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
               await ccSessionCoordinator.capture(event.generationId, event.sessionId, event.processId);
+            } else if(event.type==='context.compacted'){
+              await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_visibility}', '"compacted-unverified"'::jsonb) WHERE id=${event.generationId}`);
             } else {
               await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }
@@ -785,6 +794,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
+      registerHistoryTools(toolRegistry,opts.db);
+      registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
       const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
@@ -926,7 +937,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
       toolSetResolver: resolveTools,
       // Only the managed memory system is active; legacy OB data and services are untouched.
-      memoryRecall: { recall: request => managedMemory.recall(request) },
+      memoryRecall: { recall: (request,client) => (client?new ManagedMemoryService(client):managedMemory).recall(request) },
       ccSessionBindingRepo,
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),

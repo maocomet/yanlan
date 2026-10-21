@@ -1,3 +1,5 @@
+import{resolveContextBudget}from'../context/budget.js';
+import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
 import { ContextAssembler } from '../context/index.js';
@@ -24,6 +26,7 @@ import {
 import { ulid } from '../types/ulid.js';
 import { resolveAttachmentCapabilities } from './capabilities.js';
 import type {
+  RuntimeSnapshot,
   GenerationCreateInput,
   GenerationCreateResult,
   GenerationExecutor,
@@ -90,7 +93,8 @@ export interface GenerationCreateDeps {
    */
   toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
   /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
-  memoryRecall?: Pick<MemoryRecallService, 'recall'>;
+  memoryRecall?: {recall:(request:Parameters<MemoryRecallService['recall']>[0],client?:DbClient)=>ReturnType<MemoryRecallService['recall']>};
+  contextClient?:DbClient;
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
@@ -256,6 +260,7 @@ export class GenerationCreateService {
         providerModelRepo: new ProviderModelRepository(client),
         assembler: this.deps.assembler.withClient(client),
         executor: undefined,
+        contextClient:client,
       });
       const previous = await client.execute(
         sql`SELECT generation_id FROM chat_turn_selection WHERE message_id=${input.messageId}`,
@@ -279,6 +284,20 @@ export class GenerationCreateService {
   }
 
   async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
+    if(this.deps.contextClient)return this.createPrepared(input);
+    const result=await this.deps.tx.tx(async client=>{
+      await new ConversationRepository(client).lockById(input.conversationId);
+      const nested=new GenerationCreateService({...this.deps,contextClient:client,tx:{tx:fn=>fn(client)},
+        conversationRepo:new ConversationRepository(client),generationRepo:new GenerationRepository(client),
+        runtimeConfigRepo:new RuntimeConfigRepository(client),providerConnectionRepo:new ProviderConnectionRepository(client),
+        externalRuntimeConfigRepo:new ExternalRuntimeConfigRepository(client),messageRepo:new MessageRepository(client),
+        providerModelRepo:new ProviderModelRepository(client),assembler:this.deps.assembler.withClient(client),executor:undefined});
+      return nested.createPrepared(input);
+    });
+    if(this.deps.executor)try{await this.deps.executor(result.generationId);}catch{this.deps.log?.warn?.('Generation scheduling failed after durable creation');}
+    return result;
+  }
+  private async createPrepared(input: GenerationCreateInput): Promise<GenerationCreateResult> {
     // 1. 会话存在性 + 历史只读（5.1 最终 Review：deleted Conversation 不建新 Generation）。
     const conv = await this.deps.conversationRepo.findById(input.conversationId);
     if (conv === undefined) {
@@ -323,14 +342,20 @@ export class GenerationCreateService {
     //    Gate 4a：附件能力校验（§5.2）在 assemble 内完成——所选模型不支持 image/file/audio → 本地
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
+    const generationId=ulid();
+    const toolDeclarations=this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
+    const contextBudget=resolveContextBudget({contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
       attachmentCapabilities,
+      retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       model: runtimeConfig.model,
+      tokenBudget:contextBudget.inputTokens,sourceGenerationId:generationId,
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
@@ -345,27 +370,52 @@ export class GenerationCreateService {
     // 6.0：解析 Agent 工具集并冻结进 snapshot.tools（6-2 创建即固定；纯只读，先于事务）。
     // 未配置 toolSetResolver → 空工具集（5.x 行为不变）。resolver 抛错 → 创建失败（fail-closed，
     // 不带着不确定的工具集创建 Generation）。
-    const toolDeclarations =
-      this.deps.toolSetResolver === undefined ? [] : await this.deps.toolSetResolver(conv.agentId);
+
     const triggerText = assembled.messages
       .filter((m) => m.isTrigger === true)
       .map((m) => m.content)
       .join('\n');
+    const client=this.deps.contextClient!;
+    let initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
+    if(!initialized&&runtimeConfig.runtimeType==='external'&&(runtimeConfig.params as Record<string,unknown>)?.adapter==='claude-code'){
+      const binding=await this.deps.ccSessionBindingRepo?.findByConversation(input.conversationId);
+      if(binding?.forkedFromConversationId){
+        const parent=await new ConversationRepository(client).findById(binding.forkedFromConversationId);
+        if(parent?.agentId===conv.agentId&&!parent.deletedAt&&parent.memoryInitialization){
+          initialized=structuredClone(parent.memoryInitialization) as NonNullable<typeof initialized>;
+          await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(initialized)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
+        }
+      }
+    }
+    // Existing sessions inherit their earliest recorded initialization, never today's memory.
+    const legacy=initialized?undefined:(await client.execute(sql`SELECT id,runtime_snapshot FROM generation WHERE conversation_id=${input.conversationId} ORDER BY created_at,id LIMIT 1`)).rows[0];
+    const legacyRecall=(legacy?.runtime_snapshot as RuntimeSnapshot|undefined)?.memory_recall;
+    const first=!initialized&&!legacy;
     let memoryRecall = this.deps.memoryRecall === undefined
       ? undefined
       : await this.deps.memoryRecall.recall({
+          includeAlways:first,fullAlways:true,
           agentId: conv.agentId,
           conversationId: input.conversationId,
           modeConfig: ((runtimeConfig.params ?? {}) as Record<string, unknown>).memory_recall,
           triggerText,
           manualQuery: input.manualMemoryQuery,
           toolDeclarations,
-        });
+        },client);
+    const init=initialized??{generationId:legacy?String(legacy.id):generationId,
+      prompt:(legacy?legacyRecall:memoryRecall)?.promptSections?.always??'',
+      items:((legacy?legacyRecall:memoryRecall)?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:!!legacy};
+    if(!initialized)await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
+    if(memoryRecall){memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
+      items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
+      promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};}
     if (memoryRecall !== undefined) {
       if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
+      const reference=renderUntrustedMemoryReference(memoryRecall);
+      const trace=reference?'\n[Recall provenance '+JSON.stringify({generation_id:generationId,observed_at:memoryRecall.completedAt,versions:memoryRecall.items.filter(i=>i.policy==='RECALL').map(i=>({id:i.id,version:i.memoryVersion}))})+']'+reference:undefined;
       const fitted = this.deps.assembler.includeMemoryReference(
         assembled,
-        renderUntrustedMemoryReference(memoryRecall),
+        trace,contextBudget.inputTokens,
       );
       assembled = fitted;
       memoryRecall = {
@@ -391,6 +441,13 @@ export class GenerationCreateService {
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });
       ccPlan = planCcSession(ccBinding, configHash, input.forkedFromCcSessionId);
+      // Saved in the same transaction BEFORE the binding is replaced. No native transcript files are touched.
+      if(ccPlan.clearActiveSession&&ccBinding?.ccSessionId)ccPlan.previousBinding={
+        conversationId:ccBinding.conversationId,ccSessionId:ccBinding.ccSessionId,configHash:ccBinding.configHash,
+        status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
+        forkedFromConversationId:ccBinding.forkedFromConversationId,forkedFromSessionId:ccBinding.forkedFromSessionId,
+        createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
+      };
     }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
     const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {
@@ -400,11 +457,17 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    runtimeSnapshot.context_policy={budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
+    const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
+    runtimeSnapshot.context_messages=assembled.messages.map(m=>m.messageId===lastTrigger&&memoryRecall?.renderedReference?withMemoryReference(structuredClone(m),memoryRecall.renderedReference):structuredClone(m));
+    if(assembled.truncatedCount||assembled.contextMetadata?.compressedAttachments||memoryRecall?.contextTruncated){
+      const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:['read_history_result','read_attachment']})+'. Omitted content is not present in this request; references are historical, not live results.]';
+      runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
+    }
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
     //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
-    const generationId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
     const attachmentLinkRepoFactory =

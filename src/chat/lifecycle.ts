@@ -1,3 +1,5 @@
+import{modelToolResult}from'../context/tool-transcript.js';
+import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
 import { buildPartsFromFrozenLinks } from '../context/index.js';
 import type {
@@ -281,9 +283,11 @@ export class GenerationLifecycleSink {
         await this.completeMessage(payload as MessageCompletedPayload);
         return;
       case 'tool.started':
+        await this.deltaCoalescer.flush();
         await this.handleToolStarted(payload as ToolStartedPayload);
         return;
       case 'tool.completed':
+        await this.deltaCoalescer.flush();
         await this.handleToolCompleted(payload as ToolCompletedPayload);
         return;
       case 'tool.approval_required':
@@ -521,6 +525,7 @@ export class GenerationLifecycleSink {
         isCompleted ? 'completed' : 'failed',
         {
           result: fullResult,
+          modelResult:p.model_result??modelToolResult(isCompleted?fullResult:errorDetail,p.tool_call_id,p.status),
           errorCode,
           errorDetail,
           finishedAt: new Date(),
@@ -752,8 +757,10 @@ export class GenerationLifecycleService {
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
       systemPrompt: gen.systemPromptSnapshot,
-      messages: links.map((l) => {
+      messages: snapshot.context_messages?structuredClone(snapshot.context_messages):links.map((l) => {
         const parts = partsByMessage.get(l.messageId);
         return {
           messageId: l.messageId,
@@ -767,11 +774,11 @@ export class GenerationLifecycleService {
     };
     // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
     // user trigger as in RikkaHub. Historical/OB snapshots keep their existing transport shape.
-    if (snapshot.memory_recall !== undefined) {
+    if (snapshot.context_messages===undefined && snapshot.memory_recall !== undefined) {
       const reference = snapshot.memory_recall.renderedReference;
       if (reference !== undefined && snapshot.memory_recall.promptSections!==undefined) {
         const trigger=request.messages.findLast(message=>message.role==='user'&&message.isTrigger);
-        if(trigger){trigger.content+=reference;if(trigger.parts)trigger.parts.push({type:'text',text:reference});}
+        if(trigger)Object.assign(trigger,withMemoryReference(trigger,reference));
       } else if (reference !== undefined) {
         request.messages.unshift({
             messageId: `memory-reference:${gen.id}`,
@@ -803,7 +810,11 @@ export class GenerationLifecycleService {
     // 6.1 retry 工具结果重用（6-6）：子代从父代 completed tool_call 行重建工具结果上下文，
     // 注入模型请求（D3：request.toolContext 独立字段；D4：不复制到 link / snapshot）。
     const toolContext = await this.loadToolContext(gen);
-    if (toolContext !== undefined) request.toolContext = toolContext;
+    if (toolContext !== undefined){
+      const present=new Set(request.messages.flatMap(m=>(m.historyAfter??[]).flatMap(p=>p.role==='tool'?[p.toolCallId]:p.toolCalls.map(c=>c.toolCallId))));
+      const remaining=toolContext.flatMap<NormalizedToolContextMessage>(p=>p.role==='tool'?(present.has(p.toolCallId)?[]:[p]):p.toolCalls.length?([{...p,toolCalls:p.toolCalls.filter(c=>!present.has(c.toolCallId))}].filter(x=>x.toolCalls.length)):[p]);
+      if(remaining.length)request.toolContext=remaining;
+    }
 
     // 8.1（增量⑤）：sink 注入 generation-scoped child logger（generation_id / agent_id /
     // conversation_id 结构化字段；父行保留，格式不破坏）。run() 已按 generation_id 绑定 child
@@ -991,6 +1002,8 @@ export class GenerationLifecycleService {
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
       systemPrompt: gen.systemPromptSnapshot,
       messages: [],
     };
@@ -1020,6 +1033,7 @@ export class GenerationLifecycleService {
    */
   private async loadToolContext(gen: GenerationRow): Promise<NormalizedToolContextMessage[] | undefined> {
     if ((gen.runtimeSnapshot as RuntimeSnapshot).last_turn_rebuild === true) return undefined;
+    if((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context)return structuredClone((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context);
     if (this.deps.toolCallRepo === undefined || gen.parentGenerationId === undefined || gen.parentGenerationId === null) {
       return undefined;
     }
@@ -1042,7 +1056,7 @@ export class GenerationLifecycleService {
           toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
         });
         const summary = summarizeToolResult(c.result);
-        messages.push({ role: 'tool', toolCallId: c.id, content: JSON.stringify(summary.value) });
+        messages.push({ role: 'tool', toolCallId: c.id, content:c.modelResult??JSON.stringify(summary.value) });
       }
     }
     return messages.length > 0 ? messages : undefined;

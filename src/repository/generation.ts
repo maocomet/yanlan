@@ -1,3 +1,4 @@
+import{freezeToolTranscript}from'../context/tool-transcript.js';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { generation } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
@@ -92,7 +93,7 @@ export class GenerationRepository extends BaseRepository {
     return this.db
       .select()
       .from(generation)
-       .where(and(eq(generation.conversationId, conversationId), eq(generation.status, 'completed'),sql`
+       .where(and(eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
         (${generation.runtimeSnapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
           SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id
           LEFT JOIN chat_turn_selection s ON s.message_id=l.message_id
@@ -187,6 +188,7 @@ export class GenerationRepository extends BaseRepository {
       .set({ status, finishedAt, ...(errorCode !== undefined ? { errorCode } : {}) })
       .where(and(eq(generation.id, id), inArray(generation.status, ACTIVE_GENERATION_STATUSES)))
       .returning();
+    if(row)await freezeToolTranscript(this.db,id);
     return row;
   }
 

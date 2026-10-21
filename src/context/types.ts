@@ -14,6 +14,7 @@ import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMess
 export interface ContextAssembleInput {
   unsupportedAttachments?: "placeholder";
   excludeTriggerRounds?: boolean;
+  retainInterruptedTriggerHistory?:boolean;
   /** 目标 Agent（读取 `agent_profile.system_prompt`）。 */
   agentId: string;
   /** 目标会话。 */
@@ -40,6 +41,7 @@ export interface ContextAssembleInput {
    * 缺省 'unknown'（纯单元测试 / 未接模型场景）。
    */
   model?: string;
+  sourceGenerationId?:string;
 }
 
 /** ContextAssembler 输出（= NormalizedInputMessage[]，可直接喂 runtime）。 */
@@ -52,10 +54,14 @@ export interface ContextAssembled {
   triggerMessageIds: string[];
   /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
   truncatedCount: number;
+  historyRounds?:NormalizedInputMessage[][];
+  contextMetadata?:{droppedRounds:number;retainedRounds:number;compressedAttachments:number};
 }
 
 /** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */
 export interface HistoryMessage {
+  sourceContent?:string;
+  historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;
   role: 'user' | 'assistant';
   /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */
@@ -72,6 +78,7 @@ export interface HistoryMessage {
 
 /** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
 export interface HistoryRound {
+  status?:string;
   generationId: string;
   messages: HistoryMessage[];
 }
