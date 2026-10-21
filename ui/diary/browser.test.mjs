@@ -1043,7 +1043,7 @@ try {
   await p.waitForFunction(
     () =>
       document.querySelector(".picker-current") !== null &&
-      document.querySelector("#app").textContent.includes("second-model"),
+      document.querySelector("#app").textContent.includes("第二个接口模型"),
   );
   check(
     "runtime change retains unedited parameters",
@@ -1613,11 +1613,15 @@ try {
     (await p.locator(".ink-status").count()) === 0,
   );
   // A definitive preflight error must not reserve another conversation's outbox.
-  await p.route(`**/conversations/${cid}/generations`,r=>r.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:{code:'validation_error',user_message:'虚构窗口校验失败'}})}));
-  await p.getByLabel('消息',{exact:true}).fill('fictional-preflight-A');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();
+  let rejectA,releaseB,aSubmitted=false;const waitingA=new Promise(resolve=>rejectA=resolve),waitingB=new Promise(resolve=>releaseB=resolve);
+  await p.route(`**/conversations/${cid}/generations`,async r=>{aSubmitted=true;await waitingA;return r.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:{code:'validation_error',user_message:'虚构窗口校验失败'}})});});
+  await p.getByLabel('消息',{exact:true}).fill('fictional-preflight-A');await click('send');await waitUntil(()=>aSubmitted);
   check('failed A submission is retained under its own conversation',await p.evaluate(cid=>JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1')).attempts.some(a=>a.cid===cid),cid));
   await nav('chat');await p.locator('[data-action=open-chat][data-id=c2]').click();await p.locator('.conversation').waitFor();
-  await p.getByLabel('消息',{exact:true}).fill('fictional-independent-B');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();
+  await p.route('**/generations/*/stream',async r=>{await waitingB;return r.fallback();});
+  await p.getByLabel('消息',{exact:true}).fill('fictional-independent-B');await click('send');await p.getByLabel('停止生成',{exact:true}).waitFor();
+  rejectA();await p.waitForTimeout(300);check('late A failure cannot clear B stop button',await p.getByLabel('停止生成',{exact:true}).isVisible());
+  releaseB();await p.unroute('**/generations/*/stream');await p.getByLabel('发送消息',{exact:true}).waitFor();
   check('A preflight failure does not block B or mix its message/history',data.messages.c2.some(m=>m.content==='fictional-independent-B')&&!data.messages[cid].some(m=>m.content==='fictional-independent-B'));
   await p.unroute(`**/conversations/${cid}/generations`);await nav('chat');await p.locator(`[data-action=open-chat][data-id="${cid}"]`).click();await p.locator('.conversation').waitFor();
   await p.getByLabel('消息',{exact:true}).fill('fictional-preflight-A');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();

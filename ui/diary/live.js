@@ -1550,9 +1550,11 @@
     state.drafts[cid] = "";
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
-    ui.setGeneration({ cid, phase: "sending" });
-    ui.render();
-    pendingStatus("发送中…");
+    if (ui.route().cid === cid) {
+      ui.setGeneration({ cid, phase: "sending" });
+      ui.render();
+      pendingStatus("发送中…");
+    }
     try {
       if (!current.message)
         current.message = (
@@ -1566,13 +1568,15 @@
       saveAttempt();
       await loadChat(cid);
       state.drafts[cid] = "";
-      ui.render();
+      if (ui.route().cid === cid) ui.render();
       if (flow.cancel && !current.generationRequested) {
         uploads.delete(cid);
         flows.delete(cid);
-        ui.setGeneration(null);
-        ui.render();
-        ui.notice("消息已保存，未开始生成回复");
+        if (ui.route().cid === cid) {
+          ui.setGeneration(null);
+          ui.render();
+          ui.notice("消息已保存，未开始生成回复");
+        }
         attempts.delete(cid);
         saveAttempt();
         return;
@@ -1586,14 +1590,16 @@
       });
       if (epoch !== sessionEpoch || !authenticated) return;
       uploads.delete(cid);
-      if(r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
+      if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
       await loadChat(cid).catch(report);
       attempts.delete(cid);
       saveAttempt();
-      ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
-      ui.render();
+      if (ui.route().cid === cid) {
+        ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
+        ui.render();
+      }
       void savePreferences({ active: { [cid]: flow.id } }).catch(report);
       if (flow.cancel) await stopFlow(flow);
       if (flows.get(cid) === flow) void follow(flow).catch(report);
@@ -1610,15 +1616,17 @@
         current.generationRequested = false;
         saveAttempt();
       }
-      ui.setGeneration(null);
       state.drafts[cid] = current.content;
-      ui.render();
-      pendingStatus(
-        current.message
-          ? "消息已保存，回复尚未确认。重试相同内容会复用本次消息。"
-          : "发送未确认，草稿已保留",
-      );
-      report(e);
+      if (ui.route().cid === cid) {
+        ui.setGeneration(null);
+        ui.render();
+        pendingStatus(
+          current.message
+            ? "消息已保存，回复尚未确认。重试相同内容会复用本次消息。"
+            : "发送未确认，草稿已保留",
+        );
+        report(e);
+      }
     }
   }
   async function regenerateTurn(cid, body, key) {
@@ -1674,7 +1682,7 @@
   async function stopFlow(f) {
     if (!f.id) return;
     f.phase = "stopping";
-    pendingStatus("正在停止…");
+    if (ui.route().cid === f.cid) pendingStatus("正在停止…");
     try {
       await api("/generations/" + enc(f.id) + "/abort", {
         method: "POST",
