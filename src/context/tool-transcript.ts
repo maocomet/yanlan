@@ -18,9 +18,9 @@ export function buildToolTranscript(calls:Call[],events:Event[],status:string):T
  const flush=()=>{if(buffer){pieces.push({role:'assistant',content:buffer,toolCalls:[]});buffer='';}};
  const start=(c:Call)=>{flush();const prior=pieces.at(-1);const frame={toolCallId:c.id,toolName:c.tool_name,arguments:c.arguments};
   if(prior?.role==='assistant'&&prior.toolCalls.length)prior.toolCalls.push(frame);else pieces.push({role:'assistant',toolCalls:[frame]});started.add(c.id);};
- const finish=(c:Call)=>{if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?c.model_result??modelToolResult(c.result,c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
+ const finish=(c:Call)=>{flush();if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?c.model_result??modelToolResult(c.result,c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
  for(const e of events){const p=(e.payload??{})as Record<string,unknown>,mid=String(p.message_id??'');
-  if(e.event_type==='message.delta'&&typeof p.delta==='string'){buffer+=p.delta;textByMessage.set(mid,(textByMessage.get(mid)??'')+p.delta);}
+  if((e.event_type==='text.delta'||e.event_type==='message.delta')&&typeof p.delta==='string'){buffer+=p.delta;textByMessage.set(mid,(textByMessage.get(mid)??'')+p.delta);}
   else if(e.event_type==='message.completed'&&typeof p.content==='string'){const prior=textByMessage.get(mid)??'';if(p.content.startsWith(prior))buffer+=p.content.slice(prior.length);else if(!prior)buffer+=p.content;flush();}
   else if(e.event_type==='tool.started'){const c=byId.get(String(p.tool_call_id));if(c&&!started.has(c.id))start(c);}
   else if(e.event_type==='tool.completed'){const c=byId.get(String(p.tool_call_id));if(c&&!ended.has(c.id))finish(c);}

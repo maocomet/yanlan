@@ -205,6 +205,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     // runtime_snapshot 必须冻结执行所需全部字段（base_url / auth_token_ref / model / params / capabilities）
     // + 5.8 Review D `conversation_id`（最小稳定执行字段，sticky routing session key 派生用）。
     expect(gen.runtime_snapshot).toEqual({
+      context_policy:expect.objectContaining({budget:expect.objectContaining({source:'conservative-fallback',windowTokens:8192}),droppedRounds:0,retainedRounds:0,compressedAttachments:0,truncatedMessageCount:0}),
       runtime_type: 'external',
       model: 'mock',
       params: { mock_scenario: 'echo' },
@@ -270,6 +271,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     const after = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
     expect(after).toEqual(createdSnapshot);
     expect(after).toEqual({
+      context_policy:expect.objectContaining({budget:expect.objectContaining({source:'conservative-fallback',windowTokens:8192}),droppedRounds:0,retainedRounds:0,compressedAttachments:0,truncatedMessageCount:0}),
       context_messages:[{messageId:sourceMessage.id,role:'user',content:'M1',isTrigger:true}],
       runtime_type: 'external',
       model: 'mock-orig',
@@ -321,6 +323,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(snapshot.tools).toEqual([
       ...AVATAR_DECLS,
       { name: 'read_memory', description: '读记忆', parameters: { type: 'object' }, tool_kind: 'mcp', mcp_server_id: mcpServer.id },
+      ...HISTORY_TOOL_DECLARATIONS,
     ]);
 
     // 修改 mutable MCP 配置（cached_tools 变更）→ 快照不变（本代用创建时的声明，下代生效 §12 #6）
@@ -331,6 +334,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(after.tools).toEqual([
       ...AVATAR_DECLS,
       { name: 'read_memory', description: '读记忆', parameters: { type: 'object' }, tool_kind: 'mcp', mcp_server_id: mcpServer.id },
+      ...HISTORY_TOOL_DECLARATIONS,
     ]);
     await app.close();
   });
@@ -358,7 +362,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(res.statusCode).toBe(202);
     const genId = (res.json() as GenerationCreated).generation.generation_id;
     const snapshot = (await new GenerationRepository(t.db).findById(genId))!.runtimeSnapshot;
-    expect(snapshot.tools).toEqual(AVATAR_DECLS); // 服务器级撤销门禁：MCP 工具不进工具集；avatar 声明仍无条件注入
+    expect(snapshot.tools).toEqual([...AVATAR_DECLS,...HISTORY_TOOL_DECLARATIONS]); // 服务器级撤销门禁：MCP 工具不进工具集；avatar 声明仍无条件注入
     await app.close();
   });
 

@@ -93,3 +93,24 @@ it('keeps a file larger than the UTF-8 inline limit, sends an explicit reference
  expect(callRow.status,JSON.stringify(callRow.error_detail)).toBe('completed');expect(callRow.result.source).toBe('hash-verified-original');expect(callRow.result.text).toContain('猫');
  await generate('third edit without attachment');expect(JSON.stringify(wires.at(-1))).toContain('read_attachment');expect(JSON.stringify(wires.at(-1))).toContain('source_generation_id');
 });
+
+it('rejects an over-budget first ALWAYS atomically, and initializes only after a later successful creation',async()=>{
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'猫'.repeat(50000)},'user:fixture');
+ const m=(await call('POST',`/conversations/${cid}/messages`,{content:'fictional budget rollback'})).message;
+ const rejected=await app.inject({method:'POST',url:`/api/v1/conversations/${cid}/generations`,headers:{cookie},payload:{message_ids:[m.id]}});
+ expect(rejected.statusCode).toBe(422);expect(wires).toHaveLength(0);
+ expect((await t.pool.query('SELECT memory_initialization FROM conversation WHERE id=$1',[cid])).rows[0].memory_initialization).toBeNull();expect((await t.pool.query('SELECT count(*)::int n FROM generation')).rows[0].n).toBe(0);
+ await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version+1,content:'corrected fictional initialization'},'user:fixture');
+ const accepted=await call('POST',`/conversations/${cid}/generations`,{message_ids:[m.id]});expect(accepted.generation.generation_id).toBeTruthy();
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[accepted.generation.generation_id])).rows[0].status).toBe('completed');expect(JSON.stringify(wires)).toContain('corrected fictional initialization');
+});
+it('rebuilds edited last-turn recall from the new trigger and excludes discarded recall from later rounds',async()=>{
+ await s.mutate(agent,'create',{section:'DAILY',title:'old pebble memory',content:'fictional-discarded-recall',keywords:['pebble'],read_policy:'RECALL'},'user:fixture');
+ const first=await generate('pebble old trigger');const state=await call('GET',`/conversations/${cid}/last-turn`);
+ const edit=await call('POST',`/conversations/${cid}/last-turn/generate`,{message_id:first.mid,expected_content:'pebble old trigger',expected_version:state.version,content:'new quiet trigger'});
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[edit.generation.generation_id])).rows[0].status).toBe('completed');
+ expect(JSON.stringify(wires.at(-1))).not.toContain('fictional-discarded-recall');
+ await generate('round two after edit');await generate('round three after edit');
+ expect(JSON.stringify(wires.at(-1))).not.toContain('fictional-discarded-recall');expect(JSON.stringify(wires.at(-1))).not.toContain('pebble old trigger');
+ const original=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[first.gid])).rows[0].runtime_snapshot;expect(JSON.stringify(original.memory_recall)).toContain('fictional-discarded-recall');
+});

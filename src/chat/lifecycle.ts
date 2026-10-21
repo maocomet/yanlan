@@ -283,9 +283,11 @@ export class GenerationLifecycleSink {
         await this.completeMessage(payload as MessageCompletedPayload);
         return;
       case 'tool.started':
+        await this.deltaCoalescer.flush();
         await this.handleToolStarted(payload as ToolStartedPayload);
         return;
       case 'tool.completed':
+        await this.deltaCoalescer.flush();
         await this.handleToolCompleted(payload as ToolCompletedPayload);
         return;
       case 'tool.approval_required':

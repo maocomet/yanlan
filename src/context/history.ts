@@ -76,7 +76,7 @@ export class HistoryBuilder {
         const calls=await this.deps.toolCalls.listByGeneration(g.id);
         if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];
           transcript=buildToolTranscript(calls.map(c=>({id:c.id,tool_name:c.toolName,arguments:c.arguments,status:c.status,result:c.result,error_detail:c.errorDetail,model_result:c.modelResult})),events.map(e=>({event_type:e.eventType,payload:e.payload,seq:e.seq})),g.status);
-          if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
+          if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='text.delta'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
         }
       }
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
