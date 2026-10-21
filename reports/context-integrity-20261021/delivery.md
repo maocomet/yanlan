@@ -14,6 +14,8 @@
 | 4 | `0415067` | Claude P重建转发工具历史；正常resume/fork只追加本轮；CLI原生工具只观察不重执行；压缩可见性标记 |
 | 回归 | `8f65fe0` | 流式文字与工具事件顺序、迁移重放、编辑后召回和失败回滚测试 |
 | 5 | `c124883` | 私有回忆接口及真实聊天面板仅显示本轮新增记忆名称/分类 |
+| 边界收尾 | `bcca1da` | retry结果冻结并进入后续历史、中断Trigger继承、档案分页、实际输出上限和截断空状态 |
+| 文档/CI快照 | `4843d29` | 本轮代码冻结与独立后端/网页CI；不匹配Android工作流 |
 
 后续收尾提交见本分支历史；测试、截图、CI与本报告同属本轮。代码审计原始结论见 [audit.md](audit.md)。
 
@@ -58,7 +60,7 @@ user: 第三轮文本（本轮无召回，不再追加ALWAYS或旧RECALL）
 
 ## 工具历史与只读取回
 
-`tool_call.result`保留完整脱敏结果；新增 `model_result`保存当时反馈给普通API模型的字符串。大结果不会只留下摘要：摘要包含工具调用ID、原结果哈希及 `read_history_result` 引用。工具运行参数、状态、错误和原有时间字段继续保存。
+`tool_call.result`保留完整脱敏结果；新增 `model_result`保存当时反馈给普通API模型的字符串。大结果不会只留下摘要：摘要包含工具调用ID、原结果哈希及 `read_history_result` 引用。工具运行参数、状态、错误和原有时间字段继续保存。retry在创建事务中额外冻结私有retry_tool_context，终态并入工具历史；避免重试本身没有新增调用时，祖先结果在下一轮消失。这个私有字段同样从公开DTO移除。未编辑的中断Trigger再被选择时保留原冻结RECALL/实际工具结果；编辑重建则拒绝继承旧内容。
 
 终态事务把实际文字/工具事件冻结为 `generation.context_transcript`。轮内先后文本、并行调用、实际完成顺序都可恢复。文字合并器在工具事件前flush，避免缓冲的早期文字落在工具后。SSE保留窗口清理不会删除新冻结的上下文。
 
@@ -113,6 +115,22 @@ Cache-Control: private, no-store
 
 共用现有思考折叠区，互斥展开、默认生成中思考、用户切换后不被新token抢回、键盘/aria-expanded、减少动画和滚动行为均沿用并测试。手机截图：[recall-phone.png](recall-phone.png)；画面与模型输出均是虚构测试。
 
+## 主要实现文件
+
+| 模块 | 文件 |
+|---|---|
+| 创建、初始化、重试与终态冻结 | src/chat/generation-create.ts、lifecycle.ts、retry.ts、types.ts；src/repository/generation.ts、tool-call.ts |
+| 因果历史与预算 | src/context/history.ts、assembler.ts、truncation.ts、budget.ts、wire-budget.ts、memory-reference.ts |
+| 工具结果档案 | src/context/tool-transcript.ts、retry-tools.ts、history-tools.ts |
+| 附件原文/读取 | src/context/attachment-reference.ts、attachment-reader.ts、attachment-parts.ts；src/attachment/plain-text.ts、storage.ts |
+| 运行时与CLI | src/runtime/openrouter/runtime.ts、deepseek/runtime.ts、glm/runtime.ts、tool-loop.ts、types.ts；src/external/adapter.ts、protocol.ts；src/cc-worker/server.ts |
+| 记忆与私有详情 | src/managed-memory/service.ts、snapshot-route.ts；src/memory-recall/types.ts；src/routes/generation.ts；src/server/app.ts |
+| 真实聊天UI | ui/diary/recall-panels.js、browser.test.mjs |
+| 数据库 | src/db/schema/index.ts、drizzle/0024*、0025*、meta/_journal.json |
+| 新增专项测试 | tests/context-continuity.db.test.ts、context-migrations.db.test.ts、context-runtime-boundaries.test.ts、context-budget.test.ts、attachment-page.test.ts、tool-transcript.test.ts、interrupted-context.test.ts |
+
+完整差异可执行 `git diff bb40ee5..4843d29 --stat`；每阶段保留独立提交。
+
 ## 数据迁移与兼容回滚
 
 仅新增：
@@ -128,7 +146,27 @@ Cache-Control: private, no-store
 
 测试过程只连接本轮自行创建的临时PostgreSQL集群，禁用TCP，仅用私有Unix Socket；测试账号、记忆、人物、文件及模型结果均为虚构。未读取生产连接配置或真实用户数据，没有付费模型调用。
 
-最终测试汇总及CI链接由收尾验证补齐。可重复执行本分支 `.github/workflows/context-integrity.yml`，其PostgreSQL为CI临时服务，独立分支只触发后端/网页测试；Android工作流仅匹配Android分支或手动触发。
+已完成的本地检查：
+
+| 检查 | 结果 |
+|---|---|
+| TypeScript、ESLint、Backend构建 | 通过 |
+| 干净临时副本build:scripts、脚本入口、release-layout | 通过；v0.1 Git fixture在仓库另行校验一致 |
+| retry/多轮/编辑/附件连续处理/中断历史专项 | 5文件47项通过 |
+| 最新回忆隐私、迁移重放、预算、UTF-8、工具顺序专项 | 7文件18项通过 |
+| 记忆/上传/删除/权限/最后一轮编辑集成回归 | 11文件119项通过 |
+| 工具声明/记忆模板/MCP/Provider/脱敏等单元回归 | 14文件130项通过 |
+| 前端上传代理和诊断基础测试 | 11项通过 |
+| 手机尺寸Chromium完整聊天UI | 157项通过、浏览器错误0；包括思考/回忆切换、恢复、隐私及滚动 |
+| 诊断浏览器与资源导航浏览器回归 | 通过、浏览器错误0 |
+
+上表分组有重叠，不能相加冒充独立测试总数；调试过程中失败的测试已据实修复（包括严格工具声明快照更新、测试虚构数据遵循字段上限/非空约束、SSE实际事件名称与工具顺序），没有删除重要校验。最终CI以冻结代码为准：
+
+[独立分支](https://github.com/maocomet/yanlan/tree/codex/yanlan-conversation-context-integrity) · [CI代码快照4843d29](https://github.com/maocomet/yanlan/actions/runs/39555256713)
+
+**CI最终结果：成功。** 代码快照 `4843d29ae0611840efc09f7c6d4dd0ac61a350b8`，44个Vitest文件共425项通过（176上下文/运行时 +119集成 +130单元），另有11项Node前端基础测试、157项完整浏览器检查及诊断/导航浏览器专项通过。Android构建、正式迁移与部署均未触发。后续报告补录提交只改本文档，不改变该测试快照的代码。
+
+本轮临时PostgreSQL已在本地测试结束后正常关闭，并复查私有Socket不再接受连接；仅保留本轮虚构测试库文件便于审计，没有停止已有服务。可重复执行本分支 `.github/workflows/context-integrity.yml`，其PostgreSQL为CI临时服务，独立分支只触发后端/网页测试；Android工作流仅匹配Android分支或手动触发。
 
 本地标准检查：
 
