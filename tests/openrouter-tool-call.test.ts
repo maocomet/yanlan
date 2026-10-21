@@ -117,8 +117,9 @@ describe('6.2 · OpenRouter Runtime 工具循环（fake 端点）', () => {
     const completed = sink.payloads('message.completed')[0];
     expect(completed.content).toBe('让我查一下。北京今天晴，气温23°C。');
     // usage 取最后成功轮（OpenRouter 官方 cost）
-    expect(result.usage?.accuracy).toBe('official');
-    expect(result.usage?.costAmount).toBe(0.000123);
+    // This fixture omits the first tool round's usage: do not label a last-round subtotal as a complete official total.
+    expect(result.usage?.accuracy).toBe('unavailable');
+    expect(result.usage?.costAmount).toBeNull();
 
     // 两轮 POST：第一轮带 tools 声明；第二轮 messages 含 assistant tool_calls + tool 结果
     expect(mock.requests).toHaveLength(2);

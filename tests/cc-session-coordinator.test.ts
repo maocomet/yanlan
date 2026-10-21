@@ -8,7 +8,7 @@ describe('CC session planning', () => {
     expect(resume).toEqual({ mode: 'resume', requestedSessionId: 'session-a', configHash: hash });
     expect(activeSessionForPlan(resume, 'session-a')).toBe('session-a');
     const rotated = planCcSession({ ccSessionId: 'session-a', configHash: 'old' }, hash);
-    expect(rotated).toEqual({ mode: 'new', configHash: hash, clearActiveSession: true });
+    expect(rotated).toEqual({ mode: 'new', configHash: hash, clearActiveSession: true,rebuildReason:'configuration_changed' });
     expect(activeSessionForPlan(rotated, 'session-a')).toBeNull();
     expect(planCcSession({ ccSessionId: null, configHash: hash }, hash)).toEqual({ mode: 'new', configHash: hash });
     expect(planCcSession({ ccSessionId: null, configHash: hash, forkedFromSessionId: 'session-a' }, hash)).toEqual({

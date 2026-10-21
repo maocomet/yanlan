@@ -74,12 +74,22 @@ export class ContextAssembler {
       const data = await loadTriggerAttachments(
         this.deps.attachmentParts,
         triggers.map((t) => t.id),
-        true, // Bounded UTF-8 is text, including CLI text contexts; native binary capability gates remain unchanged.
+        true, // Bounded, integrity-checked UTF-8 is text for both API and CLI.
+        (input.tokenBudget??DEFAULT_CONTEXT_TOKEN_BUDGET)*4,
       );
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
 
     const rounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId);
+    // Recover old omitted text internally only, from the hash-verified original; no extra model tool.
+    if(this.deps.attachmentParts?.loadPlainText){
+      const parts=rounds.flatMap(r=>r.messages.flatMap(m=>m.parts??[])).filter((p):p is Extract<NormalizedContentPart,{type:'derived_text'}>=>p.type==='derived_text'&&!!p.metadata?.raw_file_reference);
+      const assets=parts.length?await this.deps.attachmentParts.assets.listByIds([...new Set(parts.map(p=>p.attachmentId))]):[];
+      for(const part of parts){if(part.type!=='derived_text')continue;const asset=assets.find(a=>a.id===part.attachmentId&&a.sha256===part.sha256);if(!asset)continue;
+        const text=await this.deps.attachmentParts.loadPlainText(asset,(input.tokenBudget??DEFAULT_CONTEXT_TOKEN_BUDGET)*4);
+        if(text&&!text.startsWith('[ATTACHMENT_REFERENCE ')){part.text=text;part.metadata={...part.metadata,raw_file_reference:false,content_omitted:false,restored_from_verified_original:true};}
+      }
+    }
 
     // 历史重建：按轮次因果序 + 排除本轮 Trigger + 按 message_id 去重（取因果最早）。
     // Gate 4a：历史消息附件 parts 从 `generation_attachment_link.snapshot.content_part` 冻结重建

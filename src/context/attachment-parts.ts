@@ -28,7 +28,7 @@ export interface AttachmentPartsDeps {
   messageAttachments: Pick<MessageAttachmentRepository, 'listByMessages'>;
   assets: Pick<AttachmentAssetRepository, 'listByIds'>;
   derivatives: Pick<AttachmentDerivativeRepository, 'listByAttachments'>;
-  loadPlainText?: (asset: AttachmentAssetRow) => Promise<string | null>;
+  loadPlainText?: (asset: AttachmentAssetRow,inlineLimit?:number) => Promise<string | null>;
 }
 
 /** jsonb metadata（drizzle 类型 unknown）→ part.metadata（Record | undefined）；非对象一律 undefined。 */
@@ -86,6 +86,7 @@ export async function loadTriggerAttachments(
   deps: AttachmentPartsDeps,
   triggerIds: string[],
   readPlainText = false,
+  inlineLimit?:number,
 ): Promise<TriggerAttachmentData> {
   if (triggerIds.length === 0) return { links: [], assets: [], derivatives: [] };
   const links = await deps.messageAttachments.listByMessages(triggerIds);
@@ -97,7 +98,7 @@ export async function loadTriggerAttachments(
   let remaining=1024*1024;
   if(readPlainText && deps.loadPlainText) for(const asset of assets){
 
-    const text=await deps.loadPlainText(asset);
+    const text=await deps.loadPlainText(asset,inlineLimit);
     if(text!==null){const bytes=Buffer.byteLength(text);plainTexts.set(asset.id,bytes>remaining?plainTextReference(asset,'combined-inline-budget'):text);remaining-=Math.min(bytes,remaining);}
   }
   return { links, assets, derivatives, plainTexts };

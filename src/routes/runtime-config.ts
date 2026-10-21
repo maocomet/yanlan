@@ -1,3 +1,4 @@
+import{validateContextConfiguration}from'../context/budget.js';
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
@@ -153,6 +154,10 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         providerConnectionId = body.provider_connection_id;
       }
 
+      validateContextConfiguration(capabilities);
+      if(params.generation_timeout_ms!==undefined&&(!Number.isSafeInteger(params.generation_timeout_ms)||Number(params.generation_timeout_ms)<1000||Number(params.generation_timeout_ms)>1800000))throw new AppError('validation_error',{message:'generation_timeout_ms must be 1000..1800000'});
+      if(params.api_mode!==undefined&&!['chat-completions','responses'].includes(String(params.api_mode)))throw new AppError('validation_error',{message:'Unsupported API protocol'});
+      if(params.api_mode==='responses'&&runtimeType!=='openai-compatible')throw new AppError('validation_error',{message:'Responses must use an explicitly configured compatible provider',userMessage:'Responses 协议请使用明确支持该接口的通用提供商'});
       const existing = await deps.runtimeConfigRepo.findByAgent(id);
       let row: RuntimeConfigRow | undefined;
       if (existing !== undefined) {

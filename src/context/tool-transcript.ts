@@ -1,13 +1,12 @@
 import {sql}from'drizzle-orm';
 import type{DbClient}from'../db/db.js';
 import type{NormalizedToolContextMessage}from'../runtime/types.js';
-import {summarizeToolResult}from'../tools/summarize.js';
-import {createHash}from'node:crypto';
 import{redactDeep}from'../secret/redact.js';
-export function modelToolResult(result:unknown,id:string,status='completed'):string {
- const safe=redactDeep(result),summary=summarizeToolResult(safe);
- return JSON.stringify(summary.truncated?{summary:summary.value,truncated:true,result_ref:{tool_call_id:id,read_tool:'read_history_result',sha256:createHash('sha256').update(JSON.stringify(safe)??'null').digest('hex'),status,original_bytes:summary.originalBytes}}:summary.value);
+export function modelToolResult(result:unknown,id:string,status?:string):string {
+ void id;void status;
+ return JSON.stringify(redactDeep(result)??null);
 }
+
 type Call={id:string;tool_name:string;arguments:unknown;status:string;result:unknown;error_detail:unknown;model_result?:string|null};
 type Event={event_type:string;payload:unknown;seq:number};
 export interface ToolTranscript{schemaVersion:1;source:'event-sequence'|'legacy-call-order';complete:boolean;pieces:NormalizedToolContextMessage[]}
@@ -20,7 +19,7 @@ export function buildToolTranscript(calls:Call[],events:Event[],status:string):T
  const flush=()=>{if(buffer){pieces.push({role:'assistant',content:buffer,toolCalls:[]});buffer='';}};
  const start=(c:Call)=>{flush();const prior=pieces.at(-1);const frame={toolCallId:c.id,toolName:c.tool_name,arguments:c.arguments};
   if(prior?.role==='assistant'&&prior.toolCalls.length)prior.toolCalls.push(frame);else pieces.push({role:'assistant',toolCalls:[frame]});started.add(c.id);};
- const finish=(c:Call)=>{flush();if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?c.model_result??modelToolResult(c.result,c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
+ const finish=(c:Call)=>{flush();if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?modelToolResult(c.result,c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
  for(const e of causalEvents){const p=(e.payload??{})as Record<string,unknown>,mid=String(p.message_id??'');
   if((e.event_type==='text.delta'||e.event_type==='message.delta')&&typeof p.delta==='string'){buffer+=p.delta;textByMessage.set(mid,(textByMessage.get(mid)??'')+p.delta);}
   else if(e.event_type==='message.completed'&&typeof p.content==='string'){const prior=textByMessage.get(mid)??'';if(p.content.startsWith(prior))buffer+=p.content.slice(prior.length);else if(!prior)buffer+=p.content;flush();}

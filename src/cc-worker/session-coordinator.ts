@@ -13,6 +13,7 @@ export interface FrozenCcSessionPlan {
   clearActiveSession?: boolean;
   /** Private immutable pre-rotation binding, never returned by public DTOs. */
   previousBinding?:Record<string,unknown>;
+  rebuildReason?:'configuration_changed';
 }
 
 export function computeCcConfigHash(value: unknown): string {
@@ -27,7 +28,7 @@ export function planCcSession(
   // A changed persona/model/MCP/cwd configuration must not inherit a session created under old authority.
   // Start clean and let Yanlan resend its frozen DB context instead of mutating Claude transcript files.
   if (binding?.configHash !== undefined && binding.configHash !== configHash) {
-    return { mode: 'new', configHash, clearActiveSession: true };
+    return { mode: 'new', configHash, clearActiveSession: true,rebuildReason:'configuration_changed' };
   }
   const forkSource = forkedFromSessionId ?? (binding?.ccSessionId === null ? binding.forkedFromSessionId ?? undefined : undefined);
   if (forkSource !== undefined) {

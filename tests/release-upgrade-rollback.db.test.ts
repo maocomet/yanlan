@@ -1,3 +1,4 @@
+import{pathToFileURL}from'node:url';
 import{it,expect}from'vitest';
 import pg from'pg';import{mkdtemp,cp,readFile,writeFile,rm}from'node:fs/promises';
 import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
@@ -24,7 +25,8 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   const conv=await new ConversationRepository(db).create({agentId:agent});await new MessageRepository(db).create({conversationId:conv.id,conversationSeq:1,authorKind:'user',role:'user',content:'post-upgrade-fictional-chat'});
   const cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(db)).issue(uid,{})).token;
   const fingerprints=async()=>{const result:Record<string,string>={};for(const row of(await pool!.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows){const t=pg.escapeIdentifier(row.tablename);result[row.tablename]=(await pool!.query(`SELECT md5(coalesce(string_agg(md5(row_to_json(x)::text),'' ORDER BY row_to_json(x)::text),'')) AS fingerprint FROM ${t} x`)).rows[0].fingerprint;}return result;};
-  const before=await fingerprints();const fallback=await startReadOnlyApp(loadConfig({NODE_ENV:'test',AUTH_TOKEN:'fictional',DATABASE_URL:url.href,LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir+'/files',AVATAR_DATA_DIR:dir+'/avatars'}));
+  const fallbackStarter=process.env.TEST_FALLBACK_MODULE?(await import(pathToFileURL(process.env.TEST_FALLBACK_MODULE).href)).startReadOnlyApp as typeof startReadOnlyApp:startReadOnlyApp;
+  const before=await fingerprints();const fallback=await fallbackStarter(loadConfig({NODE_ENV:'test',AUTH_TOKEN:'fictional',DATABASE_URL:url.href,LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir+'/files',AVATAR_DATA_DIR:dir+'/avatars'}));
   try{
    const get=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}`,headers:{cookie}});expect(get.statusCode,get.body).toBe(200);expect(get.body).toContain('post-upgrade-fictional-append');expect(get.body).not.toContain('legacy-fictional-append');
    const history=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}/history`,headers:{cookie}});expect(history.statusCode).toBe(200);expect(history.body).toContain('legacy-fictional-append');

@@ -14,7 +14,7 @@ it('decodes bounded UTF8 without trusting browser MIME and verifies bytes',async
 it('does not read deleted, ownerless, oversized or unknown binary formats',async()=>{
  const readBytes=vi.fn(async()=>bytes),load=createPlainTextLoader({readBytes});
  for(const change of [{status:'deleted'},{ownerUserId:null},{originalName:'fictional.docx'}])expect(await load({...asset,...change} as AttachmentAssetRow)).toBeNull();
- expect(await load({...asset,sizeBytes:MAX_PLAIN_TEXT_BYTES+1})).toContain('over-256KiB-inline-limit');
+ expect(await load({...asset,sizeBytes:MAX_PLAIN_TEXT_BYTES+1})).toContain('over-262144-byte-inline-limit');
  expect(readBytes).not.toHaveBeenCalled();
 });
 it('rejects binary and invalid UTF8 disguised as .txt rather than sending them as text',async()=>{
@@ -38,4 +38,8 @@ it('discovery publishes only documented Flash image modality without model alias
  const rows=parseDeepSeekModels({data:[{id:'deepseek-flash'},{id:'deepseek-v4-pro'}]});
  expect(rows[0]).toMatchObject({id:'deepseek-flash',inputModalities:['text','image']});
  expect(rows[1].inputModalities).toEqual([]);
+});
+
+it('a trusted larger context budget can inline a verified text file above 256KiB, without unbounded reads',async()=>{
+ const bytes=Buffer.from('<html>'+('fictional '.repeat(40000))+'</html>');const a={...asset,sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};const reads:number[]=[];const loader=createPlainTextLoader({readBytes:async(key,limit)=>{void key;reads.push(Number(limit));return bytes;}});expect(await loader(a)).toContain('content_not_loaded');expect(reads).toHaveLength(0);expect(await loader(a,65536*8)).toBe(bytes.toString());expect(reads).toEqual([65536*8]);
 });

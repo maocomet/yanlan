@@ -343,9 +343,9 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
-    const toolDeclarations=this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const toolDeclarations=(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
-    const contextBudget=resolveContextBudget({contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
+    const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
@@ -444,7 +444,7 @@ export class GenerationCreateService {
       // Saved in the same transaction BEFORE the binding is replaced. No native transcript files are touched.
       if(ccPlan.clearActiveSession&&ccBinding?.ccSessionId)ccPlan.previousBinding={
         conversationId:ccBinding.conversationId,ccSessionId:ccBinding.ccSessionId,configHash:ccBinding.configHash,
-        status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
+        rebuildReason:'configuration_changed',status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
         forkedFromConversationId:ccBinding.forkedFromConversationId,forkedFromSessionId:ccBinding.forkedFromSessionId,
         createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
       };
@@ -457,11 +457,12 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
-    runtimeSnapshot.context_policy={budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
+    if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
+    runtimeSnapshot.context_policy={...(ccPlan?.clearActiveSession?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init.legacy,runtimeContextMode:ccPlan&&ccPlan.mode!=='new'?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
     runtimeSnapshot.context_messages=assembled.messages.map(m=>m.messageId===lastTrigger&&memoryRecall?.renderedReference?withMemoryReference(structuredClone(m),memoryRecall.renderedReference):structuredClone(m));
     if(assembled.truncatedCount||assembled.contextMetadata?.compressedAttachments||memoryRecall?.contextTruncated){
-      const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:['read_history_result','read_attachment']})+'. Omitted content is not present in this request; references are historical, not live results.]';
+      const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:toolDeclarations.filter(t=>['read_history_result','read_attachment'].includes(t.name)).map(t=>t.name)})+'. Omitted content is not present in this request; references are historical, not live results.]';
       runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
     }
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
