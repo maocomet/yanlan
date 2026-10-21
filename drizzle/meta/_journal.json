@@ -176,6 +176,13 @@
       "when": 1792540804000,
       "tag": "0024_conversation_memory_initialization",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1792540805000,
+      "tag": "0025_context_tool_transcripts",
+      "breakpoints": true
     }
   ]
 }

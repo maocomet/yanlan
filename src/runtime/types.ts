@@ -152,6 +152,8 @@ export function messageTextContent(m: NormalizedInputMessage): string {
 
 /** 输入：ContextAssembler 产出的完整 Model Context（因果顺序）。 */
 export interface NormalizedInputMessage {
+  /** Frozen chronological output/tool frames belonging to this historical user turn. */
+  historyAfter?: NormalizedToolContextMessage[];
   /** 本地 canonical message_id（Backend 所有；透传至 wire `message_id`）。 */
   messageId: string;
   role: 'user' | 'assistant' | 'system';

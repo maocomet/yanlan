@@ -1,3 +1,4 @@
+import{modelToolResult}from'../context/tool-transcript.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
 import { buildPartsFromFrozenLinks } from '../context/index.js';
@@ -522,6 +523,7 @@ export class GenerationLifecycleSink {
         isCompleted ? 'completed' : 'failed',
         {
           result: fullResult,
+          modelResult:p.model_result??modelToolResult(isCompleted?fullResult:errorDetail,p.tool_call_id,p.status),
           errorCode,
           errorDetail,
           finishedAt: new Date(),
@@ -1043,7 +1045,7 @@ export class GenerationLifecycleService {
           toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
         });
         const summary = summarizeToolResult(c.result);
-        messages.push({ role: 'tool', toolCallId: c.id, content: JSON.stringify(summary.value) });
+        messages.push({ role: 'tool', toolCallId: c.id, content:c.modelResult??JSON.stringify(summary.value) });
       }
     }
     return messages.length > 0 ? messages : undefined;

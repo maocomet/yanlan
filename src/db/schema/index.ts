@@ -204,6 +204,7 @@ export const messageRevision = pgTable(
 export const generation = pgTable(
   'generation',
   {
+    contextTranscript: jsonb('context_transcript'),
     id: text('id').primaryKey(),
     conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
     agentId: text('agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
@@ -357,6 +358,7 @@ export const runtimeConfig = pgTable(
 export const toolCall = pgTable(
   'tool_call',
   {
+    modelResult: text('model_result'),
     id: text('id').primaryKey(),
     generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
     callSeq: integer('call_seq').notNull(),

@@ -1,3 +1,4 @@
+import{HISTORY_TOOL_DECLARATIONS,registerHistoryTools}from'../context/history-tools.js';
 import { registerMemorySnapshotRoute } from '../managed-memory/snapshot-route.js';
 import { sql } from 'drizzle-orm';
 import { createPlainTextLoader } from '../attachment/plain-text.js';
@@ -641,7 +642,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const linked = new Set(await mcpLinkRepo.listEnabledServerIds(id));
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,
+        ...MEMORY_DECLARATIONS,...HISTORY_TOOL_DECLARATIONS,
       ];
       const tools = local.map((t) => ({
         name: t.name,
@@ -694,6 +695,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const resolveTools = async (agentId: string) => {
       const settings = await managedMemory.settings(agentId);
       const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
+      tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
@@ -787,6 +789,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
+      registerHistoryTools(toolRegistry,opts.db);
       const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {

@@ -95,6 +95,7 @@ export class ContextAssembler {
         msgs.push({
           messageId: h.messageId,
           role: h.role,
+          ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
           content: h.content,
           ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
           isTrigger: false,

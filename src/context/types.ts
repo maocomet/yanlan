@@ -56,6 +56,7 @@ export interface ContextAssembled {
 
 /** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */
 export interface HistoryMessage {
+  historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;
   role: 'user' | 'assistant';
   /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */

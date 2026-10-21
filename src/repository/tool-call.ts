@@ -1,3 +1,4 @@
+import{freezeToolTranscript}from'../context/tool-transcript.js';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { toolCall } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
@@ -26,6 +27,7 @@ export class ToolCallRepository extends BaseRepository {
         mcpServerId: input.mcpServerId,
         arguments: input.arguments ?? {},
         result: input.result,
+        modelResult:input.modelResult,
         errorCode: input.errorCode,
         errorDetail: input.errorDetail,
         status: input.status ?? 'pending',
@@ -56,7 +58,7 @@ export class ToolCallRepository extends BaseRepository {
   async updateStatus(
     id: string,
     status: ToolCallStatus,
-    patch: Partial<Pick<ToolCallNew, 'result' | 'errorCode' | 'errorDetail' | 'startedAt' | 'finishedAt'>> = {},
+    patch: Partial<Pick<ToolCallNew, 'result' | 'modelResult' | 'errorCode' | 'errorDetail' | 'startedAt' | 'finishedAt'>> = {},
   ): Promise<ToolCallRow | undefined> {
     const [row] = await this.db
       .update(toolCall)
@@ -98,7 +100,7 @@ export class ToolCallRepository extends BaseRepository {
   async finalizeIfRunning(
     id: string,
     status: 'completed' | 'failed' | 'cancelled',
-    patch: Partial<Pick<ToolCallNew, 'result' | 'errorCode' | 'errorDetail' | 'finishedAt'>> = {},
+    patch: Partial<Pick<ToolCallNew, 'result' | 'modelResult' | 'errorCode' | 'errorDetail' | 'finishedAt'>> = {},
   ): Promise<ToolCallRow | undefined> {
     const [row] = await this.db
       .update(toolCall)
@@ -118,6 +120,7 @@ export class ToolCallRepository extends BaseRepository {
       .set({ status: 'cancelled', finishedAt })
       .where(and(eq(toolCall.generationId, generationId), eq(toolCall.status, 'running')))
       .returning({ id: toolCall.id });
+    await freezeToolTranscript(this.db,generationId);
     return rows.length;
   }
 

@@ -10,14 +10,17 @@ import{UserAccountRepository,DeviceSessionRepository}from'../src/repository/inde
 import{DeviceSessionService}from'../src/auth/device-session.js';
 import {randomBytes}from'node:crypto';
 let t:TestDb,app:ReturnType<typeof buildApp>,s:ManagedMemoryService,cookie:string,agent:string,cid:string;
+let requestedTool:{name:string;arguments:unknown}|null;
 let wires:Array<{messages:Array<{role:string;content:unknown;tool_calls?:unknown[]}>}>;
 beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);});afterAll(async()=>t.pool.end());
 beforeEach(async()=>{
- await t.truncateAll();wires=[];s=new ManagedMemoryService(t.db);
+ await t.truncateAll();wires=[];requestedTool=null;s=new ManagedMemoryService(t.db);
  const u=await new UserAccountRepository(t.db).create({username:'fictional-context-owner',passwordHash:'unused-fixture-hash'});
  cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(u.id,{})).token;
  const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional-key',baseUrl:'https://fixture.example/v1',runtimeIdentity:'openai-compatible',fetchImpl:async(_url,init)=>{
-  wires.push(JSON.parse(String(init?.body)));return new Response('data: '+JSON.stringify({choices:[{delta:{content:'fictional response'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  const wire=JSON.parse(String(init?.body));wires.push(wire);
+  if(requestedTool&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'virtual-call',type:'function',function:{name:requestedTool.name,arguments:JSON.stringify(requestedTool.arguments)}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  return new Response('data: '+JSON.stringify({choices:[{delta:{content:'fictional response'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
  }}));
  app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
  agent=(await call('POST','/agents',{name:'虚构上下文伙伴',slug:'fictional-context'})).agent.id;
@@ -53,4 +56,20 @@ it('rolls back initialization with rejected or failing first generation and seri
  const replies=await Promise.all([invoke(),invoke()]);expect(replies.filter(r=>r.statusCode===202)).toHaveLength(1);
  const init=(await t.pool.query('SELECT memory_initialization FROM conversation WHERE id=$1',[cid])).rows[0].memory_initialization;
  expect(init.generationId).toBe(replies.find(r=>r.statusCode===202)!.json().generation.generation_id);
+});
+
+it('keeps tool causality and complete large results through later turns, event pruning and scoped read-only access',async()=>{
+ const large=await s.mutate(agent,'create',{section:'DAILY',title:'virtual large record',content:'virtual-large-tail '+ '猫'.repeat(14000),read_policy:'MANUAL'},'user:fixture')as{id:string};
+ requestedTool={name:'memory_get',arguments:{id:large.id}};const first=await generate('first virtual tool request');requestedTool=null;
+ const tool=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[first.gid])).rows[0];expect(tool.status).toBe('completed');expect(JSON.stringify(tool.result)).toContain('猫'.repeat(14000));expect(tool.model_result).toContain('read_history_result');
+ const stored=(await t.pool.query('SELECT context_transcript FROM generation WHERE id=$1',[first.gid])).rows[0].context_transcript;expect(stored.source).toBe('event-sequence');
+ await t.pool.query('DELETE FROM generation_event WHERE generation_id=$1',[first.gid]); // only this disposable fictional fixture
+ await generate('second virtual request');await generate('third virtual request');
+ const last=wires.at(-1)!.messages;expect(last.map(m=>m.role)).toEqual(['system','user','assistant','tool','assistant','user','assistant','user']);expect(last[2]!.tool_calls).toHaveLength(1);expect(String(last[3]!.content)).toContain(tool.id);
+ requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id,offset:13000,limit:1000}};const fourth=await generate('read historical result, do not run original memory_get');requestedTool=null;
+ const read=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[fourth.gid])).rows[0];expect(read.status).toBe('completed');expect(read.result.historical).toBe(true);expect(read.result.text.length).toBeGreaterThan(0);
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
+ const savedCid=cid;cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
+ requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id}};const denied=await generate('other conversation must not read history');requestedTool=null;
+ const deniedCall=(await t.pool.query('SELECT status FROM tool_call WHERE generation_id=$1',[denied.gid])).rows[0];expect(deniedCall.status).toBe('failed');cid=savedCid;
 });

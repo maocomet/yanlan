@@ -42,6 +42,7 @@ export function estimateContentPartTokens(part: NormalizedContentPart): number {
 /** 消息级 token 估算：文字 content + 各 part 派生文本。 */
 export function estimateMessageTokens(m: NormalizedInputMessage): number {
   let total = estimateTokens(m.content);
+  if(m.historyAfter)total+=estimateTokens(JSON.stringify(m.historyAfter));
   if (m.parts !== undefined) {
     for (const p of m.parts) total += estimateContentPartTokens(p);
   }

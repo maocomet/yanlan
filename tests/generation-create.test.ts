@@ -1,3 +1,4 @@
+import{HISTORY_TOOL_DECLARATIONS}from'../src/context/history-tools.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import {
@@ -215,7 +216,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       conversation_id: conv.id,
       // 6.0/7.2：Agent 工具集创建时解析并冻结进 snapshot.tools（本例无 MCP link → avatar 声明显式冻结）
       memory_recall: expect.objectContaining({ schemaVersion: 1, status: 'disabled', mode: 'off', toolName: 'managed_memory', items: [] }),
-      tools: AVATAR_DECLS,
+      tools: [...AVATAR_DECLS,...HISTORY_TOOL_DECLARATIONS],
     });
     expect(gen.system_prompt_snapshot).toBe('你是檐岚');
     expect(gen.context.system_prompt).toBe('你是檐岚');
@@ -280,7 +281,7 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
       auth_token_ref: 'ref-ORIG',
       conversation_id: conv.id, // 5.8 Review D：最小稳定执行字段冻结
       memory_recall: expect.objectContaining({ schemaVersion: 1, status: 'disabled', mode: 'off', toolName: 'managed_memory', items: [] }),
-      tools: AVATAR_DECLS, // 6.0/7.2：Agent 工具集创建时冻结；修改 mutable 配置（此处无 MCP link）快照不变
+      tools: [...AVATAR_DECLS,...HISTORY_TOOL_DECLARATIONS], // 6.0/7.2：Agent 工具集创建时冻结；修改 mutable 配置（此处无 MCP link）快照不变
     });
     // 执行所需字段全部可由 snapshot + SecretStore(ref) 得到：base_url / auth_token_ref / model / params
     expect(after.base_url).toBe('http://orig:9000/v1');

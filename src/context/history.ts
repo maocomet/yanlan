@@ -5,6 +5,7 @@ import type {
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
 import {withMemoryReference} from './memory-reference.js';
+import type{ToolTranscript}from'./tool-transcript.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
@@ -49,7 +50,7 @@ export class HistoryBuilder {
     const rounds: HistoryRound[] = [];
     for (const g of gens) {
       if (excludeGenerationId !== undefined && g.id === excludeGenerationId) continue;
-      const links = await this.deps.links.listContextLinksByGeneration(g.id);
+      const links = (await this.deps.links.listContextLinksByGeneration(g.id)).sort((a,b)=>Number(!a.isTrigger)-Number(!b.isTrigger)||a.seqInGeneration-b.seqInGeneration);
       // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
       const partsByMessage = await this.loadPartsByMessage(g.id);
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
@@ -68,7 +69,11 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
-      rounds.push({ generationId: g.id, messages });
+      const transcript=g.contextTranscript as ToolTranscript|null;
+      if(transcript?.schemaVersion===1&&transcript.pieces.length){
+        const trigger=messages.findLast(m=>m.isTrigger);
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({ generationId: g.id, messages });
     }
     return rounds;
   }
