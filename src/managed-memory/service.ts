@@ -83,6 +83,9 @@ function space(section: string): string {
       ? "DAILY"
       : "EXISTENCE";
 }
+export function isImportantMemory(m:Pick<MemoryRecord,'fixed_slot'|'section'|'keywords'>):boolean {
+  return !!m.fixed_slot || (m.section==='INTIMACY'&&m.keywords.includes('__yanlan_intimacy_preferences'));
+}
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 /** Independent PostgreSQL implementation of the documented memory behavior; no Android code or data is copied. */
@@ -135,12 +138,12 @@ export class ManagedMemoryService {
     const rows=await this.db.execute(sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND deleted_at IS NULL AND (fixed_slot IS NOT NULL OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb)) ORDER BY id`);
     return rows.rows as unknown as MemoryRecord[];
   }
-  async list(agentId: string, query = ""): Promise<MemoryRecord[]> {
+  async list(agentId: string, query = "", includeDeleted=false): Promise<MemoryRecord[]> {
     await this.agent(agentId);
     if (query.length > 200) fail("查询过长");
     const needle = query.toLowerCase();
     const r = await this.db.execute(
-      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND m.deleted_at IS NULL AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
+      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND (${includeDeleted} OR m.deleted_at IS NULL) AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
     );
     return r.rows as unknown as MemoryRecord[];
   }
@@ -192,9 +195,10 @@ export class ManagedMemoryService {
     id: string,
     db: DbClient = this.db,
     lock = false,
+    includeDeleted=false,
   ): Promise<MemoryRecord & { appends?: unknown[]; revisions?: unknown[] }> {
     const r = await db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND id=${id} AND deleted_at IS NULL ${lock ? sql`FOR UPDATE` : sql``}`,
+      sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND id=${id} AND (${includeDeleted} OR deleted_at IS NULL) ${lock ? sql`FOR UPDATE` : sql``}`,
     );
     if (!r.rows.length)
       throw new AppError("not_found", {
@@ -208,7 +212,7 @@ export class ManagedMemoryService {
     const changes = await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE memory_id=${id} AND agent_id=${agentId} AND before_state->>'format'='2' AND action<>'create' AND action NOT LIKE 'user_opinion_%' ORDER BY id DESC LIMIT 3`);
     const revisions = changes.rows.length ? changes.rows.map(r=>{
       const p=object(r.before_state),before=p.before as Record<string,unknown>|null,after=p.after as Record<string,unknown>|null;
-      return {id:r.id,operation:r.action,old_content:before?.content??'',new_content:after?.content??'',reason:p.reason,source:p.source,created_at:r.created_at};
+      return {id:r.id,operation:r.action,change_kind:p.change_kind,old_content:before?.content??'',new_content:after?.content??'',reason:p.reason,source:p.source,created_at:r.created_at};
     }) : (await db.execute(sql`SELECT id,old_content,new_content,reason,source,created_at FROM memory_revision_v03 WHERE memory_id=${id} ORDER BY id DESC LIMIT 3`)).rows;
     return { ...row, appends: appends.rows, revisions };
   }
@@ -227,12 +231,12 @@ export class ManagedMemoryService {
   }
 
   async history(agentId:string,id:string,before?:string,limit=20) {
-    await this.get(agentId,id,this.db,true);
+    const current=await this.get(agentId,id,this.db,true,true);
     this.resultLimit(limit);
     const rows=(await this.db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03
       WHERE agent_id=${agentId} AND memory_id=${id} AND action NOT LIKE 'user_opinion_%'
       AND (${before===undefined} OR id<${before??''}) ORDER BY id DESC LIMIT ${limit+1}`)).rows;
-    return {items:rows.slice(0,limit).map(r=>this.historyEntry(r)),next_cursor:rows.length>limit?String(rows[limit-1]!.id):null};
+    return {current_version:current.version,items:rows.slice(0,limit).map(r=>this.historyEntry(r)),next_cursor:rows.length>limit?String(rows[limit-1]!.id):null};
   }
   private historyEntry(r:Record<string,unknown>) {
     const payload=object(r.before_state),modern=payload.format===2;
@@ -242,7 +246,7 @@ export class ManagedMemoryService {
       before,after,change_kind:payload.change_kind,restored_from:payload.restored_from,restorable:modern&&!!after,legacy:!modern};
   }
   async historyDetail(agentId:string,id:string,historyId:string,db:DbClient=this.db) {
-    await this.get(agentId,id,db,true);
+    await this.get(agentId,id,db,true,true);
     const r=(await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE id=${historyId} AND agent_id=${agentId} AND memory_id=${id} AND action NOT LIKE 'user_opinion_%'`)).rows[0];
     if(!r)throw new AppError('not_found',{message:'历史版本不存在'});
     return this.historyEntry(r);
@@ -256,8 +260,8 @@ export class ManagedMemoryService {
     }
     return this.get(agentId,id);
   }
-  private async checkpoint(agentId:string,id:string,db:DbClient) {
-    const memory=await this.get(agentId,id,db,true);
+  private async checkpoint(agentId:string,id:string,db:DbClient,includeDeleted=false) {
+    const memory=await this.get(agentId,id,db,true,includeDeleted);
     const appends=(await db.execute(sql`SELECT id,content,created_at FROM memory_append_v03 WHERE memory_id=${id} AND append_epoch=${memory.append_epoch} ORDER BY created_at,id`)).rows;
     return {...memory,appends};
   }
@@ -302,6 +306,7 @@ export class ManagedMemoryService {
       const section=String(o.section??'DAILY');
       if(!SECTIONS.includes(section as typeof SECTIONS[number])||FIXED.includes(section))fail('只能创建非固定分类记忆');
       const policy=String(o.read_policy??'RECALL'),keys=keywords(o.keywords??[]),content=text(o.content),title=text(o.title,200);
+      if(keys.some(k=>k.startsWith('__yanlan_')))fail('系统资料标记不能用于新建普通记忆');
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
       if(section==='USER_OPINIONS'&&source==='tool')return this.proposal(db,agentId,action,o);
       const id=ulid();
@@ -309,7 +314,7 @@ export class ManagedMemoryService {
       await this.recordChange(db,agentId,id,action,null,await this.checkpoint(agentId,id,db),source);
       return this.get(agentId,id,db);
     }
-    const id=text(o.id,100),old=await this.checkpoint(agentId,id,db);
+    const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
     if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
     if(old.section==='USER_OPINIONS'&&source==='tool')return this.proposal(db,agentId,action,o);
@@ -327,25 +332,27 @@ export class ManagedMemoryService {
       await db.execute(sql`UPDATE managed_memory SET content=${content},title=${title},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},append_epoch=append_epoch+${kind==='withdrawal'?1:0} WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='update'){
       if(old.type==='OPINION')fail('观点必须通过观点修订工具修改');
-      const section=old.fixed_slot?old.section:String(o.section??old.section);
-      if(!SECTIONS.includes(section as typeof SECTIONS[number])||OPINIONS.includes(section)||(!old.fixed_slot&&FIXED.includes(section)))fail('不允许将普通记忆改为固定资料或观点');
-      const keys=old.fixed_slot?old.keywords:keywords(o.keywords??old.keywords),policy=old.fixed_slot?'ALWAYS':String(o.read_policy??old.read_policy);
+      const section=isImportantMemory(old)?old.section:String(o.section??old.section);
+      if(!SECTIONS.includes(section as typeof SECTIONS[number])||OPINIONS.includes(section)||(!isImportantMemory(old)&&FIXED.includes(section)))fail('不允许将普通记忆改为固定资料或观点');
+      const keys=isImportantMemory(old)?old.keywords:keywords(o.keywords??old.keywords),policy=isImportantMemory(old)?'ALWAYS':String(o.read_policy??old.read_policy);
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
+      if(!isImportantMemory(old)&&keys.some(k=>k.startsWith('__yanlan_')))fail('普通记忆不能伪装为固定资料');
       const content=o.content===undefined?old.content:optionalText(o.content,20000);
-      await db.execute(sql`UPDATE managed_memory SET content=${content},title=${old.fixed_slot?old.title:text(o.title??old.title,200)},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},section=${section},space=${space(section)} WHERE id=${id} AND agent_id=${agentId}`);
+      await db.execute(sql`UPDATE managed_memory SET content=${content},title=${isImportantMemory(old)?old.title:text(o.title??old.title,200)},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},section=${section},space=${space(section)} WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='clear'){
-      if(!old.fixed_slot)fail('仅重要资料可清空');
+      if(!isImportantMemory(old))fail('仅重要资料可清空');
       await db.execute(sql`UPDATE managed_memory SET content='',append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='delete'){
-      if(old.fixed_slot)fail('固定资料不可删除，请使用清空');
+      if(isImportantMemory(old))fail('固定资料不可删除，请使用清空');
       await db.execute(sql`UPDATE managed_memory SET deleted_at=now() WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='restore'){
       const h=await this.historyDetail(agentId,id,text(o.history_id,100),db);
-      const target=(o.side==='before'?h.before:h.after) as Record<string,unknown>|null;
-      if(h.legacy||!target||!Array.isArray(target.appends))fail('旧记录未保存完整快照，不能伪造历史恢复');
+      if(o.side!==undefined&&!['before','after'].includes(String(o.side)))fail('历史恢复方向非法');
+      const target=((o.side??(h.operation==='delete'?'before':'after'))==='before'?h.before:h.after) as Record<string,unknown>|null;
+      if(h.legacy||!target||target.deleted_at||!Array.isArray(target.appends))fail('旧记录未保存完整快照，不能伪造历史恢复');
       reason=text(o.reason??'用户恢复历史版本',2000);
       // Never reactivate old append rows: a new epoch preserves both the original and restore audit.
-      await db.execute(sql`UPDATE managed_memory SET content=${String(target!.content)},title=${old.fixed_slot?old.title:String(target!.title)},keywords=${JSON.stringify(old.fixed_slot?old.keywords:target!.keywords)}::jsonb,read_policy=${old.fixed_slot?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
+      await db.execute(sql`UPDATE managed_memory SET deleted_at=NULL,content=${String(target!.content)},title=${isImportantMemory(old)?old.title:String(target!.title)},keywords=${JSON.stringify(isImportantMemory(old)?old.keywords:target!.keywords)}::jsonb,read_policy=${isImportantMemory(old)?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
       for(const item of target!.appends as Array<Record<string,unknown>>)
         await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at) VALUES(${ulid()},${id},${String(item.content)},${old.append_epoch+1},${new Date(String(item.created_at))})`);
       if(old.type==='OPINION')await db.execute(sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${String(target!.content)},${reason},${source+':restore'})`);
@@ -430,7 +437,7 @@ export class ManagedMemoryService {
         );
       else if (action === "event_update")
         await db.execute(
-          sql`UPDATE social_event_v03 SET title=${text(o.title ?? r.rows[0]!.title, 200)},content=${text(o.content ?? r.rows[0]!.content)},keywords=${JSON.stringify(keywords(o.keywords ?? r.rows[0]!.keywords))}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
+          sql`UPDATE social_event_v03 SET occurred_at=${o.occurred_at===undefined?r.rows[0]!.occurred_at:Number.isSafeInteger(o.occurred_at)?o.occurred_at as number:fail('事件时间须为Unix毫秒')},title=${text(o.title ?? r.rows[0]!.title, 200)},content=${text(o.content ?? r.rows[0]!.content)},keywords=${JSON.stringify(keywords(o.keywords ?? r.rows[0]!.keywords))}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
         );
       else if (action === "person_update") {
         const data = { ...object(r.rows[0]!.data) };
@@ -485,13 +492,14 @@ export class ManagedMemoryService {
     if (config.memory !== "managed") return snapshot;
     await this.ensureFixed(req.agentId);
     const recallRows = await this.db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND (read_policy='ALWAYS' OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
+      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
       sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch ORDER BY a.created_at,a.id`,
     );
     for (const memory of memories) {
+      if(isImportantMemory(memory))memory.read_policy="ALWAYS";
       const suffix = appendRows.rows
         .filter((a) => a.memory_id === memory.id)
         .map(

@@ -32,6 +32,7 @@ export function registerManagedMemoryRoutes(
       memories: await service.list(
         id,
         String((req.query as { query?: string }).query ?? ""),
+        (req.query as {include_deleted?:string}).include_deleted==='true',
       ),
     };
   });

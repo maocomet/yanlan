@@ -429,7 +429,7 @@
         )
       )
         void write(() =>
-          api(base() + "/memories/" + (m.fixed_slot ? "clear" : "delete"), {
+          api(base() + "/memories/" + (anchor ? "clear" : "delete"), {
             method: "POST",
             body: { id: m.id, expected_version:m.version },
           }),

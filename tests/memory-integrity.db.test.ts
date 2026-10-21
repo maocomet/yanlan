@@ -68,3 +68,14 @@ it('USER_OPINIONS tool changes require an independently confirmed proposal; clai
  await write(a,'change_opinion',{id:ai.id,new_content:'second',reason:'虚构新证据'});
  expect((await s.get(a,ai.id)).content).toBe('second');
 });
+it('all four important cards preserve identity, reject deletion and duplicate creation, and allow clear and append',async()=>{
+ const cards=await s.anchors(a);expect(cards).toHaveLength(4);
+ for(const m of cards){
+  await expect(s.mutate(a,'delete',{id:m.id,expected_version:m.version})).rejects.toThrow();
+  await write(a,'update',{id:m.id,content:'protected fixture',section:'DAILY',read_policy:'MANUAL',keywords:['other'],title:'wrong title'});
+  const saved=await s.get(a,m.id);expect(saved.section).toBe(m.section);expect(saved.read_policy).toBe('ALWAYS');expect(saved.title).toBe(m.title);
+  await write(a,'append',{id:m.id,content:'extra fixture'});await write(a,'clear',{id:m.id});expect((await s.get(a,m.id)).appends).toEqual([]);
+ }
+ await expect(write(a,'create',{section:'INTIMACY',title:'duplicate',content:'x',read_policy:'ALWAYS',keywords:['__yanlan_intimacy_preferences']})).rejects.toThrow();
+ await s.ensureFixed(a);expect(await s.anchors(a)).toHaveLength(4);
+});
