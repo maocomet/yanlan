@@ -1,3 +1,5 @@
+import{sumRoundUsage}from'../usage-total.js';
+import {chatTransport} from '../chat-transport.js';
 import{assertWireBudget}from'../../context/wire-budget.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
@@ -231,7 +233,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = chatTransport(options.fetchImpl ?? fetch,options.params);
     this.retry = options.retry ?? DEFAULT_RETRY_POLICY;
     this.maxRetryAfterMs = this.retry.maxRetryAfterMs ?? DEFAULT_RETRY_POLICY.maxRetryAfterMs ?? 30_000;
     this.streamIncludeUsage = options.streamIncludeUsage ?? true;
@@ -340,7 +342,7 @@ export class OpenRouterRuntime implements ChatRuntime {
   ): Record<string, unknown> {
     // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
     const params: Record<string, unknown> = { ...this.params };
-    delete params.cache;
+    for(const key of ['cache','api_mode','history_recovery_tools','context_window_tokens','context_window_mode','allow_non_stream_fallback','memory_recall','generation_timeout_ms'])delete params[key];
     // The reserved output must also constrain the wire request, not merely local estimates.
     if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
     const boundedMessages=opts.messages??this.buildMessages(req);
@@ -571,6 +573,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     const toolsField = this.buildToolsField(req);
     let messages = baseMessages;
     let rounds = 0;
+    const roundUsages:NormalizedUsage[]=[];
 
     try {
       for (;;) {
@@ -598,7 +601,10 @@ export class OpenRouterRuntime implements ChatRuntime {
             error: { code: openRouterStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
           };
         }
+        state.usage=undefined;
         const round = await this.readRound(res, ctx, state);
+        roundUsages.push(normalizeOpenRouterUsage(state.usage));
+        ctx.usage=sumRoundUsage(roundUsages);
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / 读取中断 → abort/error）
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
@@ -626,10 +632,12 @@ export class OpenRouterRuntime implements ChatRuntime {
         }
         break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }
-    } catch {
+    } catch (error) {
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {
           await this.emitAborted(ctx);
+        } else if(error instanceof Error&&error.message.startsWith('context_budget_exceeded:')){
+          await this.emitError(ctx,'context_budget_exceeded','模型输入超过本轮预算，请调整上下文窗口或缩小结果；原文件及工具历史仍保留');
         } else {
           await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流读取中断'));
         }
@@ -652,7 +660,7 @@ export class OpenRouterRuntime implements ChatRuntime {
         seq: 1,
       });
       ctx.messageIds.push(messageId);
-      ctx.usage = normalizeOpenRouterUsage(state.usage);
+      ctx.usage = sumRoundUsage(roundUsages);
       await ctx.sink('generation.completed', {
         generation_id: ctx.generationId,
         status: 'completed',

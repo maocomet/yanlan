@@ -1,3 +1,5 @@
+import{sumRoundUsage}from'../usage-total.js';
+import {chatTransport} from '../chat-transport.js';
 import{assertWireBudget}from'../../context/wire-budget.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
@@ -230,7 +232,7 @@ export class GlmRuntime implements ChatRuntime {
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = chatTransport(options.fetchImpl ?? fetch,options.params);
     this.retry = options.retry ?? DEFAULT_RETRY_POLICY;
     this.maxRetryAfterMs = this.retry.maxRetryAfterMs ?? DEFAULT_RETRY_POLICY.maxRetryAfterMs ?? 30_000;
     this.onRunStatusChange = options.onRunStatusChange;
@@ -555,6 +557,7 @@ export class GlmRuntime implements ChatRuntime {
     const toolsField = this.buildToolsField(req);
     let messages = baseMessages;
     let rounds = 0;
+    const roundUsages:NormalizedUsage[]=[];
 
     try {
       for (;;) {
@@ -584,7 +587,10 @@ export class GlmRuntime implements ChatRuntime {
             error: { code: glmStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
           };
         }
+        state.usage=undefined;
         const round = await this.readRound(post.res, ctx, state);
+        roundUsages.push(normalizeGlmUsage(state.usage));
+        ctx.usage=sumRoundUsage(roundUsages);
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / sensitive / 读取中断 → abort/error）
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
@@ -612,10 +618,12 @@ export class GlmRuntime implements ChatRuntime {
         }
         break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }
-    } catch {
+    } catch (error) {
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {
           await this.emitAborted(ctx);
+        } else if(error instanceof Error&&error.message.startsWith('context_budget_exceeded:')){
+          await this.emitError(ctx,'context_budget_exceeded','模型输入超过本轮预算，请调整上下文窗口或缩小结果；原文件及工具历史仍保留');
         } else {
           await this.emitError(ctx, 'stream_interrupted', this.sanitize('GLM 流读取中断'));
         }
@@ -638,7 +646,7 @@ export class GlmRuntime implements ChatRuntime {
         seq: 1,
       });
       ctx.messageIds.push(messageId);
-      ctx.usage = normalizeGlmUsage(state.usage);
+      ctx.usage = sumRoundUsage(roundUsages);
       await ctx.sink('generation.completed', {
         generation_id: ctx.generationId,
         status: 'completed',
