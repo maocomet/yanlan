@@ -37,6 +37,7 @@ export interface MemoryRecord {
   keywords: string[];
   read_policy: string;
   fixed_slot: string | null;
+  append_epoch: number;
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
@@ -131,9 +132,51 @@ export class ManagedMemoryService {
     if (query.length > 200) fail("查询过长");
     const needle = query.toLowerCase();
     const r = await this.db.execute(
-      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND m.deleted_at IS NULL AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
+      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND m.deleted_at IS NULL AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
     );
     return r.rows as unknown as MemoryRecord[];
+  }
+
+
+  async search(agentId:string,raw:unknown):Promise<unknown[]> {
+    await this.agent(agentId);
+    const o=object(raw),limit=this.resultLimit(o.limit),q=optionalText(o.query,200).toLowerCase();
+    return (await this.db.execute(sql`SELECT id,title,space,section,left(content,180) AS snippet,updated_at FROM managed_memory m
+      WHERE agent_id=${agentId} AND deleted_at IS NULL
+      AND (${o.space===undefined} OR space=${String(o.space??'')}) AND (${o.section===undefined} OR section=${String(o.section??'')})
+      AND (${q}='' OR position(${q} in lower(title||' '||content||' '||keywords::text))>0
+        OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND position(${q} in lower(a.content))>0))
+      ORDER BY updated_at DESC,id DESC LIMIT ${limit}`)).rows;
+  }
+  private resultLimit(v:unknown,defaultLimit=20):number {
+    if(v===undefined)return defaultLimit;
+    if(typeof v!=='number'||!Number.isInteger(v)||v<1||v>50)fail('limit必须为1到50');
+    return v as number;
+  }
+  async socialTool(agentId:string,action:string,raw:Record<string,unknown>):Promise<unknown> {
+    if(!['person_search','event_search','person_get'].includes(action))return this.social(agentId,action,raw);
+    await this.agent(agentId);
+    const limit=this.resultLimit(raw.limit),q=optionalText(raw.query,200).toLowerCase();
+    if(action==='person_search')return (await this.db.execute(sql`SELECT id,owner,data->>'name' AS name,data->'aliases' AS aliases,
+      left(coalesce(nullif(data->>'opinion',''),nullif(data->>'first_impression',''),data->>'met_how',''),180) AS summary
+      FROM social_person_v03 WHERE agent_id=${agentId} AND deleted_at IS NULL
+      AND (${raw.owner===undefined} OR owner=${String(raw.owner??'')})
+      AND (${q}='' OR position(${q} in lower((data->>'name')||' '||coalesce((data->'aliases')::text,'')))>0)
+      ORDER BY id DESC LIMIT ${limit}`)).rows;
+    if(action==='event_search')return (await this.db.execute(sql`SELECT e.id,e.person_id,e.title,left(e.content,180) AS snippet,e.occurred_at
+      FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id
+      WHERE e.agent_id=${agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL
+      AND (${raw.person_id===undefined} OR e.person_id=${String(raw.person_id??'')})
+      AND (${q}='' OR position(${q} in lower(e.title||' '||e.content||' '||e.keywords::text))>0)
+      ORDER BY e.id DESC LIMIT ${limit}`)).rows;
+    const id=text(raw.id,100);
+    const person=(await this.db.execute(sql`SELECT * FROM social_person_v03 WHERE id=${id} AND agent_id=${agentId} AND deleted_at IS NULL`)).rows[0];
+    if(!person)throw new AppError('not_found',{message:'人物不属于当前助手'});
+    const events=(await this.db.execute(sql`SELECT id,title,${raw.event_id?sql`content`:sql`left(content,180) AS snippet`},occurred_at
+      FROM social_event_v03 WHERE person_id=${id} AND agent_id=${agentId} AND deleted_at IS NULL
+      AND (${!raw.event_id} OR id=${String(raw.event_id??'')}) AND (${!raw.before} OR id<${String(raw.before??'')})
+      ORDER BY id DESC LIMIT ${raw.event_id?1:limit+1}`)).rows;
+    return {...person,events:events.slice(0,limit),has_more:events.length>limit,next_cursor:events.length>limit?events[limit-1]?.id:null};
   }
 
   async get(
@@ -152,7 +195,7 @@ export class ManagedMemoryService {
     const row = r.rows[0] as unknown as MemoryRecord;
     if (lock) return row;
     const appends = await db.execute(
-      sql`SELECT id,content,created_at FROM memory_append_v03 WHERE memory_id=${id} ORDER BY created_at,id`,
+      sql`SELECT id,content,created_at FROM memory_append_v03 WHERE memory_id=${id} AND append_epoch=${row.append_epoch} ORDER BY created_at,id`,
     );
     const revisions = await db.execute(
       sql`SELECT old_content,new_content,reason,source,created_at FROM memory_revision_v03 WHERE memory_id=${id} ORDER BY created_at DESC,id DESC LIMIT 3`,
@@ -205,7 +248,7 @@ export class ManagedMemoryService {
       if (action === "append") {
         const content = text(o.content);
         await db.execute(
-          sql`INSERT INTO memory_append_v03(id,memory_id,content) VALUES(${ulid()},${id},${content})`,
+          sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch) VALUES(${ulid()},${id},${content},${old.append_epoch})`,
         );
       } else if (action === "change_opinion") {
         if (old.type !== "OPINION") fail("只允许通过观点修订工具修改观点");
@@ -245,7 +288,7 @@ export class ManagedMemoryService {
       } else if (action === "clear") {
         if (!old.fixed_slot) fail("仅固定资料可清空");
         await db.execute(
-          sql`UPDATE managed_memory SET content='' WHERE id=${id} AND agent_id=${agentId}`,
+          sql`UPDATE managed_memory SET content='',append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`,
         );
       } else if (action === "delete") {
         if (old.fixed_slot) fail("固定资料不可删除，请使用清空");
@@ -398,7 +441,7 @@ export class ManagedMemoryService {
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
-      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL ORDER BY a.created_at,a.id`,
+      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch ORDER BY a.created_at,a.id`,
     );
     for (const memory of memories) {
       const suffix = appendRows.rows
@@ -527,11 +570,11 @@ export function registerMemoryTools(
       const o = validateMemoryArguments(name,req.arguments ?? {});
       const result =
         name === "memory_search"
-          ? await service.list(id, optionalText(o.query, 200))
+          ? await service.search(id, o)
           : name === "memory_get"
             ? await service.get(id, text(o.id, 100))
             : name.startsWith("social_")
-              ? await service.social(id, name.slice(7), o)
+              ? await service.socialTool(id, name.slice(7), o)
               : await service.mutate(id, name.slice(7), o);
       return { status: "completed", result };
     });

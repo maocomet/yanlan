@@ -141,6 +141,13 @@
       "when": 1792195201000,
       "tag": "0019_turn_selection",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792540800000,
+      "tag": "0020_memory_append_epochs",
+      "breakpoints": true
     }
   ]
 }
