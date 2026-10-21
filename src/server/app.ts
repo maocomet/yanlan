@@ -1,3 +1,4 @@
+import{applyReadOnlyGuard}from'./plugins/read-only.js';
 import{registerAttachmentReader}from'../context/attachment-reader.js';
 import{HISTORY_TOOL_DECLARATIONS,registerHistoryTools}from'../context/history-tools.js';
 import { registerMemorySnapshotRoute } from '../managed-memory/snapshot-route.js';
@@ -425,6 +426,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       : undefined;
   const prefsRepo = opts.db !== undefined ? new UserPreferencesRepository(opts.db) : undefined;
   applyAuth(app, config, { sessionService });
+  if(config.readOnlyMode)applyReadOnlyGuard(app);
   // 8.0（8-2）rate limit：根作用域 onRequest hook（镜像 applyAuth 挂载）；缺省关闭。
   applyRateLimit(app, {
     enabled: opts.rateLimitEnabled ?? config.rateLimitEnabled ?? false,
@@ -623,7 +625,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
-    const managedMemory = new ManagedMemoryService(opts.db);
+    const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);

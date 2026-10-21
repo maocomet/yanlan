@@ -102,7 +102,7 @@ const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 /** Independent PostgreSQL implementation of the documented memory behavior; no Android code or data is copied. */
 export class ManagedMemoryService {
-  constructor(private readonly db: DbClient) {}
+  constructor(private readonly db: DbClient,private readonly readOnlyReads=false) {}
   async authorizeUser(userId:string):Promise<void> {
     // Yanlan currently has a single owner account. Reject secondary/injected accounts
     // rather than treating a valid device session as ownership of every assistant.
@@ -210,7 +210,7 @@ export class ManagedMemoryService {
     includeDeleted=false,
   ): Promise<MemoryRecord & { appends?: unknown[]; revisions?: unknown[] }> {
     const r = await db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND id=${id} AND (${includeDeleted} OR deleted_at IS NULL) ${lock ? sql`FOR UPDATE` : sql``}`,
+      sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND id=${id} AND (${includeDeleted} OR deleted_at IS NULL) ${lock && !this.readOnlyReads ? sql`FOR UPDATE` : sql``}`,
     );
     if (!r.rows.length)
       throw new AppError("not_found", {

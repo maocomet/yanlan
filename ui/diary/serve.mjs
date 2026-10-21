@@ -165,6 +165,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8",
         ...(pair ? {"content-security-policy": csp.replace("connect-src 'self'", "connect-src 'self' https://yanlan.maomao.im https://dish-fall-mixed-proc.trycloudflare.com")} : {}),
       });
+      if(process.env.YANLAN_READ_ONLY==='1')html=html.replace('<body','<body data-read-only="true"').replace(/(<body[^>]*>)/,'$1<aside role="status" style="position:fixed;z-index:10000;top:0;left:0;right:0;padding:8px;background:#f4ead7;color:#51493d;text-align:center;font-size:12px">安全只读降级 · 聊天与记忆已保留，暂不能发送或修改</aside>');
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
@@ -197,6 +198,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "content-type": "text/html; charset=utf-8",
         ...headers,
       });
+      if(process.env.YANLAN_READ_ONLY==='1')html=html.replace('<body','<body data-read-only="true"').replace(/(<body[^>]*>)/,'$1<aside role="status" style="position:fixed;z-index:10000;top:0;left:0;right:0;padding:8px;background:#f4ead7;color:#51493d;text-align:center;font-size:12px">安全只读降级 · 聊天与记忆已保留，暂不能发送或修改</aside>');
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
