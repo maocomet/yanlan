@@ -38,7 +38,7 @@
     preferenceSerial = Promise.resolve(),
     nameTimer,
     nameTask = null,
-    attempt = null;
+    attempts = new Map();
   let sessionEpoch = 0,
     remembered = "";
   const flows = new Map(),
@@ -47,9 +47,14 @@
   function saveAttempt() {
     // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
     // If storage is unavailable, refuse the write rather than lose retry identity.
-    if (window.YanlanNative) {void window.YanlanNative.pending(attempt).catch(report);return;}
-    if (attempt) sessionStorage.setItem(pendingKey, JSON.stringify(attempt));
+    const pending={version:2,attempts:[...attempts.values()]};
+    if (window.YanlanNative) {void window.YanlanNative.pending(attempts.size?pending:null).catch(report);return;}
+    if(attempts.size)sessionStorage.setItem(pendingKey,JSON.stringify(pending));
     else sessionStorage.removeItem(pendingKey);
+  }
+  function restoreAttempts(saved) {
+    const list=saved?.version===2&&Array.isArray(saved.attempts)?saved.attempts:[saved];
+    for(const item of list)if(item&&typeof item.cid==='string'&&typeof item.messageKey==='string'&&typeof item.generationKey==='string'&&Array.isArray(item.attachment_ids))attempts.set(item.cid,item);
   }
   const terminal = new Set(["completed", "aborted", "failed", "cancelled"]);
   const knownErrors = {
@@ -60,6 +65,7 @@
     provider_unconfigured: "请先完成连接与模型配置",
     generation_in_progress: "这个会话已有回复正在生成，请先恢复它",
     rate_limit: "操作太频繁，请稍后再试",
+    provider_overloaded: "模型服务或 Worker 当前容量已满，请稍后再试；不是其他聊天未完成",
     session_invalid: "请重新登录",
     authentication_error: "账号或密码不正确",
   };
@@ -81,7 +87,7 @@
     for (const f of flows.values()) f.controller?.abort();
     flows.clear();
     uploads.clear();
-    attempt = null;
+    attempts.clear();
     sessionStorage.removeItem(pendingKey);
     nameTask = null;
     clearTimeout(nameTimer);
@@ -700,7 +706,7 @@
     }
     const local = await window.YanlanNative.afterLogin();
     if (local && !state.partners.length) Object.assign(state, local);
-    attempt = window.YanlanNative.restoredPending || attempt;
+    restoreAttempts(window.YanlanNative.restoredPending);
     authenticated = true;
     document.body.dataset.auth = "ready";
     window.YanlanNative.status(true);
@@ -753,7 +759,7 @@
       const saved = await window.YanlanNative.restore();
       if (saved) Object.assign(state, saved);
       document.body.dataset.auth = "ready";
-      attempt = window.YanlanNative.restoredPending || null;
+      restoreAttempts(window.YanlanNative.restoredPending);
       window.YanlanNative.status(false);
       setTimeout(() => void nativeReconnect(false), 0);
       // Never wait for the server before showing the locally bundled interface.
@@ -786,9 +792,7 @@
     }
     try {
       const saved = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
-      if (saved && typeof saved.cid === "string" && typeof saved.content === "string" &&
-          typeof saved.messageKey === "string" && typeof saved.generationKey === "string" &&
-          Array.isArray(saved.attachment_ids)) attempt = saved;
+      restoreAttempts(saved);
     } catch { /* Keep recovery storage untouched if it is unavailable. */ }
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (state.last) {
@@ -1177,7 +1181,7 @@
     if (a === "delete-conversation") return handled(async () => {
       const cid = id || ui.route().cid, c = state.conversations.find(c => c.id === cid);
       if (!c?.archived) throw new Error("仅支持删除已归档聊天");
-      if (flows.has(cid) || attempt?.cid === cid) throw new Error("请先确认发送或回复已结束");
+      if (flows.has(cid) || attempts.has(cid)) throw new Error("请先确认发送或回复已结束");
       if (conversationMutations.has(cid)) return;
       conversationMutations.add(cid);
       try {
@@ -1360,6 +1364,14 @@
             typeof capabilities !== "object"
           )
             throw new Error("高级参数与能力必须为 JSON 对象");
+          if(f.elements.context_window_mode){
+            capabilities.context_window_mode=get('context_window_mode');
+            if(capabilities.context_window_mode==='manual'){
+              const value=Number(get('context_window_tokens'));
+              if(!Number.isSafeInteger(value)||value<1||value>16777216)throw Error('上下文窗口须为1～16777216的正整数');
+              capabilities.context_window_tokens=value;
+            }else delete capabilities.context_window_tokens;
+          }
           const t = Number(get("temperature"));
           if (!Number.isFinite(t) || t < 0 || t > 2)
             throw new Error("温度须为 0～2");
@@ -1498,7 +1510,8 @@
       ui.notice("请等待这一轮修改保存完成");
       return;
     }
-    if (attempt && attempt.cid === cid) {
+    const attempt=attempts.get(cid);
+    if (attempt) {
       const draft = content !== attempt.content ? content : null;
       ui.notice("先确认上一次发送结果，不会重复新开一轮");
       await submitAttempt(attempt);
@@ -1508,15 +1521,11 @@
       }
       return;
     }
-    if (attempt) {
-      ui.notice("另一个会话有发送结果待确认，请先回到那个会话恢复");
-      return;
-    }
     const list = uploads.get(cid) || [];
     if (!content && !list.length) return;
     const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
     if (!attempt || attempt.signature !== signature)
-      attempt = {
+      attempts.set(cid,{
         signature,
         cid,
         content,
@@ -1524,9 +1533,9 @@
         createdAt: Date.now(),
         messageKey: crypto.randomUUID(),
         generationKey: crypto.randomUUID(),
-      };
+      });
     saveAttempt();
-    await submitAttempt(attempt);
+    await submitAttempt(attempts.get(cid));
   }
   async function submitAttempt(current) {
     const cid = current.cid, content = current.content, epoch = sessionEpoch;
@@ -1564,7 +1573,7 @@
         ui.setGeneration(null);
         ui.render();
         ui.notice("消息已保存，未开始生成回复");
-        attempt = null;
+        attempts.delete(cid);
         saveAttempt();
         return;
       }
@@ -1577,10 +1586,11 @@
       });
       if (epoch !== sessionEpoch || !authenticated) return;
       uploads.delete(cid);
+      if(r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
       await loadChat(cid).catch(report);
-      attempt = null;
+      attempts.delete(cid);
       saveAttempt();
       ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
       ui.render();
@@ -1681,8 +1691,8 @@
     const f = flows.get(ui.route().cid);
     if (!f || f.phase === "stopping") return;
     f.cancel = true;
-    if (!f.id && attempt?.cid === f.cid) {
-      attempt.cancelRequested = true;
+    if (!f.id && attempts.has(f.cid)) {
+      attempts.get(f.cid).cancelRequested = true;
       saveAttempt();
     }
     if (f.id) await stopFlow(f);
@@ -1903,7 +1913,7 @@
       } else throw error;
     } finally {
       f.reading = false;
-      if (attempt?.generationRequested && !flows.has(attempt.cid))
+      if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid)))
         setTimeout(() => void recoverConnection(), 0);
     }
   }
@@ -1977,7 +1987,7 @@
         r = p._runtime,
         details = f.querySelector("details");
       details.innerHTML =
-        '<summary>高级参数与能力</summary><label>模型参数 JSON<textarea name="live_params">' +
+        '<summary>高级参数与能力</summary><label>上下文模式<select name="context_window_mode"><option value="auto" '+(r.capabilities?.context_window_mode!=='manual'&&!r.capabilities?.context_window_tokens?'selected':'')+'>自动（模型元数据）</option><option value="manual" '+(r.capabilities?.context_window_mode==='manual'||r.capabilities?.context_window_tokens?'selected':'')+'>手动窗口</option></select></label><label>上下文窗口 tokens<input name="context_window_tokens" type="number" min="1" max="16777216" step="1" placeholder="例如 32768、65536、131072" value="'+esc(r.capabilities?.context_window_tokens??'')+'"></label><p class="fineprint">自动使用模型元数据；未知时采用标明未验证的保守预算。手动值须符合真实接口能力，不会改变模型实际窗口。</p><label>模型参数 JSON<textarea name="live_params">' +
         esc(JSON.stringify(r.params || {}, null, 2)) +
         '</textarea></label><label>模型能力 JSON<textarea name="live_capabilities">' +
         esc(JSON.stringify(r.capabilities || {}, null, 2)) +
@@ -2164,8 +2174,8 @@
     recovering = true;
     try {
       // Replay only the previously submitted request with its original idempotency keys.
-      if (!window.YanlanNative && attempt?.generationRequested && !flows.has(attempt.cid))
-        await submitAttempt(attempt);
+      if (!window.YanlanNative) for(const pending of attempts.values())if(pending.generationRequested&&!flows.has(pending.cid))
+        try{await submitAttempt(pending);}catch(error){report(error);}
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
       const cid = ui.route().cid;
       if (cid && !flows.has(cid)) {
@@ -2176,7 +2186,7 @@
     finally { recovering = false; }
   }
   setInterval(() => {
-    if (attempt?.generationRequested && !flows.has(attempt.cid)) void recoverConnection();
+    if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid))) void recoverConnection();
   }, 5000);
   window.addEventListener("online", () => void recoverConnection());
   window.addEventListener("pageshow", () => void recoverConnection());

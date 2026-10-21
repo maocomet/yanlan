@@ -1317,6 +1317,12 @@ try {
   await nav("partners");
   await p.locator("[data-action=partner][data-id=a1]").first().click();
   await click("model");
+  await p.locator('details').first().evaluate(el=>el.open=true);
+  await p.locator('[name=context_window_mode]').selectOption('manual');await p.locator('[name=context_window_tokens]').fill('65536');
+  await p.locator('[data-form=model] button[type=submit], [data-form=model] button.primary').first().click();
+  await p.waitForTimeout(250);
+  check('manual context window saves through the actual connected form',Object.values(data.runtime).some(r=>r.capabilities.context_window_mode==='manual'&&r.capabilities.context_window_tokens===65536));
+
   await p.locator("[name=about]").fill("未手动保存的文字");
   await p.getByRole("switch", { name: "允许模型使用已授权工具" }).uncheck();
   await p.waitForFunction(() =>
@@ -1576,7 +1582,7 @@ try {
   await p.getByLabel('消息',{exact:true}).fill('lost-accepted-generation-response');await click('send');
   await waitUntil(()=>dropped && data.generations.size===lostBefore+1);
   await p.waitForTimeout(900);
-  check('unconfirmed submission retains original idempotency identity',await p.evaluate(()=>!!JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1'))?.generationKey));
+  check('unconfirmed submission retains original idempotency identity',await p.evaluate(()=>!!JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1'))?.attempts?.[0]?.generationKey));
   data.pref.data.diary_v1.active={};
   await p.reload();await p.locator('.conversation').waitFor();
   await p.waitForFunction(()=>!sessionStorage.getItem('yanlan.diary.live.pending.v1'));
@@ -1606,6 +1612,16 @@ try {
     "generation error removes loading marker",
     (await p.locator(".ink-status").count()) === 0,
   );
+  // A definitive preflight error must not reserve another conversation's outbox.
+  await p.route(`**/conversations/${cid}/generations`,r=>r.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:{code:'validation_error',user_message:'虚构窗口校验失败'}})}));
+  await p.getByLabel('消息',{exact:true}).fill('fictional-preflight-A');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();
+  check('failed A submission is retained under its own conversation',await p.evaluate(cid=>JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1')).attempts.some(a=>a.cid===cid),cid));
+  await nav('chat');await p.locator('[data-action=open-chat][data-id=c2]').click();await p.locator('.conversation').waitFor();
+  await p.getByLabel('消息',{exact:true}).fill('fictional-independent-B');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();
+  check('A preflight failure does not block B or mix its message/history',data.messages.c2.some(m=>m.content==='fictional-independent-B')&&!data.messages[cid].some(m=>m.content==='fictional-independent-B'));
+  await p.unroute(`**/conversations/${cid}/generations`);await nav('chat');await p.locator(`[data-action=open-chat][data-id="${cid}"]`).click();await p.locator('.conversation').waitFor();
+  await p.getByLabel('消息',{exact:true}).fill('fictional-preflight-A');await click('send');await p.getByLabel('发送消息',{exact:true}).waitFor();
+  check('fixed A resumes original saved message without duplicate send',data.messages[cid].filter(m=>m.content==='fictional-preflight-A').length===1);
   await nav("appearance");
   check(
     "appearance is two quiet rows",
