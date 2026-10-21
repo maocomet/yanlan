@@ -61,20 +61,17 @@
   function memoryContent(root,view){
     root.replaceChildren();
     const memory=view.memory;
-    const messages={disabled:'该轮未启用记忆',empty:'该轮没有注入记忆',unavailable:'该轮没有可读取的历史记忆快照',incompatible:'历史记忆快照格式暂不兼容'};
+    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',unavailable:'该轮没有可读取的历史记忆快照',incompatible:'历史记忆快照格式暂不兼容'};
     if(memory.status!=='available'){root.append(element('p',messages[memory.status]||'该轮记忆暂不可读取'));return;}
-    root.append(element('small','该轮冻结的记忆；不重新运行当前召回。'));
-    if(memory.truncated)root.append(element('p','当时的记忆注入有截断，以下按保存的实际片段显示。'));
+    if(memory.truncated)root.append(element('small','部分记忆当时因上下文预算被省略；这里只列实际注入的名称。'));
     for(const policy of ['ALWAYS','RECALL']){
       const rows=memory.items.filter(item=>item.policy===policy);if(!rows.length)continue;
-      root.append(element('h4',policy==='ALWAYS'?'ALWAYS · 常驻记忆':'RECALL · 关键词召回'));
-      for(const item of rows){const section=element('section');section.className='recall-item';section.append(element('strong',item.title||'历史记忆 '+item.id));
-        const meta=[labels[item.section]||item.section,item.matched_keyword?'匹配：'+item.matched_keyword:'',item.memory_version?'版本 '+item.memory_version:''].filter(Boolean).join(' · ');
-        if(meta)section.append(element('small',meta));const content=element('p',item.content);content.className='recall-text';section.append(content);root.append(section);
+      root.append(element('h4',policy==='ALWAYS'?'本会话初始化':'本轮召回'));
+      for(const item of rows){const line=element('div');line.className='recall-item';
+        line.append(element('span',item.title||labels[item.section]||'历史记忆'));
+        const label=labels[item.section];if(label&&label!==item.title)line.append(element('small',label));root.append(line);
       }
     }
-    if(memory.partial_reference){root.append(element('h4','RECALL · 实际截断片段'));const text=element('p',memory.partial_reference);text.className='recall-text';root.append(text);}
-    if(memory.legacy_metadata)root.append(element('small','部分历史记录未保存标题或分类；未从当前资料补写。'));
   }
   async function load(article,s,parts){
     const root=parts.body._memoryElement,ticket=epoch;

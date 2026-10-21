@@ -164,8 +164,8 @@ const backend = http.createServer(async (req, res) => {
   if(recallRoute){
     const g=data.generations.get(recallRoute[2]);if(!g||g.cid!==recallRoute[1])return answer(res,404,{error:{code:'not_found'}});
     const memory=g.userContent==='paper-ui-no-reason'?{status:'disabled',items:[]}:{status:'available',items:[
-      {id:'fixture-always',title:'虚构固定资料',section:'AI_PROFILE',policy:'ALWAYS',content:'FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',memory_version:1},
-      {id:'fixture-recall',title:'虚构海边事件',section:'DAILY',policy:'RECALL',content:'FROZEN_PRIVATE_FIXTURE：仅供验收的虚构关键词记忆。',matched_keyword:'海边'},
+      {title:'虚构固定资料',section:'AI_PROFILE',policy:'ALWAYS'},
+      {title:'虚构海边事件',section:'DAILY',policy:'RECALL'},
     ],truncated:false};
     return answer(res,200,{generation_id:g.id,conversation_id:g.cid,agent_id:data.conversations.find(c=>c.id===g.cid).agent_id,memory});
   }
@@ -1424,7 +1424,8 @@ try {
   check('opening chat and receiving SSE do not fetch private recall snapshots',!data.calls.some(c=>c.path.endsWith('/memory-snapshot')));
   const recallButton=p.locator('.message.assistant').last().locator('[data-action=recall]');
   const headBefore=await p.locator('.message.assistant').last().locator('.message-head').boundingBox();
-  await recallButton.click();await p.locator('.message.assistant').last().locator('.recall-content').getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  await recallButton.click();await p.locator('.message.assistant').last().locator('.recall-content').getByText('虚构固定资料',{exact:true}).waitFor();
+  check('recall displays names without body, IDs, versions or match internals',!(await p.locator('.recall-content').last().innerText()).includes('FROZEN_PRIVATE_FIXTURE')&&!JSON.stringify(await p.locator('.recall-content').last().innerText()).includes('fixture-always'));
   check('recall and reasoning share exactly one panel with mutually exclusive aria state',await p.locator('.message.assistant').last().locator('.thought-shell').count()===1 && await recallButton.getAttribute('aria-expanded')==='true' && await thinking.getAttribute('aria-expanded')==='false');
   await p.waitForFunction(()=>document.querySelector('.message.assistant:last-child .reasoning-content')?.textContent.includes('公开摘要 44'));
   check('real reasoning accumulates while recall stays selected',await recallButton.getAttribute('aria-expanded')==='true' && await p.locator('.reasoning-content').last().isHidden());
@@ -1513,7 +1514,7 @@ try {
   await p.locator('.recall-content').last().getByRole('button',{name:'重试',exact:true}).waitFor();
   check('offline snapshot load has a retry state without resending chat',data.calls.filter(c=>c.path.endsWith('/memory-snapshot')).length===readsBefore);
   await p.unroute('**/memory-snapshot');await p.locator('.recall-content').last().getByRole('button',{name:'重试',exact:true}).click();
-  await p.locator('.recall-content').last().getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  await p.locator('.recall-content').last().getByText('虚构固定资料',{exact:true}).waitFor();
   check('refresh retrieves the same generation snapshot on explicit click',data.calls.filter(c=>c.path.endsWith('/memory-snapshot')).length===readsBefore+1);
   await p.emulateMedia({reducedMotion:'reduce'});
   const reducedThought=p.locator('.message.assistant').last().locator('[data-action=thought]');await reducedThought.focus();await p.keyboard.press('Enter');
@@ -1558,7 +1559,7 @@ try {
   await p.getByText('回复中',{exact:true}).waitFor();
   check('external public text delta changes status to replying',await p.locator('.ink-status-label').innerText()==='回复中');
   await p.locator('.message.assistant').last().locator('[data-action=recall]').click();
-  await p.locator('.recall-content').last().getByText('FROZEN_PRIVATE_FIXTURE：该轮创建时的虚构常驻资料。',{exact:true}).waitFor();
+  await p.locator('.recall-content').last().getByText('虚构固定资料',{exact:true}).waitFor();
   check('external reply recall is scoped to its own generation',await p.locator('.message.assistant').last().locator('[data-action=recall]').getAttribute('aria-expanded')==='true');
 
   data.pref.data.diary_v1.active={};

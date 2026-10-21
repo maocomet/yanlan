@@ -20,14 +20,14 @@ beforeEach(async()=>{
 it('serves only frozen memory after current content changes, scoped to session, conversation and agent',async()=>{
  const m=(await s.anchors(a))[0]!;await s.mutate(a,'update',{id:m.id,expected_version:1,content:'fictional frozen secret'},'user:fixture');
  const frozen=await s.recall({agentId:a,conversationId:cid,triggerText:'fixture',modeConfig:{},toolDeclarations:[]});
- const gen=await new GenerationRepository(t.db).create({conversationId:cid,agentId:a,status:'completed',runtimeSnapshot:{memory_recall:frozen},systemPromptSnapshot:'persona'+frozen.promptSections!.always});
+ const gen=await new GenerationRepository(t.db).create({conversationId:cid,agentId:a,status:'completed',runtimeSnapshot:{memory_recall:{...frozen,initializedThisGeneration:true}},systemPromptSnapshot:'persona'+frozen.promptSections!.always});
  await s.mutate(a,'update',{id:m.id,expected_version:2,content:'later fictional secret'},'user:fixture');
  await expect(s.authorizeUser('fictional-other-account')).rejects.toThrow();
  const url=`/api/v1/conversations/${cid}/generations/${gen.id}/memory-snapshot`;
  expect((await app.inject({url})).statusCode).toBe(401);
  expect((await app.inject({url,headers:{cookie:otherCookie}})).statusCode).toBe(401);
  const r=await app.inject({url,headers:{cookie}});expect(r.statusCode).toBe(200);expect(r.headers['cache-control']).toBe('private, no-store');
- expect(r.body).toContain('fictional frozen secret');expect(r.body).not.toContain('later fictional secret');expect(r.json().memory.items[0].policy).toBe('ALWAYS');
+ expect(r.body).not.toContain('fictional frozen secret');expect(r.json().memory.items[0]).not.toHaveProperty('content');expect(r.json().memory.items[0]).not.toHaveProperty('id');expect(r.body).not.toContain('later fictional secret');expect(r.json().memory.items[0].policy).toBe('ALWAYS');
  const other=(await new ConversationRepository(t.db).create({agentId:a})).id;
  expect((await app.inject({url:url.replace(cid,other),headers:{cookie}})).statusCode).toBe(404);
  const publicView=await app.inject({url:`/api/v1/generations/${gen.id}`,headers:{cookie}});
@@ -51,5 +51,13 @@ it('labels unavailable, disabled, unsupported and truncated historical snapshots
  expect(frozenMemoryView({schemaVersion:9,items:[]},'').status).toBe('incompatible');
  expect(frozenMemoryView({schemaVersion:1,mode:'off',items:[]},'').status).toBe('disabled');
  const snapshot={schemaVersion:1,mode:'auto',status:'completed',toolName:'managed_memory',items:[{id:'fixture',policy:'RECALL',content:'complete tail that was not sent',truncated:false}],contextTruncated:true,renderedReference:'only submitted prefix',promptSections:{always:'',recall:'complete tail that was not sent'}};
- const view=frozenMemoryView(snapshot,'');expect(view.items).toEqual([]);expect(view).toMatchObject({partial_reference:'only submitted prefix',truncated:true});expect(JSON.stringify(view)).not.toContain('complete tail');
+ const view=frozenMemoryView(snapshot,'');expect(view.items).toEqual([]);expect(view).toMatchObject({status:'empty',truncated:true});expect(view).not.toHaveProperty('partial_reference');expect(JSON.stringify(view)).not.toContain('complete tail');
+});
+
+it('returns only THIS round frozen titles and categories, never memory body, matching keywords or IDs',()=>{
+ const raw={schemaVersion:1,mode:'auto',status:'completed',toolName:'managed_memory',initializedThisGeneration:false,items:[{id:'private-id',policy:'RECALL',title:'frozen title',section:'DAILY',content:'private-body',matchedKeyword:'private-key',memoryVersion:9}],renderedReference:'private-body',promptSections:{always:'',recall:'private-body'}};
+ const view=frozenMemoryView(raw,'');expect(view.items).toEqual([{policy:'RECALL',title:'frozen title',section:'DAILY'}]);
+ for(const secret of ['private-id','private-body','private-key','memoryVersion'])expect(JSON.stringify(view)).not.toContain(secret);
+ const subsequent={...raw,items:[{id:'old-always',policy:'ALWAYS',title:'old init',section:'AI_PROFILE',content:'old'}],promptSections:{always:'\n[{"id":"old-always"}]',recall:''},renderedReference:undefined};
+ expect(frozenMemoryView(subsequent,subsequent.promptSections.always).items).toEqual([]);
 });

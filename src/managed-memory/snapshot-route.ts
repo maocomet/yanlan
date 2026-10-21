@@ -23,17 +23,13 @@ export function frozenMemoryView(raw:unknown,systemPrompt:string) {
  const items=snapshot.items.filter(item=>typeof item.content==='string').flatMap(item=>{
   const policy=item.policy??(always.has(item.id)?'ALWAYS':snapshot.promptSections?.recall?.includes('='+item.id+']')?'RECALL':null);
   if(!policy)return [];
-  if(policy==='ALWAYS'&&(!prompt||!systemPrompt.endsWith(prompt)))return [];
-  // Truncation can cut an individual item or omit the whole RECALL reference.
-  // In that case show only the exact frozen reference below, not its unsubmitted tail.
-  if(policy==='RECALL'&&(!reference||snapshot.contextTruncated||!reference.includes(item.content)))return [];
-  return [{id:item.id,policy,title:item.title??null,section:item.section??null,content:item.content,
-    matched_keyword:item.matchedKeyword??null,person_id:item.personId??null,event_id:item.eventId??null,
-    memory_version:item.memoryVersion??null,truncated:item.truncated}];
+  // Old snapshots do not prove whether ALWAYS was initialized in THIS round. Do not invent a claim.
+  if(policy==='ALWAYS'&&(snapshot.initializedThisGeneration!==true||!prompt||!systemPrompt.endsWith(prompt)))return [];
+  if(policy==='RECALL'&&(!reference||!reference.includes(item.content)))return [];
+  return [{policy,title:item.title??null,section:item.section??null}];
  });
- return {status:items.length||reference?'available':'empty',items,truncated:snapshot.truncated||snapshot.contextTruncated,
-  context_truncated:snapshot.contextTruncated,partial_reference:snapshot.contextTruncated?reference??null:null,
-  frozen_at:snapshot.completedAt,legacy_metadata:items.some(item=>!item.policy||!item.section)};
+ return {status:items.length?'available':'empty',items,truncated:!!(snapshot.truncated||snapshot.contextTruncated),
+  initialization_metadata_known:typeof snapshot.initializedThisGeneration==='boolean'};
 }
 export function registerMemorySnapshotRoute(app:FastifyInstance,deps:{db:Database;service:ManagedMemoryService}) {
  app.get('/api/v1/conversations/:conversation_id/generations/:generation_id/memory-snapshot',async(req,reply)=>{
