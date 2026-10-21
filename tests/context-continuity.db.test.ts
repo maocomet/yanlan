@@ -1,3 +1,4 @@
+import type{RuntimeSnapshot}from'../src/chat/types.js';
 import{mkdtemp,rm}from'node:fs/promises';
 import os from'node:os';import path from'node:path';
 import {beforeAll,beforeEach,afterEach,afterAll,it,expect,vi} from 'vitest';
@@ -14,16 +15,19 @@ import {randomBytes}from'node:crypto';
 let files:string;
 let t:TestDb,app:ReturnType<typeof buildApp>,s:ManagedMemoryService,cookie:string,agent:string,cid:string;
 let requestedTool:{name:string;arguments:unknown}|null;
+let responseMode:'sse'|'nonstream'|'reject-stream'='sse';
 let wires:Array<{messages:Array<{role:string;content:unknown;tool_calls?:unknown[]}>}>;
 beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);files=await mkdtemp(path.join(os.tmpdir(),'yanlan-context-files-'));});afterAll(async()=>{await t.pool.end();await rm(files,{recursive:true,force:true});});
 beforeEach(async()=>{
- await t.truncateAll();wires=[];requestedTool=null;s=new ManagedMemoryService(t.db);
+ await t.truncateAll();wires=[];requestedTool=null;responseMode='sse';s=new ManagedMemoryService(t.db);
  const u=await new UserAccountRepository(t.db).create({username:'fictional-context-owner',passwordHash:'unused-fixture-hash'});
  cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(u.id,{})).token;
- const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional-key',baseUrl:'https://fixture.example/v1',runtimeIdentity:'openai-compatible',fetchImpl:async(_url,init)=>{
+ const registry=new RuntimeRegistry().register('openai-compatible',snapshot=>new OpenRouterRuntime({params:(snapshot as RuntimeSnapshot)?.params,apiKey:'fictional-key',baseUrl:'https://fixture.example/v1',runtimeIdentity:'openai-compatible',fetchImpl:async(_url,init)=>{
   const wire=JSON.parse(String(init?.body));wires.push(wire);
-  if(requestedTool&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'virtual-call',type:'function',function:{name:requestedTool.name,arguments:JSON.stringify(requestedTool.arguments)}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
-  return new Response('data: '+JSON.stringify({choices:[{delta:{content:'fictional response'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  if(responseMode==='reject-stream'&&wire.stream===true)return Response.json({error:{message:'streaming not supported for this file input'}},{status:400});
+  const reply=(delta:unknown,finish:string)=>responseMode==='sse'?new Response('data: '+JSON.stringify({choices:[{delta,finish_reason:finish}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}}):Response.json({choices:[{message:{...(delta as object),reasoning_content:'fictional public summary'},finish_reason:finish}],usage:{prompt_tokens:30,completion_tokens:8,total_tokens:38,prompt_tokens_details:{cached_tokens:20}}});
+  if(requestedTool&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return reply({tool_calls:[{index:0,id:'virtual-call',type:'function',function:{name:requestedTool.name,arguments:JSON.stringify(requestedTool.arguments)}}]},'tool_calls');
+  return reply({content:'fictional response'},'stop');
  }}));
  app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:files,AVATAR_DATA_DIR:files+'/avatars'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
  agent=(await call('POST','/agents',{name:'虚构上下文伙伴',slug:'fictional-context'})).agent.id;
@@ -161,4 +165,26 @@ it('disabled model tools reserve no Schema budget and manual window survives fre
  const first=await generate('no tools configured');const snapshot=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[first.gid])).rows[0].runtime_snapshot;
  expect(snapshot.tools).toEqual([]);expect(snapshot.context_policy.budget.toolCount).toBe(0);expect(snapshot.context_policy.budget.windowTokens).toBe(65536);expect(snapshot.context_policy.budget.source).toBe('explicit-configuration');
  await t.pool.query("UPDATE runtime_config SET capabilities=jsonb_set(capabilities,'{tools}','true') WHERE agent_id=$1",[agent]);const second=await generate('tools restored');const restored=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[second.gid])).rows[0].runtime_snapshot;expect(restored.tools.some((x:{name:string})=>x.name==='memory_get')).toBe(true);expect(restored.context_policy.budget.windowTokens).toBe(65536);
+});
+
+it('metadata nonstream and explicit stream rejection both preserve HTML, tools, public reasoning and full Generation usage',async()=>{
+ const anchor=(await s.anchors(agent))[0]!;
+ for(const mode of ['nonstream','reject-stream']as const){
+  responseMode=mode;await t.pool.query('UPDATE provider_model SET supports_streaming=$1',[mode==='nonstream'?0:1]);
+  requestedTool={name:'memory_get',arguments:{id:anchor.id}};const firstIndex=wires.length;const round=await generate('virtual file '+mode,[await upload('<html>nonstream original</html>','fictional-mode.html')]);requestedTool=null;
+  expect(JSON.stringify(wires.slice(firstIndex))).toContain('nonstream original');
+  const calls=(await t.pool.query('SELECT status FROM tool_call WHERE generation_id=$1',[round.gid])).rows;expect(calls).toHaveLength(1);expect(calls[0].status).toBe('completed');
+  const usage=(await t.pool.query('SELECT * FROM generation_usage WHERE generation_id=$1',[round.gid])).rows[0];expect(usage.input_tokens).toBe(60);expect(usage.output_tokens).toBe(16);expect(usage.cache_read_tokens).toBe(40);expect(usage.accuracy).toBe('official');
+  const message=(await t.pool.query("SELECT reasoning FROM message WHERE conversation_id=$1 AND role='assistant' ORDER BY conversation_seq DESC LIMIT 1",[cid])).rows[0];expect(message.reasoning).toContain('fictional public summary');
+  if(mode==='nonstream')expect(wires.slice(firstIndex).every(w=>!(w as {stream?:boolean}).stream)).toBe(true);else expect(wires.length-firstIndex).toBe(4);
+ }
+});
+
+it('tool count preflight rejection creates no Generation and can recover after a scoped configuration fix',async()=>{
+ await t.pool.query("UPDATE runtime_config SET capabilities=jsonb_set(capabilities,'{max_tools}','1') WHERE agent_id=$1",[agent]);
+ const message=(await call('POST',`/conversations/${cid}/messages`,{content:'virtual tool limit'})).message;
+ const rejected=await app.inject({method:'POST',url:`/api/v1/conversations/${cid}/generations`,headers:{cookie},payload:{message_ids:[message.id]}});expect(rejected.statusCode).toBe(400);expect(rejected.body).toContain('未自动关闭');expect(wires).toHaveLength(0);expect((await t.pool.query('SELECT count(*)::int n FROM generation')).rows[0].n).toBe(0);
+ await t.pool.query("UPDATE runtime_config SET capabilities=capabilities-'max_tools' WHERE agent_id=$1",[agent]);
+ const next=(await call('POST',`/conversations/${cid}/generations`,{message_ids:[message.id]})).generation;
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[next.generation_id])).rows[0].status).toBe('completed');
 });

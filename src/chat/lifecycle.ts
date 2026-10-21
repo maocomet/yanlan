@@ -233,7 +233,7 @@ export class GenerationLifecycleSink {
     this.deltaCoalescer = new DeltaCoalescer({
       windowMs: 100,
       write: async (p) => {
-        await this.persistAndPublish('text.delta', p);
+        await this.persistTextDelta(p);
       },
     });
   }
@@ -367,6 +367,7 @@ export class GenerationLifecycleSink {
   /** 连接阶段失败 / 终态兜底入口（外部调用：resolveRuntime 失败、stream 异常、EOF 无终态）。 */
   async handleError(code: string, message: string): Promise<void> {
     if (this.terminalHandled) return;
+    await this.deltaCoalescer.flush();
     const finishedAt = new Date().toISOString();
     // 8.1（8-4）：generation.error 信封补齐 user_message / technical_details（加法，不改 code/message 语义；
     // 静态脱敏字段，Secret 零泄漏）。technical_details 经脱敏后再进持久化事件（防御双保险）。
@@ -417,6 +418,17 @@ export class GenerationLifecycleSink {
     if (!(await this.isGenerationActive())) return;
     const row = await this.deps.eventRepo.appendNext(this.genId, type, payload);
     this.deps.bus.publish(this.genId, { id: row.seq, event: type, data: payload });
+  }
+
+  private async persistTextDelta(payload:TextDeltaPayload):Promise<void>{
+    const event=await this.deps.tx.tx(async client=>{
+      const gen=await new GenerationRepository(client).lockById(this.genId);
+      if(!gen||!ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus))return null;
+      const updated=await client.execute(sql`UPDATE message SET content=content||${payload.delta} WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming' RETURNING id`);
+      if(updated.rowCount!==1)return null;
+      return new GenerationEventRepository(client).appendNext(this.genId,'text.delta',payload);
+    });
+    if(event)this.deps.bus.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
   }
 
   /** Generation 是否仍 active（非终态）。5.5 abort/complete 竞态下，终态后流事件不得再持久化。 */
