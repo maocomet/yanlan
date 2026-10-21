@@ -43,6 +43,10 @@ const url = resolveTestDatabaseUrl();
     afterAll(async () => {
       await t?.pool.end();
     });
+async function write(agentId:string,action:string,raw:Record<string,unknown>) {
+  const current=action==='create'?undefined:await s.get(agentId,String(raw.id));
+  return s.mutate(agentId,action,{...raw,...(current?{expected_version:current.version}:{}),...(action==='change_opinion'?{change_kind:'change'}:{})});
+}
     const recall = (id: string, q: string) =>
       s.recall({
         agentId: id,
@@ -76,9 +80,9 @@ const url = resolveTestDatabaseUrl();
       expect(anchors).toHaveLength(4);
       for(const m of anchors){
         const content="虚构资料保存验证 "+m.id;
-        await s.mutate(a,"update",{id:m.id,content,title:m.title,keywords:m.keywords,read_policy:"ALWAYS"});
+        await write(a,"update",{id:m.id,content,title:m.title,keywords:m.keywords,read_policy:"ALWAYS"});
         expect((await new ManagedMemoryService(t.db).get(a,m.id)).content).toBe(content);
-        await expect(s.mutate(b,"update",{id:m.id,content:"越权虚构修改"})).rejects.toThrow();
+        await expect(write(b,"update",{id:m.id,content:"越权虚构修改"})).rejects.toThrow();
         expect((await s.get(a,m.id)).content).toBe(content);
       }
     });
@@ -90,18 +94,18 @@ const url = resolveTestDatabaseUrl();
     });
     it("ALWAYS / RECALL / MANUAL are distinct; snapshots do not change after later edits", async () => {
       await s.saveSettings(a, { memory: "managed", tools: {} });
-      const always = (await s.mutate(a, "create", {
+      const always = (await write(a, "create", {
         title: "虚构约定",
         content: "ALWAYS fixture",
         section: "AGREEMENTS",
         read_policy: "ALWAYS",
       })) as { id: string };
-      await s.mutate(a, "create", {
+      await write(a, "create", {
         title: "虚构星星",
         content: "RECALL fixture",
         keywords: ["北极星"],
       });
-      await s.mutate(a, "create", {
+      await write(a, "create", {
         title: "手动",
         content: "MANUAL fixture",
         read_policy: "MANUAL",
@@ -122,14 +126,14 @@ const url = resolveTestDatabaseUrl();
       expect((await recall(a, "其他")).items.map((x) => x.content)).toEqual([
         "ALWAYS fixture",
       ]);
-      await s.mutate(a, "update", { id: always.id, content: "changed" });
+      await write(a, "update", { id: always.id, content: "changed" });
       expect(first.items.some((x) => x.content === "ALWAYS fixture")).toBe(
         true,
       );
       expect((await recall(b, "北极星")).items).toEqual([]);
     });
     it("rejects cross-assistant get, update, append, delete and opinion mutation", async () => {
-      const m = (await s.mutate(a, "create", {
+      const m = (await write(a, "create", {
         title: "秘密测试",
         content: "fictional",
         read_policy: "ALWAYS",
@@ -137,7 +141,7 @@ const url = resolveTestDatabaseUrl();
       await expect(s.get(b, m.id)).rejects.toThrow();
       for (const action of ["update", "append", "delete", "change_opinion"])
         await expect(
-          s.mutate(b, action, {
+          write(b, action, {
             id: m.id,
             content: "intrusion",
             new_content: "intrusion",
@@ -149,8 +153,8 @@ const url = resolveTestDatabaseUrl();
     it("fixed slots cannot be deleted or reclassified; clear keeps their identity", async () => {
       await s.ensureFixed(a);
       const fixed = (await s.list(a)).find(m=>m.fixed_slot)!;
-      await expect(s.mutate(a, "delete", { id: fixed.id })).rejects.toThrow();
-      await s.mutate(a, "update", {
+      await expect(write(a, "delete", { id: fixed.id })).rejects.toThrow();
+      await write(a, "update", {
         id: fixed.id,
         content: "profile fixture",
         title: "change",
@@ -160,32 +164,32 @@ const url = resolveTestDatabaseUrl();
         title: fixed.title,
         read_policy: "ALWAYS",
       });
-      await s.mutate(a, "clear", { id: fixed.id });
+      await write(a, "clear", { id: fixed.id });
       expect(await s.get(a, fixed.id)).toMatchObject({
         id: fixed.id,
         content: "",
       });
     });
     it("appends are timestamped; opinions require reasons and retain recent revisions", async () => {
-      const m = (await s.mutate(a, "create", {
+      const m = (await write(a, "create", {
         title: "观点",
         content: "old",
         section: "AI_OPINIONS",
         read_policy: "ALWAYS",
       })) as { id: string };
-      await s.mutate(a, "append", { id: m.id, content: "supplement" });
+      await write(a, "append", { id: m.id, content: "supplement" });
       await expect(
-        s.mutate(a, "update", { id: m.id, content: "silent" }),
+        write(a, "update", { id: m.id, content: "silent" }),
       ).rejects.toThrow();
       await expect(
-        s.mutate(a, "change_opinion", {
+        write(a, "change_opinion", {
           id: m.id,
           new_content: "new",
           reason: "",
         }),
       ).rejects.toThrow();
       for (let n = 0; n < 4; n++)
-        await s.mutate(a, "change_opinion", {
+        await write(a, "change_opinion", {
           id: m.id,
           new_content: "view " + n,
           reason: "fictional evidence " + n,
@@ -205,14 +209,14 @@ const url = resolveTestDatabaseUrl();
       expect(count.rows[0].n).toBe(4);
     });
     it("opinion updates validate recall metadata atomically and retain revision reasons", async () => {
-      const created = (await s.mutate(a, "create", {
+      const created = (await write(a, "create", {
         title: "fixture opinion",
         content: "old",
         section: "AI_OPINIONS",
         read_policy: "ALWAYS",
       })) as { id: string };
       await expect(
-        s.mutate(a, "change_opinion", {
+        write(a, "change_opinion", {
           id: created.id,
           new_content: "bad",
           reason: "fixture",
@@ -221,7 +225,7 @@ const url = resolveTestDatabaseUrl();
         }),
       ).rejects.toThrow();
       expect((await s.get(a, created.id)).content).toBe("old");
-      await s.mutate(a, "change_opinion", {
+      await write(a, "change_opinion", {
         id: created.id,
         new_content: "new",
         reason: "fictional evidence",
@@ -242,11 +246,11 @@ const url = resolveTestDatabaseUrl();
       const fixed = (await s.list(a)).find(
         (m) => m.fixed_slot === "AI_PROFILE",
       )!;
-      await s.mutate(a, "update", {
+      await write(a, "update", {
         id: fixed.id,
         content: "fixed continuity fixture",
       });
-      const old = (await s.mutate(a, "create", {
+      const old = (await write(a, "create", {
         title: "historical searchable fixture",
         content: "needle historical fixture",
         read_policy: "RECALL",
@@ -325,6 +329,7 @@ const url = resolveTestDatabaseUrl();
         toolName: "memory_create",
         toolKind: "builtin" as const,
         arguments: {
+          section:"DAILY",
           title: "工具测试",
           content: "tool fixture",
           read_policy: "ALWAYS",
@@ -360,6 +365,7 @@ const url = resolveTestDatabaseUrl();
         externalToolCallId: "create-1",
         toolName: "memory_create",
         arguments: {
+          section:"DAILY",
           title: "bridge fixture",
           content: "fictional bridge content",
           read_policy: "ALWAYS",
@@ -381,10 +387,10 @@ const url = resolveTestDatabaseUrl();
     });
     it("rejects empty RECALL keywords and invalid classifications", async () => {
       await expect(
-        s.mutate(a, "create", { title: "bad", content: "bad" }),
+        write(a, "create", { title: "bad", content: "bad" }),
       ).rejects.toThrow();
       await expect(
-        s.mutate(a, "create", {
+        write(a, "create", {
           title: "bad",
           content: "bad",
           section: "AI_SOCIAL",

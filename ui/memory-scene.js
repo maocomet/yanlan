@@ -415,7 +415,7 @@
         void write(() =>
           api(base() + "/memories/append", {
             method: "POST",
-            body: { id: m.id, content },
+            body: { id: m.id, content, expected_version:m.version },
           }),
         );
       };
@@ -431,7 +431,7 @@
         void write(() =>
           api(base() + "/memories/" + (m.fixed_slot ? "clear" : "delete"), {
             method: "POST",
-            body: { id: m.id },
+            body: { id: m.id, expected_version:m.version },
           }),
         );
     });
@@ -444,9 +444,9 @@
       {
         method: "POST",
         body: {
-          id: m.id,
+          id: m.id, expected_version:m.version,
           ...(m.type === "OPINION"
-            ? { new_content: content, reason }
+            ? { new_content: content, reason, change_kind:'change' }
             : { content }),
           title,
           keywords,

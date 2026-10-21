@@ -365,8 +365,8 @@
                 body:
                   m.type === "OPINION"
                     ? {
-                        id: m.id,
-                        new_content: f.elements.namedItem("body").value,
+                        id: m.id, expected_version:detail.version,
+                        new_content: f.elements.namedItem("body").value, change_kind:"change",
                         reason: f.elements.namedItem("reason").value,
                         title: f.elements.namedItem("edit-title").value,
                         keywords: f.elements
@@ -377,7 +377,7 @@
                         read_policy: f.elements.namedItem("edit-policy").value,
                       }
                     : {
-                        id: m.id,
+                        id: m.id, expected_version:detail.version,
                         content: f.elements.namedItem("body").value,
                         ...(!m.fixed_slot
                           ? {
@@ -399,7 +399,7 @@
           f.querySelector("[data-append]").onclick = action(async () => {
             await api(base + "/append", {
               method: "POST",
-              body: { id: m.id, content: f.elements.namedItem("append").value },
+              body: { id: m.id, expected_version:detail.version, content: f.elements.namedItem("append").value },
             });
             await list();
           });
@@ -414,7 +414,7 @@
               return;
             await api(base + "/" + (m.fixed_slot ? "clear" : "delete"), {
               method: "POST",
-              body: { id: m.id },
+              body: { id: m.id, expected_version:detail.version },
             });
             await list();
           });
