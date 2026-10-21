@@ -158,7 +158,7 @@ describe("v0.3 public transports and exact model ids", () => {
   });
   it('adapts non-streaming text, public reasoning, tool calls and usage without changing model ids',async()=>{
     let body:Record<string,unknown>={};const fetcher=compatibleFetch(async(_url,init)=>{body=JSON.parse(String(init?.body));return Response.json({id:'fixture',choices:[{message:{content:'fixture answer',reasoning_content:'public fixture',tool_calls:[{id:'call1',type:'function',function:{name:'memory_search',arguments:'{}'}}]},finish_reason:'tool_calls'}],usage:{total_tokens:4}});},false);
-    const response=await fetcher('https://fixture.example/v1/chat/completions',{method:'POST',body:JSON.stringify({model:'exact-fixture',stream:true,stream_options:{include_usage:true}})});const text=await response.text();expect(body).toEqual({model:'exact-fixture',stream:false});expect(text).toContain('public fixture');expect(text).toContain('"index":0');expect(text).toContain('memory_search');expect(text).toContain('"total_tokens":4');
+    const response=await fetcher('https://fixture.example/v1/chat/completions',{method:'POST',body:JSON.stringify({model:'exact-fixture',messages:[{role:'user',content:'fictional file input'}],stream:true,stream_options:{include_usage:true}})});const text=await response.text();expect(body).toEqual({model:'exact-fixture',messages:[{role:'user',content:'fictional file input'}],stream:false});expect(text).toContain('public fixture');expect(text).toContain('"index":0');expect(text).toContain('memory_search');expect(text).toContain('"total_tokens":4');
   });
   it("keeps Sonnet versions distinct and never claims real availability", () => {
     expect(CLAUDE_MODELS.map((m) => m.id)).toEqual([
