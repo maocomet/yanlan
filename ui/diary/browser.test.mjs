@@ -1316,7 +1316,9 @@ try {
   );
   await nav("partners");
   await p.locator("[data-action=partner][data-id=a1]").first().click();
+  data.runtime.a1.capabilities={...data.runtime.a1.capabilities,context_window_mode:"auto",context_window_tokens:8192};
   await click("model");
+  check("explicit auto mode wins over an inactive legacy window field",await p.locator("[name=context_window_mode]").inputValue()==="auto");
   await p.locator('details').first().evaluate(el=>el.open=true);
   await p.locator('[name=context_window_mode]').selectOption('manual');await p.locator('[name=context_window_tokens]').fill('65536');
   await p.locator('[data-form=model] button[type=submit], [data-form=model] button.primary').first().click();

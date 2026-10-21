@@ -1993,9 +1993,10 @@
     if (route.page === "model" && p?._runtime) {
       const f = root.querySelector("form"),
         r = p._runtime,
-        details = f.querySelector("details");
+        details = f.querySelector("details"),
+        manualWindow = r.capabilities?.context_window_mode === "manual" || (r.capabilities?.context_window_mode === undefined && !!r.capabilities?.context_window_tokens);
       details.innerHTML =
-        '<summary>高级参数与能力</summary><label>上下文模式<select name="context_window_mode"><option value="auto" '+(r.capabilities?.context_window_mode!=='manual'&&!r.capabilities?.context_window_tokens?'selected':'')+'>自动（模型元数据）</option><option value="manual" '+(r.capabilities?.context_window_mode==='manual'||r.capabilities?.context_window_tokens?'selected':'')+'>手动窗口</option></select></label><label>上下文窗口 tokens<input name="context_window_tokens" type="number" min="1" max="16777216" step="1" placeholder="例如 32768、65536、131072" value="'+esc(r.capabilities?.context_window_tokens??'')+'"></label><p class="fineprint">自动使用模型元数据；未知时采用标明未验证的保守预算。手动值须符合真实接口能力，不会改变模型实际窗口。</p><label>模型参数 JSON<textarea name="live_params">' +
+        '<summary>高级参数与能力</summary><label>上下文模式<select name="context_window_mode"><option value="auto" '+(!manualWindow?'selected':'')+'>自动（模型元数据）</option><option value="manual" '+(manualWindow?'selected':'')+'>手动窗口</option></select></label><label>上下文窗口 tokens<input name="context_window_tokens" type="number" min="1" max="16777216" step="1" placeholder="例如 32768、65536、131072" value="'+esc(r.capabilities?.context_window_tokens??'')+'"></label><p class="fineprint">自动使用模型元数据；未知时采用标明未验证的保守预算。手动值须符合真实接口能力，不会改变模型实际窗口。</p><label>模型参数 JSON<textarea name="live_params">' +
         esc(JSON.stringify(r.params || {}, null, 2)) +
         '</textarea></label><label>模型能力 JSON<textarea name="live_capabilities">' +
         esc(JSON.stringify(r.capabilities || {}, null, 2)) +
