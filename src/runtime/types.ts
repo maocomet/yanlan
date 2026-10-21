@@ -217,6 +217,7 @@ export interface RuntimeToolDeclaration {
 export interface NormalizedGenerateRequest {
   requestId?: string;
   contextTokenBudget?:number;
+  outputTokenReserve?:number;
   /** 本地 canonical generation_id（Backend 所有）。 */
   generationId: string;
   conversationId: string;

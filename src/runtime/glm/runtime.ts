@@ -330,6 +330,8 @@ export class GlmRuntime implements ChatRuntime {
     // **不发送给 Provider**（GLM 对未知参数校验严格）；本地配置仍冻结在 snapshot（retry 复用）。
     const params: Record<string, unknown> = { ...this.params };
     delete params.cache;
+    // The reserved output must also constrain the wire request, not merely local estimates.
+    if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
     const boundedMessages=opts.messages??this.buildMessages(req);
     assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {

@@ -356,6 +356,8 @@ export class DeepSeekRuntime implements ChatRuntime {
       if (k === 'tool_choice' && opts.tools === undefined) continue; // 无 tools 声明时不发 tool_choice
       params[k] = v;
     }
+    // The reserved output must also constrain the wire request, not merely local estimates.
+    if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
     const boundedMessages=opts.messages??this.buildMessages(req);
     assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {

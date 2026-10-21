@@ -352,6 +352,7 @@ export class GenerationCreateService {
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
       attachmentCapabilities,
+      retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       model: runtimeConfig.model,
       tokenBudget:contextBudget.inputTokens,sourceGenerationId:generationId,

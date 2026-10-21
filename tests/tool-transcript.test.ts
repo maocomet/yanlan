@@ -15,3 +15,8 @@ it('cancelled or incomplete calls never acquire a fabricated successful result',
  const t=buildToolTranscript([{id:'a',tool_name:'fictional_write',arguments:{},status:'cancelled',result:null,error_detail:null}],[{seq:1,event_type:'tool.started',payload:{tool_call_id:'a'}}],'aborted');
  expect(JSON.stringify(t)).toContain('cancelled');expect(JSON.stringify(t)).toContain('result_unavailable');expect(t.complete).toBe(false);
 });
+
+it('marks pruned legacy ordering as uncertain and never puts the final answer before its reconstructed tools',()=>{
+ const transcript=buildToolTranscript([{id:'t',tool_name:'fictional_read',arguments:{},status:'completed',result:{virtual:true},error_detail:null}],[{seq:9,event_type:'message.completed',payload:{message_id:'m',content:'final answer'}}],'completed');
+ expect(transcript.source).toBe('legacy-call-order');expect(transcript.pieces[0]).toMatchObject({role:'assistant',content:expect.stringContaining('ordering is unavailable')});expect(transcript.pieces.at(-1)).toMatchObject({role:'assistant',content:'final answer'});expect(transcript.pieces[2]!.role).toBe('tool');
+});

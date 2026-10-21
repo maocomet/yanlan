@@ -51,7 +51,7 @@ it('labels unavailable, disabled, unsupported and truncated historical snapshots
  expect(frozenMemoryView({schemaVersion:9,items:[]},'').status).toBe('incompatible');
  expect(frozenMemoryView({schemaVersion:1,mode:'off',items:[]},'').status).toBe('disabled');
  const snapshot={schemaVersion:1,mode:'auto',status:'completed',toolName:'managed_memory',items:[{id:'fixture',policy:'RECALL',content:'complete tail that was not sent',truncated:false}],contextTruncated:true,renderedReference:'only submitted prefix',promptSections:{always:'',recall:'complete tail that was not sent'}};
- const view=frozenMemoryView(snapshot,'');expect(view.items).toEqual([]);expect(view).toMatchObject({status:'empty',truncated:true});expect(view).not.toHaveProperty('partial_reference');expect(JSON.stringify(view)).not.toContain('complete tail');
+ const view=frozenMemoryView(snapshot,'');expect(view.items).toEqual([]);expect(view).toMatchObject({status:'truncated',truncated:true});expect(view).not.toHaveProperty('partial_reference');expect(JSON.stringify(view)).not.toContain('complete tail');
 });
 
 it('returns only THIS round frozen titles and categories, never memory body, matching keywords or IDs',()=>{

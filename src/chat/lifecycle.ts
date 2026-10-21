@@ -758,6 +758,7 @@ export class GenerationLifecycleService {
       agentId: gen.agentId ?? '',
       model: snapshot.model,
       contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
       systemPrompt: gen.systemPromptSnapshot,
       messages: snapshot.context_messages?structuredClone(snapshot.context_messages):links.map((l) => {
         const parts = partsByMessage.get(l.messageId);
@@ -1002,6 +1003,7 @@ export class GenerationLifecycleService {
       agentId: gen.agentId ?? '',
       model: snapshot.model,
       contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
       systemPrompt: gen.systemPromptSnapshot,
       messages: [],
     };
@@ -1031,6 +1033,7 @@ export class GenerationLifecycleService {
    */
   private async loadToolContext(gen: GenerationRow): Promise<NormalizedToolContextMessage[] | undefined> {
     if ((gen.runtimeSnapshot as RuntimeSnapshot).last_turn_rebuild === true) return undefined;
+    if((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context)return structuredClone((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context);
     if (this.deps.toolCallRepo === undefined || gen.parentGenerationId === undefined || gen.parentGenerationId === null) {
       return undefined;
     }

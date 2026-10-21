@@ -62,6 +62,7 @@ export class HistoryBuilder {
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
           const base={
+            sourceContent:l.contentSnapshot,
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
             content: l.contentSnapshot,
@@ -81,8 +82,8 @@ export class HistoryBuilder {
       }
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
-        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
-      }else rounds.push({ generationId: g.id, messages });
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({ status:g.status,generationId: g.id, messages });
     }
     return rounds;
   }

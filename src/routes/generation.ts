@@ -73,6 +73,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
   delete publicSnapshot.context_messages;
+  delete publicSnapshot.retry_tool_context;
   if (snapshot.memory_recall === undefined) return publicSnapshot;
   const safeMemory = { ...snapshot.memory_recall };
   delete safeMemory.renderedReference;

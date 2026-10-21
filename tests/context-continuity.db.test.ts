@@ -95,7 +95,8 @@ it('keeps a file larger than the UTF-8 inline limit, sends an explicit reference
 });
 
 it('rejects an over-budget first ALWAYS atomically, and initializes only after a later successful creation',async()=>{
- const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'猫'.repeat(50000)},'user:fixture');
+ await t.pool.query('UPDATE provider_model SET context_length=12000');
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'猫'.repeat(16000)},'user:fixture');
  const m=(await call('POST',`/conversations/${cid}/messages`,{content:'fictional budget rollback'})).message;
  const rejected=await app.inject({method:'POST',url:`/api/v1/conversations/${cid}/generations`,headers:{cookie},payload:{message_ids:[m.id]}});
  expect(rejected.statusCode).toBe(422);expect(wires).toHaveLength(0);
@@ -113,4 +114,26 @@ it('rebuilds edited last-turn recall from the new trigger and excludes discarded
  await generate('round two after edit');await generate('round three after edit');
  expect(JSON.stringify(wires.at(-1))).not.toContain('fictional-discarded-recall');expect(JSON.stringify(wires.at(-1))).not.toContain('pebble old trigger');
  const original=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[first.gid])).rows[0].runtime_snapshot;expect(JSON.stringify(original.memory_recall)).toContain('fictional-discarded-recall');
+});
+it('paginates old result references beyond the most recent twenty without exposing their bodies',async()=>{
+ const first=await generate('fictional archive fixture');
+ const {ulid}=await import('../src/types/ulid.js');
+ for(let i=1;i<=25;i++)await t.pool.query("INSERT INTO tool_call(id,generation_id,call_seq,tool_name,tool_kind,arguments,result,status) VALUES($1,$2,$3,'fictional_archived_read','builtin','{}',$4::jsonb,'completed')",[ulid(),first.gid,i,JSON.stringify({private_fictional_body:'not-in-list-'+i})]);
+ requestedTool={name:'read_history_result',arguments:{}};const page1=await generate('list old references');requestedTool=null;
+ const result1=(await t.pool.query("SELECT result FROM tool_call WHERE generation_id=$1 AND tool_name='read_history_result'",[page1.gid])).rows[0].result;
+ expect(result1.items).toHaveLength(20);expect(result1.next_offset).toBe(20);expect(JSON.stringify(result1)).not.toContain('private_fictional_body');
+ requestedTool={name:'read_history_result',arguments:{offset:20}};const page2=await generate('next reference page');requestedTool=null;
+ const result2=(await t.pool.query("SELECT result FROM tool_call WHERE generation_id=$1 AND tool_name='read_history_result'",[page2.gid])).rows[0].result;
+ expect(result2.items).toHaveLength(5);expect(result2.next_offset).toBeNull();expect(new Set([...result1.items,...result2.items].map((x:{tool_call_id:string})=>x.tool_call_id)).size).toBe(25);
+});
+it('freezes retry tool observations and carries them into the following selected round without re-execution',async()=>{
+ const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'fictional retry tool original'},'user:fixture');
+ requestedTool={name:'memory_get',arguments:{id:anchor.id}};const first=await generate('tool before retry');requestedTool=null;
+ const response=await call('POST',`/generations/${first.gid}/retry`,{});const retry=response.generation.generation_id;
+ expect(response.generation.runtime_snapshot.retry_tool_context).toBeUndefined();
+ await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[retry])).rows[0].status).toBe('completed');
+ const stored=(await t.pool.query('SELECT context_transcript,runtime_snapshot FROM generation WHERE id=$1',[retry])).rows[0];expect(stored.runtime_snapshot.retry_tool_context.length).toBeGreaterThan(0);expect(JSON.stringify(stored.context_transcript)).toContain('memory_get');
+ await generate('next round after retry');await generate('one more round after retry');
+ const next=wires.at(-1)!.messages;expect(next.filter(m=>m.role==='tool')).toHaveLength(1);expect(next.filter(m=>m.tool_calls?.length)).toHaveLength(1);
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
 });

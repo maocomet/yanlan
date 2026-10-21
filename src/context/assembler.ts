@@ -86,8 +86,16 @@ export class ContextAssembler {
     // （HistoryBuilder 已按 ordinal 归位），不被当前消息编辑 / 附件软删悄悄改写。
     const seen = new Set<string>();
     const historyRounds: NormalizedInputMessage[][] = [];
+    const interrupted=new Map<string,typeof rounds[number]['messages'][number]>();
     for (const round of rounds) {
-      if(input.excludeTriggerRounds && round.messages.some(m=>m.isTrigger && triggerIds.has(m.messageId)))continue;
+      const reused=round.messages.filter(m=>m.isTrigger&&triggerIds.has(m.messageId));
+      if(reused.length&&input.retainInterruptedTriggerHistory&&['failed','aborted'].includes(round.status??'')){
+        for(const old of reused){const current=triggers.find(t=>t.id===old.messageId);
+          if(current?.content===(old.sourceContent??old.content))interrupted.set(old.messageId,old);
+        }
+        continue;
+      }
+      if(input.excludeTriggerRounds&&reused.length)continue;
       const msgs: NormalizedInputMessage[] = [];
       for (const h of round.messages) {
         if (triggerIds.has(h.messageId)) continue;
@@ -110,7 +118,8 @@ export class ContextAssembler {
       return {
         messageId: t.id,
         role: 'user',
-        content: t.content,
+        content:interrupted.get(t.id)?.content??t.content,
+        ...(interrupted.get(t.id)?.historyAfter?{historyAfter:interrupted.get(t.id)!.historyAfter}:{}),
         ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
         isTrigger: true,
       };

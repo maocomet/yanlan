@@ -341,6 +341,8 @@ export class OpenRouterRuntime implements ChatRuntime {
     // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
     const params: Record<string, unknown> = { ...this.params };
     delete params.cache;
+    // The reserved output must also constrain the wire request, not merely local estimates.
+    if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
     const boundedMessages=opts.messages??this.buildMessages(req);
     assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {

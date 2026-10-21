@@ -28,7 +28,7 @@ export function frozenMemoryView(raw:unknown,systemPrompt:string) {
   if(policy==='RECALL'&&(!reference||!reference.includes(item.content)))return [];
   return [{policy,title:item.title??null,section:item.section??null}];
  });
- return {status:items.length?'available':'empty',items,truncated:!!(snapshot.truncated||snapshot.contextTruncated),
+ return {status:items.length?'available':snapshot.contextTruncated?'truncated':typeof snapshot.initializedThisGeneration!=='boolean'&&prompt?'unavailable':'empty',items,truncated:!!(snapshot.truncated||snapshot.contextTruncated),
   initialization_metadata_known:typeof snapshot.initializedThisGeneration==='boolean'};
 }
 export function registerMemorySnapshotRoute(app:FastifyInstance,deps:{db:Database;service:ManagedMemoryService}) {

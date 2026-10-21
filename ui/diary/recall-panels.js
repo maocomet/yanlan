@@ -61,7 +61,7 @@
   function memoryContent(root,view){
     root.replaceChildren();
     const memory=view.memory;
-    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',unavailable:'该轮没有可读取的历史记忆快照',incompatible:'历史记忆快照格式暂不兼容'};
+    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',truncated:'本轮召回已截断，暂无可确认的完整条目',unavailable:'该轮没有可读取的历史记忆快照',incompatible:'历史记忆快照格式暂不兼容'};
     if(memory.status!=='available'){root.append(element('p',messages[memory.status]||'该轮记忆暂不可读取'));return;}
     if(memory.truncated)root.append(element('small','部分记忆当时因上下文预算被省略；这里只列实际注入的名称。'));
     for(const policy of ['ALWAYS','RECALL']){
