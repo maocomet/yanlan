@@ -88,6 +88,8 @@ export type NormalizedContentPart =
       type: 'derived_text';
       attachmentId: string;
       source: 'pdf' | 'audio' | 'placeholder' | 'text_file';
+      /** Private immutable extracted source when wire text is an explicit reference. */
+      sourceText?:string;
       text: string;
       sha256?: string;
       /** 展示名（original_name，已清洗；SSE 附件元数据用）。 */

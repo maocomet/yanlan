@@ -1,3 +1,4 @@
+import{resolveContextBudget}from'../context/budget.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
@@ -341,6 +342,10 @@ export class GenerationCreateService {
     //    Gate 4a：附件能力校验（§5.2）在 assemble 内完成——所选模型不支持 image/file/audio → 本地
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
+    const generationId=ulid();
+    const toolDeclarations=this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
+    const contextBudget=resolveContextBudget({contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
@@ -349,6 +354,7 @@ export class GenerationCreateService {
       attachmentCapabilities,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       model: runtimeConfig.model,
+      tokenBudget:contextBudget.inputTokens,sourceGenerationId:generationId,
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
@@ -363,13 +369,11 @@ export class GenerationCreateService {
     // 6.0：解析 Agent 工具集并冻结进 snapshot.tools（6-2 创建即固定；纯只读，先于事务）。
     // 未配置 toolSetResolver → 空工具集（5.x 行为不变）。resolver 抛错 → 创建失败（fail-closed，
     // 不带着不确定的工具集创建 Generation）。
-    const toolDeclarations =
-      this.deps.toolSetResolver === undefined ? [] : await this.deps.toolSetResolver(conv.agentId);
+
     const triggerText = assembled.messages
       .filter((m) => m.isTrigger === true)
       .map((m) => m.content)
       .join('\n');
-    const generationId=ulid();
     const client=this.deps.contextClient!;
     const initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
     // Existing sessions inherit their earliest recorded initialization, never today's memory.
@@ -396,9 +400,11 @@ export class GenerationCreateService {
       promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};}
     if (memoryRecall !== undefined) {
       if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
+      const reference=renderUntrustedMemoryReference(memoryRecall);
+      const trace=reference?'\n[Recall provenance '+JSON.stringify({generation_id:generationId,observed_at:memoryRecall.completedAt,versions:memoryRecall.items.filter(i=>i.policy==='RECALL').map(i=>({id:i.id,version:i.memoryVersion}))})+']'+reference:undefined;
       const fitted = this.deps.assembler.includeMemoryReference(
         assembled,
-        renderUntrustedMemoryReference(memoryRecall),
+        trace,contextBudget.inputTokens,
       );
       assembled = fitted;
       memoryRecall = {
@@ -433,8 +439,13 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    runtimeSnapshot.context_policy={budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
     runtimeSnapshot.context_messages=assembled.messages.map(m=>m.messageId===lastTrigger&&memoryRecall?.renderedReference?withMemoryReference(structuredClone(m),memoryRecall.renderedReference):structuredClone(m));
+    if(assembled.truncatedCount||assembled.contextMetadata?.compressedAttachments||memoryRecall?.contextTruncated){
+      const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:['read_history_result','read_attachment']})+'. Omitted content is not present in this request; references are historical, not live results.]';
+      runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
+    }
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+

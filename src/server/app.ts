@@ -1,3 +1,4 @@
+import{registerAttachmentReader}from'../context/attachment-reader.js';
 import{HISTORY_TOOL_DECLARATIONS,registerHistoryTools}from'../context/history-tools.js';
 import { registerMemorySnapshotRoute } from '../managed-memory/snapshot-route.js';
 import { sql } from 'drizzle-orm';
@@ -790,6 +791,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
       registerHistoryTools(toolRegistry,opts.db);
+      registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
       const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {

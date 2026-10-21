@@ -1,3 +1,5 @@
+import{mkdtemp,rm}from'node:fs/promises';
+import os from'node:os';import path from'node:path';
 import {beforeAll,beforeEach,afterEach,afterAll,it,expect,vi} from 'vitest';
 import {createTestDb,resolveTestDatabaseUrl,type TestDb}from './helpers/test-db.js';
 import {buildApp}from '../src/server/app.js';
@@ -9,10 +11,11 @@ import {ManagedMemoryService}from '../src/managed-memory/service.js';
 import{UserAccountRepository,DeviceSessionRepository}from'../src/repository/index.js';
 import{DeviceSessionService}from'../src/auth/device-session.js';
 import {randomBytes}from'node:crypto';
+let files:string;
 let t:TestDb,app:ReturnType<typeof buildApp>,s:ManagedMemoryService,cookie:string,agent:string,cid:string;
 let requestedTool:{name:string;arguments:unknown}|null;
 let wires:Array<{messages:Array<{role:string;content:unknown;tool_calls?:unknown[]}>}>;
-beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);});afterAll(async()=>t.pool.end());
+beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);files=await mkdtemp(path.join(os.tmpdir(),'yanlan-context-files-'));});afterAll(async()=>{await t.pool.end();await rm(files,{recursive:true,force:true});});
 beforeEach(async()=>{
  await t.truncateAll();wires=[];requestedTool=null;s=new ManagedMemoryService(t.db);
  const u=await new UserAccountRepository(t.db).create({username:'fictional-context-owner',passwordHash:'unused-fixture-hash'});
@@ -22,16 +25,17 @@ beforeEach(async()=>{
   if(requestedTool&&!wire.messages.slice(wire.messages.findLastIndex((m:{role:string})=>m.role==='user')+1).some((m:{role:string})=>m.role==='tool'))return new Response('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'virtual-call',type:'function',function:{name:requestedTool.name,arguments:JSON.stringify(requestedTool.arguments)}}]},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   return new Response('data: '+JSON.stringify({choices:[{delta:{content:'fictional response'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
  }}));
- app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
+ app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:files,AVATAR_DATA_DIR:files+'/avatars'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
  agent=(await call('POST','/agents',{name:'虚构上下文伙伴',slug:'fictional-context'})).agent.id;
  const provider=(await call('POST','/provider-connections',{provider:'openai-compatible',name:'fictional',base_url:'https://fixture.example/v1',api_key:'fictional-key'})).provider_connection;
  await call('POST',`/provider-connections/${provider.id}/models/manual`,{model:'fixture-context',supports_tools:true});
+ await t.pool.query('UPDATE provider_model SET context_length=32768 WHERE provider_connection_id=$1',[provider.id]);
  await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'openai-compatible',provider_connection_id:provider.id,model:'fixture-context',params:{},capabilities:{tools:true}});
  await call('PUT',`/agents/${agent}/settings`,{memory:'managed',tools:{}});await call('POST',`/agents/${agent}/configuration/complete`,{});
  cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
 });afterEach(async()=>{vi.restoreAllMocks();await app?.close();});
 async function call(method:'GET'|'POST'|'PUT',url:string,payload?:unknown){const r=await app.inject({method,url:'/api/v1'+url,headers:{cookie},payload:payload as never});if(r.statusCode>=400)throw Error(`${method} ${url} ${r.statusCode}: ${r.body}`);return r.json();}
-async function generate(content:string){const m=(await call('POST',`/conversations/${cid}/messages`,{content})).message;
+async function generate(content:string,attachmentIds?:string[]){const m=(await call('POST',`/conversations/${cid}/messages`,{content,...(attachmentIds?{attachment_ids:attachmentIds}:{})})).message;
  const g=(await call('POST',`/conversations/${cid}/generations`,{message_ids:[m.id]})).generation.generation_id;
  await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[g])).rows[0].status,{timeout:10000}).toBe('completed');return {gid:g,mid:m.id};}
 it('initializes ALWAYS once and reconstructs second-round frozen RECALL through five actual provider requests',async()=>{
@@ -72,4 +76,20 @@ it('keeps tool causality and complete large results through later turns, event p
  const savedCid=cid;cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
  requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id}};const denied=await generate('other conversation must not read history');requestedTool=null;
  const deniedCall=(await t.pool.query('SELECT status FROM tool_call WHERE generation_id=$1',[denied.gid])).rows[0];expect(deniedCall.status).toBe('failed');cid=savedCid;
+});
+
+async function upload(text:string,filename:string){const boundary='context-fictional-boundary';const r=await app.inject({method:'POST',url:'/api/v1/attachments',headers:{cookie,'content-type':`multipart/form-data; boundary=${boundary}`},payload:Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n${text}\r\n--${boundary}--\r\n`)});if(r.statusCode!==201)throw Error('Fictional upload failed '+r.statusCode);return r.json().attachment.id as string;}
+it('retains original HTML and its second version through a third editing request without overwriting frozen file inputs',async()=>{
+ const v1=await upload('<html>fictional-original-html-v1</html>','fictional-v1.html');await generate('first edit',[v1]);
+ const v2=await upload('<html>fictional-modified-html-v2</html>','fictional-v2.html');await generate('second edit',[v2]);await generate('third edit continues both versions');
+ const input=JSON.stringify(wires.at(-1));expect(input).toContain('fictional-original-html-v1');expect(input).toContain('fictional-modified-html-v2');
+ expect((await t.pool.query('SELECT count(*)::int n FROM attachment_asset')).rows[0].n).toBe(2);
+});
+it('keeps a file larger than the UTF-8 inline limit, sends an explicit reference, and reads its immutable fragment on demand',async()=>{
+ const file=await upload('virtual-large-original '+ '猫'.repeat(110000),'fictional-large.html');const first=await generate('first large edit',[file]);
+ expect(JSON.stringify(wires[0])).toContain('read_attachment');expect(JSON.stringify(wires[0])).not.toContain('猫'.repeat(10000));
+ requestedTool={name:'read_attachment',arguments:{attachment_id:file,source_generation_id:first.gid,offset:100000,limit:1000}};
+ const second=await generate('second edit reads original fragment');requestedTool=null;const callRow=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[second.gid])).rows[0];
+ expect(callRow.status,JSON.stringify(callRow.error_detail)).toBe('completed');expect(callRow.result.source).toBe('hash-verified-original');expect(callRow.result.text).toContain('猫');
+ await generate('third edit without attachment');expect(JSON.stringify(wires.at(-1))).toContain('read_attachment');expect(JSON.stringify(wires.at(-1))).toContain('source_generation_id');
 });

@@ -348,7 +348,7 @@ describe('truncateContext · 确定性截断', () => {
     expect(out.droppedHistoryCount).toBe(1);
   });
 
-  it('最新一轮单独超预算 → 取该轮最近后缀兜底', () => {
+  it('最新一轮单独超预算 → 整轮省略，禁止孤立回复', () => {
     // sp('sp')=1，无 trigger → 预算 3 → 剩余 2；r2 cost 3 放不下 → 取 r2 最近后缀
     const out = truncateContext({
       systemPrompt: 'sp',
@@ -356,8 +356,8 @@ describe('truncateContext · 确定性截断', () => {
       triggers: [],
       tokenBudget: 3,
     });
-    expect(out.messages.map((m) => m.content)).toEqual(['cccccccc']);
-    expect(out.droppedHistoryCount).toBe(2); // r1(1) + r2 前缀(1)
+    expect(out.messages).toEqual([]);
+    expect(out.droppedHistoryCount).toBe(3); // both complete causal rounds omitted
   });
 
   it('estimateTokens 确定性：CJK ≈ 1/字，其他 ≈ 4 字/token', () => {

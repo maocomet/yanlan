@@ -40,6 +40,7 @@ export interface ContextAssembleInput {
    * 缺省 'unknown'（纯单元测试 / 未接模型场景）。
    */
   model?: string;
+  sourceGenerationId?:string;
 }
 
 /** ContextAssembler 输出（= NormalizedInputMessage[]，可直接喂 runtime）。 */
@@ -52,6 +53,8 @@ export interface ContextAssembled {
   triggerMessageIds: string[];
   /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
   truncatedCount: number;
+  historyRounds?:NormalizedInputMessage[][];
+  contextMetadata?:{droppedRounds:number;retainedRounds:number;compressedAttachments:number};
 }
 
 /** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */

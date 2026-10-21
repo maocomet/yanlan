@@ -266,6 +266,22 @@ export class AttachmentStorage {
    * 文件缺失 → undefined（调用方映射 `attachment_integrity_error`）。仅服务器内存瞬态，
    * **不落库 / 日志 / SSE**（§5.3 base64 边界）。
    */
+  /** Bounded UTF-8 page from an immutable, hash-verified file; never persist decoded buffers. */
+  async readUtf8Page(storageKey:string,offset:number,limit:number,signal?:AbortSignal):Promise<{text:string;next_offset:number|null;validated_through:number}> {
+    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>1600)throw Error('Invalid text page');
+    const filePath=this.resolvePath(storageKey);this.assertRegularFile(filePath);
+    const decoder=new TextDecoder('utf-8',{fatal:true});let seen=0,text='',count=0;
+    for await(const chunk of createReadStream(filePath)){
+      if(signal?.aborted)throw Error('Text page cancelled');
+      for(const char of decoder.decode(chunk as Buffer,{stream:true})){
+        if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(char))throw Error('File is not plain UTF-8 text');
+        if(seen++>=offset){text+=char;count++;if(count===limit)return{text,next_offset:offset+count,validated_through:seen};}
+      }
+    }
+    for(const char of decoder.decode()){if(seen++>=offset)text+=char;}
+    return{text,next_offset:null,validated_through:seen};
+  }
+
   async readBytes(storageKey: string, maxBytes?: number): Promise<Buffer | undefined> {
     try {
       const filePath = this.resolvePath(storageKey);

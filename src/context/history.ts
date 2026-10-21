@@ -82,6 +82,6 @@ export class HistoryBuilder {
   private async loadPartsByMessage(generationId: string): Promise<Map<string, NormalizedContentPart[]>> {
     if (this.deps.attachmentLinks === undefined) return new Map();
     const links = await this.deps.attachmentLinks.listByGeneration(generationId);
-    return buildPartsFromFrozenLinks(links);
+    const parts=buildPartsFromFrozenLinks(links);for(const list of parts.values())for(const p of list)if(p.type==='derived_text')p.metadata={...p.metadata,source_generation_id:p.metadata?.source_generation_id??generationId};return parts;
   }
 }
