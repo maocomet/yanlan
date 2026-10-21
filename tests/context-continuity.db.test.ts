@@ -30,7 +30,7 @@ beforeEach(async()=>{
  const provider=(await call('POST','/provider-connections',{provider:'openai-compatible',name:'fictional',base_url:'https://fixture.example/v1',api_key:'fictional-key'})).provider_connection;
  await call('POST',`/provider-connections/${provider.id}/models/manual`,{model:'fixture-context',supports_tools:true});
  await t.pool.query('UPDATE provider_model SET context_length=32768 WHERE provider_connection_id=$1',[provider.id]);
- await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'openai-compatible',provider_connection_id:provider.id,model:'fixture-context',params:{},capabilities:{tools:true}});
+ await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'openai-compatible',provider_connection_id:provider.id,model:'fixture-context',params:{history_recovery_tools:true},capabilities:{tools:true}});
  await call('PUT',`/agents/${agent}/settings`,{memory:'managed',tools:{}});await call('POST',`/agents/${agent}/configuration/complete`,{});
  cid=(await call('POST','/conversations',{agent_id:agent})).conversation.id;
 });afterEach(async()=>{vi.restoreAllMocks();await app?.close();});
@@ -65,11 +65,11 @@ it('rolls back initialization with rejected or failing first generation and seri
 it('keeps tool causality and complete large results through later turns, event pruning and scoped read-only access',async()=>{
  const large=await s.mutate(agent,'create',{section:'DAILY',title:'virtual large record',content:'virtual-large-tail '+ '猫'.repeat(14000),read_policy:'MANUAL'},'user:fixture')as{id:string};
  requestedTool={name:'memory_get',arguments:{id:large.id}};const first=await generate('first virtual tool request');requestedTool=null;
- const tool=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[first.gid])).rows[0];expect(tool.status).toBe('completed');expect(JSON.stringify(tool.result)).toContain('猫'.repeat(14000));expect(tool.model_result).toContain('read_history_result');
+ const tool=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[first.gid])).rows[0];expect(tool.status).toBe('completed');expect(JSON.stringify(tool.result)).toContain('猫'.repeat(14000));expect(JSON.parse(tool.model_result)).toEqual(tool.result);
  const stored=(await t.pool.query('SELECT context_transcript FROM generation WHERE id=$1',[first.gid])).rows[0].context_transcript;expect(stored.source).toBe('event-sequence');
  await t.pool.query('DELETE FROM generation_event WHERE generation_id=$1',[first.gid]); // only this disposable fictional fixture
  await generate('second virtual request');await generate('third virtual request');
- const last=wires.at(-1)!.messages;expect(last.map(m=>m.role)).toEqual(['system','user','assistant','tool','assistant','user','assistant','user']);expect(last[2]!.tool_calls).toHaveLength(1);expect(String(last[3]!.content)).toContain(tool.id);
+ const last=wires.at(-1)!.messages;expect(last.map(m=>m.role)).toEqual(['system','user','assistant','tool','assistant','user','assistant','user']);expect(last[2]!.tool_calls).toHaveLength(1);expect((last[3] as {tool_call_id?:string}).tool_call_id).toBe(tool.id);expect(String(last[3]!.content)).toContain('猫'.repeat(14000));
  requestedTool={name:'read_history_result',arguments:{tool_call_id:tool.id,offset:13000,limit:1000}};const fourth=await generate('read historical result, do not run original memory_get');requestedTool=null;
  const read=(await t.pool.query('SELECT * FROM tool_call WHERE generation_id=$1',[fourth.gid])).rows[0];expect(read.status).toBe('completed');expect(read.result.historical).toBe(true);expect(read.result.text.length).toBeGreaterThan(0);
  expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
@@ -136,4 +136,29 @@ it('freezes retry tool observations and carries them into the following selected
  await generate('next round after retry');await generate('one more round after retry');
  const next=wires.at(-1)!.messages;expect(next.filter(m=>m.role==='tool')).toHaveLength(1);expect(next.filter(m=>m.tool_calls?.length)).toHaveLength(1);
  expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(1);
+});
+
+it('default five-round replay directly carries two full tool results and three immutable HTML versions without archive tool declarations',async()=>{
+ await t.pool.query("UPDATE runtime_config SET params='{}'::jsonb WHERE agent_id=$1",[agent]);
+ const catalog=await call('GET',`/agents/${agent}/tool-catalog`);expect(catalog.tools.map((x:{name:string})=>x.name)).not.toContain('read_history_result');expect(catalog.tools.map((x:{name:string})=>x.name)).not.toContain('read_attachment');
+ const anchor=(await s.anchors(agent))[0]!;const full='fictional-full-original-'+('abcdefghij'.repeat(1200));await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:full},'user:fixture');
+ const memory=await s.mutate(agent,'create',{section:'DAILY',title:'fictional recall',content:'frozen recall old',keywords:['pebble'],read_policy:'RECALL'},'user:fixture')as{id:string;version:number};
+ const file=async(version:number)=>{const boundary='fictional-version-'+version;const r=await app.inject({method:'POST',url:'/api/v1/attachments',headers:{cookie,'content-type':'multipart/form-data; boundary='+boundary},payload:Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="version-${version}.html"\r\nContent-Type: text/html\r\n\r\n<html>complete-fictional-original-version-${version}</html>\r\n--${boundary}--\r\n`)});expect(r.statusCode,r.body).toBe(201);return r.json().attachment.id;};
+ requestedTool={name:'memory_get',arguments:{id:anchor.id}};await generate('first version',[await file(1)]);requestedTool=null;
+ requestedTool={name:'memory_get',arguments:{id:anchor.id}};await generate('second version pebble',[await file(2)]);requestedTool=null;
+ await s.mutate(agent,'update',{id:memory.id,expected_version:memory.version,content:'current recall changed'},'user:fixture');
+ await generate('third version',[await file(3)]);await generate('fourth continues');const fifth=await generate('fifth continues');
+ const wire=wires.at(-1)!;for(let v=1;v<=3;v++)expect(JSON.stringify(wire)).toContain(`complete-fictional-original-version-${v}`);
+ const toolResults=wire.messages.filter(m=>m.role==='tool');expect(toolResults).toHaveLength(2);for(const result of toolResults)expect(String(result.content)).toContain(full);
+ expect(JSON.stringify(wire)).toContain('frozen recall old');expect(JSON.stringify(wire)).not.toContain('current recall changed');
+ const stored=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[fifth.gid])).rows[0].runtime_snapshot;
+ expect(stored.tools.map((x:{name:string})=>x.name)).not.toContain('read_history_result');expect(stored.tools.map((x:{name:string})=>x.name)).not.toContain('read_attachment');expect(stored.context_policy.truncatedMessageCount).toBe(0);
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_get'")).rows[0].n).toBe(2);
+});
+
+it('disabled model tools reserve no Schema budget and manual window survives freeze; re-enabling restores declarations',async()=>{
+ await t.pool.query("UPDATE runtime_config SET params='{}'::jsonb,capabilities=$2::jsonb WHERE agent_id=$1",[agent,JSON.stringify({tools:false,context_window_mode:'manual',context_window_tokens:65536})]);
+ const first=await generate('no tools configured');const snapshot=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[first.gid])).rows[0].runtime_snapshot;
+ expect(snapshot.tools).toEqual([]);expect(snapshot.context_policy.budget.toolCount).toBe(0);expect(snapshot.context_policy.budget.windowTokens).toBe(65536);expect(snapshot.context_policy.budget.source).toBe('explicit-configuration');
+ await t.pool.query("UPDATE runtime_config SET capabilities=jsonb_set(capabilities,'{tools}','true') WHERE agent_id=$1",[agent]);const second=await generate('tools restored');const restored=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[second.gid])).rows[0].runtime_snapshot;expect(restored.tools.some((x:{name:string})=>x.name==='memory_get')).toBe(true);expect(restored.context_policy.budget.windowTokens).toBe(65536);
 });

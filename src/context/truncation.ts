@@ -13,7 +13,7 @@ import { ContextBudgetExceededError } from './errors.js';
  */
 
 /** 默认 Context token 预算（第三关 §12.8"实现期定"，顺序书 §12.1 建议候选；可配，待人工/Codex 定）。 */
-export const DEFAULT_CONTEXT_TOKEN_BUDGET = 8192;
+export const DEFAULT_CONTEXT_TOKEN_BUDGET = 32768;
 
 /** CJK 字符范围（中文主集 + 扩展A + 兼容 + 假名 + 谚文）。 */
 const CJK_RE = /[㐀-䶿一-鿿豈-﫿぀-ヿ가-힯]/g;

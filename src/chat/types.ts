@@ -24,7 +24,7 @@ import type {
 export interface RuntimeSnapshot {
   /** Private frozen retry observations, excluded from public DTOs. */
   retry_tool_context?:import('../runtime/types.js').NormalizedToolContextMessage[];
-  context_policy?:{budget:import('../context/budget.js').ContextBudget;droppedRounds?:number;retainedRounds?:number;compressedAttachments?:number;truncatedMessageCount:number};
+  context_policy?:{nativeHistoryCompleteness?:'database-reconstruction-only';legacyInitialization?:boolean;runtimeContextMode?:'cli-managed-existing-session'|'server-history-replay';budget:import('../context/budget.js').ContextBudget;droppedRounds?:number;retainedRounds?:number;compressedAttachments?:number;truncatedMessageCount:number};
   /** Private, exact ordered runtime input; never returned by public DTOs. */
   context_messages?: import('../runtime/types.js').NormalizedInputMessage[];
   /** Break tool-retry ancestry when the user text/context was rebuilt. */

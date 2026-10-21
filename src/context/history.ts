@@ -5,7 +5,7 @@ import type {
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
 import {withMemoryReference} from './memory-reference.js';
-import{buildToolTranscript,type ToolTranscript}from'./tool-transcript.js';
+import{buildToolTranscript,modelToolResult,type ToolTranscript}from'./tool-transcript.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
@@ -72,9 +72,11 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
-      let transcript=g.contextTranscript as ToolTranscript|null;
+      const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
+      let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
+      if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}
       if(!transcript&&this.deps.toolCalls){
-        const calls=await this.deps.toolCalls.listByGeneration(g.id);
+        const calls=storedCalls??[];
         if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];
           transcript=buildToolTranscript(calls.map(c=>({id:c.id,tool_name:c.toolName,arguments:c.arguments,status:c.status,result:c.result,error_detail:c.errorDetail,model_result:c.modelResult})),events.map(e=>({event_type:e.eventType,payload:e.payload,seq:e.seq})),g.status);
           if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='text.delta'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});

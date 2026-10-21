@@ -643,9 +643,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         servers.filter((s) => s.enabled === 1),
       );
       const linked = new Set(await mcpLinkRepo.listEnabledServerIds(id));
+      const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,...HISTORY_TOOL_DECLARATIONS,
+        ...MEMORY_DECLARATIONS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
       ];
       const tools = local.map((t) => ({
         name: t.name,
@@ -698,7 +699,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const resolveTools = async (agentId: string) => {
       const settings = await managedMemory.settings(agentId);
       const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
-      tools.push(...HISTORY_TOOL_DECLARATIONS);
+      const runtime=await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
+      if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
@@ -900,6 +902,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         secretStore: opts.secretStore,
         runRegistry,
         onOrphanRecovered: (generationId) => ccSessionCoordinator.finish(generationId, 'interrupted', 'stream_interrupted'),
+        onRunTerminated:(generationId,status,errorCode)=>ccSessionCoordinator.finish(generationId,status,errorCode),
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
         bridgeRegistry: opts.bridgeRegistry,

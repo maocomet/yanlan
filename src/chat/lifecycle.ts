@@ -1,4 +1,4 @@
-import{modelToolResult}from'../context/tool-transcript.js';
+import{modelToolResult,freezeToolTranscript}from'../context/tool-transcript.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
 import { buildPartsFromFrozenLinks } from '../context/index.js';
@@ -103,6 +103,7 @@ export interface GenerationLifecycleDeps {
   runRegistry: GenerationRunRegistry;
   /** Gate 7: mirror boot-recovered terminal state into CC audit/binding tables. */
   onOrphanRecovered?: (generationId: string) => Promise<void>;
+  onRunTerminated?: (generationId:string,status:'completed'|'failed'|'aborted',errorCode?:string)=>Promise<void>;
   /**
    * 6.1 ToolCallRepository（tool_call 行生命周期 / retry 工具结果上下文）。
    * 缺省未提供 → tool 事件保持 5.x 透传持久化（不写行）、retry child 不带工具上下文
@@ -733,9 +734,23 @@ export class GenerationLifecycleService {
     try {
       await this.execute(generationId, log);
     } catch (err) {
-      log?.error?.(
-        `[lifecycle] generation ${generationId} unexpected error: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      log?.error?.(`[lifecycle] generation ${generationId} unexpected execution failure (${err instanceof Error ? err.name : 'unknown'})`);
+      // Any preparation/persistence exception must release THIS conversation only. Never retry a model here.
+      try {
+        const changed=await this.deps.tx.tx(async client=>{
+          const repo=new GenerationRepository(client),gen=await repo.findById(generationId);
+          if(!gen||!await repo.casTerminal(generationId,'failed',new Date(),'internal_error'))return false;
+          const messages=new MessageRepository(client);
+          for(const m of await messages.listStreamingByConversation(gen.conversationId))await messages.markStreamingAsError(m.id);
+          const event=await new GenerationEventRepository(client).appendNext(generationId,'generation.error',{generation_id:generationId,status:'failed',error:{code:'internal_error',message:'Generation execution failed safely'},finished_at:new Date().toISOString()});
+          await freezeToolTranscript(client,generationId);
+          return event;
+        });
+        if(changed){this.deps.bus.publish(generationId,{id:changed.seq,event:'generation.error',data:changed.payload});await this.deps.onOrphanRecovered?.(generationId);}
+      } catch {log?.error?.('[lifecycle] terminal persistence unavailable; startup recovery required');}
+      finally {this.deps.runRegistry.unregister(generationId);this.deps.bridgeRegistry?.unregister(generationId);}
+    } finally {
+      try{const gen=await this.deps.generationRepo.findById(generationId);if(gen&&['completed','failed','aborted'].includes(gen.status))await this.deps.onRunTerminated?.(generationId,gen.status as 'completed'|'failed'|'aborted',gen.errorCode??undefined);}catch{log?.error?.('[lifecycle] terminal binding reconciliation unavailable');}
     }
   }
 
@@ -850,6 +865,10 @@ export class GenerationLifecycleService {
     // 持有 DB row lock / transaction 跨 Runtime 网络调用被禁止，这里不依赖任何 DB 锁。
     const abortController = new AbortController();
     this.deps.runRegistry.register(generationId, runtime, abortController);
+    const configuredTimeout=Number(snapshot.params?.generation_timeout_ms);
+    const timeoutMs=Number.isSafeInteger(configuredTimeout)&&configuredTimeout>=1000&&configuredTimeout<=1800000?configuredTimeout:snapshot.runtime_type==='external'?1800000:600000;
+    const deadline=setTimeout(()=>{void sink.handleError('timeout','Generation exceeded its configured deadline; partial history retained').catch(()=>undefined).finally(()=>abortController.abort());},timeoutMs);
+    deadline.unref();
     try {
       // 注册后再复查一次 Generation 仍 active（abort 可能已赢得 CAS → 本地取消 + 不发起 outbound；
       // 已注册 handle 若被 abort 取消，signal 已 aborted，runtime.stream 在 outbound 前拒绝）。
@@ -906,6 +925,7 @@ export class GenerationLifecycleService {
     } finally {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
       this.deps.bridgeRegistry?.unregister(generationId);
+      clearTimeout(deadline);
       this.deps.runRegistry.unregister(generationId);
     }
   }
@@ -1055,8 +1075,7 @@ export class GenerationLifecycleService {
           role: 'assistant',
           toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
         });
-        const summary = summarizeToolResult(c.result);
-        messages.push({ role: 'tool', toolCallId: c.id, content:c.modelResult??JSON.stringify(summary.value) });
+        messages.push({ role: 'tool', toolCallId: c.id, content:modelToolResult(c.result,c.id) });
       }
     }
     return messages.length > 0 ? messages : undefined;

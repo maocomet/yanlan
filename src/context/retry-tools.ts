@@ -20,7 +20,7 @@ export async function freezeRetryTools(db:DbClient,parentId:string):Promise<Norm
  for(const gen of chain.reverse()){
   const snapshot=gen.runtimeSnapshot as RuntimeSnapshot;
   if(!snapshot.last_turn_rebuild&&snapshot.retry_tool_context)out.push(...structuredClone(snapshot.retry_tool_context));
-  for(const call of await tools.listByGeneration(gen.id))if(call.status==='completed')out.push({role:'assistant',toolCalls:[{toolCallId:call.id,toolName:call.toolName,arguments:call.arguments}]},{role:'tool',toolCallId:call.id,content:call.modelResult??modelToolResult(call.result,call.id)});
+  for(const call of await tools.listByGeneration(gen.id))if(call.status==='completed')out.push({role:'assistant',toolCalls:[{toolCallId:call.id,toolName:call.toolName,arguments:call.arguments}]},{role:'tool',toolCallId:call.id,content:modelToolResult(call.result,call.id)});
  }
  return out;
 }
