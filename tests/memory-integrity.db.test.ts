@@ -138,3 +138,13 @@ it('protects person and event edits against stale overwrites without changing ot
  await expect(s.social(a,'event_delete',{id:e.id,expected_version:e.version})).rejects.toThrow();
  const detail=await s.social(a,'person_get',{id:p.id})as{version:number;events:Array<{id:string;title:string}>};expect(detail.version).toBe(2);expect(detail.events[0]!.title).toBe('changed');
 });
+
+it('restores ordinary memory classification and metadata with the selected full version',async()=>{
+ const m=await s.mutate(a,'create',{section:'DAILY',title:'original title',content:'original body',keywords:['original'],read_policy:'RECALL'})as{id:string;version:number};
+ const original=(await s.history(a,m.id)).items[0]!;
+ await s.mutate(a,'update',{id:m.id,expected_version:m.version,section:'AGREEMENTS',title:'new title',keywords:['new'],read_policy:'MANUAL'});
+ const current=await s.get(a,m.id);
+ await s.mutate(a,'restore',{id:m.id,expected_version:current.version,history_id:original.id},'user:fixture');
+ expect(await s.get(a,m.id)).toMatchObject({section:'DAILY',space:'DAILY',type:'NORMAL',title:'original title',content:'original body',keywords:['original'],read_policy:'RECALL'});
+ expect((await s.history(a,m.id)).items).toHaveLength(3);
+});
