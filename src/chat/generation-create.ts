@@ -375,7 +375,17 @@ export class GenerationCreateService {
       .map((m) => m.content)
       .join('\n');
     const client=this.deps.contextClient!;
-    const initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
+    let initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
+    if(!initialized&&runtimeConfig.runtimeType==='external'&&(runtimeConfig.params as Record<string,unknown>)?.adapter==='claude-code'){
+      const binding=await this.deps.ccSessionBindingRepo?.findByConversation(input.conversationId);
+      if(binding?.forkedFromConversationId){
+        const parent=await new ConversationRepository(client).findById(binding.forkedFromConversationId);
+        if(parent?.agentId===conv.agentId&&!parent.deletedAt&&parent.memoryInitialization){
+          initialized=structuredClone(parent.memoryInitialization) as NonNullable<typeof initialized>;
+          await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(initialized)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
+        }
+      }
+    }
     // Existing sessions inherit their earliest recorded initialization, never today's memory.
     const legacy=initialized?undefined:(await client.execute(sql`SELECT id,runtime_snapshot FROM generation WHERE conversation_id=${input.conversationId} ORDER BY created_at,id LIMIT 1`)).rows[0];
     const legacyRecall=(legacy?.runtime_snapshot as RuntimeSnapshot|undefined)?.memory_recall;

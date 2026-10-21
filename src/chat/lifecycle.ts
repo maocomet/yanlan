@@ -755,6 +755,7 @@ export class GenerationLifecycleService {
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
       systemPrompt: gen.systemPromptSnapshot,
       messages: snapshot.context_messages?structuredClone(snapshot.context_messages):links.map((l) => {
         const parts = partsByMessage.get(l.messageId);
@@ -806,7 +807,11 @@ export class GenerationLifecycleService {
     // 6.1 retry 工具结果重用（6-6）：子代从父代 completed tool_call 行重建工具结果上下文，
     // 注入模型请求（D3：request.toolContext 独立字段；D4：不复制到 link / snapshot）。
     const toolContext = await this.loadToolContext(gen);
-    if (toolContext !== undefined) request.toolContext = toolContext;
+    if (toolContext !== undefined){
+      const present=new Set(request.messages.flatMap(m=>(m.historyAfter??[]).flatMap(p=>p.role==='tool'?[p.toolCallId]:p.toolCalls.map(c=>c.toolCallId))));
+      const remaining=toolContext.flatMap<NormalizedToolContextMessage>(p=>p.role==='tool'?(present.has(p.toolCallId)?[]:[p]):p.toolCalls.length?([{...p,toolCalls:p.toolCalls.filter(c=>!present.has(c.toolCallId))}].filter(x=>x.toolCalls.length)):[p]);
+      if(remaining.length)request.toolContext=remaining;
+    }
 
     // 8.1（增量⑤）：sink 注入 generation-scoped child logger（generation_id / agent_id /
     // conversation_id 结构化字段；父行保留，格式不破坏）。run() 已按 generation_id 绑定 child
@@ -994,6 +999,7 @@ export class GenerationLifecycleService {
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
       systemPrompt: gen.systemPromptSnapshot,
       messages: [],
     };

@@ -1,11 +1,11 @@
 import type {
   GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
-  GenerationRepository,
+  GenerationRepository,ToolCallRepository,GenerationEventRepository,
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
 import {withMemoryReference} from './memory-reference.js';
-import type{ToolTranscript}from'./tool-transcript.js';
+import{buildToolTranscript,type ToolTranscript}from'./tool-transcript.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
@@ -29,6 +29,8 @@ export type { FrozenAttachmentSnapshot } from './attachment-parts.js';
 
 /** HistoryBuilder 依赖的仓储窄接口（可注入真实仓储或测试 fake）。 */
 export interface HistoryBuilderDeps {
+  toolCalls?:Pick<ToolCallRepository,'listByGeneration'>;
+  events?:Pick<GenerationEventRepository,'listAfter'>;
   generations: Pick<GenerationRepository, 'listCompletedByConversation'>;
   links: Pick<GenerationMessageLinkRepository, 'listContextLinksByGeneration'>;
   /**
@@ -69,7 +71,14 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
-      const transcript=g.contextTranscript as ToolTranscript|null;
+      let transcript=g.contextTranscript as ToolTranscript|null;
+      if(!transcript&&this.deps.toolCalls){
+        const calls=await this.deps.toolCalls.listByGeneration(g.id);
+        if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];
+          transcript=buildToolTranscript(calls.map(c=>({id:c.id,tool_name:c.toolName,arguments:c.arguments,status:c.status,result:c.result,error_detail:c.errorDetail,model_result:c.modelResult})),events.map(e=>({event_type:e.eventType,payload:e.payload,seq:e.seq})),g.status);
+          if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
+        }
+      }
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
         if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}

@@ -1,3 +1,4 @@
+import{assertWireBudget}from'../../context/wire-budget.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
@@ -340,10 +341,12 @@ export class OpenRouterRuntime implements ChatRuntime {
     // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
     const params: Record<string, unknown> = { ...this.params };
     delete params.cache;
+    const boundedMessages=opts.messages??this.buildMessages(req);
+    assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {
       ...params,
       model: req.model || this.model,
-      messages: opts.messages ?? this.buildMessages(req),
+      messages: boundedMessages,
       stream,
     };
     // 6.2：工具声明仅显式注入（stream 路径 opts.tools；非流 generate 不注入，保持 5.x 行为）。

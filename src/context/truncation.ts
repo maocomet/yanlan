@@ -32,8 +32,7 @@ export function estimateTokens(text: string): number {
 /**
  * Gate 4a：content part 的确定性 token 估算。derived_text 的提取文本计入预算
  * （PDF 提取文本进入现有裁剪策略，**不绕过 ContextAssembler 窗口限制**，任务书 §5.3）；
- * 原生附件（image/file/audio）在 heuristic 中记 0（真正的视觉/音频 token 由 Provider usage 计，
- * 不在本地预算启发式内）。
+ * 原生附件使用保守的尺寸/字节估算；实际 token 数仍由 Provider 决定，并非本地精确分词。
  */
 export function estimateContentPartTokens(part: NormalizedContentPart): number {
   if(part.type==='derived_text')return estimateTokens(part.text);

@@ -599,7 +599,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
-    const historyBuilder = new HistoryBuilder({ generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
+    const historyBuilder = new HistoryBuilder({ toolCalls:toolCallRepo,events:eventRepo,generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
     const assembler = new ContextAssembler({
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
@@ -762,6 +762,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
               await ccSessionCoordinator.capture(event.generationId, event.sessionId, event.processId);
+            } else if(event.type==='context.compacted'){
+              await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_visibility}', '"compacted-unverified"'::jsonb) WHERE id=${event.generationId}`);
             } else {
               await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }

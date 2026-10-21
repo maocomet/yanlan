@@ -14,7 +14,7 @@
  * `X-Service-Id`；透传 `X-Request-Id`；前缀 `<base_url>/v1/`；时间 ISO 8601。
  */
 
-export type ExternalMessageRole = 'user' | 'assistant' | 'system';
+export type ExternalMessageRole = 'user' | 'assistant' | 'system' | 'tool';
 
 /** 输入消息（ContextAssembler 产出，因果顺序）。`message_id` 为本地 canonical ID（Backend 所有）。 */
 export interface ExternalInputMessage {
@@ -119,6 +119,8 @@ export type ExternalSseEventType =
   | 'message.started'
   | 'text.delta'
   | 'reasoning.delta'
+  | 'tool.observed'
+  | 'context.compacted'
   | 'tool.call'
   | 'message.completed'
   | 'done'

@@ -179,6 +179,10 @@ export class CcWorkerServer {
           } else if (mapped.type === 'result') {
             finalResult = mapped.content;
             resultUsage = mapped.usage;
+          } else if(mapped.type==='tool.observed'){
+            this.sse(res,'tool.observed',{generation_id:generationId,...mapped.data});
+          } else if(mapped.type==='context.compacted'){
+            this.sse(res,'context.compacted',{generation_id:generationId});
           } else if (mapped.type === 'runtime.error') {
             protocolError = true;
           }
@@ -265,6 +269,8 @@ export type MappedCcEvent =
   | { type: 'text.delta'; delta: string }
   | { type: 'reasoning.delta'; delta: string }
   | { type: 'result'; content: string; usage?:ExternalUsage }
+  | {type:'tool.observed';data:Record<string,unknown>}
+  | {type:'context.compacted'}
   | { type: 'runtime.error' };
 
 /** Maps only public-safe output; thinking and unknown events never become Yanlan text.delta. */
@@ -276,6 +282,18 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
       ...(typeof raw.session_id === 'string' ? { cc_session_id: raw.session_id } : {}),
       ...(typeof raw.claude_code_version === 'string' ? { cc_version: raw.claude_code_version } : {}),
     } }];
+  }
+  if(event.name==='system.compact_boundary')return [{type:'context.compacted'}];
+  if(event.type==='assistant'||event.type==='user'){
+    const message=object(raw.message),blocks=Array.isArray(message?.content)?message.content:[];
+    return blocks.flatMap((value):MappedCcEvent[]=>{const b=object(value);if(!b)return [];
+      if(b.type==='tool_use'&&typeof b.id==='string'&&typeof b.name==='string'){
+        if(b.name.startsWith('mcp__yanlan-mcp-bridge__'))return [];
+        return [{type:'tool.observed',data:{phase:'started',external_tool_call_id:b.id,tool_name:b.name,arguments:b.input}}];
+      }
+      if(b.type==='tool_result'&&typeof b.tool_use_id==='string')return [{type:'tool.observed',data:{phase:'completed',external_tool_call_id:b.tool_use_id,result:b.content,is_error:b.is_error===true}}];
+      return [];
+    });
   }
   if (event.type === 'result') {
     if (raw.is_error === true || raw.subtype === 'error' || raw.subtype === 'failed') return [{ type: 'runtime.error' }];

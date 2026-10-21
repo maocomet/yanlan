@@ -1,3 +1,4 @@
+import{assertWireBudget}from'../../context/wire-budget.js';
 import { deepSeekSupportsImages } from './capabilities.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
@@ -355,10 +356,12 @@ export class DeepSeekRuntime implements ChatRuntime {
       if (k === 'tool_choice' && opts.tools === undefined) continue; // 无 tools 声明时不发 tool_choice
       params[k] = v;
     }
+    const boundedMessages=opts.messages??this.buildMessages(req);
+    assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {
       ...params,
       model: req.model || this.model,
-      messages: opts.messages ?? this.buildMessages(req),
+      messages: boundedMessages,
       stream,
     };
     // 6.2：工具声明仅显式注入（stream 路径 opts.tools；非流 generate 不注入，保持 5.x 行为）。
