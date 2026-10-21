@@ -1,3 +1,4 @@
+import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
 import { buildPartsFromFrozenLinks } from '../context/index.js';
 import type {
@@ -753,7 +754,7 @@ export class GenerationLifecycleService {
       agentId: gen.agentId ?? '',
       model: snapshot.model,
       systemPrompt: gen.systemPromptSnapshot,
-      messages: links.map((l) => {
+      messages: snapshot.context_messages?structuredClone(snapshot.context_messages):links.map((l) => {
         const parts = partsByMessage.get(l.messageId);
         return {
           messageId: l.messageId,
@@ -767,11 +768,11 @@ export class GenerationLifecycleService {
     };
     // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
     // user trigger as in RikkaHub. Historical/OB snapshots keep their existing transport shape.
-    if (snapshot.memory_recall !== undefined) {
+    if (snapshot.context_messages===undefined && snapshot.memory_recall !== undefined) {
       const reference = snapshot.memory_recall.renderedReference;
       if (reference !== undefined && snapshot.memory_recall.promptSections!==undefined) {
         const trigger=request.messages.findLast(message=>message.role==='user'&&message.isTrigger);
-        if(trigger){trigger.content+=reference;if(trigger.parts)trigger.parts.push({type:'text',text:reference});}
+        if(trigger)Object.assign(trigger,withMemoryReference(trigger,reference));
       } else if (reference !== undefined) {
         request.messages.unshift({
             messageId: `memory-reference:${gen.id}`,

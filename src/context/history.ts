@@ -4,6 +4,8 @@ import type {
   GenerationRepository,
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
+import {withMemoryReference} from './memory-reference.js';
+import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
 
@@ -50,11 +52,13 @@ export class HistoryBuilder {
       const links = await this.deps.links.listContextLinksByGeneration(g.id);
       // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
       const partsByMessage = await this.loadPartsByMessage(g.id);
+      const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
+      const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
       const messages = links
         .filter((l) => l.messageDeletedAt === null)
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
-          return {
+          const base={
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
             content: l.contentSnapshot,
@@ -62,6 +66,7 @@ export class HistoryBuilder {
             isTrigger: l.isTrigger,
             seqInGeneration: l.seqInGeneration,
           };
+          return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
       rounds.push({ generationId: g.id, messages });
     }

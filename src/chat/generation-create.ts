@@ -1,3 +1,4 @@
+import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
 import { ContextAssembler } from '../context/index.js';
@@ -24,6 +25,7 @@ import {
 import { ulid } from '../types/ulid.js';
 import { resolveAttachmentCapabilities } from './capabilities.js';
 import type {
+  RuntimeSnapshot,
   GenerationCreateInput,
   GenerationCreateResult,
   GenerationExecutor,
@@ -90,7 +92,8 @@ export interface GenerationCreateDeps {
    */
   toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
   /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
-  memoryRecall?: Pick<MemoryRecallService, 'recall'>;
+  memoryRecall?: {recall:(request:Parameters<MemoryRecallService['recall']>[0],client?:DbClient)=>ReturnType<MemoryRecallService['recall']>};
+  contextClient?:DbClient;
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
@@ -256,6 +259,7 @@ export class GenerationCreateService {
         providerModelRepo: new ProviderModelRepository(client),
         assembler: this.deps.assembler.withClient(client),
         executor: undefined,
+        contextClient:client,
       });
       const previous = await client.execute(
         sql`SELECT generation_id FROM chat_turn_selection WHERE message_id=${input.messageId}`,
@@ -279,6 +283,20 @@ export class GenerationCreateService {
   }
 
   async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
+    if(this.deps.contextClient)return this.createPrepared(input);
+    const result=await this.deps.tx.tx(async client=>{
+      await new ConversationRepository(client).lockById(input.conversationId);
+      const nested=new GenerationCreateService({...this.deps,contextClient:client,tx:{tx:fn=>fn(client)},
+        conversationRepo:new ConversationRepository(client),generationRepo:new GenerationRepository(client),
+        runtimeConfigRepo:new RuntimeConfigRepository(client),providerConnectionRepo:new ProviderConnectionRepository(client),
+        externalRuntimeConfigRepo:new ExternalRuntimeConfigRepository(client),messageRepo:new MessageRepository(client),
+        providerModelRepo:new ProviderModelRepository(client),assembler:this.deps.assembler.withClient(client),executor:undefined});
+      return nested.createPrepared(input);
+    });
+    if(this.deps.executor)try{await this.deps.executor(result.generationId);}catch{this.deps.log?.warn?.('Generation scheduling failed after durable creation');}
+    return result;
+  }
+  private async createPrepared(input: GenerationCreateInput): Promise<GenerationCreateResult> {
     // 1. 会话存在性 + 历史只读（5.1 最终 Review：deleted Conversation 不建新 Generation）。
     const conv = await this.deps.conversationRepo.findById(input.conversationId);
     if (conv === undefined) {
@@ -351,16 +369,31 @@ export class GenerationCreateService {
       .filter((m) => m.isTrigger === true)
       .map((m) => m.content)
       .join('\n');
+    const generationId=ulid();
+    const client=this.deps.contextClient!;
+    const initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
+    // Existing sessions inherit their earliest recorded initialization, never today's memory.
+    const legacy=initialized?undefined:(await client.execute(sql`SELECT id,runtime_snapshot FROM generation WHERE conversation_id=${input.conversationId} ORDER BY created_at,id LIMIT 1`)).rows[0];
+    const legacyRecall=(legacy?.runtime_snapshot as RuntimeSnapshot|undefined)?.memory_recall;
+    const first=!initialized&&!legacy;
     let memoryRecall = this.deps.memoryRecall === undefined
       ? undefined
       : await this.deps.memoryRecall.recall({
+          includeAlways:first,fullAlways:true,
           agentId: conv.agentId,
           conversationId: input.conversationId,
           modeConfig: ((runtimeConfig.params ?? {}) as Record<string, unknown>).memory_recall,
           triggerText,
           manualQuery: input.manualMemoryQuery,
           toolDeclarations,
-        });
+        },client);
+    const init=initialized??{generationId:legacy?String(legacy.id):generationId,
+      prompt:(legacy?legacyRecall:memoryRecall)?.promptSections?.always??'',
+      items:((legacy?legacyRecall:memoryRecall)?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:!!legacy};
+    if(!initialized)await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
+    if(memoryRecall){memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
+      items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
+      promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};}
     if (memoryRecall !== undefined) {
       if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
       const fitted = this.deps.assembler.includeMemoryReference(
@@ -400,11 +433,12 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
+    runtimeSnapshot.context_messages=assembled.messages.map(m=>m.messageId===lastTrigger&&memoryRecall?.renderedReference?withMemoryReference(structuredClone(m),memoryRecall.renderedReference):structuredClone(m));
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
     //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
-    const generationId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
     const attachmentLinkRepoFactory =

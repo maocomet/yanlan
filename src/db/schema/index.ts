@@ -135,6 +135,7 @@ export const agentAvatarHistory = pgTable(
 export const conversation = pgTable(
   'conversation',
   {
+    memoryInitialization: jsonb('memory_initialization'),
     id: text('id').primaryKey(),
     agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'restrict' }),
     title: text('title'),

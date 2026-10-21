@@ -1,7 +1,7 @@
 import { buildAlwaysMemoryPrompt, buildRecallMemoryPrompt, type RecallPromptEntry } from "./prompts.js";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
-import type { Database, DbClient } from "../db/db.js";
+import type { DbClient } from "../db/db.js";
 import { AppError } from "../errors/AppError.js";
 import { ulid } from "../types/ulid.js";
 import type {
@@ -102,7 +102,7 @@ const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 /** Independent PostgreSQL implementation of the documented memory behavior; no Android code or data is copied. */
 export class ManagedMemoryService {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: DbClient) {}
   async authorizeUser(userId:string):Promise<void> {
     // Yanlan currently has a single owner account. Reject secondary/injected accounts
     // rather than treating a valid device session as ownership of every assistant.
@@ -524,13 +524,13 @@ export class ManagedMemoryService {
       contextTruncated: false,
     };
     if (config.memory !== "managed") return snapshot;
-    await this.ensureFixed(req.agentId);
+    if(req.includeAlways!==false)await this.ensureFixed(req.agentId);
     const recallRows = await this.db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
+      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
-      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} ORDER BY a.created_at,a.id`,
+      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(memories.map(m=>m.id))}::jsonb)) AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} ORDER BY a.created_at,a.id`,
     );
     for (const memory of memories) {
       if(isImportantMemory(memory))memory.read_policy="ALWAYS";
@@ -618,13 +618,13 @@ export class ManagedMemoryService {
     const alwaysPromptItems: RecallPromptEntry[]=[];const recallPromptItems: RecallPromptEntry[]=[];
     let budget = 12000;
     for (const item of candidates) {
-      const content = item.content.slice(0, Math.min(4000, budget));
+      const content = req.fullAlways&&item.policy==='ALWAYS'?item.content:item.content.slice(0, Math.min(4000, budget));
       if (!content) {
         snapshot.truncated = true;
         continue;
       }
       const truncated = content.length < item.content.length;
-      budget -= content.length;
+      if(item.policy!=='ALWAYS'||!req.fullAlways)budget -= content.length;
       snapshot.truncated ||= truncated;
       (item.policy==='RECALL'?recallPromptItems:alwaysPromptItems).push({...item,content});
       snapshot.items.push({

@@ -928,7 +928,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.3：searchConfigRepo 使 resolveAgentTools 在存在 enabled 配置时注入 web_search 声明（默认开，人工确认）。
       toolSetResolver: resolveTools,
       // Only the managed memory system is active; legacy OB data and services are untouched.
-      memoryRecall: { recall: request => managedMemory.recall(request) },
+      memoryRecall: { recall: (request,client) => (client?new ManagedMemoryService(client):managedMemory).recall(request) },
       ccSessionBindingRepo,
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),

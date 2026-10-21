@@ -22,6 +22,8 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
+  /** Private, exact ordered runtime input; never returned by public DTOs. */
+  context_messages?: import('../runtime/types.js').NormalizedInputMessage[];
   /** Break tool-retry ancestry when the user text/context was rebuilt. */
   last_turn_rebuild?: boolean;
   runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible';

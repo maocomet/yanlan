@@ -33,6 +33,8 @@ export type MemoryRecallStatus = 'disabled' | 'unsupported' | 'completed' | 'emp
 
 export interface MemoryRecallSnapshot {
   schemaVersion: 1;
+  initializationGenerationId?: string;
+  initializedThisGeneration?: boolean;
   mode: MemoryRecallMode;
   query: string | null;
   normalizedQuery: string | null;
@@ -55,6 +57,8 @@ export interface MemoryRecallSnapshot {
 }
 
 export interface MemoryRecallRequest {
+  includeAlways?: boolean;
+  fullAlways?: boolean;
   agentId: string;
   conversationId: string;
   modeConfig: unknown;
