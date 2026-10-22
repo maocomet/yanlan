@@ -1,5 +1,8 @@
 /* Only the connected entry loads this sheet. Keep the approved diary rendering. */
 #app { min-height: 100dvh; }
+.boot-page { min-height: 100dvh; display: grid; place-content: center; gap: 14px; text-align: center; padding: 24px; color: var(--muted); font-size: 12px; }
+.boot-page p { margin: 0; max-width: 30em; }
+.boot-page a { color: var(--ink); text-underline-offset: 5px; }
 .chat-layout { min-height: calc(100dvh - 50px); }
 .conversation { height: calc(100dvh - 50px); }
 .partners-page { min-height: calc(100dvh - 56px); }

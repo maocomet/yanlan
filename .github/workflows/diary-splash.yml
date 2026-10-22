@@ -1,0 +1,34 @@
+name: Paper splash frontend regression
+on:
+  push:
+    branches: ['codex/yanlan-paper-splash']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: diary-splash-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run lint && npm run typecheck
+      - run: node --test ui/diary/cache.test.mjs ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs
+      - run: node ui/diary/splash-browser.test.mjs
+        env:
+          SPLASH_SCREENSHOTS: ${{ runner.temp }}/yanlan-splash-screenshots
+      - run: node ui/diary/resource-navigation.test.mjs && node ui/diary/browser.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paper-splash-browser-screenshots
+          path: ${{ runner.temp }}/yanlan-splash-screenshots
+          if-no-files-found: ignore

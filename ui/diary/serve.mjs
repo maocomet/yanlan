@@ -176,20 +176,22 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     let file;
     if (name === "/" || name === "/index.html") {
       let html = await readFile(path.join(demo, "index.html"), "utf8");
+      const splash = await readFile(path.join(root, "splash.html"), "utf8");
       html = html
+        .replace('<body>', '<body data-connected="true">' + splash)
         .replace(/<div class="prototype-note">[\s\S]*?<\/div>/, "")
         .replace('href="room.svg"', 'href="/pwa/icon.svg"')
         .replace('</head>', '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/pwa/icon-192.png"><script src="/pwa/install.js" defer></script></head>')
         .replace(
           '<link rel="stylesheet" href="style.css" />',
-          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/diagnostics.css">',
+          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><script src="/splash.js" defer></script>',
         )
         .replace(
           '<script src="app.js"></script>',
           '<script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
-        .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page"><h1>小屋的灯还亮着</h1><p data-boot-status role="status">正在打开檐岚…</p><a href="/">重新打开</a></main></div>')
+        .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
         .replace(/<script\s+src="([^"]+)"[^>]*><\/script>/g,
           (_, url) => `<script src="${url}?rev=${assetVersion}" defer></script>`)
         .replace(/(<link rel="stylesheet" href=")([^"]+)(")/g,
@@ -211,6 +213,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     else if (
       [
         "/live.js",
+        "/splash.js",
+        "/splash.css",
         "/diagnostics.js",
         "/diagnostics.css",
         "/diagnostics-offline.js",

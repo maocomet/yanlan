@@ -1,6 +1,14 @@
 (async () => {
   "use strict";
   const live = window.YanlanDiaryLive;
+  if (document.body.dataset.connected === 'true') {
+    document.body.dataset.diaryBoot = 'started';
+    if (!live) {
+      if (window.YanlanSplash) window.YanlanSplash.fail();
+      else document.getElementById('app').innerHTML = '<main class="page boot-page"><p role="alert">加载失败，请检查网络后重试。</p><a href="/" data-boot-retry>重新加载</a></main>';
+      return;
+    }
+  }
   const key = "yanlan.diary.prototype.v1";
   const seed = {
     version: 1,
@@ -2476,4 +2484,5 @@
     });
   markOpened();
   render();
+  if (live) window.YanlanSplash?.ready();
 })();

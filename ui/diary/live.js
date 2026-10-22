@@ -274,6 +274,7 @@
     return new Promise((resolve) => {
       root.innerHTML =
         '<main class="page login-page"><h1>回到小屋</h1><p>登录你的檐岚小屋</p><form class="form" id="live-login"><label>账号<span class="sketch-field"><input name="username" autocomplete="username" required></span></label><label>云端密码<span class="sketch-field"><input type="password" name="password" autocomplete="current-password" required></span></label><button class="primary">登录</button><p role="alert" data-login-error></p></form><p class="fineprint">登录后继续与伙伴的聊天。</p></main>';
+      window.YanlanSplash?.ready('请登录小屋');
       root.querySelector("form").onsubmit = async (e) => {
         e.preventDefault();
         const f = e.target,
@@ -774,8 +775,7 @@
       await loginScreen();
     }
     document.body.dataset.auth = "ready";
-    const progress = document.querySelector("[data-boot-status]");
-    if (progress) progress.textContent = "正在读取伙伴和小屋设置…";
+    window.YanlanSplash?.status('正在读取伙伴和小屋设置…');
     try {
       await loadResources();
     } catch (e) {
@@ -796,14 +796,15 @@
     } catch { /* Keep recovery storage untouched if it is unavailable. */ }
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (state.last) {
-      if (progress) progress.textContent = "正在恢复上次聊天…";
+      window.YanlanSplash?.status('正在恢复上次聊天…');
       await loadChat(state.last);
     }
     return state;
   }
   function startupFailed() {
     // Do not clear session storage/drafts or silently create another generation.
-    document.getElementById("app").innerHTML = '<main class="page boot-page"><h1>小屋暂时没连上</h1><p role="alert">网络连接较慢，或有一项资料读取失败。你的聊天和草稿没有被清除。</p><a href="/">重新连接小屋</a><button class="quiet" data-diag-open>查看本机诊断</button></main>';
+    if (window.YanlanSplash) window.YanlanSplash.fail();
+    else document.getElementById('app').innerHTML = '<main class="page boot-page"><p role="alert">加载失败，请检查网络后重试。聊天和草稿不会被清除。</p><a href="/" data-boot-retry>重新加载</a><button class="quiet" data-diag-open>查看本机诊断</button></main>';
   }
   function committed(route) {
     window.YanlanNative?.persist(state);
