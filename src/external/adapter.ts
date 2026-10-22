@@ -169,7 +169,7 @@ function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): Ext
     model: req.model,
     system_prompt: req.systemPrompt,
     messages,
-    tools: req.tools,
+    tools: req.tools?.map(tool=>{const wire={...tool};delete wire.skill_catalog;return wire;}),
     params: req.params,
     stream,
   };

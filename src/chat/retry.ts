@@ -51,6 +51,8 @@ export interface GenerationRetryInput {
 }
 
 export interface GenerationRetryDeps {
+  /** Validate versioned read capabilities without modifying the parent snapshot. */
+  validateSnapshot?: (agentId:string,snapshot:RuntimeSnapshot,client:DbClient)=>Promise<void>;
   tx: TransactionManager;
   generationRepo: Pick<GenerationRepository, 'findById' | 'findActiveByConversation'>;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
@@ -172,6 +174,7 @@ export class GenerationRetryService {
           if(!current || current.content!==link.contentSnapshot || (selection.rows[0] && selection.rows[0].generation_id!==parent.id))throw new AppError('version_conflict',{message:'retry snapshot is no longer the selected message version; rebuild context'});
         }
         }
+        await this.deps.validateSnapshot?.(parent.agentId??'',childSnapshot,client);
         const retryTools=await freezeRetryTools(client,parent.id);
         if(retryTools.length)childSnapshot.retry_tool_context=retryTools;else delete childSnapshot.retry_tool_context;
         const genRepo = new GenerationRepository(client);

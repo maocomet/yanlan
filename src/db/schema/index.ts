@@ -827,3 +827,16 @@ export const chatTurnSelection = pgTable('chat_turn_selection',{
  generationId:text('generation_id').notNull().references(()=>generation.id,{onDelete:'restrict'}),
  version:integer('version').notNull().default(1),
 },t=>[check('chat_turn_selection_version_check',sql`${t.version}>0`)]);
+
+// Unified Skills: immutable versioned documents, never executable filesystem paths.
+export const skillPackageV1=pgTable('skill_package_v1',{
+ id:text('id').primaryKey(),ownerUserId:text('owner_user_id').notNull().references(()=>userAccount.id,{onDelete:'restrict'}),
+ name:text('name').notNull(),description:text('description').notNull(),version:text('version').notNull(),source:jsonb('source').notNull(),manifest:jsonb('manifest').notNull(),sizeBytes:integer('size_bytes').notNull(),
+ enabled:boolean('enabled').notNull().default(true),deletedAt:timestamp('deleted_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[uniqueIndex('skill_package_live_name_uq').on(t.ownerUserId,t.name).where(sql`${t.deletedAt} IS NULL`),uniqueIndex('skill_package_live_hash_uq').on(t.ownerUserId,t.version).where(sql`${t.deletedAt} IS NULL`)]);
+export const skillFileV1=pgTable('skill_file_v1',{
+ skillId:text('skill_id').notNull().references(()=>skillPackageV1.id,{onDelete:'restrict'}),path:text('path').notNull(),bytes:bytea('bytes').notNull(),sha256:text('sha256').notNull(),readable:boolean('readable').notNull(),
+},t=>[primaryKey({columns:[t.skillId,t.path]})]);
+export const agentSkillV1=pgTable('agent_skill_v1',{
+ agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),skillId:text('skill_id').notNull().references(()=>skillPackageV1.id,{onDelete:'restrict'}),enabled:boolean('enabled').notNull().default(false),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.agentId,t.skillId]})]);

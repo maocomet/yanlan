@@ -1,3 +1,5 @@
+import { SkillService, SKILL_TOOL_NAMES } from '../skills/service.js';
+import { registerSkillRoutes } from '../skills/routes.js';
 import { DiagnosticErrors } from './diagnostic-errors.js';
 import{applyReadOnlyGuard}from'./plugins/read-only.js';
 import{registerAttachmentReader}from'../context/attachment-reader.js';
@@ -385,6 +387,7 @@ export interface BuildAppOptions {
    * v0.2 Gate 6 R3-1：MCP DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
    * 生产不提供。
    */
+  skillFetch?: import('../skills/github.js').SkillFetch;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
   /** Gate 7 R4：OAuth 本地事务 commit 前失败注入，仅供隔离 DB 路由测试。 */
   mcpOauthTestHooks?: { beforeCommit?: (event: 'authorized' | 'revoked' | 'invalid_grant') => Promise<void> };
@@ -628,6 +631,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
+    const skills = new SkillService(opts.db);
+    registerSkillRoutes(app, skills, { sync: syncNotifier, fetcher: opts.skillFetch });
     const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
@@ -705,6 +710,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const runtime=await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
       if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
+      tools.push(...await skills.declarations(agentId));
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
     const mcpLinkRepo = new AgentMCPLinkRepository(opts.db);
@@ -799,11 +805,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
+      skills.register(toolRegistry);
       registerHistoryTools(toolRegistry,opts.db);
       registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
       const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
+        // Skill handlers verify the persisted active tool_call and its frozen grant/version, not live grants.
+        if ((SKILL_TOOL_NAMES as readonly string[]).includes(call.toolName)) return delegate.execute(call,ctx);
         const allowed = ctx?.agentId ? await resolveTools(ctx.agentId) : [];
         if (!allowed.some(d => d.name === call.toolName && (d.mcp_server_id ?? undefined) === call.mcpServerId)) return { status: 'failed', error: { code: call.toolKind === 'mcp' ? 'mcp_error' : call.toolName === 'web_search' ? 'search_error' : 'tool_error', message: '当前助手未获授权使用此工具' } };
         return delegate.execute(call, ctx);
@@ -964,6 +973,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         : undefined;
     // 5.6 retry：复用原 Generation 快照创建子 Generation（executor 缺省同上，commit 后调度）。
     const retryService = new GenerationRetryService({
+      validateSnapshot: (agentId,snapshot,client)=>skills.validateRetry(agentId,snapshot,client),
       tx,
       generationRepo,
       conversationRepo,

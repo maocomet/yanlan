@@ -183,6 +183,13 @@
       "when": 1792540805000,
       "tag": "0025_context_tool_transcripts",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1792699200000,
+      "tag": "0026_unified_skills",
+      "breakpoints": true
     }
   ]
 }
