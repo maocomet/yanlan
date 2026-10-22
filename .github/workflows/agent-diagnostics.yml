@@ -21,11 +21,11 @@ jobs:
           POSTGRES_DB: yanlan_agent_diag_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U fixture -d yanlan_agent_diag_test" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       TEST_DATABASE_NAME: yanlan_agent_diag_test
-      TEST_DATABASE_URL: postgresql://fixture:fixture-only@localhost:5432/yanlan_agent_diag_test
-      DATABASE_URL: postgresql://fixture:fixture-only@localhost:5432/yanlan_agent_diag_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_agent_diag_test
+      DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_agent_diag_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,7 +34,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint && npm run typecheck && npm run build
-      - run: npm run db:migrate
+      - name: Migrate the isolated fixture database
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';
+          import { drizzle } from 'drizzle-orm/node-postgres';
+          import { migrate } from 'drizzle-orm/node-postgres/migrator';
+          const url=new URL(process.env.TEST_DATABASE_URL);
+          if(url.hostname!=='127.0.0.1'||url.pathname!=='/yanlan_agent_diag_test')throw Error('Unsafe test database');
+          const pool=new pg.Pool({connectionString:url.href});
+          try{await migrate(drizzle(pool),{migrationsFolder:'drizzle'});}finally{await pool.end();}
+          JS
       - run: npx vitest run tests/agent-delete.db.test.ts tests/conversation-purge.db.test.ts tests/diagnostic-errors.db.test.ts tests/gate6-account-sync.e2e.test.ts tests/memory-integrity.db.test.ts tests/agent-configuration-state.test.ts tests/release-upgrade-rollback.db.test.ts
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
       - run: npx playwright install chromium
