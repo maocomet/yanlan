@@ -3,6 +3,9 @@
   const live = window.YanlanDiaryLive;
   if (document.body.dataset.connected === 'true') {
     document.body.dataset.diaryBoot = 'started';
+    // The decorative resource is optional; a failed download must never leave
+    // a permanent overlay in front of an otherwise working application.
+    if (!window.YanlanSplash) document.getElementById('yl-splash')?.remove();
     if (!live) {
       if (window.YanlanSplash) window.YanlanSplash.fail();
       else document.getElementById('app').innerHTML = '<main class="page boot-page"><p role="alert">加载失败，请检查网络后重试。</p><a href="/" data-boot-retry>重新加载</a></main>';

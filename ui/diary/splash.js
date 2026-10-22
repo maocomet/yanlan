@@ -63,6 +63,7 @@ function ylSplash(){
   document.addEventListener('DOMContentLoaded', () => {
     if (!window.YanlanDiaryLive || document.body.dataset.diaryBoot !== 'started') fail();
   }, { once: true });
+  if (overlay && getComputedStyle(overlay).position !== 'fixed') overlay.remove();
   ylSplash();
   if (overlay?.isConnected) {
     const underneath = [document.getElementById('app'), document.getElementById('floatingSpark')].filter(Boolean);

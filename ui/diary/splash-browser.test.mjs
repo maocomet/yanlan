@@ -88,6 +88,13 @@ try {
     check('critical '+resource+' load failure offers retry without falling into a static demo',await bp.locator('.home').count()===0);
     await broken.close();
   }
+  for (const resource of ['splash.js','splash.css']) {
+    const optional=await browser.newContext({viewport:{width:390,height:844}});const op=await optional.newPage();
+    await op.route('**/'+resource+'?rev=*',route=>route.abort('failed'));
+    await op.goto(base,{waitUntil:'domcontentloaded'});await op.locator('.home').waitFor();
+    check('optional '+resource+' failure cannot trap the application',await op.locator('#yl-splash').count()===0);
+    await optional.close();
+  }
   check('normal boot has no JavaScript errors',errors.length===0);
   // Freeze only the test clock/CSS time for reproducible captures; production
   // still uses the unchanged 2500/700ms timer and the supplied keyframes.
