@@ -102,3 +102,11 @@ ULID 稳定标识 + 全包排序文件 SHA-256 组成版本。相同内容重复
 待人工确认：真实普通 API 与 Claude P 的自然语言选技、真实 CLI 的 resume/fork/重建交互、手机触摸滑动和旧 PWA 升级表现。自动化模拟通过不代表这些真实体验已经验收。用户未授权伙伴的 Skill 不应被该伙伴列出或读取；历史读取要对应原版本。现有已安装 Android APK 尚需下一次独立构建/签名流程，不能把本次网页版更新等同于 APK 已更新。
 
 正式入口另完成了 Chromium 移动尺寸匿名浏览器检查：登录页正常显示，Skill 模块使用 `012bdfe` 的 rev 参数，JavaScript 页面异常为 0，匿名 Skill 请求为 401；没有读取正式私人数据。此检查不替代本人手机登录后的完整功能验收。
+
+### 42501 权限修复
+
+用户首次打开 Skill 页面报告 `database_error / SQLSTATE 42501`。原因是 0026 由迁移管理员执行，新表 owner 为迁移角色，而正式应用的有效角色为 `yanlan-v03`，缺少新表权限。此前基于迁移账号和匿名入口的发布检查没有覆盖这个差异；`pg_stat_activity.usename` 只反映登录角色，不能证明连接的有效 `current_user`。
+
+已在线仅补充三表最小权限：package/grant 表 SELECT、INSERT、UPDATE，immutable file 表 SELECT、INSERT。未修改数据、表 owner、角色属性或 PUBLIC 权限，未重启服务，未改前后端构建 SHA。原授权和修复回执存放在根私有运维目录，修复后抽查未新增 42501 日志。这个权限补充不改变 27 次迁移的版本号。
+
+新增 `ops/v03/skill-table-permissions.sql`（可重复执行的专用授权步骤），并补入私有发布工具的迁移后授权与校验。新增隔离数据库回归明确切换为非管理员有效角色：先重现 42501，再执行同一 SQL，验证导入、列表、文本读取、伙伴授权、禁用、删除，并确认未授予硬删除/文件 UPDATE/TRUNCATE 权限。该专项通过；原 9 项 Skill 数据库场景也通过。Lint 与 TypeScript 通过。未用正式数据做写入测试。

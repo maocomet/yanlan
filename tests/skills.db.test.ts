@@ -1,3 +1,6 @@
+import pg from 'pg';
+import{readFile}from'node:fs/promises';
+import{createDb}from'../src/db/db.js';
 import {githubFixture} from './helpers/skill-github.js';
 import {beforeAll,afterAll,beforeEach,afterEach,it,expect} from 'vitest';
 import {randomBytes} from 'node:crypto';
@@ -139,4 +142,29 @@ it('abort/retry retains frozen Skill versions; permission changes reject stale r
  const refused=await app.inject({method:'POST',url:`/api/v1/generations/${retry}/retry`,headers:{cookie},payload:{}});expect(refused.statusCode,refused.body).toBe(409);expect(refused.json().error.code).toBe('version_conflict');
  expect((await new GenerationRepository(t.db).findById(retry))!.runtimeSnapshot).toEqual(frozen);
  mode='plain';const next=await start('新消息采用最新 Skill 权限');await finish(next);expect((await new GenerationRepository(t.db).findById(next))!.runtimeSnapshot).not.toEqual(frozen);
+});
+
+it('migration-admin-owned Skill tables support the restricted application role only after their explicit minimal grants',async()=>{
+ const role='fictional_skill_'+ulid().toLowerCase(),ident=pg.escapeIdentifier(role);
+ let pool:pg.Pool|undefined;
+ try{
+  await t.pool.query(`CREATE ROLE ${ident} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`);
+  await t.pool.query(`GRANT USAGE ON SCHEMA public TO ${ident}; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO ${ident}; REVOKE ALL ON TABLE skill_package_v1,skill_file_v1,agent_skill_v1 FROM ${ident}`);
+  pool=new pg.Pool({connectionString:resolveTestDatabaseUrl()!,options:'-c role='+role});
+  expect((await pool.query('SELECT current_user,session_user')).rows[0].current_user).toBe(role);
+  const appSkills=new SkillService(createDb(pool));
+  await expect(pool.query('SELECT id FROM skill_package_v1')).rejects.toMatchObject({code:'42501'});
+  await expect(appSkills.list(uid)).rejects.toThrow();
+  const grants=(await readFile('ops/v03/skill-table-permissions.sql','utf8')).replaceAll('"yanlan-v03"',ident);
+  await t.pool.query(grants);await t.pool.query(grants);
+  await appSkills.authorize(uid);
+  const installed=await appSkills.install(uid,packageFiles([{path:'SKILL.md',data:Buffer.from(skillDocument())}]),{type:'upload'},'fixture','127.0.0.1');
+  expect(await appSkills.list(uid)).toHaveLength(1);
+  expect(await appSkills.resource(uid,installed.skill.id,'SKILL.md')).toContain('fictional-novel');
+  await appSkills.grant(uid,aid,installed.skill.id,true,'fixture','127.0.0.1');expect(await appSkills.catalog(aid)).toHaveLength(1);
+  await appSkills.configure(uid,installed.skill.id,false,'fixture','127.0.0.1');expect(await appSkills.catalog(aid)).toEqual([]);
+  await appSkills.configure(uid,installed.skill.id,'delete','fixture','127.0.0.1');expect(await appSkills.list(uid)).toEqual([]);
+  const privileges=(await pool.query("SELECT has_table_privilege(current_user,'skill_package_v1','DELETE') AS package_delete,has_table_privilege(current_user,'skill_file_v1','UPDATE') AS file_update,has_table_privilege(current_user,'skill_file_v1','TRUNCATE') AS file_truncate")).rows[0];
+  expect(privileges).toEqual({package_delete:false,file_update:false,file_truncate:false});
+ }finally{await pool?.end();await t.pool.query(`DROP OWNED BY ${ident}; DROP ROLE ${ident}`);}
 });
