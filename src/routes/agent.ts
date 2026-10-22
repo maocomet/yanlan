@@ -1,3 +1,5 @@
+import { purgeConversation } from '../chat/conversation-purge.js';
+import { requireSession } from './session-guard.js';
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
 import {
@@ -12,6 +14,8 @@ import type { GlobalEventBus } from '../sse/global-bus.js';
 import { hashRequestBody, IdempotencyService } from '../idempotency/index.js';
 import {
   ActorRepository,
+  UserAccountRepository,
+  SyncTombstoneRepository,
   AgentProfileRepository,
   AuditLogRepository,
   ExternalRuntimeConfigRepository,
@@ -54,6 +58,47 @@ const AI_ACTOR_SLUG_UQ = 'ai_actor_slug_uq';
  * 写操作记 AuditLog（脱敏在 AuditLogRepository 集中完成，Secret 不入审计）。
  */
 export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps): void {
+  // Applies to all nested memory/tool/settings routes, not just this module.
+  app.addHook('preHandler', async req => {
+    if (!req.routeOptions.url?.startsWith('/api/v1/agents/:')) return;
+    const params=req.params as { id?:string;agentId?:string };
+    const id=params.agentId??params.id;
+    if(id && !await deps.actorRepo.findById(id)) {
+      // DELETE is idempotent, but never bypass its device-session check.
+      if(req.method==='DELETE' && req.routeOptions.url==='/api/v1/agents/:id') return;
+      throw new AppError('not_found',{message:'agent not found'});
+    }
+  });
+  app.delete('/api/v1/agents/:id', {
+    schema:{body:{type:'object',required:['confirmation'],additionalProperties:false,
+      properties:{confirmation:{type:'string',minLength:1,maxLength:128}}}},
+  }, async(req,reply)=>{
+    const session=requireSession(req),id=(req.params as {id:string}).id;
+    if((req.body as {confirmation:string}).confirmation!==id)
+      throw new AppError('validation_error',{message:'agent confirmation mismatch'});
+    await deps.tx.tx(async client=>{
+      const owner=await new UserAccountRepository(client).getPrimary();
+      if(owner?.id!==session.userId)throw new AppError('forbidden',{message:'owner required'});
+      await client.execute(sql`SELECT id FROM ai_actor WHERE id=${id} FOR UPDATE`);
+      const actor=await new ActorRepository(client).findById(id);
+      if(!actor)return;
+      const chats=await client.execute<{id:string}>(sql`SELECT id FROM conversation WHERE agent_id=${id} ORDER BY id FOR UPDATE`);
+      for(const chat of chats.rows)await purgeConversation(client,chat.id,session.userId,
+        {requireArchived:false,requestId:req.id,ip:req.ip});
+      // Keep protected memory revisions and native CLI files, never reuse this identity.
+      await client.execute(sql`UPDATE ai_actor SET status='archived',updated_at=now() WHERE id=${id}`);
+      await new SyncTombstoneRepository(client).record('agent',id);
+      await client.execute(sql`UPDATE idempotency_record SET response_status=410,
+        response_snapshot='{"error":{"code":"not_found","user_message":"伙伴已删除"}}'::jsonb
+        WHERE resource_id=${id}`);
+      await client.execute(sql`UPDATE user_preferences SET data=data #- ARRAY['diary_v1','partners',${id}],
+        version=version+1,updated_at=now() WHERE user_id=${session.userId}`);
+      await new AuditLogRepository(client).create({actor:'user',action:'agent.delete',targetType:'agent',targetId:id,
+        after:{deleted:true,conversations_deleted:chats.rows.length},requestId:req.id,ip:req.ip});
+    });
+    deps.syncNotifier?.bump();return reply.code(204).send();
+  });
+
   app.post(
     '/api/v1/agents',
     {

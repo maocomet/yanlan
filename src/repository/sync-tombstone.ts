@@ -44,7 +44,7 @@ export class SyncTombstoneRepository extends BaseRepository {
   async deleteBefore(before: Date): Promise<number> {
     const deleted = await this.db
       .delete(syncTombstone)
-      .where(sql`${syncTombstone.deletedAt} < ${before}`)
+      .where(sql`${syncTombstone.deletedAt} < ${before} AND ${syncTombstone.entityType} <> 'agent'`)
       .returning({ id: syncTombstone.id });
     return deleted.length;
   }

@@ -1,3 +1,4 @@
+import type { DiagnosticErrors } from '../diagnostic-errors.js';
 import type { FastifyError, FastifyInstance } from 'fastify';
 import { findPgError } from '../../db/pg-errors.js';
 import { AppError } from '../../errors/AppError.js';
@@ -28,7 +29,7 @@ function databaseErrorDetails(err: unknown): Record<string, unknown> {
  *
  * 注意：直接在根作用域挂载（不 app.register），否则子作用域不覆盖根路由。
  */
-export function applyErrorHandler(app: FastifyInstance): void {
+export function applyErrorHandler(app: FastifyInstance, diagnostics?: DiagnosticErrors): void {
   app.setNotFoundHandler((req, reply) => {
     reply.status(404).send({
       error: { code: 'not_found', message: 'Not Found', request_id: req.id },
@@ -79,6 +80,7 @@ export function applyErrorHandler(app: FastifyInstance): void {
     // 日志同样不得记录原始异常 message；内部异常记录通用文案并用 request_id 关联排查。
     req.log.error({ err: { code, message: publicMessage } }, 'request error');
 
+    diagnostics?.record(req, code, httpStatus, errorBody.technical_details);
     return reply.status(httpStatus).send({ error: errorBody });
   });
 }

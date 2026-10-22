@@ -1041,7 +1041,7 @@
     return `<svg viewBox="0 0 64 64" aria-hidden="true"><g>${(group ? [12, 32, 52] : [32]).map((x, i) => `<circle cx="${x}" cy="${group && i !== 1 ? 25 : 20}" r="${group ? 6 : 8}"/><path d="M${x - (group ? 9 : 13)} 53q0-${group ? 17 : 23} ${group ? 9 : 13}-${group ? 17 : 23} ${group ? 9 : 13} 0 ${group ? 9 : 13} ${group ? 17 : 23}"/>`).join("")}</g></svg>`;
   }
   function partnerList() {
-    return `<button class="add-partner" data-action="create-partner">＋ 添加伙伴</button>${state.partners.map((p) => `<div class="row"><button class="row-main" data-action="partner" data-id="${p.id}">${av(p)}<span class="row-body"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></span></button><button class="edit" data-action="partner" data-id="${p.id}">编辑</button></div>`).join("")}`;
+    return `<button class="add-partner" data-action="create-partner">＋ 添加伙伴</button>${state.partners.map((p) => `<div class="row"><button class="row-main" data-action="partner" data-id="${p.id}">${av(p)}<span class="row-body"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></span></button><div class="archive-wheel partner-wheel" role="group" aria-label="${esc(p.name)}的伙伴操作"><button data-action="partner" data-id="${p.id}">编辑</button><button class="danger" data-action="delete-partner" data-id="${p.id}">删除</button></div></div>`).join("")}`;
   }
   function partners() {
     const group = state.partnerMode === "group";

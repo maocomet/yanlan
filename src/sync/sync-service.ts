@@ -1,3 +1,4 @@
+import { visibleActor } from '../repository/actor.js';
 import { and, inArray, isNull, sql } from 'drizzle-orm';
 import {
   aiActor,
@@ -196,7 +197,7 @@ export class SyncService {
 
   /** Agent 摘要（name + system_prompt；ai_actor.updated_at 为同步 watermark）。 */
   private async agents(where?: ReturnType<typeof sql>): Promise<SyncAgentDto[]> {
-    const actors = await this.db.select().from(aiActor).where(where);
+    const actors = await this.db.select().from(aiActor).where(and(visibleActor, where));
     const profileRows = actors.length > 0
       ? await this.db
           .select()

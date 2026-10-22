@@ -1,3 +1,4 @@
+import { DiagnosticErrors } from './diagnostic-errors.js';
 import{applyReadOnlyGuard}from'./plugins/read-only.js';
 import{registerAttachmentReader}from'../context/attachment-reader.js';
 import{HISTORY_TOOL_DECLARATIONS,registerHistoryTools}from'../context/history-tools.js';
@@ -410,7 +411,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   const checkDb = opts.dbCheck ?? (dbPool !== null ? () => checkDatabase(dbPool) : undefined);
 
   applyRequestId(app);
-  applyErrorHandler(app);
+  const diagnosticErrors = new DiagnosticErrors();
+  applyErrorHandler(app, diagnosticErrors);
   // v0.2 Gate 6 §8.5：所有 /api/ 响应统一 no-store（Service Worker / 公共缓存不缓存私密数据）。
   applyCacheControl(app);
   // v0.2 Gate 6 §8.3：Cookie 写请求 Origin/CSRF 校验（SameSite=Strict 之外第二道防线）。
@@ -452,6 +454,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     applyIdempotency(app, { service: idempotencyService });
 
     // v0.2 Gate 6 §8.4：跨设备同步（watermark 游标 + `sync.updated` SSE 失效通知）。
+    diagnosticErrors.register(app, opts.db);
     const syncNotifier = new GlobalEventBus();
     const syncService = new SyncService({
       db: opts.db,

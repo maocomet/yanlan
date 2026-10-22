@@ -215,6 +215,14 @@ const backend = http.createServer(async (req, res) => {
     const [, id, suffix] = m,
       p = data.agents.find((a) => a.id === id);
     if (!p) return answer(res, 404, { error: { code: "not_found" } });
+    if (!suffix && req.method === "DELETE") {
+      if(input.confirmation!==id)return answer(res,400,{});
+      data.agents=data.agents.filter(a=>a.id!==id);
+      const ids=data.conversations.filter(c=>c.agent_id===id).map(c=>c.id);
+      data.conversations=data.conversations.filter(c=>c.agent_id!==id);
+      for(const cid of ids)delete data.messages[cid];
+      return answer(res,204,{});
+    }
     if (!suffix) {
       if (id === "a1" && req.method === "GET" && delayNextAgent) {
         delayNextAgent = false;
@@ -1513,7 +1521,7 @@ try {
     (await p.locator(".thought").last().innerText()).split("公开摘要第一段")
       .length === 2,
   );
-  check("diagnostics observes actual SSE interruption and recovery without reply payloads", await p.evaluate(() => { const e=window.YanlanDiagnostics.snapshot().events;return e.some(x=>x.kind==="sse.interrupted") && e.some(x=>x.kind==="sse.recovered") && !JSON.stringify(e).includes("paper-ui-long-stream"); }));
+  check("diagnostics observes actual SSE interruption and recovery without reply payloads", await p.evaluate(() => { const e=window.YanlanDiagnostics.snapshot().events;return e.some(x=>x.kind==="sse.interrupted") && !e.some(x=>x.kind==="sse.recovered") && window.YanlanDiagnostics.snapshot().reconnect === "已恢复事件读取" && !JSON.stringify(e).includes("paper-ui-long-stream"); }));
   await p.unroute("**/generations/*/stream");
   await p.reload();
   await p.locator(".conversation").waitFor();
@@ -1820,6 +1828,18 @@ try {
   data.conversations.push({id:'purge-fixture',agent_id:'a1',title:'Only fictional archive to delete',status:'active'});data.messages['purge-fixture']=[];data.pref.data.diary_v1.conversations['purge-fixture']={archived:true};
   await nav('chat');await click('archived');await p.locator('[data-action=delete-conversation][data-id="purge-fixture"]').click();await waitUntil(()=>!data.conversations.some(c=>c.id==='purge-fixture'));
   check('archive menu permanently deletes only chosen fixture conversation',!data.conversations.some(c=>c.id==='purge-fixture') && data.conversations.length>0);
+  // A dedicated fictional partner avoids disrupting the previous chat/regression fixtures.
+  data.agents.push({id:'delete-agent-fixture',name:'待删除的虚构伙伴',status:'active',configuration_state:'ready'});
+  data.profiles['delete-agent-fixture']={system_prompt:'fictional',avatar_emoji:'☆'};
+  data.settings['delete-agent-fixture']={memory:'off',tools:{}};data.links['delete-agent-fixture']=[];
+  data.conversations.push({id:'delete-agent-chat',agent_id:'delete-agent-fixture',title:'虚构级联聊天',status:'active'});data.messages['delete-agent-chat']=[];
+  await nav('partners');
+  await p.locator('.partner-wheel [data-action=delete-partner][data-id=delete-agent-fixture]').scrollIntoViewIfNeeded();
+  await p.locator('.partner-wheel [data-action=delete-partner][data-id=delete-agent-fixture]').click();
+  await waitUntil(()=>!data.agents.some(a=>a.id==='delete-agent-fixture'));
+  await p.waitForFunction(()=>!document.querySelector('[data-action=delete-partner][data-id=delete-agent-fixture]'));
+  check('partner wheel deletes its partner and chats without touching other partners',!data.conversations.some(c=>c.id==='delete-agent-chat') && data.agents.some(a=>a.id==='a1') && data.agents.some(a=>a.id==='a2'));
+  await nav('chat');check('deleted partner chat is absent from conversation list',!await p.locator('[data-action=open-chat][data-id=delete-agent-chat]').count());
   await nav("settings");
   await click("live-logout");
   check('logout removes private recall DOM and leaves no persisted recall body',await p.evaluate(()=>!document.body.textContent.includes('FROZEN_PRIVATE_FIXTURE')&&!JSON.stringify({...localStorage,...sessionStorage}).includes('FROZEN_PRIVATE_FIXTURE')));

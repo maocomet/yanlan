@@ -1,0 +1,41 @@
+name: Partner deletion and error-only diagnostics
+on:
+  push:
+    branches: ['codex/yanlan-agent-delete-error-diagnostics']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: partner-diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_agent_diag_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_agent_diag_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@localhost:5432/yanlan_agent_diag_test
+      DATABASE_URL: postgresql://fixture:fixture-only@localhost:5432/yanlan_agent_diag_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint && npm run typecheck && npm run build
+      - run: npm run db:migrate
+      - run: npx vitest run tests/agent-delete.db.test.ts tests/conversation-purge.db.test.ts tests/diagnostic-errors.db.test.ts tests/gate6-account-sync.e2e.test.ts tests/memory-integrity.db.test.ts tests/agent-configuration-state.test.ts tests/release-upgrade-rollback.db.test.ts
+      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
+      - run: npx playwright install chromium
+      - run: node ui/diary/diagnostics-browser.test.mjs && node ui/diary/browser.test.mjs && node ui/diary/splash-browser.test.mjs

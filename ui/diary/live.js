@@ -153,14 +153,17 @@
       const error = new Error(reading
         ? timedOut ? "读取超时，服务器未及时响应；请重试打开" : "读取时网络连接中断，请重试打开"
         : timedOut ? "提交超时，保存结果尚未确认；请先核对，不要重复提交" : "提交时网络连接中断，保存结果尚未确认；请先核对，不要重复提交");
-      diag?.end(observation, { failed: true, timeout: timedOut, cancelled: cause.name === "AbortError" && options.signal?.aborted });
+      diag?.end(observation, { failed: true, timeout: timedOut, cancelled: cause.name === "AbortError" && options.signal?.aborted, code: timedOut ? "network_timeout" : "network_interrupted", source:"frontend" });
       error.code = timedOut ? "network_timeout" : "network_interrupted";
       error.outcomeUnknown = !reading;
       throw error;
     }
-    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, generationId: data?.generation?.generation_id });
-    if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, path });
-    if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, path });
+    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, databaseCode: data?.error?.technical_details?.code, source:"backend", generationId: data?.generation?.generation_id });
+    if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
+    if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
+    if (response.ok && /^\/mcp-servers\/[^/]+\/(test|tools\/refresh)$/.test(path) &&
+        (data.test?.status === "error" || data.test?.status === "failed" || data.refresh?.status === "error"))
+      diag?.event("mcp.failed",{category:"mcp",severity:"error",source:"backend",code:"mcp_error",status:response.status,path,requestId:response.headers.get("x-request-id"),trace:observation?.trace});
     if (response.status === 401 && retry && !path.startsWith("/auth/")) {
       refreshPromise ??= request(
         "/auth/refresh",
@@ -645,7 +648,10 @@
       return;
     }
     if (window.YanlanNative && !authenticated) return;
-    if (page === "diagnostics") return; // Local diagnostics must remain reachable offline.
+    if (page === "diagnostics") {
+      if(authenticated) void api("/diagnostics/errors").then(r=>diag?.importBackend(r.events)).catch(()=>{});
+      return;
+    } // Local diagnostics must remain reachable offline.
     await flushName();
     await serial.catch(() => {});
     window.YanlanMemoryScene?.clearPrivateState();
@@ -742,6 +748,13 @@
         if (delta.user_avatar) state.profile.avatar=delta.user_avatar.avatar_asset_id;
         for (const removed of delta.deleted || []) {
           if (removed.entity_type === "conversation") state.conversations=state.conversations.filter(c=>c.id!==removed.entity_id);
+          if (removed.entity_type === "agent") {
+            const ids=new Set(state.conversations.filter(c=>c.partner===removed.entity_id).map(c=>c.id));
+            state.partners=state.partners.filter(p=>p.id!==removed.entity_id);
+            state.conversations=state.conversations.filter(c=>!ids.has(c.id));
+            for(const cid of ids){delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);}
+            if(ids.has(state.last))state.last=null;
+          }
           // Memory data is deliberately not mutated by this metadata feed.
         }
       }
@@ -1179,6 +1192,27 @@
         void rendered(ui.route());
       });
     if (a === "stop") return handled(stop);
+    if (a === "delete-partner") return handled(async () => {
+      const partner=state.partners.find(p=>p.id===id);if(!partner)return;
+      const chats=state.conversations.filter(c=>c.partner===id),ids=new Set(chats.map(c=>c.id));
+      if(chats.some(c=>flows.has(c.id)||attempts.has(c.id)))throw new Error("请先确认这位伙伴的发送与回复都已结束");
+      if(conversationMutations.has(id))return;
+      conversationMutations.add(id);
+      try {
+        await flushName();await serial.catch(()=>{});
+        await api("/agents/"+enc(id),{method:"DELETE",body:{confirmation:id}});
+        state.partners=state.partners.filter(p=>p.id!==id);
+        state.conversations=state.conversations.filter(c=>!ids.has(c.id));
+        for(const cid of ids){delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);}
+        if(ids.has(state.last))state.last=state.conversations[0]?.id||null;
+        window.YanlanMemoryScene?.clearPrivateState();
+        window.YanlanRecallPanels?.clearPrivateState();
+        state.memories=state.memories.filter(m=>m.partner!==id && m.agent_id!==id);
+        state.people=state.people.filter(p=>p.partner!==id && p.agent_id!==id);
+        preferences=(await api("/me/preferences")).preferences;
+        rememberUI();await ui.closeSheet();await ui.go("partners");
+      }finally{conversationMutations.delete(id);}
+    });
     if (a === "delete-conversation") return handled(async () => {
       const cid = id || ui.route().cid, c = state.conversations.find(c => c.id === cid);
       if (!c?.archived) throw new Error("仅支持删除已归档聊天");
@@ -1498,7 +1532,7 @@
       headers: { "Idempotency-Key": crypto.randomUUID() },
       signal: AbortSignal.timeout(5 * 60 * 1000),
       body: data,
-    }); } catch (error) { if (error.status === 413 && (!error.message || /上传失败|413|请求体/.test(error.message))) error.message = "上传被大小或图片像素限制拒绝（413），请缩小文件后重试";diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status });throw error; }
+    }); } catch (error) { if (error.status === 413 && (!error.message || /上传失败|413|请求体/.test(error.message))) error.message = "上传被大小或图片像素限制拒绝（413），请缩小文件后重试";diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status,code:error.code,source:error.status ? "backend" : "frontend" });throw error; }
     uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
     ui.notice("附件已上传；发送时会按模型能力读取，不能读取的保留为占位信息");
     await rendered(ui.route());
@@ -1713,7 +1747,7 @@
       return false;
     }
     if (flows.get(f.cid) !== f) return true;
-    if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq });f.diagnosticTerminal = true; }
+    if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq,code:snapshot.error?.code,source:"backend" });f.diagnosticTerminal = true; }
     await loadChat(f.cid);
     if (flows.get(f.cid) !== f) return true;
     f.controller?.abort();
@@ -1734,10 +1768,10 @@
     if (flows.get(f.cid) !== f) return;
     if (id && Number(id) <= f.lastSeq) return;
     if (id) f.lastSeq = Number(id);
-    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq });
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq,code:data.error?.code || data.code,source:"backend" });
     if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) f.diagnosticTerminal = true;
     if (event === "tool.started" && (data.tool_kind === "mcp" || data.mcp_server_id)) { f.diagnosticMcpCalls ??= new Set();f.diagnosticMcpCalls.add(data.tool_call_id); }
-    if (event === "tool.completed" && (data.is_error || data.error || data.status === "failed")) { const mcp = f.diagnosticMcpCalls?.has(data.tool_call_id);diag?.event(mcp ? "mcp.failed" : "tool.failed", { category: mcp ? "mcp" : "tool", severity: "error", generationId: f.id, seq: f.lastSeq }); }
+    if (event === "tool.completed" && (data.is_error || data.error || data.status === "failed")) { const mcp = f.diagnosticMcpCalls?.has(data.tool_call_id);diag?.event(mcp ? "mcp.failed" : "tool.failed", { category: mcp ? "mcp" : "tool", severity: "error", generationId: f.id, seq: f.lastSeq,code:data.error?.code || data.error_code || (mcp ? "mcp_error" : "tool_error"),source:"backend" }); }
     const c = state.conversations.find((c) => c.id === f.cid);
     if (!c) return;
     let m = data.message_id && c.messages.find((m) => m.id === data.message_id);
