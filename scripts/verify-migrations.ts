@@ -33,9 +33,9 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（与 tests/schema.test.ts 的 33 表清单一致；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 44;
+const TABLE_COUNT = 46;
 const KEY_TABLES = [
-  'skill_package_v1','skill_file_v1','agent_skill_v1',
+  'skill_package_v1','skill_file_v1','agent_skill_v1','user_usage_daily','chat_turn_selection',
   'ai_actor', 'agent_profile', 'avatar_asset', 'agent_avatar_state', 'agent_avatar_history',
   'conversation', 'message', 'message_revision', 'generation', 'generation_message_link',
   'generation_usage', 'provider_connection', 'provider_model', 'runtime_config', 'tool_call',
