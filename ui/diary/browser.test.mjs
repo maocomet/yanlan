@@ -740,6 +740,12 @@ try {
   // Keep the freely draggable pet in a known corner, away from reply controls.
   await p.addInitScript(() => localStorage.setItem("yanlan.diary.live.spark.v1", JSON.stringify({x:8,y:90})));
   await p.goto(base);
+  // The opening animation is a dismissible overlay; exercise the normal skip
+  // before interacting with the login form underneath it.
+  if (await p.locator('#yl-splash').count()) {
+    await p.locator('#yl-splash').click();
+    await p.locator('#yl-splash').waitFor({state:'detached'});
+  }
   await p.locator("#live-login").waitFor();
   check(
     "live entry requires login",
