@@ -19,7 +19,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      # GitHub's image already includes Chrome's native libraries. Installing
+      # the pinned Playwright browser avoids unrelated apt repository outages;
+      # the real browser tests below still fail if a library is missing.
+      - run: npx playwright install chromium
       - run: npm run lint && npm run typecheck
       - run: node --test ui/diary/cache.test.mjs ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs
       - run: node ui/diary/splash-browser.test.mjs
