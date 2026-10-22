@@ -1973,6 +1973,14 @@
           usageTracker?.label() ||
           "今天在檐岚 <small>正在读取使用时长…</small>";
     }
+    if (["skills","skill-detail","partner-skills"].includes(route.page)) {
+      const target=root.querySelector('[data-skills-root]');
+      if(!window.YanlanSkills)throw new Error("Skill 界面未加载，请重新打开页面");
+      const host={api,ui};
+      if(route.page==="skills")await window.YanlanSkills.library(target,host);
+      if(route.page==="skill-detail")await window.YanlanSkills.detail(target,route.sid,host);
+      if(route.page==="partner-skills")await window.YanlanSkills.partner(target,route.pid,host);
+    }
     if (route.page === "settings") {
       root.insertAdjacentHTML(
         "beforeend",

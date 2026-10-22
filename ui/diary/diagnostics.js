@@ -13,13 +13,13 @@
     if (p === "/healthz" || p === "/connection-probe") return p;
     const api = p.startsWith("/api/v1/") ? p.slice(7) : p;
     const parts = api.split("/").filter(Boolean);
-    const roots = new Set(["auth", "me", "agents", "conversations", "generations", "attachments", "avatar-assets", "mcp-servers", "provider-connections", "external-runtimes", "tool-approvals", "sync", "devices"]);
+    const roots = new Set(["skills", "auth", "me", "agents", "conversations", "generations", "attachments", "avatar-assets", "mcp-servers", "provider-connections", "external-runtimes", "tool-approvals", "sync", "devices"]);
     const words = new Set(["status", "session", "login", "logout", "refresh", "preferences", "usage", "runtime", "settings", "tool-catalog", "messages", "generations", "events", "stream", "abort", "retry", "content", "download", "tools", "test", "models", "bootstrap", "changes", "decision", "revisions", "activate", "memory", "memories", "people", "profile", "search", "append"]);
     if (!roots.has(parts[0])) return "other";
     return "/api/v1/" + parts.slice(0, 6).map((s, i) => i === 0 || words.has(s) ? s : ":id").join("/");
   }
   function frames(error) {
-    return [...String(error?.stack || "").matchAll(/\b(live|app|native|resources|memory|last-turn|diagnostics)\.js:(\d{1,7}):(\d{1,7})/g)].slice(0, 5).map(m => `${m[1]}.js:${m[2]}:${m[3]}`);
+    return [...String(error?.stack || "").matchAll(/\b(live|app|native|resources|skills|memory|last-turn|diagnostics)\.js:(\d{1,7}):(\d{1,7})/g)].slice(0, 5).map(m => `${m[1]}.js:${m[2]}:${m[3]}`);
   }
   function create({ now = Date.now, storage = null, uuid = () => globalThis.crypto?.randomUUID?.() || "local-" + Math.random().toString(36).slice(2) } = {}) {
     let events = [], listeners = [], timer, persistence = storage ? "loading" : "memory", saving = Promise.resolve(), epoch = 0;
@@ -39,7 +39,7 @@
       e.source = raw.source === "backend" ? "backend" : "frontend";
       if (raw.code === "database_error" && typeof raw.databaseCode === "string" && /^[0-9A-Z]{5}$/.test(raw.databaseCode)) e.databaseCode = raw.databaseCode;
       if (raw.phase === "unknown") e.phase = "unknown";
-      if (Array.isArray(raw.frames)) e.frames = raw.frames.filter(s => /^(live|app|native|resources|memory|last-turn|diagnostics)\.js:\d{1,7}:\d{1,7}$/.test(s)).slice(0, 5);
+      if (Array.isArray(raw.frames)) e.frames = raw.frames.filter(s => /^(live|app|native|resources|skills|memory|last-turn|diagnostics)\.js:\d{1,7}:\d{1,7}$/.test(s)).slice(0, 5);
       return e;
     };
     function trim() {

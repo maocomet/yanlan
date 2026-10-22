@@ -321,7 +321,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -1145,7 +1145,7 @@
     const p = partner();
     return (
       header("伙伴") +
-      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
+      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("Skill", "", "partner-skills")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
     );
   }
   function providerFor(p) {
@@ -1356,6 +1356,7 @@
       row("我的资料与账号安全", "头像、设备与手势锁", "account") +
         row("模型与连接", "共享 Provider 与 Claude P", "providers") +
         row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
+        row("Skill", "共享文档库，伙伴独立授权", "skills") +
         row("文件存储", "附件用量与文件清理", "storage") +
         row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
         row("应用信息", "同步、安装与更新", "info"),
@@ -1579,6 +1580,9 @@
       account,
       gallery,
       info,
+      skills: () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 管理">连接后读取 Skill 库。</div>'),
+      "skill-detail": () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 详情">连接后读取 Skill。</div>'),
+      "partner-skills": () => page("Skill", "", '<div data-skills-root role="region" aria-label="伙伴 Skill 授权">连接后读取授权。</div>'),
       diagnostics: () => header("诊断与反馈") + (window.YanlanDiagnostics?.page() || '<main class="page"><p>诊断模块尚未加载。</p></main>'),
     };
     app.innerHTML = (views[route.page] || chat)();
@@ -1971,6 +1975,8 @@
       [
         "basic",
         "local-tools",
+        "skills",
+        "partner-skills",
         "prompt",
         "memory",
         "tools",

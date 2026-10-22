@@ -106,7 +106,7 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("nativeFileId",id))
     }
     @PluginMethod fun upload(call: PluginCall)=task(call){
-        vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=call.getString("path");require(path in setOf("/api/v1/attachments","/api/v1/avatar-assets"))
+        vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=call.getString("path");require(path in setOf("/api/v1/attachments","/api/v1/avatar-assets","/api/v1/skills/import/upload"))
         val fileId=call.getString("fileId")?:error("fileId");require(UUID.fromString(fileId).toString()==fileId)
         val metadata=JSONObject(vault.get("file:$fileId")?:error("file metadata"))
         val bytes=vault.decrypt("file:$fileId",File(context.filesDir,"pending-files/$fileId").readBytes())
