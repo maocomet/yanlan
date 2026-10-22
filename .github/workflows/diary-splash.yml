@@ -29,9 +29,5 @@ jobs:
         env:
           SPLASH_SCREENSHOTS: ${{ runner.temp }}/yanlan-splash-screenshots
       - run: node ui/diary/resource-navigation.test.mjs && node ui/diary/browser.test.mjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: paper-splash-browser-screenshots
-          path: ${{ runner.temp }}/yanlan-splash-screenshots
-          if-no-files-found: ignore
+      # Review screenshots are versioned in reports/paper-splash-20261022.
+      # Do not consume the account's shared APK/artifact storage quota.
