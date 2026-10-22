@@ -43,7 +43,7 @@ jobs:
           const p=new pg.Pool({connectionString:url.href});
           try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
           JS
-      - run: npx vitest run tests/skills-package.test.ts tests/skills-github.test.ts tests/skills.db.test.ts tests/skills-cc.db.test.ts tests/release-upgrade-rollback.db.test.ts tests/cc-upgrade-context.db.test.ts tests/context-continuity.db.test.ts tests/generation-retry.test.ts tests/context-budget.test.ts tests/tool-set.test.ts tests/cc-worker-server.test.ts tests/cc-worker-protocol.test.ts tests/mcp-bridge-service.test.ts tests/mcp-bridge-stdio.test.ts tests/memory-integrity.db.test.ts tests/memory-snapshot.db.test.ts tests/conversation-purge.db.test.ts tests/agent-delete.db.test.ts tests/v03-integration.test.ts
+      - run: npx vitest run tests/schema.test.ts tests/skills-package.test.ts tests/skills-github.test.ts tests/skills.db.test.ts tests/skills-cc.db.test.ts tests/release-upgrade-rollback.db.test.ts tests/cc-upgrade-context.db.test.ts tests/context-continuity.db.test.ts tests/generation-retry.test.ts tests/context-budget.test.ts tests/tool-set.test.ts tests/cc-worker-server.test.ts tests/cc-worker-protocol.test.ts tests/mcp-bridge-service.test.ts tests/mcp-bridge-stdio.test.ts tests/memory-integrity.db.test.ts tests/memory-snapshot.db.test.ts tests/conversation-purge.db.test.ts tests/agent-delete.db.test.ts tests/v03-integration.test.ts
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
       - run: npx playwright install chromium
       - name: Real backend Skill management browser acceptance
