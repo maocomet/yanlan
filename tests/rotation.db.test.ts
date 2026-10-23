@@ -25,12 +25,13 @@ import type{RuntimeSnapshot}from'../src/chat/types.js';
 interface WireMessage{role:string;content:string}
 interface Wire{messages:WireMessage[];tools:Array<{function:{name:string}}>}
 let t:TestDb,app:ReturnType<typeof buildApp>,dir:string,uid:string,cookie:string,agent:string,other:string,cid:string,otherCid:string,skillId:string;
+let maintenanceMode:'normal'|'reasoning-limit'|'reasoning-unknown'|'no-tools';
 let memory:ManagedMemoryService,skills:SkillService,rotation:RotationService,review:MemoryReviewService;
 let wires:Wire[],proposals:Array<Record<string,unknown>>,failMaintenance:boolean,maintenanceCalls:number;
 beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);dir=await mkdtemp('/tmp/yanlan-rotation-fixture-');});
 afterAll(async()=>{await t.pool.end();await rm(dir,{recursive:true,force:true});});
 beforeEach(async()=>{
- await t.truncateAll();wires=[];proposals=[];failMaintenance=false;maintenanceCalls=0;
+ await t.truncateAll();wires=[];proposals=[];failMaintenance=false;maintenanceCalls=0;maintenanceMode='normal';
  const user=await new UserAccountRepository(t.db).create({username:'fictional-rotation-owner',passwordHash:'unused-fictional'});uid=user.id;
  cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(uid,{})).token;
  const registry=new RuntimeRegistry().register('openai-compatible',snapshot=>new OpenRouterRuntime({params:(snapshot as RuntimeSnapshot).params,apiKey:'fictional',baseUrl:'https://fixture.example/v1',fetchImpl:async(_url,init)=>{
@@ -38,6 +39,10 @@ beforeEach(async()=>{
   const response=(delta:unknown,finish='stop')=>new Response('data: '+JSON.stringify({choices:[{delta,finish_reason:finish}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   if(String(wire.messages[0].content).includes('这是内部维护任务')){
    maintenanceCalls++;if(failMaintenance)return new Response('fixture unavailable',{status:503});
+   if(maintenanceMode!=='normal'){
+    const limit=maintenanceMode==='reasoning-limit'||maintenanceMode==='reasoning-unknown';
+    return new Response('data: '+JSON.stringify({choices:[{delta:limit?{reasoning_content:'fictional reasoning only'}:{content:'fictional incomplete answer'},finish_reason:maintenanceMode==='reasoning-limit'?'length':maintenanceMode==='reasoning-unknown'?null:'stop'}],usage:{prompt_tokens:100,completion_tokens:limit?2048:20,completion_tokens_details:{reasoning_tokens:limit?2039:0}}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+   }
    const task=(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE status='running' ORDER BY created_at DESC LIMIT 1")).rows[0];
    const start=wire.messages.findLastIndex((m:WireMessage)=>m.role==='user'),results=wire.messages.slice(start+1).filter((m:WireMessage)=>m.role==='tool').map((m:WireMessage)=>JSON.parse(m.content));
    let name='',args:unknown={};
@@ -276,4 +281,35 @@ it('release creation gate prevents a new model request racing the idle check unt
   pending=call('POST','/conversations/'+cid+'/generations',{message_ids:[msg.id]});await new Promise(r=>setTimeout(r,100));expect(wires).toHaveLength(0);
   await gate.query('ROLLBACK');const created=await pending as {generation:{generation_id:string}};await expect.poll(async()=>(await new GenerationRepository(t.db).findById(created.generation.generation_id))?.status).toBe('completed');expect(wires).toHaveLength(1);
  }finally{await gate.query('ROLLBACK');gate.release();if(pending)await pending;}
+});
+
+it.each(['reasoning-limit','reasoning-unknown','no-tools']as const)('persists real wire diagnostics and terminal part without repeating deterministic %s or touching formal data',async mode=>{
+ await generate('fictional source for maintenance budget');maintenanceMode=mode;
+ const task=await run();expect(task.status).toBe('failed');expect(task.attempts).toBe(1);expect(task.proposal_saved).toBe(false);expect(task.rotation_saved).toBe(false);
+ expect(task.error_code).toBe(mode==='no-tools'?'maintenance_finish_missing':'maintenance_output_exhausted');
+ const rows=(await t.pool.query('SELECT * FROM rotation_part_v1 WHERE task_id=$1',[task.id])).rows;expect(rows).toHaveLength(1);expect(rows[0].status).toBe('failed');expect(rows[0].result).toBeNull();
+ const failures=(task.events as Array<Record<string,unknown>>).filter(e=>e.stage==='attempt_failed');expect(failures).toHaveLength(1);expect(failures[0]).toMatchObject({failure_stage:'validating_completion',retry_scheduled:false,diagnostics:{output_limit:2048,body_characters:mode==='no-tools'?27:0,tool_call_count:0,output_tokens:mode==='no-tools'?20:2048,reasoning_tokens:mode==='no-tools'?0:2039}});
+ expect((failures[0]!.diagnostics as {rounds:Array<{finish_reason:string|null}>}).rounds[0]?.finish_reason).toBe(mode==='reasoning-limit'?'length':mode==='reasoning-unknown'?null:'stop');
+ const count=maintenanceCalls;await getRotationRunner(app)!.tick();expect(maintenanceCalls).toBe(count);expect(await currentEpoch(t.db,cid)).toBeUndefined();
+ expect(Number((await t.pool.query('SELECT count(*) FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows[0].count)).toBe(0);
+ expect(Number((await t.pool.query('SELECT count(*) FROM memory_mutation_v03 WHERE agent_id=$1',[agent])).rows[0].count)).toBe(0);
+ const dto=rotation.dto(task);expect(dto.error_message).toContain(mode==='no-tools'?'完成工具':'输出额度不足');expect(JSON.stringify(failures)).not.toContain('fictional reasoning only');
+});
+it('successful tool loop persists every finish reason and keeps failure/rotation guards intact',async()=>{
+ await generate('fictional complete tool loop');const task=await run();expect(task.status).toBe('completed');
+ const gen=(await t.pool.query('SELECT generation_id FROM rotation_part_v1 WHERE task_id=$1',[task.id])).rows[0].generation_id;
+ const event=(await t.pool.query("SELECT payload FROM generation_event WHERE generation_id=$1 AND event_type='generation.completed'",[gen])).rows[0].payload;
+ expect(event.maintenance_diagnostics.output_limit).toBe(2048);expect(event.maintenance_diagnostics.rounds.map((r:{finish_reason:string})=>r.finish_reason)).toEqual(['tool_calls','tool_calls','stop']);
+ const tools=(await t.pool.query('SELECT tool_name,status FROM tool_call WHERE generation_id=$1 ORDER BY call_seq',[gen])).rows;expect(tools).toEqual([{tool_name:'skill_read',status:'completed'},{tool_name:'maintenance_finish',status:'completed'}]);
+});
+
+it('official GLM maintenance uses the bounded policy on the wire while normal chat keeps its original 2048 limit',async()=>{
+ const connection=(await t.pool.query('SELECT provider_connection_id FROM runtime_config WHERE agent_id=$1',[agent])).rows[0].provider_connection_id;
+ await t.pool.query("UPDATE provider_connection SET base_url='https://open.bigmodel.cn/api/paas/v4' WHERE id=$1",[connection]);
+ await t.pool.query("UPDATE runtime_config SET model='glm-5.3-flashx' WHERE agent_id=$1",[agent]);
+ await generate('fictional GLM source');expect(wires.at(-1)).toMatchObject({max_tokens:2048});expect(wires.at(-1)).not.toHaveProperty('reasoning_effort');
+ const task=await run();expect(task.status).toBe('completed');
+ const maint=wires.filter(w=>w.messages[0]!.content.includes('这是内部维护任务'));expect(maint.length).toBeGreaterThan(0);for(const w of maint)expect(w).toMatchObject({max_tokens:16384,reasoning_effort:'low'});
+ const snap=(await t.pool.query("SELECT runtime_snapshot FROM generation WHERE runtime_snapshot->>'maintenance_task_id'=$1",[task.id])).rows[0].runtime_snapshot;
+ const b=snap.context_policy.budget;expect(b.inputTokens+b.outputReserve+b.safetyReserve+b.toolReserve+b.noticeReserve).toBe(b.windowTokens);expect(b.maintenance.verifiedOutputLimit).toBe(131072);
 });

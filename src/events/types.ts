@@ -124,7 +124,17 @@ export interface ToolApprovalRequiredPayload {
   };
 }
 
+export interface MaintenanceRoundDiagnostic {
+  finish_reason:string|null; output_tokens:number|null; reasoning_tokens:number|null;
+  body_characters:number; tool_call_count:number;
+}
+export interface MaintenanceDiagnostics {
+ version:1;output_limit:number|null;rounds:MaintenanceRoundDiagnostic[];
+}
+
 export interface GenerationCompletedPayload {
+  /** Maintenance only: bounded counts/reasons, never content or arguments. */
+  maintenance_diagnostics?:MaintenanceDiagnostics;
   generation_id: string;
   status: 'completed';
   message_ids: string[];

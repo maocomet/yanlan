@@ -1,3 +1,4 @@
+import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
 import{sumRoundUsage}from'../usage-total.js';
 import {chatTransport} from '../chat-transport.js';
 import{assertWireBudget}from'../../context/wire-budget.js';
@@ -169,6 +170,7 @@ interface StreamContext {
 
 /** 流式读取的可变状态（跨帧、跨轮累积）。 */
 interface StreamState {
+  finishReason?:string|null;
   messageId?: string;
   content: string;
   usage?: GlmUsage;
@@ -558,6 +560,7 @@ export class GlmRuntime implements ChatRuntime {
     let messages = baseMessages;
     let rounds = 0;
     const roundUsages:NormalizedUsage[]=[];
+    const maintenanceRounds:MaintenanceRoundDiagnostic[]=[];
 
     try {
       for (;;) {
@@ -587,9 +590,10 @@ export class GlmRuntime implements ChatRuntime {
             error: { code: glmStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
           };
         }
-        state.usage=undefined;
+        state.usage=undefined;state.finishReason=null;const previousBodyLength=state.content.length;
         const round = await this.readRound(post.res, ctx, state);
         roundUsages.push(normalizeGlmUsage(state.usage));
+        if(req.maintenanceTask){const u=normalizeGlmUsage(state.usage);maintenanceRounds.push({finish_reason:state.finishReason??null,output_tokens:typeof u.outputTokens==='number'?u.outputTokens:null,reasoning_tokens:typeof u.reasoningTokens==='number'?u.reasoningTokens:null,body_characters:Math.max(0,state.content.length-previousBodyLength),tool_call_count:round.toolCalls.length});}
         ctx.usage=sumRoundUsage(roundUsages);
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / sensitive / 读取中断 → abort/error）
         rounds += 1;
@@ -650,6 +654,7 @@ export class GlmRuntime implements ChatRuntime {
       await ctx.sink('generation.completed', {
         generation_id: ctx.generationId,
         status: 'completed',
+        ...(req.maintenanceTask?{maintenance_diagnostics:{version:1 as const,output_limit:req.outputTokenReserve??null,rounds:maintenanceRounds}}:{}),
         message_ids: [messageId],
         usage: ctx.usage,
         finished_at: new Date().toISOString(),
@@ -789,6 +794,7 @@ export class GlmRuntime implements ChatRuntime {
       return true;
     }
     const choice = chunk.choices?.[0];
+    if(typeof choice?.finish_reason==='string')state.finishReason=['stop','length','tool_calls','content_filter','error','max_tokens','sensitive','model_context_window_exceeded','network_error'].includes(choice.finish_reason)?choice.finish_reason:'unknown';
     // GLM 特有：推理模型在 delta 中先给 `reasoning_content` 再给 `content`。
     // **推理过程不泄漏给客户端**（顺序书 §5.9 "不实现 Provider 特有协议泄漏给客户端"）——只消费 content。
     const publicReasoning = (choice?.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined);

@@ -1,3 +1,4 @@
+import{MAINTENANCE_MESSAGES}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
 import type{Database,DbClient}from'../db/db.js';
 import{AppError}from'../errors/AppError.js';
@@ -87,7 +88,7 @@ export class RotationService{
   });
  }
  async assertValid(t:RotationTask){const c=await this.config(t.agent_id);if(c.binding_revision!==t.snapshot.binding_revision||c.conversation_id!==t.conversation_id)throw new AppError('invalid_state',{message:'整理绑定已变化'});const v=await this.validate(t.agent_id,c);if(v.skill.version!==record(t.snapshot.skill).version||runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'整理 Skill、记忆或模型配置已变化'});return v;}
- dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return safe;}
+ dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return{...safe,...(typeof t.error_code==='string'&&MAINTENANCE_MESSAGES[t.error_code]?{error_message:MAINTENANCE_MESSAGES[t.error_code]}:{})};}
  async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT * FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
  async cancel(agent:string,id:string){const t=await this.task(id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});await this.db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,updated_at=now() WHERE id=${id} AND status IN ('queued','waiting','running','retry_wait')`);}
  async complete(t:RotationTask){

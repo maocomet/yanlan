@@ -1,3 +1,4 @@
+import{maintenanceDiagnostics,assertMaintenanceOutput}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
 import type{NormalizedInputMessage,RuntimeToolDeclaration}from'../runtime/types.js';
 import type{RuntimeSnapshot}from'../chat/types.js';
@@ -102,8 +103,18 @@ export class RotationRunner{
    const latest=await s.task(task.id);if(!['queued','waiting','running','retry_wait'].includes(latest.status)||latest.lease_token!==task.lease_token)return;
    const cancel=latest.cancel_requested;
    const priority=this.foregroundRequested;
-   const retry=!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['version_conflict','unsupported_attachment','validation_error'].includes(error.code));
-   await db.execute(sql`UPDATE rotation_task_v1 SET retry_count=least(retry_count+1,3),status=${cancel?'cancelled':retry?priority?'waiting':'retry_wait':'failed'},error_code=${error instanceof AppError?error.code:'internal_error'},stage=${cancel?'cancelled':latest.stage},retry_at=${retry?new Date(Date.now()+Math.pow(2,latest.attempts)*30000):null},lease_until=NULL,finished_at=${retry?null:new Date()},updated_at=now() WHERE id=${task.id}`);
+   const retry=!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['version_conflict','unsupported_attachment','validation_error','maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code));
+   const failing=(await this.parts(task.id)).find(p=>p.status==='running');
+   const diagnostic=await maintenanceDiagnostics(db,failing?.generation_id??null);
+   const failureStage=error instanceof AppError&&['maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code)?'validating_completion':latest.stage;
+   const failureEvent={stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,diagnostics:diagnostic};
+   await db.transaction(async tx=>{
+    await tx.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${task.id} FOR UPDATE`);
+    const owned=await s.task(task.id,tx);if(owned.lease_token!==task.lease_token||!['queued','waiting','running','retry_wait'].includes(owned.status))return;
+   await tx.execute(sql`UPDATE rotation_task_v1 SET events=events||${JSON.stringify([failureEvent])}::jsonb WHERE id=${task.id} AND lease_token=${task.lease_token}`);
+   await tx.execute(sql`UPDATE rotation_part_v1 p SET status='failed' WHERE p.task_id=${task.id} AND p.status='running' AND NOT EXISTS(SELECT 1 FROM generation g WHERE g.id=p.generation_id AND g.status IN ('pending','running','streaming'))`);
+   await tx.execute(sql`UPDATE rotation_task_v1 SET retry_count=least(retry_count+1,3),status=${cancel?'cancelled':retry?priority?'waiting':'retry_wait':'failed'},error_code=${error instanceof AppError?error.code:'internal_error'},stage=${cancel?'cancelled':latest.stage},retry_at=${retry?new Date(Date.now()+Math.pow(2,latest.attempts)*30000):null},lease_until=NULL,finished_at=${retry?null:new Date()},updated_at=now() WHERE id=${task.id}`);
+   });
   }finally{clearInterval(heartbeat);}
  }
  private async parts(id:string):Promise<Part[]>{return(await this.service.db.execute<Part>(sql`SELECT * FROM rotation_part_v1 WHERE task_id=${id} ORDER BY ordinal`)).rows;}
@@ -170,10 +181,10 @@ export class RotationRunner{
  }
  private async validatePart(task:RotationTask,part:Part){
   const failedProposal=await this.service.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${part.generation_id} AND tool_name='maintenance_propose' AND status<>'completed' LIMIT 1`);if(failedProposal.rows.length)throw new AppError('validation_error',{message:'有记忆提案未成功保存，不能轮换当前周期'});
-  if(!part.result)throw new AppError('invalid_state',{message:'模型未通过工具持久化整理完成状态'});
+  assertMaintenanceOutput(await maintenanceDiagnostics(this.service.db,part.generation_id),!!part.result);
   if(task.range_snapshot!.source_ids.length){
    const read=await this.service.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${part.generation_id} AND tool_name='skill_read' AND status='completed' AND arguments->>'skill_id'=${String(record(task.snapshot.skill).id)} LIMIT 1`);
-   if(!read.rows.length)throw new AppError('invalid_state',{message:'模型没有实际读取指定 Skill，不能视为整理成功'});
+   if(!read.rows.length)throw new AppError('maintenance_skill_unread',{message:'模型没有实际读取指定 Skill，不能视为整理成功'});
   }
  }
 }

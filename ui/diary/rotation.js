@@ -42,7 +42,7 @@
   const data=await host.api(path(id)+'/rotation/runs');if(!root.isConnected)return;root.replaceChildren(el('h2','最近整理'));
   const status=notes(root);if(!data.runs.length)root.append(el('p','还没有整理记录。','fineprint'));let active=false;
   for(const r of data.runs){const d=el('details',undefined,'rotation-run'),title=el('summary',(r.mode==='midnight'?'午夜':'手动')+' · '+(labels[r.status]||r.status));d.append(title,el('p',beijing(r.created_at)+' · '+(stages[r.stage]||r.stage),'fineprint'),el('p','提案保存：'+(r.proposal_saved?'成功':'尚未完成')+' · 周期轮换：'+(r.rotation_saved?'成功':'未切换'),'fineprint'));
-   if(r.error_code)d.append(el('p','失败阶段：'+(stages[r.stage]||r.stage)+' · '+r.error_code,'fineprint'));for(const event of r.events||[])d.append(el('p',beijing(event.at)+' · '+(stages[event.stage]||event.stage),'fineprint'));
+   if(r.error_code)d.append(el('p','失败阶段：'+(stages[r.stage]||r.stage)+' · '+(r.error_message||r.error_code),'fineprint'));for(const event of r.events||[])d.append(el('p',beijing(event.at)+' · '+(stages[event.stage]||event.stage),'fineprint'));
    if(['queued','waiting','running','retry_wait'].includes(r.status)){active=true;d.append(btn('取消本次整理',async()=>{try{await host.api(path(id)+'/rotation/runs/'+encodeURIComponent(r.id)+'/cancel',{method:'POST',body:{}});await runs(root,id,host,onIdle);}catch(e){error(status,e);}}));}root.append(d);
   }
   if(active)setTimeout(()=>{if(root.isConnected)void runs(root,id,host,onIdle).catch(e=>error(status,e));},3000);onIdle?.(active);

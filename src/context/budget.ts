@@ -1,6 +1,6 @@
 import {DEFAULT_CONTEXT_TOKEN_BUDGET,estimateTokens}from'./truncation.js';
 import{AppError}from'../errors/AppError.js';
-export interface ContextBudget{source:'model-metadata'|'claude-model-reference'|'explicit-configuration'|'conservative-fallback';windowTokens:number;outputReserve:number;safetyReserve:number;toolReserve:number;noticeReserve:number;inputTokens:number;toolCount:number;estimation:'heuristic-not-tokenizer';warning?:string}
+export interface ContextBudget{source:'model-metadata'|'claude-model-reference'|'explicit-configuration'|'conservative-fallback';windowTokens:number;outputReserve:number;safetyReserve:number;toolReserve:number;noticeReserve:number;inputTokens:number;toolCount:number;estimation:'heuristic-not-tokenizer';warning?:string;maintenance?:{outputLimitSource:string;verifiedOutputLimit:number|null;reasoningEffort?:string}}
 const positive=(v:unknown):number|undefined=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:undefined;
 export function validateContextConfiguration(caps:Record<string,unknown>):void{
  if(caps.context_window_mode!==undefined&&!['auto','manual'].includes(String(caps.context_window_mode)))throw new AppError('validation_error',{message:'Invalid context_window_mode',userMessage:'上下文模式必须为自动或手动'});
@@ -24,4 +24,29 @@ export function resolveContextBudget(input:{contextLength?:number|null;params:Re
  const inputTokens=windowTokens-outputReserve-safetyReserve-toolReserve-noticeReserve;
  if(inputTokens<128)throw new AppError('validation_error',{message:'Configured context/output/tool reserve exceeds the model window',userMessage:`当前窗口 ${windowTokens}，工具 ${tools.length} 个约占 ${toolReserve} tokens，输出预留 ${outputReserve}。请在伙伴「其他设置」配置可靠窗口或减少工具；未自动关闭工具。`});
  return{source:explicit?'explicit-configuration':positive(input.contextLength)?'model-metadata':cliKnown?'claude-model-reference':'conservative-fallback',windowTokens,outputReserve,safetyReserve,toolReserve,noticeReserve,inputTokens,toolCount:tools.length,estimation:'heuristic-not-tokenizer',...(!explicit&&!known?{warning:'模型窗口未知；32768仅为保守发送预算，并非已验证能力，请配置真实窗口'}:{})};
+}
+
+/** Maintenance-only policy. Do not infer a reseller's limits from a model name. */
+export function resolveMaintenanceBudget(input:Parameters<typeof resolveContextBudget>[0]&{baseUrl?:string|null;rawMetadata?:unknown}){
+ const original=resolveContextBudget(input),params={...input.params};
+ if(input.runtimeType==='external')return{budget:original,params};
+ let officialGlm=false;
+ try{const u=new URL(input.baseUrl??'');officialGlm=u.protocol==='https:'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/api\/paas\/v4\/?$/.test(u.pathname)&&['open.bigmodel.cn','api.z.ai'].includes(u.hostname)&&/^glm-5\.3-flash(?:x)?$/.test(input.model??'');}catch{/* Unknown origin: no model-name capability assumption. */}
+ const raw=input.rawMetadata&&typeof input.rawMetadata==='object'?input.rawMetadata as Record<string,unknown>:{};
+ const top=raw.top_provider&&typeof raw.top_provider==='object'?raw.top_provider as Record<string,unknown>:{};
+ const metadata=positive(top.max_completion_tokens)??positive(raw.max_output_tokens)??positive(raw.max_completion_tokens);
+ // Official GLM-5.3 Flash/X reference: 128K output; thinking cannot be disabled.
+ // https://docs.z.ai/guides/vlm/glm-5.3-flash (verified 2026-10-23).
+ const hardLimit=metadata?(officialGlm?Math.min(metadata,131072):metadata):officialGlm?131072:undefined;
+ const explicit=positive(params.max_completion_tokens)??positive(params.max_output_tokens)??positive(params.max_tokens);
+ if(explicit&&hardLimit&&explicit>hardLimit)throw new AppError('validation_error',{message:'Maintenance output exceeds verified provider limit',userMessage:'整理输出配置超过当前模型或提供商已知上限，请调整模型参数。'});
+ const source=explicit?'explicit-configuration':metadata?'provider-metadata':officialGlm?'official-glm-reference':'unchanged-conservative-fallback';
+ // Keep the existing input window: larger output reduces input and invokes normal causal chunking.
+ const selected=explicit??(hardLimit?Math.min(officialGlm?16384:8192,hardLimit,Math.floor(original.windowTokens/2)):original.outputReserve);
+ if(!explicit)params.max_tokens=selected;
+ // This documented parameter is restricted to the official endpoint/model, maintenance only.
+ if(officialGlm&&params.reasoning_effort===undefined)params.reasoning_effort='low';
+ const budget=resolveContextBudget({...input,params});
+ budget.maintenance={outputLimitSource:source,verifiedOutputLimit:hardLimit??null,...(officialGlm?{reasoningEffort:String(params.reasoning_effort)}:{})};
+ return{budget,params};
 }

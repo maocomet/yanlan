@@ -1,5 +1,5 @@
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
-import{resolveContextBudget}from'../context/budget.js';
+import{resolveContextBudget,resolveMaintenanceBudget}from'../context/budget.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
@@ -146,8 +146,10 @@ export class GenerationCreateService {
     if(!config||(config.capabilities as Record<string,unknown>)?.tools===false)throw new AppError('provider_unconfigured',{message:'整理需要已配置且支持工具的模型'});
     const backend=await this.resolveBackend(config);
     const metadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,config.model):undefined;
-    const budget=resolveContextBudget({runtimeType:config.runtimeType,model:config.model,contextLength:metadata?.contextLength,params:config.params as Record<string,unknown>??{},capabilities:config.capabilities as Record<string,unknown>??{},tools});
-    return{config,snapshot:toRuntimeSnapshot(config,backend,{tools}),budget,attachmentCapabilities:await this.resolveAttachmentCapabilities(config,backend)};
+    const snapshot=toRuntimeSnapshot(config,backend,{tools});
+    const policy=resolveMaintenanceBudget({runtimeType:config.runtimeType,model:config.model,contextLength:metadata?.contextLength,rawMetadata:metadata?.rawMetadata,baseUrl:snapshot.base_url,params:config.params as Record<string,unknown>??{},capabilities:config.capabilities as Record<string,unknown>??{},tools});
+    snapshot.params=policy.params;
+    return{config,snapshot,budget:policy.budget,attachmentCapabilities:await this.resolveAttachmentCapabilities(config,backend)};
   }
 
   async inspectLastTurn(
