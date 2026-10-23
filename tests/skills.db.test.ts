@@ -168,3 +168,17 @@ it('migration-admin-owned Skill tables support the restricted application role o
   expect(privileges).toEqual({package_delete:false,file_update:false,file_truncate:false});
  }finally{await pool?.end();await t.pool.query(`DROP OWNED BY ${ident}; DROP ROLE ${ident}`);}
 });
+it('Skill pages default to 6000 Unicode codepoints, permit 12000, preserve exact offsets and shrink safely to remaining budget',async()=>{
+ const content=skillDocument('fictional-pages','猫😀'.repeat(10000));
+ const skill=(await s.install(uid,packageFiles([{path:'SKILL.md',data:Buffer.from(content)}]),{type:'upload'},'fixture','127.0.0.1')).skill;await grant(skill.id);
+ hold=new Promise(r=>{release=r;});const gid=await start('fictional pagination');await expect.poll(()=>bridge.get(gid)!==undefined).toBe(true);
+ const service=new PrivateToolRuntimeService({registry:bridge});let n=0;
+ const read=async(args:Record<string,unknown>)=>service.call({generationId:gid,agentId:aid,externalToolCallId:'fictional-page-'+n++,toolName:'skill_read',arguments:{skill_id:skill.id,...args}});
+ const first=await read({});expect(first.status).toBe('completed');const one=first.result as {text:string;next_offset:number;version:string;resources:string[]};expect(Array.from(one.text)).toHaveLength(6000);expect(one.text).toBe(Array.from(content).slice(0,6000).join(''));expect(one.next_offset).toBe(6000);expect(one.resources).toEqual([]);
+ // Use a fresh ample budget for the explicit maximum page; earlier tool observations are charged too.
+ await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{context_policy,budget,inputTokens}','200000') WHERE id=$1",[gid]);
+ const second=await read({offset:6000,limit:12000});expect(second.status).toBe('completed');const two=second.result as {text:string;version:string};expect(Array.from(two.text)).toHaveLength(12000);expect(two.text).toBe(Array.from(content).slice(6000,18000).join(''));expect(two.version).toBe(one.version);
+ expect((await read({limit:12001})).status).toBe('failed');
+ await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{context_policy,budget,inputTokens}','400') WHERE id=$1",[gid]);
+ expect((await read({offset:18000})).status).toBe('failed');release();await finish(gid);
+});
