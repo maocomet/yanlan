@@ -1,6 +1,6 @@
 # Yanlan 模块限制核查（2026-10-24 北京时间）
 
-范围：生产前后端 `787fbfa47225b1959f3112a2df9a7b49709295a2` 的配置与代码，以及本分支修复后的差异。生产环境仅查询状态和白名单数值；没有导出聊天、记忆、提示词、凭据或工具正文。数值不是模型实际能力证明。未逐个调用真实 Provider 探测，不进行付费模型测试。
+范围：初始生产构建 `787fbfa47225b1959f3112a2df9a7b49709295a2` 的有效配置审计，以及已发布修复构建 `ef386fc7e0efcd89769073ef5c1730ffeb83ab44` 的差异；文件/配额/限流配置没有随发布变更。生产环境仅查询状态和白名单数值；没有导出聊天、记忆、提示词、凭据或工具正文。数值不是模型实际能力证明。未逐个调用真实 Provider 探测，不进行付费模型测试。
 
 ## 先区分三种限制
 
@@ -22,6 +22,8 @@
 | 普通工具循环 | 当前实现总响应轮数最多5；其中最多4批工具执行 | 条件为`rounds < MAX_TOOL_ROUNDS`，到第5轮不再执行新工具；这是代码实际行为，不能写成“可执行5批工具”。维护总响应轮最多24，最多23批工具。本轮未改次数。三个`runtime.ts` |
 | 工具结果 | 完整结果持久化并按有效输入预算重放；没有统一8KiB模型结果截断 | 仍有旧摘要工具常量/注释，但当前modelToolResult已走完整脱敏JSON。修复一条仍断言旧8KiB行为的过期测试，改为验证完整内容。`context/tool-transcript.ts`、`runtime/tool-loop.ts` |
 | 生成时限 | 普通API默认10分钟，外部Claude默认30分钟；维护每个Generation5分钟 | 可配置generation_timeout_ms为1秒～30分钟；这是每个Generation时限，不是上传时限。`chat/lifecycle.ts`、`rotation/runner.ts` |
+| 伙伴资料 | 名称100、简介200、详细介绍5000、系统提示词20000字符 | 这些是配置字段上限，不是模型输入窗口。`routes/agent.ts` |
+| 消息附件关联 | 单条消息最多20个附件ID；批量消息写入最多100条 | 上传接口仍逐文件上传；关联数量不保证模型同时支持全部多模态输入。`routes/message.ts` |
 | Skill导入 | 上传10MiB；单文件1MiB；解包总16MiB；最多256文件/512压缩条目 | SKILL.md最多128KiB、frontmatter最多8192字节；库最多128个/256MiB。脚本不得执行，资源须可读UTF-8白名单。`skills/package.ts`、`service.ts` |
 | Skill读取 | 默认6000、最多12000个Unicode码点；目录默认10/最多20项 | **仍受当轮剩余输入预算约束**。本轮改为按序列化结果实际估算分页，保留offset/next_offset；并为维护工具增长预留输入空间。不是要求完整Skill必须分3页。`skills/service.ts` |
 | GitHub导入 | 总25秒；每次请求10秒；最多300次受控请求 | 只允许受控GitHub入口，不允许任意重定向；目录/下载仍受包大小限制。`skills/github.ts` |
@@ -33,11 +35,13 @@
 | MCP OAuth | 认证state10分钟；请求10秒；响应64KiB；探测4秒；最多100个待认证state | state进程内保存，重启可能需重新发起认证。`mcp/oauth.ts`、`oauth-discovery.ts` |
 | 附件上传（线上有效配置） | **单文件64MiB；总配额2GiB；图片120MP；PDF200页；音频600秒** | 配置可调。上传接口当前单文件，虽有“每请求5文件”配置，不等于已实现同时传5个。文件数与消息关联附件数也不同。`config/load.ts`、`routes/attachment.ts` |
 | 附件进入模型 | 普通纯文本默认内联256KiB；可受控扩展到2MiB | 超出后可能变为明确引用，不代表64MiB文件全文已进入模型。图片/PDF/音频另受真实Provider能力、解析状态和上下文预算约束。`attachment/plain-text.ts`、`context/attachment*.ts` |
-| 上传等待 | 前端上传请求5分钟；普通GET20秒、普通写请求30秒 | 网络慢可能超时，与64MiB上限不同。普通JSON请求线上1MiB，multipart附件走独立限制，不能混淆。`ui/diary/live.js`、`server/app.ts` |
+| 上传等待 | 前端上传请求5分钟；普通GET20秒、普通写请求30秒 | 网络慢可能超时，与64MiB上限不同。普通JSON请求线上1MiB，multipart附件走独立限制；前端代理对附件请求65MiB、其他API请求32MiB，均不取代后端校验。`ui/diary/live.js`、`serve.mjs`、`server/app.ts` |
 | 头像 | 解码后图片最多2MiB | 独立于聊天附件64MiB；头像路由已单独预留Base64膨胀及64KiB包封，不套用普通JSON的1MiB。`avatar/service.ts` |
 | API限流（线上开启） | 每IP全局300/分钟；消息60/分钟；生成+retry10/分钟 | health/readiness与SSE流豁免；工具内部调用不经过此HTTP限流。上传10/小时桶**实际仅匹配头像POST**，不是所有附件10/小时。`server/plugins/rate-limit.ts` |
 | 认证与同步 | 登录类限流10/分钟；设备会话默认30天；增量同步保留窗口7天 | 同步保留7天不等于聊天只保存7天；过期游标需按现有同步协议处理。`config/load.ts` |
 | 后台整理 | 每助手绑定1个对话；北京时间00:00；最多32个因果分段；冻结范围64MiB | 摘要每段6000字符；单次提案1～20、每任务最多100；手动与午夜隔离。单轮大到无法安全放入一个分段则明确失败，不删原历史。`rotation/runner.ts`、`service.ts`、`tools.ts` |
+| Provider连接阶段重试 | 显式HTTP429/5xx最多额外重试2次；Retry-After最多等待30秒 | 读流开始后、网络断开或未知是否被接受的请求不盲重开。这与任务层的3次尝试是两层限制，不能混为一次总次数。`runtime/retry.ts` |
+| Claude P自有Worker | 默认最多2个活跃进程、单请求1MiB；首响应30秒、空闲120秒、单次运行30分钟 | 配额观测缓存10分钟，最多使用24小时前的上次有效观测并明确标注陈旧；订阅真实额度由上游决定。后端维护5分钟截止仍可先触发。`cc-worker/server.ts`、`main.ts`；原有Worker构建不变。 |
 | 整理重试 | 最多3次尝试、最多2次重试；退避约60/120秒 | 本分支：context_budget_exceeded保留原码并停止同配置自动重试；必要Skill与完成工具仍须真正成功。瞬态错误继续有限重试。失败不会创建新Epoch或写正式记忆。`rotation/runner.ts` |
 | 提案审核 | 后台待审核提案无24小时自动过期；审核CAS/固定资料保护仍生效 | 审核列表默认40/最多80；不应与旧USER_OPINIONS临时确认24小时机制混淆。`rotation/review.ts` |
 | 诊断 | 前端最多7天、400条、256KiB，仅记错误；后端HTTP错误内存最多400条 | 后端重启丢失内存HTTP记录；持久化Generation/工具失败最近7天最多200条可重查。诊断不保存聊天/记忆/工具正文。`ui/diary/diagnostics.js`、`server/diagnostic-errors.ts` |
