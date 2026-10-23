@@ -25,7 +25,7 @@ import type{RuntimeSnapshot}from'../src/chat/types.js';
 interface WireMessage{role:string;content:string}
 interface Wire{messages:WireMessage[];tools:Array<{function:{name:string}}>}
 let t:TestDb,app:ReturnType<typeof buildApp>,dir:string,uid:string,cookie:string,agent:string,other:string,cid:string,otherCid:string,skillId:string;
-let maintenanceMode:'normal'|'reasoning-limit'|'reasoning-unknown'|'no-tools';
+let maintenanceMode:'normal'|'reasoning-limit'|'reasoning-unknown'|'no-tools'|'finish-before-skill';
 let memory:ManagedMemoryService,skills:SkillService,rotation:RotationService,review:MemoryReviewService;
 let wires:Wire[],proposals:Array<Record<string,unknown>>,failMaintenance:boolean,maintenanceCalls:number;
 beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);dir=await mkdtemp('/tmp/yanlan-rotation-fixture-');});
@@ -39,14 +39,15 @@ beforeEach(async()=>{
   const response=(delta:unknown,finish='stop')=>new Response('data: '+JSON.stringify({choices:[{delta,finish_reason:finish}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   if(String(wire.messages[0].content).includes('这是内部维护任务')){
    maintenanceCalls++;if(failMaintenance)return new Response('fixture unavailable',{status:503});
-   if(maintenanceMode!=='normal'){
+   if(['reasoning-limit','reasoning-unknown','no-tools'].includes(maintenanceMode)){
     const limit=maintenanceMode==='reasoning-limit'||maintenanceMode==='reasoning-unknown';
     return new Response('data: '+JSON.stringify({choices:[{delta:limit?{reasoning_content:'fictional reasoning only'}:{content:'fictional incomplete answer'},finish_reason:maintenanceMode==='reasoning-limit'?'length':maintenanceMode==='reasoning-unknown'?null:'stop'}],usage:{prompt_tokens:100,completion_tokens:limit?2048:20,completion_tokens_details:{reasoning_tokens:limit?2039:0}}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
    }
    const task=(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE status='running' ORDER BY created_at DESC LIMIT 1")).rows[0];
    const start=wire.messages.findLastIndex((m:WireMessage)=>m.role==='user'),results=wire.messages.slice(start+1).filter((m:WireMessage)=>m.role==='tool').map((m:WireMessage)=>JSON.parse(m.content));
    let name='',args:unknown={};
-   if(!results.some((r:Record<string,unknown>)=>r.path==='SKILL.md')){name='skill_read';args={skill_id:skillId};}
+   if(maintenanceMode==='finish-before-skill'&&!results.length){name='maintenance_finish';args={summary:'fictional premature completion',source_ids:[],no_new_chat:false};}
+   else if(!results.some((r:Record<string,unknown>)=>r.path==='SKILL.md')){name='skill_read';args={skill_id:skillId};}
    else if(task.range_snapshot.source_ids.length&&wire.tools.some((x:{function:{name:string}})=>x.function.name==='maintenance_propose')&&!results.some((r:Record<string,unknown>)=>r.staged)&&proposals.length){name='maintenance_propose';args={proposals:proposals.map(p=>({...p,source_ids:[task.range_snapshot.source_ids[0]]}))};}
    else if(!results.some((r:Record<string,unknown>)=>r.saved)){name='maintenance_finish';args={summary:'fictional summary of this frozen range',source_ids:[],no_new_chat:task.range_snapshot.source_ids.length===0};}
    if(name)return response({tool_calls:[{index:0,id:'fictional-'+name+'-'+results.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]},'tool_calls');
@@ -312,4 +313,15 @@ it('official GLM maintenance uses the bounded policy on the wire while normal ch
  const maint=wires.filter(w=>w.messages[0]!.content.includes('这是内部维护任务'));expect(maint.length).toBeGreaterThan(0);for(const w of maint)expect(w).toMatchObject({max_tokens:16384,reasoning_effort:'low'});
  const snap=(await t.pool.query("SELECT runtime_snapshot FROM generation WHERE runtime_snapshot->>'maintenance_task_id'=$1",[task.id])).rows[0].runtime_snapshot;
  const b=snap.context_policy.budget;expect(b.inputTokens+b.outputReserve+b.safetyReserve+b.toolReserve+b.noticeReserve).toBe(b.windowTokens);expect(b.maintenance.verifiedOutputLimit).toBe(131072);
+});
+
+it('rejects premature finish before persisting it, lets the same real tool loop read Skill and recover without another Generation',async()=>{
+ await generate('fictional Skill guard source');maintenanceMode='finish-before-skill';
+ const task=await run();expect(task.status).toBe('completed');expect(task.attempts).toBe(1);expect(task.rotation_saved).toBe(true);
+ const generations=(await t.pool.query("SELECT id FROM generation WHERE runtime_snapshot->>'maintenance_task_id'=$1",[task.id])).rows;expect(generations).toHaveLength(1);
+ const calls=(await t.pool.query('SELECT tool_name,status,error_code,error_detail,result FROM tool_call WHERE generation_id=$1 ORDER BY call_seq',[generations[0].id])).rows;
+ expect(calls.map(c=>[c.tool_name,c.status])).toEqual([['maintenance_finish','failed'],['skill_read','completed'],['maintenance_finish','completed']]);
+ expect(calls[0].result).toBeNull();expect(calls[0].error_code).toBe('tool_error');expect(calls[0].error_detail.message).toContain('请先调用 skill_read');expect(calls[2].result.saved).toBe(true);
+ const part=(await t.pool.query('SELECT status,result FROM rotation_part_v1 WHERE task_id=$1',[task.id])).rows[0];expect(part.status).toBe('completed');expect(part.result.summary).toBe('fictional summary of this frozen range');
+ expect(Number((await t.pool.query('SELECT count(*) FROM memory_mutation_v03 WHERE agent_id=$1',[agent])).rows[0].count)).toBe(0);
 });

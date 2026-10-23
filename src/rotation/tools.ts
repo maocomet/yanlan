@@ -12,7 +12,7 @@ export function registerMaintenanceTools(registry:ToolRegistry,service:RotationS
  const review=new MemoryReviewService(service.db);
  for(const declaration of MAINTENANCE_TOOLS)registry.registerBuiltin(declaration.name,async(req,ctx)=>{
   try{
-   const row=(await service.db.execute(sql`SELECT g.runtime_snapshot,p.id AS part_id,p.task_id,p.phase,p.source_ids FROM tool_call c JOIN generation g ON g.id=c.generation_id JOIN rotation_part_v1 p ON p.generation_id=g.id JOIN rotation_task_v1 t ON t.id=p.task_id WHERE c.id=${ctx.toolCallId} AND c.tool_name=${req.toolName} AND c.status='running' AND g.agent_id=${ctx.agentId??''} AND g.status IN ('pending','running','streaming') AND t.status='running' AND NOT t.cancel_requested`)).rows[0];
+   const row=(await service.db.execute(sql`SELECT g.id AS generation_id,g.runtime_snapshot,p.id AS part_id,p.task_id,p.phase,p.source_ids FROM tool_call c JOIN generation g ON g.id=c.generation_id JOIN rotation_part_v1 p ON p.generation_id=g.id JOIN rotation_task_v1 t ON t.id=p.task_id WHERE c.id=${ctx.toolCallId} AND c.tool_name=${req.toolName} AND c.status='running' AND g.agent_id=${ctx.agentId??''} AND g.status IN ('pending','running','streaming') AND t.status='running' AND NOT t.cancel_requested`)).rows[0];
    const snapshot=row?.runtime_snapshot as {tools?:RuntimeToolDeclaration[];maintenance_task_id?:string}|undefined;
    if(!row||snapshot?.maintenance_task_id!==row.task_id||!snapshot?.tools?.some(t=>t.name===req.toolName))throw Error('unauthorized maintenance tool');
    const args=record(req.arguments);
@@ -22,8 +22,13 @@ export function registerMaintenanceTools(registry:ToolRegistry,service:RotationS
     const results=[];for(const p of args.proposals)results.push(await review.stage(String(row.task_id),p));return{status:'completed',result:{staged:true,formal_memory_modified:false,proposals:results}};
    }
    if(Object.keys(args).some(k=>!['summary','source_ids','no_new_chat'].includes(k))||typeof args.no_new_chat!=='boolean'||!Array.isArray(args.source_ids)||args.source_ids.some(id=>typeof id!=='string'||!(row.source_ids as string[]).includes(id)))throw Error('invalid task completion');
-   const summary=args.summary===''&&args.no_new_chat?'':boundedText(args.summary,6000);
    const task=await service.task(String(row.task_id));
+   if(task.range_snapshot!.source_ids.length){
+    const selected=String(record(task.snapshot.skill).id);
+    const read=await service.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${String(row.generation_id)} AND tool_name='skill_read' AND status='completed' AND arguments->>'skill_id'=${selected} LIMIT 1`);
+    if(!read.rows.length)return{status:'failed',error:{code:'tool_error',message:'尚未读取本阶段指定整理 Skill。请先调用 skill_read，参数 skill_id="'+selected+'"；读取成功后再调用 maintenance_finish。当前完成状态未保存，也未轮换。'}};
+   }
+   const summary=args.summary===''&&args.no_new_chat?'':boundedText(args.summary,6000);
    if(args.no_new_chat!==(task.range_snapshot!.source_ids.length===0))throw Error('no-new-chat must match frozen input');
    await service.db.execute(sql`UPDATE rotation_part_v1 SET result=${JSON.stringify({summary,source_ids:args.source_ids,no_new_chat:args.no_new_chat})}::jsonb WHERE id=${String(row.part_id)}`);
    return{status:'completed',result:{saved:true,formal_memory_modified:false}};

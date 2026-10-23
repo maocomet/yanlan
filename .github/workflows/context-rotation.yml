@@ -1,7 +1,7 @@
 name: Context rotation and memory review v1
 on:
   push:
-    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix']
+    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard']
   workflow_dispatch:
 permissions:
   contents: read
