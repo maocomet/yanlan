@@ -119,7 +119,7 @@ export class RotationRunner{
   if(budget<512)throw new AppError('validation_error',{message:'整理模型窗口不足'});
   const groups:NormalizedInputMessage[][]=[];let group:NormalizedInputMessage[]=[];let used=0;
   for(const round of task.range_snapshot!.rounds){
-   const messages=round.messages.map(m=>({messageId:m.messageId,role:m.role,content:`[冻结来源 ${m.messageId}]\n${m.content}`,parts:m.parts,historyAfter:m.historyAfter,isTrigger:false}));
+   const messages=round.messages.map(m=>({messageId:m.messageId,role:m.role,content:`[冻结来源 ${m.messageId}；整轮用户触发于 ${round.triggerCreatedAt??'未知'}；状态 ${round.status??'未知'}]\n${m.content}`,parts:m.parts,historyAfter:m.historyAfter,isTrigger:false}));
    for(const m of messages)for(const p of m.parts??[]){
     if(p.type==='derived_text'&&p.sourceText)p.text=p.sourceText;
     if(p.type==='derived_text'&&(p.metadata?.content_omitted||p.metadata?.raw_file_reference)&&!p.sourceText)throw new AppError('unsupported_attachment',{message:'附件原文未包含在冻结快照；不能假称完整整理'});

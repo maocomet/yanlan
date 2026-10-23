@@ -122,7 +122,7 @@ it('cross-midnight A scope uses trigger time and includes its complete later ans
  const old=await generate('昨日跨午夜虚构问答',cid,'2026-10-22T15:59:00Z');await generate('今天的新问答',cid,'2026-10-22T16:01:00Z');
  await rotation.save(agent,{enabled:true});const task=await rotation.enqueue(agent,'midnight','2026-10-22',new Date('2026-10-22T16:03:00Z'));
  await getRotationRunner(app)!.tick();const result=await rotation.task(task.id);expect(result.status).toBe('completed');expect(result.range_snapshot!.source_ids).toContain(old.mid);
- expect(JSON.stringify(result.range_snapshot)).toContain('昨日跨午夜');expect(JSON.stringify(result.range_snapshot)).not.toContain('今天的新问答');
+ expect(result.range_snapshot!.rounds[0]!.triggerCreatedAt).toBe('2026-10-22T15:59:00.000Z');expect(JSON.stringify(result.range_snapshot)).toContain('昨日跨午夜');expect(JSON.stringify(result.range_snapshot)).not.toContain('今天的新问答');
  const post=await generate('今天继续');const context=(await new GenerationRepository(t.db).findById(post.gid))!.runtimeSnapshot as RuntimeSnapshot;expect(JSON.stringify(context.context_messages)).toContain('今天的新问答');
 });
 it('review conflict, reject and immutable fixed-card deletion protection use actual memory CAS',async()=>{

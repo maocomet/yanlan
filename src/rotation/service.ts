@@ -13,7 +13,7 @@ import{beijingDay,dayBounds,shiftDay,DEFAULT_MANUAL_PROMPT,DEFAULT_MIDNIGHT_PROM
 import{record,boundedText}from'./review.js';
 export interface RotationConfig extends Record<string,unknown>{agent_id:string;conversation_id:string|null;skill_id:string|null;enabled:boolean;binding_revision:number;midnight_prompt:string;manual_prompt:string;next_target_day:string|null}
 export interface RotationTask extends Record<string,unknown>{id:string;agent_id:string;conversation_id:string;mode:'midnight'|'manual';target_day:string|null;status:string;stage:string;attempts:number;retry_count:number;lease_token:string|null;snapshot:Record<string,unknown>;range_snapshot:RangeSnapshot|null;cancel_requested:boolean;epoch_id:string|null}
-export interface RangeSnapshot{rounds:HistoryRound[];source_ids:string[];boundary_user_seq:number;frozen_at:string;date_start?:string;date_end?:string;version:string}
+export interface RangeSnapshot{rounds:Array<HistoryRound&{triggerCreatedAt?:string}>;source_ids:string[];boundary_user_seq:number;frozen_at:string;date_start?:string;date_end?:string;version:string}
 export const ACTIVE_TASKS=['queued','waiting','running','retry_wait'];
 export function history(db:DbClient){return new HistoryBuilder({generations:new GenerationRepository(db),links:new GenerationMessageLinkRepository(db),attachmentLinks:new GenerationAttachmentLinkRepository(db),toolCalls:new ToolCallRepository(db),events:new GenerationEventRepository(db)});}
 export function runtimeIdentity(value:unknown):string{const v=value as Record<string,unknown>|undefined;return computeCcConfigHash(v?{model:v.model,params:v.params,capabilities:v.capabilities,runtimeType:v.runtimeType,providerConnectionId:v.providerConnectionId,externalRuntimeConfigId:v.externalRuntimeConfigId}:null);}
@@ -76,7 +76,7 @@ export class RotationService{
    const active=await db.execute(sql`SELECT g.id FROM generation g JOIN generation_message_link l ON l.generation_id=g.id JOIN message m ON m.id=l.message_id WHERE g.conversation_id=${conv.id} AND g.status IN ('pending','running','streaming') AND l.is_trigger AND ${inScope} LIMIT 1`);
    if(active.rows.length)return null;
    const known=await history(db).build(conv.id,undefined,ids);const scope=new Set(ids);
-   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&scope.has(first.messageId);});
+   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&scope.has(first.messageId);}).map(r=>({...r,triggerCreatedAt:new Date(source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)!.created_at).toISOString()}));
    const linked=(await db.execute<{message_id:string}>(sql`SELECT DISTINCT l.message_id FROM generation_message_link l WHERE l.is_trigger AND l.message_id IN (${ids.length?sql.join(ids.map(id=>sql`${id}`),sql`,`):sql`NULL`})`)).rows;
    const hasLink=new Set(linked.map(l=>l.message_id));
    if(source.some(m=>!hasLink.has(m.id)))throw new AppError('invalid_state',{message:'范围内存在尚未提交生成的用户消息；原周期保留，请完成或删除未发送草稿后重试'});
