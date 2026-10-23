@@ -1,3 +1,4 @@
+import{modelToolResult}from'../context/tool-transcript.js';
 import{estimateTokens,estimateMessageTokens}from'../context/truncation.js';
 import type{RuntimeSnapshot}from'../chat/types.js';
 import {sql} from 'drizzle-orm';
@@ -117,18 +118,24 @@ export class SkillService {
     const version=(await this.db.execute(sql`SELECT version FROM skill_package_v1 WHERE id=${skill.id}`)).rows[0]?.version;
     if(version!==skill.version)throw new AppError('conflict',{message:'Frozen Skill version is no longer readable'});
     const path=name==='skill_read'?'SKILL.md':String(p.path),content=await this.readFile(skill.id,path),chars=Array.from(content);
-    let effectiveLimit=Number(limit);
+    const resources=name==='skill_read'?(await this.db.execute<{manifest:SkillRow['manifest']}>(sql`SELECT manifest FROM skill_package_v1 WHERE id=${skill.id}`)).rows[0]!.manifest.filter(f=>f.readable&&f.path!=='SKILL.md').slice(0,40).map(f=>f.path):undefined;
+    const resultFor=(size:number)=>({skill_id:skill.id,name:skill.name,version:skill.version,path,trust:'installed_reference_document',executable:false,unit:'unicode_codepoints',offset,total_chars:chars.length,effective_limit:size,budget_limited:size<Number(limit),text:chars.slice(Number(offset),Number(offset)+size).join(''),next_offset:Number(offset)+size<chars.length?Number(offset)+size:null,...(resources?{resources}:{})});
+    const requested=Math.min(Number(limit),Math.max(0,chars.length-Number(offset)));
+    let effectiveLimit=requested;
     const budget=row?.runtime_snapshot.context_policy?.budget.inputTokens;
     if(budget!==undefined){
-      const current=(await this.db.execute(sql`SELECT arguments,result FROM tool_call WHERE generation_id=${row!.generation_id} AND status='completed'`)).rows;
-      const spent=estimateTokens(row!.system_prompt_snapshot)+(row!.runtime_snapshot.context_messages??[]).reduce((n,m)=>n+estimateMessageTokens(m),0)+estimateTokens(JSON.stringify(current));
-      effectiveLimit=Math.min(effectiveLimit,Math.max(0,Math.floor((budget-spent-384)/2)));
-      if(effectiveLimit<64)throw new AppError('validation_error',{message:'当前上下文预算不足以继续读取 Skill；已读内容和 offset 保留，请在新的上下文中按需读取'});
+      // Count correction feedback and current arguments as well as successful results.
+      // The final wire guard remains authoritative; this is a conservative page allowance.
+      const current=(await this.db.execute(sql`SELECT id,tool_name,arguments,status,result,error_detail,model_result FROM tool_call WHERE generation_id=${row!.generation_id} AND status IN ('running','completed','failed')`)).rows;
+      const spent=estimateTokens(row!.system_prompt_snapshot)+(row!.runtime_snapshot.context_messages??[]).reduce((n,m)=>n+estimateMessageTokens(m)+16,0)+current.reduce((n,c)=>n+32+estimateTokens(String(c.tool_name))+estimateTokens(JSON.stringify(c.arguments??{}))+estimateTokens(typeof c.model_result==='string'?c.model_result:c.status==='running'?'':modelToolResult(c.result??c.error_detail??null,String(c.id))),0);
+      effectiveLimit=fitSkillPage(requested,budget-spent-512,size=>estimateTokens(modelToolResult(resultFor(size),'current')));
+      if(effectiveLimit<Math.min(64,requested)||estimateTokens(modelToolResult(resultFor(effectiveLimit),'current'))>budget-spent-512)throw new AppError('validation_error',{message:'当前上下文预算不足以继续读取 Skill；已读内容和 offset 保留，请在新的上下文中按需读取'});
     }
-
-    return{status:'completed',result:{skill_id:skill.id,name:skill.name,version:skill.version,path,trust:'installed_reference_document',executable:false,unit:'unicode_codepoints',offset,total_chars:chars.length,effective_limit:effectiveLimit,budget_limited:effectiveLimit<Number(limit),text:chars.slice(Number(offset),Number(offset)+effectiveLimit).join(''),next_offset:Number(offset)+effectiveLimit<chars.length?Number(offset)+effectiveLimit:null,
-      ...(name==='skill_read'?{resources:(await this.db.execute<{manifest:SkillRow['manifest']}>(sql`SELECT manifest FROM skill_package_v1 WHERE id=${skill.id}`)).rows[0]!.manifest.filter(f=>f.readable&&f.path!=='SKILL.md').slice(0,40).map(f=>f.path)}:{})}};
+    return{status:'completed',result:resultFor(effectiveLimit)};
    }catch(error){return{status:'failed',error:{code:'tool_error',message:error instanceof AppError?(error.userMessage??error.message):'Skill could not be read safely'}};}
   });
  }
 }
+
+/** Fit the actual serialized page, including metadata, using Unicode offsets. */
+export function fitSkillPage(requested:number,available:number,cost:(size:number)=>number):number{let low=0,high=requested;while(low<high){const mid=Math.ceil((low+high)/2);if(cost(mid)<=available)low=mid;else high=mid-1;}return low;}

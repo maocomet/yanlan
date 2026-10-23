@@ -2,11 +2,11 @@ import{it,expect}from'vitest';
 import{resolveContextBudget,resolveMaintenanceBudget}from'../src/context/budget.js';
 import{assertMaintenanceOutput,safeMaintenanceDiagnostics}from'../src/rotation/diagnostics.js';
 const base={model:'glm-5.3-flashx',baseUrl:'https://open.bigmodel.cn/api/paas/v4',params:{},capabilities:{},tools:[]};
-it('raises maintenance-only official GLM output without increasing the input window or altering user configuration',()=>{
+it('uses verified official GLM maintenance capacity without altering normal chat or user configuration',()=>{
  const normal=resolveContextBudget(base),before=structuredClone(base),policy=resolveMaintenanceBudget(base);
  expect(normal.outputReserve).toBe(2048);expect(policy.budget.outputReserve).toBe(16384);expect(policy.params).toEqual({max_tokens:16384,reasoning_effort:'low'});expect(base).toEqual(before);
- expect(policy.budget.windowTokens).toBe(normal.windowTokens);expect(policy.budget.inputTokens).toBeLessThan(normal.inputTokens);
- expect(policy.budget.inputTokens+policy.budget.outputReserve+policy.budget.toolReserve+policy.budget.safetyReserve+policy.budget.noticeReserve).toBe(normal.windowTokens);
+ expect(normal.windowTokens).toBe(32768);expect(policy.budget.windowTokens).toBe(1000000);expect(policy.budget.source).toBe('official-model-reference');
+ expect(policy.budget.inputTokens+policy.budget.outputReserve+policy.budget.toolReserve+policy.budget.safetyReserve+policy.budget.noticeReserve).toBe(policy.budget.windowTokens);
 });
 it('respects metadata ceilings, explicit output and small model windows; rejects known unsupported output',()=>{
  const small=resolveMaintenanceBudget({...base,contextLength:4096,rawMetadata:{max_output_tokens:1024}});expect(small.budget.outputReserve).toBe(1024);expect(small.budget.inputTokens).toBeGreaterThan(0);
@@ -33,4 +33,25 @@ it('diagnostics are a bounded allowlist with no private text or untrusted finish
 
 it('does not add API output parameters or reasoning controls to Claude maintenance sessions',()=>{
  const p=resolveMaintenanceBudget({runtimeType:'external',model:'claude-sonnet-4-6',params:{adapter:'claude-code'},capabilities:{},tools:[]});expect(p.params).toEqual({adapter:'claude-code'});expect(p.budget.outputReserve).toBe(2048);
+});
+
+it('reserves bounded tool growth within the input allowance, never inventing extra model capacity',async()=>{
+ const {maintenanceToolGrowthReserve}=await import('../src/context/budget.js');
+ expect(maintenanceToolGrowthReserve(11288)).toBe(3763);
+ expect(maintenanceToolGrowthReserve(1000000)).toBe(8192);
+ expect(maintenanceToolGrowthReserve(4096)).toBe(2048);
+});
+it('sizes pages from serialized Unicode content and metadata rather than halving the available token estimate',async()=>{
+ const {fitSkillPage}=await import('../src/skills/service.js');
+ const {estimateTokens}=await import('../src/context/truncation.js');
+ const chars=Array.from('猫🌙'.repeat(1100)),cost=(n:number)=>estimateTokens(JSON.stringify({text:chars.slice(0,n).join(''),resources:['references/fictional.md'],next_offset:n<chars.length?n:null}));
+ expect(fitSkillPage(chars.length,4000,cost)).toBe(chars.length);
+ const n=fitSkillPage(chars.length,500,cost);expect(cost(n)).toBeLessThanOrEqual(500);expect(cost(n+1)).toBeGreaterThan(500);
+ expect(fitSkillPage(200,0,cost)).toBe(0);
+});
+
+it('official reference never overrides smaller metadata or explicit manual windows',()=>{
+ const manual=resolveMaintenanceBudget({...base,capabilities:{context_window_mode:'manual',context_window_tokens:32768}});expect(manual.budget.windowTokens).toBe(32768);expect(manual.budget.source).toBe('explicit-configuration');
+ const metadata=resolveMaintenanceBudget({...base,contextLength:65536});expect(metadata.budget.windowTokens).toBe(65536);expect(metadata.budget.source).toBe('model-metadata');
+ const proxy=resolveMaintenanceBudget({...base,baseUrl:'https://reseller.example/v1'});expect(proxy.budget.windowTokens).toBe(32768);expect(proxy.budget.source).toBe('conservative-fallback');
 });

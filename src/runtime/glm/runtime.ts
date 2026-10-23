@@ -609,6 +609,7 @@ export class GlmRuntime implements ChatRuntime {
             signal: deps.signal,
             // 6.5：冻结声明（snapshot.tools）传入，runToolRound 据此填充 tool_kind / mcp_server_id。
             tools: req.tools,
+            maintenanceTask: req.maintenanceTask,
           });
           // 工具执行期 signal 取消 → 不 re-POST，产出唯一 generation.aborted（6.1 已同事务 cancelled 行）。
           // 注：await 后信号可能已变为 aborted，TS 对 `deps.signal?.aborted` 已按外层 if 收窄为 false，
@@ -617,6 +618,7 @@ export class GlmRuntime implements ChatRuntime {
             await this.emitAborted(ctx);
             break;
           }
+          if(outcome.maintenanceFinished)break; // Actual finish result is durable; no paid acknowledgement POST.
           messages = [...messages, ...outcome.messages];
           continue;
         }

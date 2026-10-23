@@ -24,4 +24,4 @@ export function assertMaintenanceOutput(d:MaintenanceDiagnostics,hasFinish:boole
  if(last&&(last.finish_reason==='length'||last.finish_reason==='max_tokens'||(!hasFinish&&d.output_limit!==null&&last.output_tokens!==null&&last.output_tokens>=d.output_limit)))throw new AppError('maintenance_output_exhausted',{message:'Maintenance output budget exhausted before successful completion',userMessage:'模型输出额度不足，未完成记忆整理'});
  if(!hasFinish)throw new AppError('maintenance_finish_missing',{message:'Missing persisted maintenance_finish',userMessage:'模型未通过完成工具保存整理结果，未执行轮换'});
 }
-export const MAINTENANCE_MESSAGES:Record<string,string>={maintenance_output_exhausted:'模型输出额度不足，未完成记忆整理',maintenance_finish_missing:'模型未通过完成工具保存整理结果，未执行轮换',maintenance_skill_unread:'模型没有实际读取指定 Skill，未执行轮换'};
+export const MAINTENANCE_MESSAGES:Record<string,string>={context_budget_exceeded:'整理输入及工具结果超过本轮上下文预算；未轮换，请调整可靠的模型窗口或缩小范围后重试',maintenance_output_exhausted:'模型输出额度不足，未完成记忆整理',maintenance_finish_missing:'模型未通过完成工具保存整理结果，未执行轮换',maintenance_skill_unread:'模型没有实际读取指定 Skill，未执行轮换'};

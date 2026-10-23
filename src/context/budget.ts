@@ -1,6 +1,6 @@
 import {DEFAULT_CONTEXT_TOKEN_BUDGET,estimateTokens}from'./truncation.js';
 import{AppError}from'../errors/AppError.js';
-export interface ContextBudget{source:'model-metadata'|'claude-model-reference'|'explicit-configuration'|'conservative-fallback';windowTokens:number;outputReserve:number;safetyReserve:number;toolReserve:number;noticeReserve:number;inputTokens:number;toolCount:number;estimation:'heuristic-not-tokenizer';warning?:string;maintenance?:{outputLimitSource:string;verifiedOutputLimit:number|null;reasoningEffort?:string}}
+export interface ContextBudget{source:'model-metadata'|'official-model-reference'|'claude-model-reference'|'explicit-configuration'|'conservative-fallback';windowTokens:number;outputReserve:number;safetyReserve:number;toolReserve:number;noticeReserve:number;inputTokens:number;toolCount:number;estimation:'heuristic-not-tokenizer';warning?:string;maintenanceToolGrowthReserve?:number;maintenance?:{outputLimitSource:string;verifiedOutputLimit:number|null;reasoningEffort?:string}}
 const positive=(v:unknown):number|undefined=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:undefined;
 export function validateContextConfiguration(caps:Record<string,unknown>):void{
  if(caps.context_window_mode!==undefined&&!['auto','manual'].includes(String(caps.context_window_mode)))throw new AppError('validation_error',{message:'Invalid context_window_mode',userMessage:'上下文模式必须为自动或手动'});
@@ -28,10 +28,15 @@ export function resolveContextBudget(input:{contextLength?:number|null;params:Re
 
 /** Maintenance-only policy. Do not infer a reseller's limits from a model name. */
 export function resolveMaintenanceBudget(input:Parameters<typeof resolveContextBudget>[0]&{baseUrl?:string|null;rawMetadata?:unknown}){
- const original=resolveContextBudget(input),params={...input.params};
- if(input.runtimeType==='external')return{budget:original,params};
+ const params={...input.params};
+ if(input.runtimeType==='external')return{budget:resolveContextBudget(input),params};
  let officialGlm=false;
  try{const u=new URL(input.baseUrl??'');officialGlm=u.protocol==='https:'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/api\/paas\/v4\/?$/.test(u.pathname)&&['open.bigmodel.cn','api.z.ai'].includes(u.hostname)&&/^glm-5\.3-flash(?:x)?$/.test(input.model??'');}catch{/* Unknown origin: no model-name capability assumption. */}
+ // Official standard API reference publishes 1M context. Use 1,000,000 conservatively;
+ // metadata and explicit manual settings still take priority, never infer reseller capacity.
+ const referencedWindow=officialGlm&&!positive(input.contextLength);
+ const effectiveInput={...input,...(referencedWindow?{contextLength:1000000}:{})};
+ const original=resolveContextBudget(effectiveInput);
  const raw=input.rawMetadata&&typeof input.rawMetadata==='object'?input.rawMetadata as Record<string,unknown>:{};
  const top=raw.top_provider&&typeof raw.top_provider==='object'?raw.top_provider as Record<string,unknown>:{};
  const metadata=positive(top.max_completion_tokens)??positive(raw.max_output_tokens)??positive(raw.max_completion_tokens);
@@ -46,7 +51,11 @@ export function resolveMaintenanceBudget(input:Parameters<typeof resolveContextB
  if(!explicit)params.max_tokens=selected;
  // This documented parameter is restricted to the official endpoint/model, maintenance only.
  if(officialGlm&&params.reasoning_effort===undefined)params.reasoning_effort='low';
- const budget=resolveContextBudget({...input,params});
+ const budget=resolveContextBudget({...effectiveInput,params});
+ if(referencedWindow&&budget.source==='model-metadata')budget.source='official-model-reference';
  budget.maintenance={outputLimitSource:source,verifiedOutputLimit:hardLimit??null,...(officialGlm?{reasoningEffort:String(params.reasoning_effort)}:{})};
  return{budget,params};
 }
+
+/** Leave bounded space for Skill pages, tool arguments/results and correction feedback. */
+export function maintenanceToolGrowthReserve(inputTokens:number):number{return Math.min(8192,Math.max(2048,Math.ceil(inputTokens/3)));}

@@ -17,7 +17,7 @@ import type {
  *   累积完成后按 index 升序产出完整工具调用（`function.arguments` 为 JSON 分片拼接后解析；
  *   解析失败保留原始字符串，防御）；
  * - `runToolRound`：对一批完整工具调用执行「`tool.started` → `deps.toolExecutor.execute` →
- *   `tool.completed` → 构造 assistant+tool 消息对」；结果只带摘要（6-8，`summarizeToolResult`），
+ *   `tool.completed` → 构造 assistant+tool 消息对」；结果按冻结预算完整回放，
  *   完整原始结果经 GET /tool-calls/:id 取；
  * - `toolContextToWireMessages`：把 6.1 retry 通道的 `NormalizedToolContextMessage[]`
  *   （父代 completed 工具结果，D3）转换为 OpenAI 兼容 wire 消息，供 `buildMessages` 追加。
@@ -122,6 +122,8 @@ export interface ToolRoundDeps {
    * 5.x / 6.2 既有路径零行为变化。
    */
   tools?: RuntimeToolDeclaration[];
+  /** Only persisted built-in maintenance completion may end the internal loop. */
+  maintenanceTask?: boolean;
 }
 
 /** 工具轮执行结果。 */
@@ -130,6 +132,7 @@ export interface ToolRoundOutcome {
   messages: Array<Record<string, unknown>>;
   /** 执行期间是否被 generation-scoped signal 取消（调用方据此**不 re-POST**）。 */
   aborted: boolean;
+  maintenanceFinished?: boolean;
 }
 
 /**
@@ -141,6 +144,7 @@ export interface ToolRoundOutcome {
  */
 export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRoundDeps): Promise<ToolRoundOutcome> {
   const messages: Array<Record<string, unknown>> = [];
+  let maintenanceFinished = false;
   const abortedAtStart = deps.signal?.aborted === true;
   // 6.5：从冻结声明构建 tool_name → {tool_kind, mcp_server_id} 内部元数据映射（仅携带元数据的声明入表）。
   const metaByName = new Map<string, { toolKind?: string; mcpServerId?: string }>();
@@ -193,8 +197,9 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
       status: result.status,
       ...(result.status === 'completed' ? { result: result.result } : { error: result.error }),
     });
+    if(deps.maintenanceTask && call.name==='maintenance_finish' && toolKind==='builtin' && result.status==='completed' && result.result && typeof result.result==='object' && (result.result as Record<string,unknown>).saved===true)maintenanceFinished=true;
     // assistant + tool 消息对（OpenAI 兼容 wire）：assistant 用 external id + 原始 arguments 串
-    // round-trip；tool 结果只带摘要（6-8，≤8KB，不撑爆上下文）。
+    // round-trip；tool 结果完整回放，由请求预算检查控制。
     messages.push({
       role: 'assistant',
       content: null,
@@ -212,7 +217,7 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
       content:modelResult,
     });
   }
-  return { messages, aborted: deps.signal?.aborted === true };
+  return { messages, aborted: deps.signal?.aborted === true, ...(maintenanceFinished?{maintenanceFinished:true}:{}) };
 }
 
 /** `NormalizedToolContextMessage.arguments` → OpenAI wire `function.arguments` JSON 串。 */

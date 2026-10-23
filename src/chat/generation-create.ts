@@ -1,5 +1,5 @@
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
-import{resolveContextBudget,resolveMaintenanceBudget}from'../context/budget.js';
+import{resolveContextBudget,resolveMaintenanceBudget,maintenanceToolGrowthReserve}from'../context/budget.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
@@ -148,6 +148,7 @@ export class GenerationCreateService {
     const metadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,config.model):undefined;
     const snapshot=toRuntimeSnapshot(config,backend,{tools});
     const policy=resolveMaintenanceBudget({runtimeType:config.runtimeType,model:config.model,contextLength:metadata?.contextLength,rawMetadata:metadata?.rawMetadata,baseUrl:snapshot.base_url,params:config.params as Record<string,unknown>??{},capabilities:config.capabilities as Record<string,unknown>??{},tools});
+    policy.budget.maintenanceToolGrowthReserve=maintenanceToolGrowthReserve(policy.budget.inputTokens);
     snapshot.params=policy.params;
     return{config,snapshot,budget:policy.budget,attachmentCapabilities:await this.resolveAttachmentCapabilities(config,backend)};
   }
