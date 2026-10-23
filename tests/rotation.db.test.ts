@@ -267,3 +267,13 @@ it('database running-task uniqueness prevents manual and midnight workers from o
  expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);const failed=results.find(r=>r.status==='rejected')as PromiseRejectedResult;expect(failed.reason.code).toBe('23505');
  expect((await t.pool.query("SELECT count(*)::int n FROM rotation_task_v1 WHERE conversation_id=$1 AND status='running'",[cid])).rows[0].n).toBe(1);
 });
+it('release creation gate prevents a new model request racing the idle check until the protected transaction ends',async()=>{
+ const msg=(await call('POST','/conversations/'+cid+'/messages',{content:'fictional release gate'})).message;
+ const gate=await t.pool.connect();let pending:Promise<unknown>|undefined;
+ try{
+  await gate.query('BEGIN');await gate.query("SET LOCAL lock_timeout='3s'; LOCK TABLE generation,cc_session_binding,cc_generation_run,rotation_task_v1 IN ACCESS EXCLUSIVE MODE");
+  expect((await gate.query("SELECT count(*)::int n FROM generation WHERE status IN ('pending','running','streaming')")).rows[0].n).toBe(0);
+  pending=call('POST','/conversations/'+cid+'/generations',{message_ids:[msg.id]});await new Promise(r=>setTimeout(r,100));expect(wires).toHaveLength(0);
+  await gate.query('ROLLBACK');const created=await pending as {generation:{generation_id:string}};await expect.poll(async()=>(await new GenerationRepository(t.db).findById(created.generation.generation_id))?.status).toBe('completed');expect(wires).toHaveLength(1);
+ }finally{await gate.query('ROLLBACK');gate.release();if(pending)await pending;}
+});

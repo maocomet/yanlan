@@ -9,7 +9,7 @@ export function registerRotationRoutes(app:FastifyInstance,service:RotationServi
  const review=new MemoryReviewService(service.db),base='/api/v1/agents/:agentId';
  async function auth(req:FastifyRequest,reply:FastifyReply){const user=requireSession(req).userId,agent=(req.params as {agentId:string}).agentId;await service.authorize(agent,user);reply.header('cache-control','private, no-store').header('pragma','no-cache').header('vary','Cookie');return{agent,user};}
  app.get(base+'/rotation',async(req,reply)=>{const{agent}=await auth(req,reply);return service.settings(agent);});
- app.put(base+'/rotation',async(req,reply)=>{const{agent}=await auth(req,reply);return{config:await service.save(agent,req.body)};});
+ app.put(base+'/rotation',async(req,reply)=>{const{agent}=await auth(req,reply);await service.save(agent,req.body);return service.settings(agent);});
  app.post(base+'/rotation/run',async(req,reply)=>{const{agent}=await auth(req,reply);if(record(req.body).confirm_cost!==true)throw new AppError('validation_error',{message:'需要确认目标、模型额度及上下文轮换效果'});const task=await service.enqueue(agent,'manual');queueMicrotask(()=>{void getRunner()?.tick().catch(()=>undefined);});reply.code(202);return{task:service.dto(task)};});
  app.get(base+'/rotation/runs',async(req,reply)=>{const{agent}=await auth(req,reply);return service.runs(agent,(req.query as {before?:string}).before);});
  app.get(base+'/rotation/runs/:id',async(req,reply)=>{const{agent}=await auth(req,reply),t=await service.task((req.params as {id:string}).id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});return{task:service.dto(t)};});
