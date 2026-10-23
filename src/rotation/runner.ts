@@ -169,6 +169,7 @@ export class RotationRunner{
   });return id;
  }
  private async validatePart(task:RotationTask,part:Part){
+  const failedProposal=await this.service.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${part.generation_id} AND tool_name='maintenance_propose' AND status<>'completed' LIMIT 1`);if(failedProposal.rows.length)throw new AppError('validation_error',{message:'有记忆提案未成功保存，不能轮换当前周期'});
   if(!part.result)throw new AppError('invalid_state',{message:'模型未通过工具持久化整理完成状态'});
   if(task.range_snapshot!.source_ids.length){
    const read=await this.service.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${part.generation_id} AND tool_name='skill_read' AND status='completed' AND arguments->>'skill_id'=${String(record(task.snapshot.skill).id)} LIMIT 1`);
