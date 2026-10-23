@@ -3,7 +3,7 @@ import pg from 'pg';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { createDb, type Database } from '../db/db.js';
 import { createSecretStore, type SecretStore } from '../secret/index.js';
-import { buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
+import { getRotationRunner, buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
 import { AuditLogRepository } from '../repository/audit-log.js';
 import { BridgeGenerationRegistry, PrivateToolRuntimeServer, PrivateToolRuntimeService } from '../mcp-bridge/index.js';
 
@@ -106,5 +106,6 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
     app.log.info({ servers: h.servers, toolsSeen: h.toolsSeen }, 'startup MCP tool registry hydration complete');
   }
 
+  if(!config.readOnlyMode)getRotationRunner(app)?.start();
   return app;
 }

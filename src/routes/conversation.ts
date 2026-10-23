@@ -84,6 +84,7 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
           throw new AppError('not_found', { message: 'fork source conversation not found for this agent' });
         }
         forkSource = await deps.ccSessionBindingRepo.findByConversation(body.forked_from_conversation_id);
+        if(sourceConversation.currentEpochId&&forkSource?.contextEpochId!==sourceConversation.currentEpochId)throw new AppError('invalid_state',{message:'源聊天已轮换，请先在源聊天发送消息建立新 Session，再分叉。'});
         if (forkSource?.ccSessionId === null || forkSource?.ccSessionId === undefined) {
           throw new AppError('invalid_state', { message: 'fork source has no captured CC session' });
         }

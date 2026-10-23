@@ -132,10 +132,17 @@ export class ManagedMemoryService {
     )
       fail("工具权限非法");
     const config = { memory: o.memory, tools };
-    await this.db.execute(
+    await this.db.transaction(async db=>{
+      await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agentId} FOR UPDATE`);
+    await db.execute(
       sql`INSERT INTO agent_settings_v03(agent_id,config) VALUES(${agentId},${JSON.stringify(config)}::jsonb) ON CONFLICT(agent_id) DO UPDATE SET config=excluded.config,updated_at=now()`,
     );
-    if (o.memory === "managed") await this.ensureFixed(agentId);
+    if(o.memory==='off'){
+      await db.execute(sql`UPDATE rotation_config_v1 SET enabled=false,updated_at=now() WHERE agent_id=${agentId}`);
+      await db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,updated_at=now() WHERE agent_id=${agentId} AND status IN ('queued','waiting','retry_wait','running')`);
+    }
+    if (o.memory === "managed") await new ManagedMemoryService(db).ensureFixed(agentId);
+    });
     return config as AgentSettings;
   }
   private async agent(id: string, db: DbClient = this.db): Promise<void> {

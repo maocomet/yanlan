@@ -17,6 +17,7 @@ export class CcSessionBindingRepository extends BaseRepository {
       .onConflictDoUpdate({
         target: ccSessionBinding.conversationId,
         set: {
+          contextEpochId:input.contextEpochId,
           ccSessionId: input.ccSessionId,
           processId: input.processId,
           configHash: input.configHash,

@@ -89,11 +89,13 @@ export class GenerationRepository extends BaseRepository {
    * 某会话全部 **completed** Generation，按 `(created_at, id)` 升序（因果轮次序）。
    * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
    */
-  async listCompletedByConversation(conversationId: string): Promise<GenerationRow[]> {
+  async listCompletedByConversation(conversationId: string,triggerIds?:string[]): Promise<GenerationRow[]> {
+    if(triggerIds?.length===0)return[];
+    const scope=triggerIds?sql`EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${sql.join(triggerIds.map(id=>sql`${id}`),sql`,`)}))`:sql`true`;
     return this.db
       .select()
       .from(generation)
-       .where(and(eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
+       .where(and(scope,eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
         (${generation.runtimeSnapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
           SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id
           LEFT JOIN chat_turn_selection s ON s.message_id=l.message_id

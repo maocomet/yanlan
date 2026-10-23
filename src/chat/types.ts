@@ -22,6 +22,9 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
+  context_epoch_id?:string;
+  maintenance_task_id?:string;
+  maintenance_part_id?:string;
   /** Private frozen retry observations, excluded from public DTOs. */
   retry_tool_context?:import('../runtime/types.js').NormalizedToolContextMessage[];
   context_policy?:{nativeHistoryCompleteness?:'database-reconstruction-only';legacyInitialization?:boolean;runtimeContextMode?:'cli-managed-existing-session'|'server-history-replay';budget:import('../context/budget.js').ContextBudget;droppedRounds?:number;retainedRounds?:number;compressedAttachments?:number;truncatedMessageCount:number};

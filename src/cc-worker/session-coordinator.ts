@@ -13,7 +13,7 @@ export interface FrozenCcSessionPlan {
   clearActiveSession?: boolean;
   /** Private immutable pre-rotation binding, never returned by public DTOs. */
   previousBinding?:Record<string,unknown>;
-  rebuildReason?:'configuration_changed';
+  rebuildReason?:'configuration_changed'|'context_epoch_changed';
 }
 
 export function computeCcConfigHash(value: unknown): string {

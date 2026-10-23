@@ -78,6 +78,7 @@ export interface HistoryMessage {
 
 /** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
 export interface HistoryRound {
+  visibleMessageIds?:string[];
   status?:string;
   generationId: string;
   messages: HistoryMessage[];

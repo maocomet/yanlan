@@ -47,8 +47,8 @@ export class HistoryBuilder {
    * 恢复该会话过去 **completed** Generation 的因果历史（旧轮在前）。
    * `excludeGenerationId` 防御排除指定 Generation（其 link 不计入历史）。
    */
-  async build(conversationId: string, excludeGenerationId?: string): Promise<HistoryRound[]> {
-    const gens = await this.deps.generations.listCompletedByConversation(conversationId);
+  async build(conversationId: string, excludeGenerationId?: string,triggerIds?:string[]): Promise<HistoryRound[]> {
+    const gens = await this.deps.generations.listCompletedByConversation(conversationId,triggerIds);
     const rounds: HistoryRound[] = [];
     for (const g of gens) {
       if (excludeGenerationId !== undefined && g.id === excludeGenerationId) continue;
@@ -84,8 +84,8 @@ export class HistoryBuilder {
       }
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
-        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
-      }else rounds.push({ status:g.status,generationId: g.id, messages });
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({visibleMessageIds:links.filter(l=>l.messageDeletedAt===null).map(l=>l.messageId),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({visibleMessageIds:links.filter(l=>l.messageDeletedAt===null).map(l=>l.messageId), status:g.status,generationId: g.id, messages });
     }
     return rounds;
   }

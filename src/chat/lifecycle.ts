@@ -780,6 +780,7 @@ export class GenerationLifecycleService {
     if (partsByMessage === null) return;
 
     const request: NormalizedGenerateRequest = {
+      maintenanceTask:!!snapshot.maintenance_task_id,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
@@ -857,7 +858,7 @@ export class GenerationLifecycleService {
       gen,
       request,
       toolCallRepo: this.deps.toolCallRepo,
-      syncNotifier: this.deps.syncNotifier,
+      syncNotifier: snapshot.maintenance_task_id?undefined:this.deps.syncNotifier,
       log: runLog ?? this.bindLog(gen),
     });
 
@@ -1030,6 +1031,7 @@ export class GenerationLifecycleService {
     log: Partial<LifecycleLogger> | undefined,
   ): GenerationLifecycleSink {
     const placeholderRequest: NormalizedGenerateRequest = {
+      maintenanceTask:!!snapshot.maintenance_task_id,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
@@ -1050,7 +1052,7 @@ export class GenerationLifecycleService {
       gen,
       request: placeholderRequest,
       toolCallRepo: this.deps.toolCallRepo,
-      syncNotifier: this.deps.syncNotifier,
+      syncNotifier: snapshot.maintenance_task_id?undefined:this.deps.syncNotifier,
       log,
     });
   }

@@ -1,3 +1,4 @@
+import{filterEpochHistory,epochTriggerIds}from'../rotation/epoch.js';
 import{fitAttachmentMessages}from'./attachment-reference.js';
 import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository,ToolCallRepository,GenerationEventRepository} from '../repository/index.js';
 import type {DbClient} from '../db/db.js';
@@ -36,6 +37,7 @@ import type { ContextAssembled, ContextAssembleInput } from './types.js';
 
 /** ContextAssembler 依赖（窄接口，可注入真实仓储或测试 fake）。 */
 export interface ContextAssemblerDeps {
+  client?:DbClient;
   agentProfile: Pick<AgentProfileRepository, 'getByAgent'>;
   triggerSelector: TriggerSelector;
   historyBuilder: HistoryBuilder;
@@ -51,7 +53,7 @@ export class ContextAssembler {
 
   /** Bind all context reads to the same edit/create transaction. */
   withClient(client:DbClient):ContextAssembler {
-    return new ContextAssembler({agentProfile:new AgentProfileRepository(client),
+    return new ContextAssembler({client,agentProfile:new AgentProfileRepository(client),
       triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
       historyBuilder:new HistoryBuilder({toolCalls:new ToolCallRepository(client),events:new GenerationEventRepository(client),generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
       ...(this.deps.attachmentParts ? {attachmentParts:{loadPlainText:this.deps.attachmentParts.loadPlainText,messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
@@ -80,7 +82,8 @@ export class ContextAssembler {
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
 
-    const rounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId);
+    const completeRounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId,this.deps.client?await epochTriggerIds(this.deps.client,input.conversationId):undefined);
+    const rounds=this.deps.client?await filterEpochHistory(this.deps.client,input.conversationId,completeRounds):completeRounds;
     // Recover old omitted text internally only, from the hash-verified original; no extra model tool.
     if(this.deps.attachmentParts?.loadPlainText){
       const parts=rounds.flatMap(r=>r.messages.flatMap(m=>m.parts??[])).filter((p):p is Extract<NormalizedContentPart,{type:'derived_text'}>=>p.type==='derived_text'&&!!p.metadata?.raw_file_reference);

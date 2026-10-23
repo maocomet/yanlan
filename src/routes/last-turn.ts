@@ -1,3 +1,4 @@
+import{assertCurrentEpoch}from'../rotation/epoch.js';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../db/db.js';
@@ -199,6 +200,7 @@ export function registerLastTurnRoutes(
           throw new AppError('invalid_state', {
             message: 'invalid reply version',
           });
+        await assertCurrentEpoch(client,id,target.runtimeSnapshot as {context_epoch_id?:string});
         const triggers = (
           await new GenerationMessageLinkRepository(
             client,

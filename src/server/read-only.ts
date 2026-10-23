@@ -10,8 +10,9 @@ export async function startReadOnlyApp(config:AppConfig=loadConfig()):Promise<Fa
  if(!config.databaseUrl)throw Error('Read-only fallback requires its existing database');
  const connection=new URL(config.databaseUrl);
  // Override even an existing libpq options parameter; deployment credentials remain server-side.
- connection.searchParams.set('options','-c default_transaction_read_only=on');
- const pool=new pg.Pool({connectionString:connection.href,max:5,options:'-c default_transaction_read_only=on',connectionTimeoutMillis:10000});
+ const options=(connection.searchParams.get('options')??'')+' -c default_transaction_read_only=on';
+ connection.searchParams.set('options',options);
+ const pool=new pg.Pool({connectionString:connection.href,max:5,options,connectionTimeoutMillis:10000});
  const app=buildApp({config:{...config,readOnlyMode:true},db:createDb(pool),logger:false,
    secretStore:config.secretMasterKey?createSecretStore(config.secretMasterKey):undefined});
  app.addHook('onClose',async()=>{await pool.end();});

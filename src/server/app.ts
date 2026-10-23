@@ -1,3 +1,8 @@
+import type{RuntimeSnapshot}from'../chat/types.js';
+import{RotationService}from'../rotation/service.js';
+import{RotationRunner}from'../rotation/runner.js';
+import{registerRotationRoutes}from'../rotation/routes.js';
+import{registerMaintenanceTools}from'../rotation/tools.js';
 import { SkillService, SKILL_TOOL_NAMES } from '../skills/service.js';
 import { registerSkillRoutes } from '../skills/routes.js';
 import { DiagnosticErrors } from './diagnostic-errors.js';
@@ -159,6 +164,8 @@ import { registerTestRoutes } from './__test/routes.js';
 import { registerAppUiRoutes } from './app-ui.js';
 
 /** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
+export const APP_ROTATION_RUNNER=Symbol.for('yanlan.app.rotationRunner');
+export function getRotationRunner(app:FastifyInstance):RotationRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]as RotationRunner|undefined;}
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
 
 /** v0.2 Gate 6 §8.4：`sync.updated` 全局通知总线挂在 app 上的 key（测试 / 扩展取用）。 */
@@ -635,6 +642,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerSkillRoutes(app, skills, { sync: syncNotifier, fetcher: opts.skillFetch });
     const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
+    const rotation=new RotationService(opts.db,skills,managedMemory);
+    let rotationRunner:RotationRunner|undefined;
+    registerRotationRoutes(app,rotation,()=>rotationRunner);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);
     app.get("/api/v1/agents/:agentId/tool-catalog", async (req) => {
@@ -806,11 +816,19 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
       skills.register(toolRegistry);
+      registerMaintenanceTools(toolRegistry,rotation);
       registerHistoryTools(toolRegistry,opts.db);
       registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
       const delegate = opts.toolExecutor ?? new UnifiedToolExecutor({ registry: toolRegistry });
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
+        const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
+        if(bound?.maintenance_task_id){
+          const permitted=bound.tools?.some(t=>t.name===call.toolName)&&['skill_list','skill_read','skill_read_resource','memory_get','memory_search','social_person_search','social_person_get','social_event_search','maintenance_propose','maintenance_finish'].includes(call.toolName);
+          if(!permitted)return{status:'failed',error:{code:'tool_error',message:'内部整理只允许受控读取与待审核提案，不允许直接写入正式记忆或执行其他工具'}};
+          return delegate.execute(call,ctx);
+        }
+        if(call.toolName.startsWith('maintenance_'))return{status:'failed',error:{code:'tool_error',message:'此工具仅限内部维护任务'}};
         // Skill handlers verify the persisted active tool_call and its frozen grant/version, not live grants.
         if ((SKILL_TOOL_NAMES as readonly string[]).includes(call.toolName)) return delegate.execute(call,ctx);
         const allowed = ctx?.agentId ? await resolveTools(ctx.agentId) : [];
@@ -936,6 +954,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
+      beforeNormal:(conversationId)=>rotationRunner?.beforeNormal(conversationId)??Promise.resolve(),
       tx,
       conversationRepo,
       generationRepo,
@@ -985,6 +1004,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       executor,
       log: app.log,
     });
+    if(lifecycle&&abortService){
+      rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools});
+      (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
+      app.addHook('onClose',()=>rotationRunner!.close());
+    }
     registerGenerationRoutes(app, {
       createService: generationCreateService,
       retryService,

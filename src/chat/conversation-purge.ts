@@ -8,6 +8,7 @@ export async function purgeConversation(client: DbClient, id: string, userId: st
   options: { requireArchived: boolean; requestId: string; ip: string }): Promise<void> {
       const repo = new ConversationRepository(client), conv = await repo.lockById(id);
       if (!conv) return; // Idempotent repeated deletion; no message can be recreated by this route.
+      if((await client.execute(sql`SELECT id FROM rotation_task_v1 WHERE conversation_id=${id} AND status='running' LIMIT 1`)).rows.length)throw new AppError('invalid_state',{message:'请先取消或等待当前整理完成，再删除聊天'});
       await client.execute(sql`SELECT user_id FROM user_preferences WHERE user_id=${userId} FOR UPDATE`);
       const pref = await new UserPreferencesRepository(client).getByUser(userId);
       const diary = (pref?.data as Record<string, unknown> | undefined)?.diary_v1 as { conversations?: Record<string, { archived?: boolean }> } | undefined;

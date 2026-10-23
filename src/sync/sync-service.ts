@@ -171,7 +171,7 @@ export class SyncService {
 
   /** 会话列表 + 每会话未删消息数（单用户数据量小，全量可接受）。 */
   private async conversations(where?: ReturnType<typeof sql>): Promise<SyncConversationDto[]> {
-    const convRows = await this.db.select().from(conversation).where(where);
+    const convRows = await this.db.select().from(conversation).where(and(sql`${conversation.internalTaskId} IS NULL`,where));
     const ids = convRows.map((c) => c.id);
     const counts = new Map<string, number>();
     if (ids.length > 0) {

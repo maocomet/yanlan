@@ -80,6 +80,7 @@ export function registerAgentRoutes(app: FastifyInstance, deps: AgentRouteDeps):
       const owner=await new UserAccountRepository(client).getPrimary();
       if(owner?.id!==session.userId)throw new AppError('forbidden',{message:'owner required'});
       await client.execute(sql`SELECT id FROM ai_actor WHERE id=${id} FOR UPDATE`);
+      if((await client.execute(sql`SELECT id FROM memory_review_v1 WHERE agent_id=${id} AND status='pending' LIMIT 1`)).rows.length)throw new AppError('invalid_state',{message:'请先审核湖泊中的待处理提案，再删除伙伴'});
       const actor=await new ActorRepository(client).findById(id);
       if(!actor)return;
       const chats=await client.execute<{id:string}>(sql`SELECT id FROM conversation WHERE agent_id=${id} ORDER BY id FOR UPDATE`);

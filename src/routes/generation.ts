@@ -74,6 +74,8 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;return safe;})}),
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
+  delete publicSnapshot.maintenance_task_id;
+  delete publicSnapshot.maintenance_part_id;
   delete publicSnapshot.context_messages;
   delete publicSnapshot.retry_tool_context;
   if (snapshot.memory_recall === undefined) return publicSnapshot;

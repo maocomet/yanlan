@@ -53,6 +53,7 @@ export class ConversationRepository extends BaseRepository {
     const [row] = await this.db
       .insert(conversation)
       .values({
+        internalTaskId:input.internalTaskId,
         id: input.id ?? ulid(),
         agentId: input.agentId,
         title: input.title,
@@ -90,7 +91,7 @@ export class ConversationRepository extends BaseRepository {
     const rows = await this.db
       .select()
       .from(conversation)
-      .where(and(eq(conversation.agentId, agentId), cursor !== undefined ? cursorCond(cursor) : undefined))
+      .where(and(eq(conversation.agentId, agentId),sql`${conversation.internalTaskId} IS NULL`, cursor !== undefined ? cursorCond(cursor) : undefined))
       .orderBy(sql`${lastMessageSortKey()} desc` , desc(conversation.id))
       .limit(limit + 1);
 

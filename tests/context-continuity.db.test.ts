@@ -42,7 +42,7 @@ async function call(method:'GET'|'POST'|'PUT',url:string,payload?:unknown){const
 async function generate(content:string,attachmentIds?:string[]){const m=(await call('POST',`/conversations/${cid}/messages`,{content,...(attachmentIds?{attachment_ids:attachmentIds}:{})})).message;
  const g=(await call('POST',`/conversations/${cid}/generations`,{message_ids:[m.id]})).generation.generation_id;
  await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[g])).rows[0].status,{timeout:10000}).toBe('completed');return {gid:g,mid:m.id};}
-it('initializes ALWAYS once and reconstructs second-round frozen RECALL through five actual provider requests',async()=>{
+it('refreshes confirmed ALWAYS without duplicating it and reconstructs frozen RECALL through five provider requests',async()=>{
  const anchor=(await s.anchors(agent))[0]!;await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version,content:'fictional-always-v1'},'user:fixture');
  const memory=await s.mutate(agent,'create',{section:'DAILY',title:'virtual recall',content:'fictional-recall-v1',keywords:['pebble'],read_policy:'RECALL'},'user:fixture')as{id:string;version:number};
  const ensure=vi.spyOn(ManagedMemoryService.prototype,'ensureFixed');
@@ -50,12 +50,12 @@ it('initializes ALWAYS once and reconstructs second-round frozen RECALL through 
  await generate('round one');await s.mutate(agent,'update',{id:anchor.id,expected_version:anchor.version+1,content:'fictional-always-v2'},'user:fixture');
  const second=await generate('round two pebble');await s.mutate(agent,'update',{id:memory.id,expected_version:memory.version,content:'fictional-recall-v2'},'user:fixture');
  await generate('round three');await generate('round four');await generate('round five pebble');
- expect(ensure).toHaveBeenCalledTimes(1);expect(wires).toHaveLength(5);
- for(const wire of wires){const text=JSON.stringify(wire);expect(text).toContain('fictional-always-v1');expect(text).not.toContain('fictional-always-v2');expect(text.split('fictional-always-v1')).toHaveLength(2);}
+ expect(ensure).toHaveBeenCalledTimes(5);expect(wires).toHaveLength(5);
+ for(const [index,wire]of wires.entries()){const text=JSON.stringify(wire),version=index===0?'fictional-always-v1':'fictional-always-v2';expect(text).toContain(version);expect(text).not.toContain(index===0?'fictional-always-v2':'fictional-always-v1');expect(text.split(version)).toHaveLength(2);}
  expect(JSON.stringify(wires[2])).toContain('fictional-recall-v1');expect(JSON.stringify(wires[3])).toContain('fictional-recall-v1');
  expect(JSON.stringify(wires[4])).toContain('fictional-recall-v2');expect(JSON.stringify(wires[4])).toContain('fictional-recall-v1');
  const secondSnapshot=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[second.gid])).rows[0].runtime_snapshot;
- expect(secondSnapshot.memory_recall.initializedThisGeneration).toBe(false);
+ expect(secondSnapshot.memory_recall.initializedThisGeneration).toBe(true);
  const publicView=await call('GET','/generations/'+second.gid);expect(JSON.stringify(publicView)).not.toContain('fictional-always-v1');expect(publicView.generation.runtime_snapshot.context_messages).toBeUndefined();
 });
 it('rolls back initialization with rejected or failing first generation and serializes concurrent first creation',async()=>{

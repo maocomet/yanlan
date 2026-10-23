@@ -608,7 +608,7 @@ export class OpenRouterRuntime implements ChatRuntime {
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / 读取中断 → abort/error）
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
-        if (wantsTools && rounds < MAX_TOOL_ROUNDS && !ctx.abortRequested && deps.signal?.aborted !== true) {
+        if (wantsTools && rounds < (req.maintenanceTask?24:MAX_TOOL_ROUNDS) && !ctx.abortRequested && deps.signal?.aborted !== true) {
           // 纯工具轮（无文本）时 generation.started 尚未发射——先补发，保证 generation.started 先于 tool 事件。
           await this.emitGenerationStarted(ctx);
           const outcome = await runToolRound(round.toolCalls, {

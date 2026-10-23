@@ -217,6 +217,7 @@ export interface RuntimeToolDeclaration {
 }
 
 export interface NormalizedGenerateRequest {
+  maintenanceTask?:boolean;
   requestId?: string;
   contextTokenBudget?:number;
   outputTokenReserve?:number;

@@ -1,3 +1,4 @@
+import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
 import{resolveContextBudget}from'../context/budget.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
@@ -70,6 +71,7 @@ export interface GenerationCreateLogger {
 }
 
 export interface GenerationCreateDeps {
+  beforeNormal?:(conversationId:string)=>Promise<void|(()=>void)>;
   tx: Pick<TransactionManager,"tx">;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
   generationRepo: Pick<GenerationRepository, 'findActiveByConversation'>;
@@ -139,6 +141,15 @@ export function isSingleActiveViolation(err: unknown): boolean {
 export class GenerationCreateService {
   constructor(private readonly deps: GenerationCreateDeps) {}
 
+  async freezeForMaintenance(agentId:string,tools:RuntimeToolDeclaration[]){
+    const config=await this.deps.runtimeConfigRepo.findByAgent(agentId);
+    if(!config||(config.capabilities as Record<string,unknown>)?.tools===false)throw new AppError('provider_unconfigured',{message:'整理需要已配置且支持工具的模型'});
+    const backend=await this.resolveBackend(config);
+    const metadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,config.model):undefined;
+    const budget=resolveContextBudget({runtimeType:config.runtimeType,model:config.model,contextLength:metadata?.contextLength,params:config.params as Record<string,unknown>??{},capabilities:config.capabilities as Record<string,unknown>??{},tools});
+    return{config,snapshot:toRuntimeSnapshot(config,backend,{tools}),budget,attachmentCapabilities:await this.resolveAttachmentCapabilities(config,backend)};
+  }
+
   async inspectLastTurn(
     conversationId: string,
     messageId: string,
@@ -191,9 +202,15 @@ export class GenerationCreateService {
     content?: string;
     expectedVersion: number;
   }) {
+    const release=await this.deps.beforeNormal?.(input.conversationId);
+    try{return await this.regeneratePrepared(input);}finally{release?.();}
+  }
+  private async regeneratePrepared(input: {conversationId:string;messageId:string;expectedContent:string;content?:string;expectedVersion:number}) {
     // Revalidate after abort under the same lock as normal message creation.
     let result!: GenerationCreateResult;
     await this.deps.tx.tx(async (client) => {
+      const owner=await new ConversationRepository(client).findById(input.conversationId);
+      if(owner)await client.execute(sql`SELECT id FROM ai_actor WHERE id=${owner.agentId} FOR UPDATE`);
       const conv = await new ConversationRepository(client).lockById(
         input.conversationId,
       );
@@ -223,6 +240,8 @@ export class GenerationCreateService {
         throw new AppError('generation_in_progress', {
           message: 'abort not complete',
         });
+      const prior=(await client.execute(sql`SELECT g.runtime_snapshot FROM chat_turn_selection t JOIN generation g ON g.id=t.generation_id WHERE t.message_id=${input.messageId}`)).rows[0];
+      if(prior)await assertCurrentEpoch(client,input.conversationId,prior.runtime_snapshot as RuntimeSnapshot);
       await assertSingleTriggerSource(client, input.messageId);
       await assertTurnVersion(client, input.messageId, input.expectedVersion);
       const messages = new MessageRepository(client),
@@ -285,7 +304,13 @@ export class GenerationCreateService {
 
   async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
     if(this.deps.contextClient)return this.createPrepared(input);
+    const release=await this.deps.beforeNormal?.(input.conversationId);
+    try{return await this.createNormal(input);}finally{release?.();}
+  }
+  private async createNormal(input:GenerationCreateInput):Promise<GenerationCreateResult>{
     const result=await this.deps.tx.tx(async client=>{
+      const owner=await new ConversationRepository(client).findById(input.conversationId);
+      if(owner)await client.execute(sql`SELECT id FROM ai_actor WHERE id=${owner.agentId} FOR UPDATE`);
       await new ConversationRepository(client).lockById(input.conversationId);
       const nested=new GenerationCreateService({...this.deps,contextClient:client,tx:{tx:fn=>fn(client)},
         conversationRepo:new ConversationRepository(client),generationRepo:new GenerationRepository(client),
@@ -376,39 +401,24 @@ export class GenerationCreateService {
       .map((m) => m.content)
       .join('\n');
     const client=this.deps.contextClient!;
-    let initialized=(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
-    if(!initialized&&runtimeConfig.runtimeType==='external'&&(runtimeConfig.params as Record<string,unknown>)?.adapter==='claude-code'){
-      const binding=await this.deps.ccSessionBindingRepo?.findByConversation(input.conversationId);
-      if(binding?.forkedFromConversationId){
-        const parent=await new ConversationRepository(client).findById(binding.forkedFromConversationId);
-        if(parent?.agentId===conv.agentId&&!parent.deletedAt&&parent.memoryInitialization){
-          initialized=structuredClone(parent.memoryInitialization) as NonNullable<typeof initialized>;
-          await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(initialized)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
-        }
-      }
+    const epoch=await currentEpoch(client,input.conversationId);
+    if(epoch){const oldTriggers=await client.execute(sql`SELECT id FROM message WHERE conversation_id=${input.conversationId} AND id IN (${sql.join(assembled.triggerMessageIds.map(id=>sql`${id}`),sql`,`)}) AND conversation_seq<=${epoch.boundary_user_seq} LIMIT 1`);if(oldTriggers.rows.length)throw new AppError('invalid_state',{message:'旧周期消息不支持重新生成，请继续发送新消息'});}
+
+    const initialized=(epoch?epoch.memory_initialization:(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization) as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
+    // Formal ALWAYS is live between normal generations; immutable generation snapshots are never rewritten.
+    let memoryRecall=this.deps.memoryRecall===undefined?undefined:await this.deps.memoryRecall.recall({includeAlways:true,fullAlways:true,
+      agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
+      triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations},client);
+    const alwaysPrompt=memoryRecall?.promptSections?.always??'';
+    const first=!initialized||initialized.prompt!==alwaysPrompt;
+    const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
+    if(first){
+      if(epoch)await client.execute(sql`UPDATE context_epoch_v1 SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${epoch.id}`);
+      else await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${input.conversationId}`);
     }
-    // Existing sessions inherit their earliest recorded initialization, never today's memory.
-    const legacy=initialized?undefined:(await client.execute(sql`SELECT id,runtime_snapshot FROM generation WHERE conversation_id=${input.conversationId} ORDER BY created_at,id LIMIT 1`)).rows[0];
-    const legacyRecall=(legacy?.runtime_snapshot as RuntimeSnapshot|undefined)?.memory_recall;
-    const first=!initialized&&!legacy;
-    let memoryRecall = this.deps.memoryRecall === undefined
-      ? undefined
-      : await this.deps.memoryRecall.recall({
-          includeAlways:first,fullAlways:true,
-          agentId: conv.agentId,
-          conversationId: input.conversationId,
-          modeConfig: ((runtimeConfig.params ?? {}) as Record<string, unknown>).memory_recall,
-          triggerText,
-          manualQuery: input.manualMemoryQuery,
-          toolDeclarations,
-        },client);
-    const init=initialized??{generationId:legacy?String(legacy.id):generationId,
-      prompt:(legacy?legacyRecall:memoryRecall)?.promptSections?.always??'',
-      items:((legacy?legacyRecall:memoryRecall)?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:!!legacy};
-    if(!initialized)await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${input.conversationId} AND memory_initialization IS NULL`);
-    if(memoryRecall){memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
+    if(memoryRecall)memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
       items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
-      promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};}
+      promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};
     if (memoryRecall !== undefined) {
       if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
       const reference=renderUntrustedMemoryReference(memoryRecall);
@@ -441,10 +451,14 @@ export class GenerationCreateService {
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });
       ccPlan = planCcSession(ccBinding, configHash, input.forkedFromCcSessionId);
+      if(epoch && ccBinding?.contextEpochId!==epoch.id)ccPlan={mode:'new',configHash,clearActiveSession:true,rebuildReason:'context_epoch_changed'};
+      if(ccPlan.clearActiveSession&&ccBinding?.forkedFromConversationId&&!ccBinding.ccSessionId){
+        throw new AppError('invalid_state',{message:'Fork source configuration or epoch has changed',userMessage:'源会话配置或上下文周期已变化；请先在源会话发送一条消息，再创建分叉，避免遗漏历史。'});
+      }
       // Saved in the same transaction BEFORE the binding is replaced. No native transcript files are touched.
       if(ccPlan.clearActiveSession&&ccBinding?.ccSessionId)ccPlan.previousBinding={
         conversationId:ccBinding.conversationId,ccSessionId:ccBinding.ccSessionId,configHash:ccBinding.configHash,
-        rebuildReason:'configuration_changed',status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
+        rebuildReason:ccPlan.rebuildReason??'configuration_changed',contextEpochId:ccBinding.contextEpochId,status:ccBinding.status,processId:ccBinding.processId,activeGenerationId:ccBinding.activeGenerationId,
         forkedFromConversationId:ccBinding.forkedFromConversationId,forkedFromSessionId:ccBinding.forkedFromSessionId,
         createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
       };
@@ -457,6 +471,7 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
     runtimeSnapshot.context_policy={...(ccPlan?.clearActiveSession?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init.legacy,runtimeContextMode:ccPlan&&ccPlan.mode!=='new'?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
@@ -511,6 +526,7 @@ export class GenerationCreateService {
           });
           await bindingRepo.upsert({
             conversationId: input.conversationId,
+            contextEpochId:epoch?.id??null,
             ccSessionId: activeSessionForPlan(ccPlan, ccBinding?.ccSessionId),
             processId: null,
             configHash: ccPlan.configHash,
