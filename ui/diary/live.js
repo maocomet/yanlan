@@ -1166,7 +1166,7 @@
       a === "person-events" ||
       a === "owner"
     )
-      return handled(() => window.YanlanMemoryScene.open(p.id, { zone: id }));
+      return handled(() => id==="lake"?ui.go("memory-lake",{pid:p.id}):window.YanlanMemoryScene.open(p.id, { zone: id }));
     if (a === "attach")
       return handled(async () => {
         if (flows.has(ui.route().cid))
@@ -1972,6 +1972,18 @@
         time.innerHTML =
           usageTracker?.label() ||
           "今天在檐岚 <small>正在读取使用时长…</small>";
+    }
+    if(["rotation-tasks","rotation-detail","rotation-runs","memory-lake"].includes(route.page)){
+      const target=root.querySelector('[data-rotation-root]'),host={api,ui};
+      if(!window.YanlanRotation)throw Error('定时任务界面未加载，请刷新页面');
+      const method={"rotation-tasks":"list","rotation-detail":"detail","rotation-runs":"runs","memory-lake":"lake"}[route.page];
+      await window.YanlanRotation[method](target,route.pid,host);
+    }
+    if(route.page==="partner"||route.page==="memory"){
+      void api('/agents/'+encodeURIComponent(route.pid)+'/memory-review?limit=1').then(data=>{
+        if(!root.isConnected)return;
+        if(data.pending_count){const entry=root.querySelector('[data-action="memory"], [data-action="zone"][data-id="lake"]');if(entry){const badge=document.createElement('small');badge.textContent=' · 待审核 '+data.pending_count;entry.append(badge);}}
+      }).catch(()=>undefined);
     }
     if (["skills","skill-detail","partner-skills"].includes(route.page)) {
       const target=root.querySelector('[data-skills-root]');

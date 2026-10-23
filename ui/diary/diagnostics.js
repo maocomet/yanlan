@@ -13,7 +13,7 @@
     if (p === "/healthz" || p === "/connection-probe") return p;
     const api = p.startsWith("/api/v1/") ? p.slice(7) : p;
     const parts = api.split("/").filter(Boolean);
-    const roots = new Set(["skills", "auth", "me", "agents", "conversations", "generations", "attachments", "avatar-assets", "mcp-servers", "provider-connections", "external-runtimes", "tool-approvals", "sync", "devices"]);
+    const roots = new Set(["rotation", "memory-review", "skills", "auth", "me", "agents", "conversations", "generations", "attachments", "avatar-assets", "mcp-servers", "provider-connections", "external-runtimes", "tool-approvals", "sync", "devices"]);
     const words = new Set(["status", "session", "login", "logout", "refresh", "preferences", "usage", "runtime", "settings", "tool-catalog", "messages", "generations", "events", "stream", "abort", "retry", "content", "download", "tools", "test", "models", "bootstrap", "changes", "decision", "revisions", "activate", "memory", "memories", "people", "profile", "search", "append"]);
     if (!roots.has(parts[0])) return "other";
     return "/api/v1/" + parts.slice(0, 6).map((s, i) => i === 0 || words.has(s) ? s : ":id").join("/");

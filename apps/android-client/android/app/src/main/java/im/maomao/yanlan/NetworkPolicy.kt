@@ -11,5 +11,5 @@ object NetworkPolicy {
         require(!decoded.contains("..") && !decoded.contains("//") && !decoded.contains("\\"))
         return value
     }
-    fun cacheable(path: String)=!Regex("/(auth|devices|secrets|skills)(/|$)|/headers(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
+    fun cacheable(path: String)=!Regex("/(auth|devices|secrets|skills|rotation|memory-review)(/|$)|/headers(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
 }
