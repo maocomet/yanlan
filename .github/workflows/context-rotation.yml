@@ -1,7 +1,7 @@
 name: Context rotation and memory review v1
 on:
   push:
-    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix']
+    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,7 +51,7 @@ jobs:
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
       - run: npx playwright install chromium
       - name: Real backend rotation and review browser acceptance
-        run: node tests/browser/rotation.browser.mjs
+        run: node tests/browser/rotation-local.browser.mjs && node tests/browser/rotation.browser.mjs
       - name: Real backend Skill management browser acceptance
         run: node tests/browser/skills.browser.mjs
       - name: Existing chat, diagnostics and splash regression
