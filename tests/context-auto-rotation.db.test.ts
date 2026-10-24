@@ -16,6 +16,7 @@ import {MemoryReviewService} from '../src/rotation/review.js';
 import {measureContext,observeCompleted,rotationThreshold,scanAuto} from '../src/rotation/auto-trigger.js';
 import {currentEpoch} from '../src/rotation/epoch.js';
 import {resolveContextBudget} from '../src/context/budget.js';
+import {MIN_PNG} from './helpers/image-fixtures.js';
 import type {RuntimeSnapshot} from '../src/chat/types.js';
 let t:TestDb,app:ReturnType<typeof buildApp>,dir:string,agent:string,cid:string,otherCid:string,uid:string,cookie:string,skills:SkillService,memory:ManagedMemoryService,service:RotationService,review:MemoryReviewService,skillId:string;
 let plans:Array<()=>Promise<{name:string;args:Record<string,unknown>}>>,maintenanceCalls:number,stopReason:string,empty:boolean,normalWrite:boolean;
@@ -46,7 +47,7 @@ beforeEach(async()=>{
  app=buildApp({db:t.db,logger:false,secretStore:secret,runtimeRegistry:registry,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});
 });
 async function call(method:'GET'|'POST'|'PUT',path:string,payload?:unknown){const r=await app.inject({method,url:'/api/v1'+path,headers:{cookie},payload});expect(r.statusCode,r.body).toBeLessThan(400);return r.json();}
-async function chat(content='虚构日常',conversation=cid){const m=(await call('POST','/conversations/'+conversation+'/messages',{content})).message;const g=(await call('POST','/conversations/'+conversation+'/generations',{message_ids:[m.id]})).generation.generation_id;await vi.waitFor(async()=>expect((await new GenerationRepository(t.db).findById(g))?.status).toBe('completed'),{timeout:10000});return g;}
+async function chat(content='虚构日常',conversation=cid,attachmentIds?:string[]){const m=(await call('POST','/conversations/'+conversation+'/messages',{content,...(attachmentIds?{attachment_ids:attachmentIds}:{})})).message;const g=(await call('POST','/conversations/'+conversation+'/generations',{message_ids:[m.id]})).generation.generation_id;await vi.waitFor(async()=>expect((await new GenerationRepository(t.db).findById(g))?.status).toBe('completed'),{timeout:10000});return g;}
 async function task(){return(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE mode='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];}
 async function seedRound(size:number,conversation=cid){
  const messages=new MessageRepository(t.db),user=await messages.create({conversationId:conversation,conversationSeq:await messages.nextConversationSeq(conversation),authorKind:'user',role:'user',content:'猫'.repeat(size)}),ai=await messages.create({conversationId:conversation,conversationSeq:await messages.nextConversationSeq(conversation),authorKind:'ai',authorId:agent,role:'assistant',content:'好',status:'complete'});
@@ -99,6 +100,17 @@ it('fixed-card deletion and unresolved native write errors fail safely; rejects 
 });
 it('ordinary chat native writing stays direct with no review entry',async()=>{
  normalWrite=true;await service.save(agent,{auto_enabled:false});await chat('请记住虚构内容');expect(await memory.search(agent,{query:'虚构日常直接写入'})).toHaveLength(1);expect((await review.list(agent)).proposals).toHaveLength(0);
+});
+it('replays frozen HTML, image bytes and native tool causality into maintenance without re-executing old tools',async()=>{
+ await t.pool.query("UPDATE runtime_config SET capabilities=jsonb_set(capabilities,'{image}','true') WHERE agent_id=$1",[agent]);
+ const upload=async(name:string,bytes:Buffer)=>{const boundary='fictional-auto-upload';const r=await app.inject({method:'POST',url:'/api/v1/attachments',headers:{cookie,'content-type':'multipart/form-data; boundary='+boundary},payload:Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`),bytes,Buffer.from(`\r\n--${boundary}--\r\n`)] )});expect(r.statusCode,r.body).toBe(201);return r.json().attachment.id as string;};
+ const html=await upload('fictional.html',Buffer.from('<html>fictional-original-maintenance-file</html>')),png=await upload('fictional.png',MIN_PNG);
+ normalWrite=true;await chat('猫'.repeat(51000),cid,[html,png]);normalWrite=false;
+ const originalCalls=(await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_create'")).rows[0].n;
+ await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+ const wire=wires.find(w=>String((w.messages as {content:string}[])[0].content).includes('[后台上下文轮换权限]'))!;expect(JSON.stringify(wire)).toContain('fictional-original-maintenance-file');expect(JSON.stringify(wire)).toContain('data:image/png;base64,');
+ const messages=wire.messages as {role:string;tool_calls?:unknown[];content:unknown}[];const tool=messages.findIndex(m=>m.role==='tool');expect(tool).toBeGreaterThan(0);expect(messages[tool-1]!.tool_calls).toHaveLength(1);expect(JSON.stringify(messages[tool])).toContain('正常聊天原逻辑');
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_create'")).rows[0].n).toBe(originalCalls);expect((await t.pool.query('SELECT count(*)::int n FROM attachment_asset')).rows[0].n).toBe(2);
 });
 it('clear preserves fixed slot and append epoch; USER_OPINIONS approval still needs explicit user confirmation',async()=>{
  const anchor=(await memory.anchors(agent))[0]!;await memory.mutate(agent,'append',{id:anchor.id,expected_version:anchor.version,content:'旧的虚构追加'},'user:fixture');const fixed=await memory.get(agent,anchor.id);
