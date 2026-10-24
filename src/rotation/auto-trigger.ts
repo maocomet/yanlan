@@ -8,7 +8,7 @@ import {conversationTitles} from '../chat/conversation-title.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import {ulid} from '../types/ulid.js';
 
-export const AUTO_THRESHOLD=50000;
+export const AUTO_THRESHOLD=100000;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.min(AUTO_THRESHOLD,Math.floor(budget.inputTokens*.8)));}
 export interface AutoObservation {generation_id:string;epoch_key:string;tokens:number;threshold:number;default_threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
