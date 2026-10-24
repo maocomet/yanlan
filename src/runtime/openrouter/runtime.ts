@@ -1,3 +1,4 @@
+import{completionDiagnostics,type CompletionDiagnostics}from'../completion-diagnostics.js';
 import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
 import{sumRoundUsage}from'../usage-total.js';
 import {chatTransport} from '../chat-transport.js';
@@ -177,6 +178,8 @@ interface StreamContext {
 /** 流式读取的可变状态（跨帧、跨轮累积）。cost 在 usage.cost 内（Review A）。 */
 interface StreamState {
   finishReason?:string|null;
+  streamDone?:boolean;
+  reasoningCharacters?:number;
   messageId?: string;
   content: string;
   usage?: OpenRouterUsage;
@@ -345,8 +348,12 @@ export class OpenRouterRuntime implements ChatRuntime {
     // Review D：`cache` 是本地配置字段（snapshot.params.cache），**不发送给 Provider**；只映射为官方参数。
     const params: Record<string, unknown> = { ...this.params };
     for(const key of ['cache','api_mode','history_recovery_tools','context_window_tokens','context_window_mode','allow_non_stream_fallback','memory_recall','generation_timeout_ms'])delete params[key];
-    // The reserved output must also constrain the wire request, not merely local estimates.
-    if(req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
+    for(const key of ['max_tokens','max_completion_tokens','max_output_tokens'])if(params[key]===null)delete params[key];
+    // Local output reserve is not a normal-chat API ceiling. Maintenance has its own explicit policy.
+    if(req.maintenanceTask&&req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
+    if(params.max_completion_tokens!==undefined){delete params.max_tokens;delete params.max_output_tokens;}
+    if(this.params.api_mode!=='responses'&&params.max_output_tokens!==undefined){params.max_tokens=params.max_output_tokens;delete params.max_output_tokens;}
+    if(this.params.api_mode==='responses'&&params.max_output_tokens!==undefined)delete params.max_tokens;
     const boundedMessages=opts.messages??this.buildMessages(req);
     assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {
@@ -533,7 +540,7 @@ export class OpenRouterRuntime implements ChatRuntime {
    * - 请求注入 `tools`（来自 `req.tools`，即 snapshot.tools 冻结声明；能力门禁关闭 / 空 → 不注入，走 5.x 路径）；
    * - 每轮 `readRound` 累积 `delta.tool_calls` 分片；`finish_reason='tool_calls'` → `runToolRound`
    *   执行工具（`tool.started` → executor → `tool.completed`）→ assistant+tool 消息对追加 → 同代 re-POST；
-   * - 循环上限 `MAX_TOOL_ROUNDS`（人工确认 5）：达上限后停止工具、产出已累积文本并正常 completed（不提示）；
+   * - 普通API最多12次模型响应/11批工具，超限明确tool_round_limit并保留结果；维护独立24；
    * - abort 贯通：工具执行期 signal 取消 → executor 归一化 failed + `tool_error`，本轮后**不 re-POST**，
    *   产出唯一 `generation.aborted`（6.1 已把 running 行 cancelled 同事务）。
    */
@@ -574,7 +581,9 @@ export class OpenRouterRuntime implements ChatRuntime {
     const baseMessages = this.buildMessages(req);
     const toolsField = this.buildToolsField(req);
     let messages = baseMessages;
-    let rounds = 0;
+    let rounds = 0,toolBatches=0,executedCalls=0;
+    let currentRoundRecorded=true;
+    const diagnose=()=>completionDiagnostics(this.params,req.outputTokenReserve,state,rounds,toolBatches,executedCalls,ctx.usage);
     const roundUsages:NormalizedUsage[]=[];
     const maintenanceRounds:MaintenanceRoundDiagnostic[]=[];
 
@@ -604,14 +613,16 @@ export class OpenRouterRuntime implements ChatRuntime {
             error: { code: openRouterStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
           };
         }
-        state.usage=undefined;state.finishReason=null;const previousBodyLength=state.content.length;
+        state.usage=undefined;state.finishReason=null;state.streamDone=false;currentRoundRecorded=false;const previousBodyLength=state.content.length;
         const round = await this.readRound(res, ctx, state);
-        roundUsages.push(normalizeOpenRouterUsage(state.usage));
+        roundUsages.push(normalizeOpenRouterUsage(state.usage));currentRoundRecorded=true;
         if(req.maintenanceTask){const u=normalizeOpenRouterUsage(state.usage);maintenanceRounds.push({finish_reason:state.finishReason??null,output_tokens:typeof u.outputTokens==='number'?u.outputTokens:null,reasoning_tokens:typeof u.reasoningTokens==='number'?u.reasoningTokens:null,body_characters:Math.max(0,state.content.length-previousBodyLength),tool_call_count:round.toolCalls.length});}
         ctx.usage=sumRoundUsage(roundUsages);
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / 读取中断 → abort/error）
+        if(ctx.abortRequested||Boolean(deps.signal?.aborted)){await this.emitAborted(ctx);break;}
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
+        if(!req.maintenanceTask&&wantsTools&&rounds>=MAX_TOOL_ROUNDS){await this.emitError(ctx,'tool_round_limit','工具轮次已达上限，已完成的结果已保留；请明确继续下一步',diagnose());break;}
         if (wantsTools && rounds < (req.maintenanceTask?24:MAX_TOOL_ROUNDS) && !ctx.abortRequested && deps.signal?.aborted !== true) {
           // 纯工具轮（无文本）时 generation.started 尚未发射——先补发，保证 generation.started 先于 tool 事件。
           await this.emitGenerationStarted(ctx);
@@ -632,20 +643,28 @@ export class OpenRouterRuntime implements ChatRuntime {
             await this.emitAborted(ctx);
             break;
           }
+          toolBatches++;executedCalls+=outcome.messages.length/2;
           if(outcome.maintenanceFinished)break; // Actual finish result is durable; no paid acknowledgement POST.
           messages = [...messages, ...outcome.messages];
           continue;
         }
+        if(!req.maintenanceTask&&!ctx.abortRequested){
+         if(['length','max_tokens'].includes(state.finishReason??''))await this.emitError(ctx,'model_output_exhausted','模型输出额度不足，回复未完成；已有内容已保留',diagnose());
+         else if(!state.content.trim()&&!executedCalls)await this.emitError(ctx,'empty_response',state.finishReason==='stop'?'模型正常结束但没有返回正文或工具调用':'模型没有返回可见回复，结束原因未知',diagnose());
+        }
         break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }
     } catch (error) {
+      if(!currentRoundRecorded){roundUsages.push(normalizeOpenRouterUsage(state.usage));ctx.usage=sumRoundUsage(roundUsages);}
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {
           await this.emitAborted(ctx);
         } else if(error instanceof Error&&error.message.startsWith('context_budget_exceeded:')){
           await this.emitError(ctx,'context_budget_exceeded','模型输入超过本轮预算，请调整上下文窗口或缩小结果；原文件及工具历史仍保留');
+        } else if(error instanceof ChatRuntimeError){
+          await this.emitError(ctx,mapProviderError(error).code,this.sanitize(error.message),req.maintenanceTask?undefined:diagnose());
         } else {
-          await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流读取中断'));
+          await this.emitError(ctx, 'stream_interrupted', this.sanitize('OpenRouter 流读取中断'),req.maintenanceTask?undefined:diagnose());
         }
       }
     } finally {
@@ -670,6 +689,7 @@ export class OpenRouterRuntime implements ChatRuntime {
       await ctx.sink('generation.completed', {
         generation_id: ctx.generationId,
         status: 'completed',
+        ...(!req.maintenanceTask?{completion_diagnostics:diagnose()}:{}),
         ...(req.maintenanceTask?{maintenance_diagnostics:{version:1 as const,output_limit:req.outputTokenReserve??null,rounds:maintenanceRounds}}:{}),
         message_ids: [messageId],
         usage: ctx.usage,
@@ -746,13 +766,15 @@ export class OpenRouterRuntime implements ChatRuntime {
     });
   }
 
-  private async emitError(ctx: StreamContext, code: string, message: string): Promise<void> {
+  private async emitError(ctx: StreamContext, code: string, message: string,diagnostic?:CompletionDiagnostics): Promise<void> {
     ctx.error = { code, message };
     ctx.terminal = 'error';
     await ctx.sink('generation.error', {
       generation_id: ctx.generationId,
       status: 'failed',
       error: { code, message },
+      ...(diagnostic?{completion_diagnostics:diagnostic}:{}),
+      ...(ctx.usage?{usage:ctx.usage}:{}),
       finished_at: new Date().toISOString(),
     });
   }
@@ -794,7 +816,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     accumulator: ToolCallAccumulator,
     markToolRound: () => void,
   ): Promise<boolean> {
-    if (frame.data === OPENROUTER_DONE) return true;
+    if (frame.data === OPENROUTER_DONE) {state.streamDone=true;return true;}
     let chunk: OpenRouterChatCompletionChunk;
     try {
       chunk = JSON.parse(frame.data) as OpenRouterChatCompletionChunk;
@@ -814,8 +836,9 @@ export class OpenRouterRuntime implements ChatRuntime {
     const publicReasoning = (choice?.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined);
     const reasoning = publicReasoning?.reasoning_content ?? publicReasoning?.reasoning;
     if (typeof reasoning === 'string' && reasoning !== '') {
+      state.reasoningCharacters=(state.reasoningCharacters??0)+reasoning.length;
       if (state.messageId === undefined) state.messageId = await this.emitMessageStart(ctx);
-      await ctx.sink('reasoning.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: reasoning.slice(0, 32768) });
+      for(let offset=0;offset<(ctx.req.maintenanceTask?Math.min(32768,reasoning.length):reasoning.length);offset+=32768)await ctx.sink('reasoning.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: reasoning.slice(offset,offset+32768) });
     }
     const deltaContent = choice?.delta?.content;
     if (typeof deltaContent === 'string' && deltaContent !== '') {
@@ -917,6 +940,7 @@ export class OpenRouterRuntime implements ChatRuntime {
         if (await consume(frame)) break;
       }
     }
+    if(ctx.terminal===null&&!state.streamDone&&!state.finishReason)throw new ChatRuntimeError('stream_interrupted','Provider stream ended without a completion marker');
     return { shouldCallTools, toolCalls: accumulator.complete() };
   }
 

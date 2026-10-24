@@ -20,7 +20,7 @@ export function chatTransport(upstream:typeof fetch,params:Record<string,unknown
    const data=await response.json() as {id?:string;error?:unknown;choices?:Array<{index?:number;message?:Record<string,unknown>;finish_reason?:string}>;usage?:unknown};
    init?.signal?.throwIfAborted();
    if(data.error||!data.choices?.length)throw new ChatRuntimeError('invalid_runtime_response','Provider JSON response has no valid completion');
-   const chunks=data.choices.map((choice,index)=>({id:data.id,choices:[{index:choice.index??index,delta:{...choice.message,tool_calls:Array.isArray(choice.message?.tool_calls)?choice.message.tool_calls.map((call,i)=>({...call,index:i})):undefined},finish_reason:choice.finish_reason??'stop'}]}));
+   const chunks=data.choices.map((choice,index)=>({id:data.id,choices:[{index:choice.index??index,delta:{...choice.message,tool_calls:Array.isArray(choice.message?.tool_calls)?choice.message.tool_calls.map((call,i)=>({...call,index:i})):undefined},finish_reason:choice.finish_reason??null}]}));
    if(data.usage)chunks.push({id:data.id,choices:[],usage:data.usage} as unknown as typeof chunks[number]);
    controller.enqueue(new TextEncoder().encode(chunks.map(c=>'data: '+JSON.stringify(c)+'\n\n').join('')+'data: [DONE]\n\n'));controller.close();
   }catch(error){controller.error(error);}},cancel(){return response.body?.cancel();}});

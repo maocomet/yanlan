@@ -203,8 +203,8 @@ describe('6.2 · toolContextToWireMessages（retry 通道转 wire）', () => {
 });
 
 describe('6.2 · MAX_TOOL_ROUNDS 常量', () => {
-  it('循环上限为人工确认值 5', () => {
-    expect(MAX_TOOL_ROUNDS).toBe(5);
+  it('普通 API 上限12次模型响应，维护仍独立24次', () => {
+    expect(MAX_TOOL_ROUNDS).toBe(12);
   });
 });
 

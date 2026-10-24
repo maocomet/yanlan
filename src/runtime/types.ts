@@ -220,6 +220,7 @@ export interface NormalizedGenerateRequest {
   maintenanceTask?:boolean;
   requestId?: string;
   contextTokenBudget?:number;
+  /** Local input-planning reserve; not a default wire output ceiling for normal API chat. */
   outputTokenReserve?:number;
   /** 本地 canonical generation_id（Backend 所有）。 */
   generationId: string;

@@ -15,6 +15,9 @@ import type { ErrorCode } from './codes.js';
 export const ERROR_ENVELOPE_DEFAULTS: Partial<
   Record<ErrorCode, { userMessage: string; technicalDetails?: Record<string, unknown> }>
 > = {
+  model_output_exhausted:{userMessage:'模型输出额度不足，回复未完成；已有内容已保留'},
+  empty_response:{userMessage:'模型没有返回可见回复，请查看诊断中的结束原因；没有自动重试'},
+  tool_round_limit:{userMessage:'工具轮次已达上限，已完成的结果已保留；请明确继续下一步'},
   authentication_error: {
     userMessage: '请先登录后再试',
     technicalDetails: { reason: 'missing_or_invalid_bearer' },

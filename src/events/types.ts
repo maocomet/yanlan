@@ -1,3 +1,4 @@
+import type{CompletionDiagnostics}from'../runtime/completion-diagnostics.js';
 /**
  * 4.8 ChatEvent 事件协议（第三关 §6.2 / 第二关 §3.8）：
  * 9 种业务事件 + 1 种 ping 心跳（ping 非业务事件、不落库）。
@@ -133,6 +134,7 @@ export interface MaintenanceDiagnostics {
 }
 
 export interface GenerationCompletedPayload {
+  completion_diagnostics?:CompletionDiagnostics;
   /** Maintenance only: bounded counts/reasons, never content or arguments. */
   maintenance_diagnostics?:MaintenanceDiagnostics;
   generation_id: string;
@@ -149,6 +151,8 @@ export interface GenerationAbortedPayload {
 }
 
 export interface GenerationErrorPayload {
+  completion_diagnostics?:CompletionDiagnostics;
+  usage?:unknown;
   generation_id: string;
   status: 'failed';
   error: {

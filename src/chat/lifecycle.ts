@@ -1,3 +1,4 @@
+import{safeCompletionDiagnostics}from'../runtime/completion-diagnostics.js';
 import{modelToolResult,freezeToolTranscript}from'../context/tool-transcript.js';
 import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
@@ -307,6 +308,7 @@ export class GenerationLifecycleSink {
         await this.handleError(
           (payload as GenerationErrorPayload).error.code,
           (payload as GenerationErrorPayload).error.message ?? '',
+          payload as GenerationErrorPayload,
         );
         return;
     }
@@ -365,7 +367,7 @@ export class GenerationLifecycleSink {
   }
 
   /** 连接阶段失败 / 终态兜底入口（外部调用：resolveRuntime 失败、stream 异常、EOF 无终态）。 */
-  async handleError(code: string, message: string): Promise<void> {
+  async handleError(code: string, message: string,observation?:Pick<GenerationErrorPayload,'completion_diagnostics'|'usage'>): Promise<void> {
     if (this.terminalHandled) return;
     await this.deltaCoalescer.flush();
     const finishedAt = new Date().toISOString();
@@ -377,7 +379,10 @@ export class GenerationLifecycleSink {
     if (def.technicalDetails !== undefined) {
       errorEnvelope.technical_details = redactDeep(def.technicalDetails);
     }
+    const diagnostic=safeCompletionDiagnostics(observation?.completion_diagnostics);
     const payload: GenerationErrorPayload = {
+      ...(diagnostic?{completion_diagnostics:diagnostic}:{}),
+      ...(observation?.usage?{usage:observation.usage}:{}),
       generation_id: this.genId,
       status: 'failed',
       error: errorEnvelope,
@@ -687,6 +692,7 @@ export class GenerationLifecycleSink {
       const genRepo = new GenerationRepository(client);
       const updated = await genRepo.casTerminal(this.genId, status, new Date(finishedAtIso), errorCode);
       if (updated === undefined) return null;
+      if(eventType==='generation.error'){const u=usageToRow((payload as GenerationErrorPayload).usage as NormalizedUsage|undefined,this.genId);if(u)await new GenerationUsageRepository(client).upsert(u);}
       if (markPartials) {
         const msgRepo = new MessageRepository(client);
         for (const id of this.createdMessageIds) {
@@ -920,7 +926,7 @@ export class GenerationLifecycleService {
 
       // 连接阶段失败（流未建立，无 sink 事件）→ 补齐 generation.error 终态
       if (result.status === 'error' && !sink.terminalHandled) {
-        await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error');
+        await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error',{usage:result.usage});
         return;
       }
       if (result.status === 'aborted' && !sink.terminalHandled) {

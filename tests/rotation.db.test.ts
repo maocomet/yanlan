@@ -25,13 +25,14 @@ import type{RuntimeSnapshot}from'../src/chat/types.js';
 interface WireMessage{role:string;content:string}
 interface Wire{messages:WireMessage[];tools:Array<{function:{name:string}}>}
 let t:TestDb,app:ReturnType<typeof buildApp>,dir:string,uid:string,cookie:string,agent:string,other:string,cid:string,otherCid:string,skillId:string;
+let chatMode:'normal'|'length'|'empty'|'loop';
 let maintenanceMode:'normal'|'reasoning-limit'|'reasoning-unknown'|'no-tools'|'finish-before-skill'|'headroom'|'context-exhausted';
 let memory:ManagedMemoryService,skills:SkillService,rotation:RotationService,review:MemoryReviewService;
 let wires:Wire[],proposals:Array<Record<string,unknown>>,failMaintenance:boolean,maintenanceCalls:number;
 beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);dir=await mkdtemp('/tmp/yanlan-rotation-fixture-');});
 afterAll(async()=>{await t.pool.end();await rm(dir,{recursive:true,force:true});});
 beforeEach(async()=>{
- await t.truncateAll();wires=[];proposals=[];failMaintenance=false;maintenanceCalls=0;maintenanceMode='normal';
+ await t.truncateAll();wires=[];proposals=[];failMaintenance=false;maintenanceCalls=0;maintenanceMode='normal';chatMode='normal';
  const user=await new UserAccountRepository(t.db).create({username:'fictional-rotation-owner',passwordHash:'unused-fictional'});uid=user.id;
  cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(uid,{})).token;
  const registry=new RuntimeRegistry().register('openai-compatible',snapshot=>new OpenRouterRuntime({params:(snapshot as RuntimeSnapshot).params,apiKey:'fictional',baseUrl:'https://fixture.example/v1',fetchImpl:async(_url,init)=>{
@@ -55,6 +56,8 @@ beforeEach(async()=>{
    if(name)return response({tool_calls:[{index:0,id:'fictional-'+name+'-'+results.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]},'tool_calls');
    return response({content:'private maintenance completed'});
   }
+  if(chatMode==='length'||chatMode==='empty')return new Response('data: '+JSON.stringify({choices:[{delta:{reasoning_content:'PRIVATE_FICTIONAL_REASONING',...(chatMode==='length'?{content:'PRIVATE_FICTIONAL_PARTIAL'}:{})},finish_reason:chatMode==='length'?'length':'stop'}],usage:{prompt_tokens:100,completion_tokens:2048,completion_tokens_details:{reasoning_tokens:2039}}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  if(chatMode==='loop')return response({tool_calls:[{index:0,id:'fixture-loop-'+wires.length,type:'function',function:{name:'skill_read',arguments:JSON.stringify({skill_id:skillId})}}]},'tool_calls');
   return response({content:'fictional normal answer'});
  }}));
  app=buildApp({config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',AUTH_TOKEN:'fictional-bootstrap',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'}),db:t.db,logger:false,secretStore:new InMemorySecretStore(randomBytes(32).toString('base64')),runtimeRegistry:registry});
@@ -306,11 +309,11 @@ it('successful tool loop persists every finish reason and keeps failure/rotation
  const tools=(await t.pool.query('SELECT tool_name,status FROM tool_call WHERE generation_id=$1 ORDER BY call_seq',[gen])).rows;expect(tools).toEqual([{tool_name:'skill_read',status:'completed'},{tool_name:'maintenance_finish',status:'completed'}]);
 });
 
-it('official GLM maintenance uses the bounded policy on the wire while normal chat keeps its original 2048 limit',async()=>{
+it('official GLM maintenance uses the bounded policy on the wire while normal chat does not force its local reserve into the request',async()=>{
  const connection=(await t.pool.query('SELECT provider_connection_id FROM runtime_config WHERE agent_id=$1',[agent])).rows[0].provider_connection_id;
  await t.pool.query("UPDATE provider_connection SET base_url='https://open.bigmodel.cn/api/paas/v4' WHERE id=$1",[connection]);
  await t.pool.query("UPDATE runtime_config SET model='glm-5.3-flashx' WHERE agent_id=$1",[agent]);
- await generate('fictional GLM source');expect(wires.at(-1)).toMatchObject({max_tokens:2048});expect(wires.at(-1)).not.toHaveProperty('reasoning_effort');
+ await generate('fictional GLM source');expect(wires.at(-1)).not.toHaveProperty('max_tokens');expect(wires.at(-1)).not.toHaveProperty('reasoning_effort');
  const task=await run();expect(task.status).toBe('completed');
  const maint=wires.filter(w=>w.messages[0]!.content.includes('这是内部维护任务'));expect(maint.length).toBeGreaterThan(0);for(const w of maint)expect(w).toMatchObject({max_tokens:16384,reasoning_effort:'low'});
  const snap=(await t.pool.query("SELECT runtime_snapshot FROM generation WHERE runtime_snapshot->>'maintenance_task_id'=$1",[task.id])).rows[0].runtime_snapshot;
@@ -346,4 +349,42 @@ it('keeps the real context budget error and does not repeat a deterministic fail
  expect((await t.pool.query('SELECT status FROM rotation_part_v1 WHERE task_id=$1',[task.id])).rows.map(r=>r.status)).toEqual(['failed']);
  await getRotationRunner(app)!.tick();expect(maintenanceCalls).toBe(1);expect(await memory.list(agent)).toEqual(before);
  expect(rotation.dto(task).error_message).toContain('预算');
+});
+
+it('legacy custom titles resolve identically in chat and rotation without rewriting original titles, even for same-name conversations',async()=>{
+ await t.pool.query("UPDATE conversation SET title='新的一页' WHERE id=$1",[cid]);
+ await t.pool.query("INSERT INTO user_preferences(user_id,data,version,updated_at) VALUES($1,$2::jsonb,1,now()) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data",[uid,JSON.stringify({diary_v1:{conversations:{[cid]:{title:'蓝莓灯塔'}}}})]);
+ const b=(await call('POST','/conversations',{agent_id:agent,title:'蓝莓灯塔'})).conversation.id;
+ for(let i=0;i<2;i++){const chat=await call('GET','/conversations?agent_id='+agent),r=await call('GET','/agents/'+agent+'/rotation');expect(chat.conversations.find((c:{id:string})=>c.id===cid).title).toBe('蓝莓灯塔');expect(r.conversations.find((c:{id:string})=>c.id===cid).title).toBe('蓝莓灯塔');expect(r.saved_binding).toMatchObject({id:cid,title:'蓝莓灯塔',short_id:cid.slice(-6)});expect(r.conversations.filter((c:{title:string})=>c.title==='蓝莓灯塔')).toHaveLength(2);}
+ expect((await t.pool.query('SELECT title FROM conversation WHERE id=$1',[cid])).rows[0].title).toBe('新的一页');
+ await rotation.save(agent,{conversation_id:b});expect((await rotation.settings(agent)).saved_binding?.id).toBe(b);
+});
+it('A successful epoch never becomes B boundary; B new rounds alone rotate B and an existing B epoch remains independent on rebinding',async()=>{
+ const a=await generate('fictional A source');const ta=await run(),epochA=await currentEpoch(t.db,cid);expect(ta.rotation_saved).toBe(true);
+ const b=(await call('POST','/conversations',{agent_id:agent,title:'蓝莓灯塔'})).conversation.id;
+ const first=await generate('fictional B first',b),second=await generate('fictional B second',b);
+ const config=await rotation.save(agent,{conversation_id:b});const task=await rotation.enqueue(agent,'manual',undefined,new Date(),{conversationId:b,revision:config.binding_revision});expect(task.conversation_id).toBe(b);expect(task.snapshot.previous_boundary).toBe(0);
+ await getRotationRunner(app)!.tick();const done=await rotation.task(task.id);expect(done.status).toBe('completed');expect(done.rotation_saved).toBe(true);expect(done.range_snapshot!.source_ids).toContain(first.mid);expect(done.range_snapshot!.source_ids).toContain(second.mid);expect(done.range_snapshot!.source_ids).not.toContain(a.mid);expect((await currentEpoch(t.db,cid))?.id).toBe(epochA?.id);
+ const epochB=await currentEpoch(t.db,b);await rotation.save(agent,{conversation_id:cid});await rotation.save(agent,{conversation_id:b});const third=await generate('fictional B third',b);const next=await run();expect(next.conversation_id).toBe(b);expect(next.snapshot.previous_boundary).toBe(epochB?.boundary_user_seq);expect(next.range_snapshot!.source_ids).toContain(third.mid);expect(next.range_snapshot!.source_ids).not.toContain(first.mid);expect((await currentEpoch(t.db,cid))?.id).toBe(epochA?.id);expect((await currentEpoch(t.db,b))?.ordinal).toBe(2);
+});
+it('stale conversation ID or binding revision is atomically rejected before enqueue; binding changes preserve and cancel queued old work',async()=>{
+ await generate('fictional A');const old=await rotation.config(agent),task=await rotation.enqueue(agent,'manual');
+ const b=(await call('POST','/conversations',{agent_id:agent,title:'new binding'})).conversation.id;await rotation.save(agent,{conversation_id:b});expect((await rotation.task(task.id)).status).toBe('cancelled');
+ const r=await app.inject({method:'POST',url:'/api/v1/agents/'+agent+'/rotation/run',headers:{cookie},payload:{confirm_cost:true,expected_conversation_id:cid,expected_binding_revision:old.binding_revision}});expect(r.statusCode).toBe(409);expect(maintenanceCalls).toBe(0);expect((await rotation.config(agent)).conversation_id).toBe(b);
+ const queued=await rotation.enqueue(agent,'manual');await t.pool.query("UPDATE rotation_task_v1 SET status='running' WHERE id=$1",[queued.id]);await expect(rotation.save(agent,{conversation_id:cid})).rejects.toMatchObject({code:'invalid_state'});expect((await rotation.config(agent)).conversation_id).toBe(b);
+});
+it('newly bound B with stored user input but no Generation fails explicitly instead of falsely succeeding as no-new-chat',async()=>{
+ await generate('fictional A');await run();const epochA=await currentEpoch(t.db,cid);
+ const b=(await call('POST','/conversations',{agent_id:agent,title:'B pending source'})).conversation.id;await call('POST','/conversations/'+b+'/messages',{content:'fictional B ungenerated input'});await rotation.save(agent,{conversation_id:b});const task=await run();expect(task.conversation_id).toBe(b);expect(task.status).toBe('failed');expect(task.error_code).toBe('invalid_state');expect(task.rotation_saved).toBe(false);expect(await currentEpoch(t.db,b)).toBeUndefined();expect((await currentEpoch(t.db,cid))?.id).toBe(epochA?.id);
+});
+it.each(['length','empty','loop']as const)('normal API %s retains diagnostics/usage/tool results in actual PostgreSQL and private diagnostics after refresh',async mode=>{
+ chatMode=mode;const m=(await call('POST','/conversations/'+cid+'/messages',{content:'PRIVATE_FICTIONAL_TRIGGER'})).message;
+ const gid=(await call('POST','/conversations/'+cid+'/generations',{message_ids:[m.id]})).generation.generation_id;
+ await expect.poll(async()=>(await new GenerationRepository(t.db).findById(gid))?.status,{timeout:15000}).toBe('failed');
+ const expected=mode==='length'?'model_output_exhausted':mode==='empty'?'empty_response':'tool_round_limit';expect((await new GenerationRepository(t.db).findById(gid))?.errorCode).toBe(expected);
+ const evt=(await t.pool.query("SELECT payload FROM generation_event WHERE generation_id=$1 AND event_type='generation.error'",[gid])).rows[0].payload;expect(evt.completion_diagnostics).toMatchObject({finish_reason:mode==='length'?'length':mode==='empty'?'stop':'tool_calls'});
+ if(mode!=='loop'){const u=(await t.pool.query('SELECT output_tokens,reasoning_tokens FROM generation_usage WHERE generation_id=$1',[gid])).rows[0];expect(Number(u.output_tokens)).toBe(2048);expect(Number(u.reasoning_tokens)).toBe(2039);const parts=(await call('GET','/conversations/'+cid+'/messages')).messages;expect(JSON.stringify(parts)).toContain('PRIVATE_FICTIONAL_REASONING');if(mode==='length')expect(JSON.stringify(parts)).toContain('PRIVATE_FICTIONAL_PARTIAL');}
+ else{const tools=(await t.pool.query('SELECT status FROM tool_call WHERE generation_id=$1',[gid])).rows;expect(tools).toHaveLength(11);expect(tools.every(t=>t.status==='completed')).toBe(true);expect(evt.completion_diagnostics.response_rounds).toBe(12);}
+ const diagnostic=await call('GET','/diagnostics/errors');expect(diagnostic.events.some((e:{generationId:string;code:string;completion?:unknown})=>e.generationId===gid&&e.code===expected&&!!e.completion)).toBe(true);expect(JSON.stringify(diagnostic)).not.toContain('PRIVATE_FICTIONAL');
+ chatMode='normal';await generate('new conversation unaffected',(await call('POST','/conversations',{agent_id:agent,title:'fictional recovery'})).conversation.id);
 });

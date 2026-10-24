@@ -1,3 +1,4 @@
+import{conversationTitles}from'../chat/conversation-title.js';
 import { purgeConversation } from '../chat/conversation-purge.js';
 import { sql } from 'drizzle-orm';
 import { currentUserId } from './session-guard.js';
@@ -128,7 +129,8 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       limit: parseIntQuery(query.limit, 50),
       cursor: query.cursor,
     });
-    return { conversations: page.items.map(toConversationDto), next_cursor: page.next_cursor };
+    const rows=deps.tx?await deps.tx.tx(client=>conversationTitles(client,currentUserId(req),page.items)):page.items;
+    return { conversations: rows.map(toConversationDto), next_cursor: page.next_cursor };
   });
 
   // Runtime-independent recovery: finding a run must never start or resume a CLI session.

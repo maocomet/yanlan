@@ -27,14 +27,14 @@ export function responsesBody(chat:Obj):Obj{
 }
 function usage(v:unknown):Obj{const u=object(v);return{prompt_tokens:u.input_tokens,completion_tokens:u.output_tokens,total_tokens:u.total_tokens,prompt_tokens_details:{cached_tokens:object(u.input_tokens_details).cached_tokens},completion_tokens_details:{reasoning_tokens:object(u.output_tokens_details).reasoning_tokens}};}
 function completion(v:unknown):Obj{
- const response=object(v);if(response.status!=='completed')throw new ChatRuntimeError('provider_error','Responses generation did not complete');
+ const response=object(v);const limited=response.status==='incomplete'&&object(response.incomplete_details).reason==='max_output_tokens';if(response.status!=='completed'&&!limited)throw new ChatRuntimeError('provider_error','Responses generation did not complete');
  const calls:Obj[]=[],texts:string[]=[],summaries:string[]=[];
  for(const raw of Array.isArray(response.output)?response.output:[]){const item=object(raw);
   if(item.type==='function_call')calls.push({id:item.call_id,type:'function',function:{name:item.name,arguments:item.arguments}});
   if(item.type==='message')for(const p of Array.isArray(item.content)?item.content:[]){const part=object(p);if(part.type==='output_text'&&typeof part.text==='string')texts.push(part.text);}
   if(item.type==='reasoning')for(const p of Array.isArray(item.summary)?item.summary:[]){const part=object(p);if(part.type==='summary_text'&&typeof part.text==='string')summaries.push(part.text);}
  }
- return{id:response.id,choices:[{index:0,message:{role:'assistant',content:texts.join(''),...(summaries.length?{reasoning_content:summaries.join('')}:{}),...(calls.length?{tool_calls:calls}:{})},finish_reason:calls.length?'tool_calls':'stop'}],usage:usage(response.usage)};
+ return{id:response.id,choices:[{index:0,message:{role:'assistant',content:texts.join(''),...(summaries.length?{reasoning_content:summaries.join('')}:{}),...(calls.length?{tool_calls:calls}:{})},finish_reason:limited?'length':calls.length?'tool_calls':'stop'}],usage:usage(response.usage)};
 }
 export function responsesFetch(upstream:typeof fetch):typeof fetch{
  return async(input,init)=>{
@@ -65,6 +65,8 @@ export function responsesFetch(upstream:typeof fetch):typeof fetch{
       if(args.length>call.args.length)emit({tool_calls:[{index:call.index,function:{arguments:args.slice(call.args.length)}}]});
      }else if(type==='response.completed'){
       emit({},toolCount?'tool_calls':'stop',{usage:usage(object(e.response).usage)});controller.enqueue(encoder.encode('data: [DONE]\n\n'));closed=true;
+     }else if(type==='response.incomplete'&&object(object(e.response).incomplete_details).reason==='max_output_tokens'){
+      emit({},'length',{usage:usage(object(e.response).usage)});controller.enqueue(encoder.encode('data: [DONE]\n\n'));closed=true;
      }else if(type==='response.failed'||type==='response.incomplete'||type==='error')throw new ChatRuntimeError('provider_error','Responses generation failed or incomplete');
     };
     try{for(;;){const r=await reader.read();if(r.done){for(const f of parser.finish())event(f.data);break;}for(const f of parser.push(decoder.decode(r.value,{stream:true})))event(f.data);if(closed)break;}if(!closed)throw new ChatRuntimeError('stream_interrupted','Responses stream ended without terminal event');controller.close();}

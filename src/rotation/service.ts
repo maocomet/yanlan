@@ -1,3 +1,4 @@
+import{conversationTitles}from'../chat/conversation-title.js';
 import{MAINTENANCE_MESSAGES}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
 import type{Database,DbClient}from'../db/db.js';
@@ -6,7 +7,7 @@ import{ManagedMemoryService}from'../managed-memory/service.js';
 import{SkillService}from'../skills/service.js';
 import{ulid}from'../types/ulid.js';
 import{computeCcConfigHash}from'../cc-worker/session-coordinator.js';
-import{RuntimeConfigRepository,ConversationRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,ToolCallRepository,GenerationEventRepository}from'../repository/index.js';
+import{UserAccountRepository,RuntimeConfigRepository,ConversationRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,ToolCallRepository,GenerationEventRepository}from'../repository/index.js';
 import{HistoryBuilder}from'../context/history.js';
 import type{HistoryRound}from'../context/types.js';
 import{currentEpoch}from'./epoch.js';
@@ -22,8 +23,9 @@ export class RotationService{
  constructor(readonly db:Database,readonly skills:SkillService,readonly memory:ManagedMemoryService){}
  async authorize(agent:string,user:string){await this.memory.authorizeUser(user);await this.memory.settings(agent);const r=await this.db.execute(sql`SELECT entity_id FROM sync_tombstone WHERE entity_type='agent' AND entity_id=${agent}`);if(r.rows.length)throw new AppError('not_found',{message:'伙伴已删除'});}
  async config(agent:string,client:DbClient=this.db):Promise<RotationConfig>{return(await client.execute<RotationConfig>(sql`SELECT *,next_target_day::text FROM rotation_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,conversation_id:null,skill_id:null,enabled:false,binding_revision:1,midnight_prompt:DEFAULT_MIDNIGHT_PROMPT,manual_prompt:DEFAULT_MANUAL_PROMPT,next_target_day:null};}
- async settings(agent:string){const c=await this.config(agent),page=await new ConversationRepository(this.db).listByAgent(agent,{limit:200}),conversations=page.items.filter(v=>!v.deletedAt);if(c.conversation_id&&!conversations.some(v=>v.id===c.conversation_id)){const bound=await new ConversationRepository(this.db).findById(c.conversation_id);if(bound&&bound.agentId===agent&&!bound.deletedAt&&!bound.internalTaskId)conversations.push(bound);}const skills=await this.skills.catalog(agent);const epoch=c.conversation_id?await currentEpoch(this.db,c.conversation_id):null;
-  return{config:c,conversations_cursor:page.next_cursor,conversations:conversations.map(v=>({id:v.id,title:v.title??'未命名聊天'})),skills,epoch:epoch?{id:epoch.id,ordinal:epoch.ordinal,created_at:(epoch as unknown as Record<string,unknown>).created_at,basis_message_count:epoch.basis_message_ids.length}:null,defaults:{midnight:DEFAULT_MIDNIGHT_PROMPT,manual:DEFAULT_MANUAL_PROMPT},time_zone:'Asia/Shanghai',pending_count:Number((await this.db.execute(sql`SELECT count(*)::int AS n FROM memory_review_v1 WHERE agent_id=${agent} AND status='pending'`)).rows[0]?.n??0)};
+ async settings(agent:string,userId?:string){const c=await this.config(agent),page=await new ConversationRepository(this.db).listByAgent(agent,{limit:200}),conversations=page.items.filter(v=>!v.deletedAt);if(c.conversation_id&&!conversations.some(v=>v.id===c.conversation_id)){const bound=await new ConversationRepository(this.db).findById(c.conversation_id);if(bound&&bound.agentId===agent&&!bound.deletedAt&&!bound.internalTaskId)conversations.push(bound);}const skills=await this.skills.catalog(agent);const epoch=c.conversation_id?await currentEpoch(this.db,c.conversation_id):null;
+  const titles=await conversationTitles(this.db,userId??(await new UserAccountRepository(this.db).getPrimary())?.id,conversations),bound=titles.find(v=>v.id===c.conversation_id);
+  return{saved_binding:bound?{id:bound.id,title:bound.title,short_id:bound.id.slice(-6),binding_revision:c.binding_revision}:null,config:c,conversations_cursor:page.next_cursor,conversations:titles.map(v=>({id:v.id,title:v.title})),skills,epoch:epoch?{id:epoch.id,ordinal:epoch.ordinal,created_at:(epoch as unknown as Record<string,unknown>).created_at,basis_message_count:epoch.basis_message_ids.length}:null,defaults:{midnight:DEFAULT_MIDNIGHT_PROMPT,manual:DEFAULT_MANUAL_PROMPT},time_zone:'Asia/Shanghai',pending_count:Number((await this.db.execute(sql`SELECT count(*)::int AS n FROM memory_review_v1 WHERE agent_id=${agent} AND status='pending'`)).rows[0]?.n??0)};
  }
  async validate(agent:string,c:{conversation_id:string|null;skill_id:string|null},client:DbClient=this.db){
   const conv=c.conversation_id?await new ConversationRepository(client).findById(c.conversation_id):undefined;
@@ -48,9 +50,10 @@ export class RotationService{
    await db.execute(sql`INSERT INTO rotation_config_v1(agent_id,conversation_id,skill_id,enabled,binding_revision,midnight_prompt,manual_prompt,next_target_day) VALUES(${agent},${c.conversation_id},${c.skill_id},${c.enabled},${c.binding_revision},${c.midnight_prompt},${c.manual_prompt},${c.next_target_day}::date) ON CONFLICT(agent_id) DO UPDATE SET conversation_id=excluded.conversation_id,skill_id=excluded.skill_id,enabled=excluded.enabled,binding_revision=excluded.binding_revision,midnight_prompt=excluded.midnight_prompt,manual_prompt=excluded.manual_prompt,next_target_day=excluded.next_target_day,updated_at=now()`);return this.config(agent,db);
   });
  }
- async enqueue(agent:string,mode:'manual'|'midnight',targetDay?:string,now=new Date()):Promise<RotationTask>{
+ async enqueue(agent:string,mode:'manual'|'midnight',targetDay?:string,now=new Date(),expected?:{conversationId:string;revision:number}):Promise<RotationTask>{
   return this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);const c=await this.config(agent,db);
+   if(expected&&(c.conversation_id!==expected.conversationId||c.binding_revision!==expected.revision))throw new AppError('version_conflict',{message:'已保存的绑定已变化，请重新确认目标对话后再整理'});
    if(mode==='midnight'&&!c.enabled)throw new AppError('invalid_state',{message:'自动任务已关闭'});
    const {conv,skill,runtime}=await this.validate(agent,c,db);
    await new ConversationRepository(db).lockById(conv.id);
@@ -60,7 +63,8 @@ export class RotationService{
    }else{const active=(await db.execute<RotationTask>(sql`SELECT * FROM rotation_task_v1 WHERE conversation_id=${conv.id} AND agent_id=${agent} AND mode='manual' AND status IN ('queued','waiting','running','retry_wait') ORDER BY created_at LIMIT 1`)).rows[0];if(active)return active;}
    const upper=Number((await db.execute(sql`SELECT coalesce(max(conversation_seq),0)::int AS n FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL`)).rows[0]?.n??0);
    const epoch=await currentEpoch(db,conv.id),id=ulid();
-   const snapshot={binding_revision:c.binding_revision,skill,conversation_title:conv.title??'未命名聊天',prompt:mode==='midnight'?c.midnight_prompt:c.manual_prompt,prompt_version:computeCcConfigHash(mode==='midnight'?c.midnight_prompt:c.manual_prompt),runtime_identity:runtimeIdentity(runtime),upper_user_seq:upper,previous_boundary:epoch?.boundary_user_seq??0,created_epoch:epoch?.id??null,requested_at:now.toISOString()};
+   const title=(await conversationTitles(db,(await new UserAccountRepository(db).getPrimary())?.id,[conv]))[0]!.title;
+   const snapshot={binding_revision:c.binding_revision,skill,conversation_title:title,prompt:mode==='midnight'?c.midnight_prompt:c.manual_prompt,prompt_version:computeCcConfigHash(mode==='midnight'?c.midnight_prompt:c.manual_prompt),runtime_identity:runtimeIdentity(runtime),upper_user_seq:upper,previous_boundary:epoch?.boundary_user_seq??0,created_epoch:epoch?.id??null,requested_at:now.toISOString()};
    return(await db.execute<RotationTask>(sql`INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,target_day,snapshot) VALUES(${id},${agent},${conv.id},${mode},${targetDay??null}::date,${JSON.stringify(snapshot)}::jsonb) RETURNING *,target_day::text`)).rows[0]!;
   });
  }

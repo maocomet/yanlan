@@ -3,6 +3,9 @@
  * 稳定机器码 → HTTP 状态映射；客户端可 switch 稳定 code。
  */
 export const ERROR_CODES = {
+  model_output_exhausted:{httpStatus:422},
+  empty_response:{httpStatus:502},
+  tool_round_limit:{httpStatus:422},
   maintenance_output_exhausted: { httpStatus: 422 },
   maintenance_finish_missing: { httpStatus: 422 },
   maintenance_skill_unread: { httpStatus: 422 },
