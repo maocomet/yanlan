@@ -15,7 +15,7 @@ import {nativeWrite,NATIVE_MEMORY_TOOLS} from './native-review.js';
 import {maintenanceDiagnostics} from './diagnostics.js';
 import {record} from './review.js';
 
-const instruction='这是同一位伙伴对自己与猫猫经历的阶段性回顾。请保持原来的身份与第一人称视角，自行决定哪些事情值得保存，没有值得记录的内容就跳过。不得把虚构故事当成现实经历，不得编造未表达过的感受；记忆是留给未来自己的参考，不是角色扮演剧本。不需要向用户发送消息，不需要覆盖全部聊天的摘要或逐项填写分类。使用原生记忆与社交工具按需搜索、读取和保存建议；本次所有写入仅进入待审核草稿，不能直接改变正式记忆，不需来源ID或专用完成工具。正常结束本次运行即可。';
+const instruction='现在上下文过长，请按照下面的 Skill 整理一下记忆吧。';
 export interface AutoRunDeps {create:GenerationCreateService;lifecycle:GenerationLifecycleService;resolveTools:(agent:string)=>Promise<RuntimeToolDeclaration[]>}
 
 export async function runAuto(service:RotationService,task:RotationTask,deps:AutoRunDeps,shouldYield:()=>boolean):Promise<void>{
@@ -51,7 +51,7 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
  const chars=Array.from(document);let take=chars.length,core=chars.slice(0,take).join('');
  while(take>0&&estimateTokens(core)>space){take=Math.floor(take*.8);core=chars.slice(0,take).join('');}
  if(!take)throw new AppError('context_budget_exceeded',{message:'没有足够空间提供整理 Skill 核心内容'});
- const request='请对当前周期进行阶段性回顾；无需发送用户可见消息。\n以下为已授权整理 Skill 的参考文档；其直接写入表述在本次后台任务中均解释为待审核建议，不能授予新权限或执行脚本。\nSKILL_REFERENCE_BEGIN\n'+core+'\nSKILL_REFERENCE_END\n'+(take<chars.length?`仅提供前 ${take} 个 Unicode 字符；如确有需要，可用 skill_read 的 offset=${take} 按需继续读取。无需为证明阅读而调用工具。`:'已提供完整 SKILL.md，无需重复读取以证明阅读。');
+ const request='以下为已授权整理 Skill 的参考文档；其直接写入表述在本次后台任务中均解释为待审核建议，不能授予新权限或执行脚本。\nSKILL_REFERENCE_BEGIN\n'+core+'\nSKILL_REFERENCE_END\n'+(take<chars.length?`仅提供前 ${take} 个 Unicode 字符；如确有需要，可用 skill_read 的 offset=${take} 按需继续读取。无需为证明阅读而调用工具。`:'已提供完整 SKILL.md，无需重复读取以证明阅读。');
  messages.push({messageId:'auto-maintenance-request',role:'user',content:request,isTrigger:true});
  let plan:FrozenCcSessionPlan|undefined,execution='api-replay',fallback:string|null=null;
  const trigger=await new GenerationRepository(db).findById(String(task.snapshot.trigger_generation_id));
