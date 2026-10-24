@@ -792,6 +792,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             } else if(event.type==='context.usage'){
               const usage={source:'claude-message-usage',input_tokens:event.inputTokens,output_tokens:event.outputTokens};
               try{await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_usage}',${JSON.stringify(usage)}::jsonb) WHERE id=${event.generationId} AND status IN ('pending','running','streaming')`);}catch{app.log.warn('Claude context usage could not be persisted; local estimate retained');}
+            } else if(event.type==='context.usage-unavailable'){
+              try{await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=runtime_snapshot-'native_context_usage' WHERE id=${event.generationId} AND status IN ('pending','running','streaming')`);}catch{app.log.warn('Claude context sample reset unavailable');}
             } else {
               await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }

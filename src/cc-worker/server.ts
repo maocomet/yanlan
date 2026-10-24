@@ -193,6 +193,9 @@ export class CcWorkerServer {
           } else if(mapped.type==='context.usage'){
             contextUsage=mapped.usage;
             this.sse(res,'context.usage',{generation_id:generationId,...contextUsage});
+          } else if(mapped.type==='context.unknown'){
+            contextUsage=undefined;
+            this.sse(res,'context.usage',{generation_id:generationId,source:'unavailable'});
           } else if(mapped.type==='context.output'&&contextUsage){
             contextUsage={...contextUsage,output_tokens:mapped.output};
             this.sse(res,'context.usage',{generation_id:generationId,...contextUsage});
@@ -299,6 +302,7 @@ export type MappedCcEvent =
   | {type:'tool.observed';data:Record<string,unknown>}
   | {type:'context.compacted'}
   | {type:'context.usage';usage:PublicContextUsage}
+  | {type:'context.unknown'}
   | {type:'context.output';output:number}
   | { type: 'runtime.error' };
 
@@ -332,7 +336,7 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
   if (event.type !== 'stream_event') return [];
   const inner = object(raw.event);
   const delta = object(inner?.delta);
-  if(inner?.type==='message_start'){const usage=publicContextUsage(object(inner.message)?.usage);return usage?[{type:'context.usage',usage}]:[];}
+  if(inner?.type==='message_start'){const usage=publicContextUsage(object(inner.message)?.usage);return usage?[{type:'context.usage',usage}]:[{type:'context.unknown'}];}
   if(inner?.type==='message_delta'){const output=object(inner.usage)?.output_tokens;return Number.isSafeInteger(output)&&Number(output)>=0?[{type:'context.output',output:Number(output)}]:[];}
   if (inner?.type === 'content_block_delta' && delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
     return [{ type: 'reasoning.delta', delta: delta.thinking.slice(0, 32768) }];

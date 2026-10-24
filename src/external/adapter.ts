@@ -65,6 +65,7 @@ export interface ExternalRuntimeAdapterOptions {
 }
 
 export type ExternalRuntimeControlEvent =
+  | {type:'context.usage-unavailable';generationId:string}
   | {type:'context.usage';generationId:string;inputTokens:number;outputTokens:number}
   | {type:'context.compacted';generationId:string}
   | { type: 'session.captured'; generationId: string; sessionId: string; processId?: string }
@@ -673,7 +674,8 @@ export class ExternalRuntimeAdapter {
       }
       case 'context.usage': {
         const d=data as Record<string,unknown>;
-        if(d.source==='claude-message-usage'&&Number.isSafeInteger(d.input_tokens)&&Number(d.input_tokens)>=0&&Number.isSafeInteger(d.output_tokens)&&Number(d.output_tokens)>=0&&Number.isSafeInteger(Number(d.input_tokens)+Number(d.output_tokens)))await this.onControl?.({type:'context.usage',generationId:g,inputTokens:Number(d.input_tokens),outputTokens:Number(d.output_tokens)});
+        if(d.source==='unavailable')await this.onControl?.({type:'context.usage-unavailable',generationId:g});
+        if(d.source==='claude-message-usage'&&Number.isSafeInteger(d.input_tokens)&&Number(d.input_tokens)>0&&Number.isSafeInteger(d.output_tokens)&&Number(d.output_tokens)>=0&&Number.isSafeInteger(Number(d.input_tokens)+Number(d.output_tokens)))await this.onControl?.({type:'context.usage',generationId:g,inputTokens:Number(d.input_tokens),outputTokens:Number(d.output_tokens)});
         break;
       }
       case 'tool.observed': {
