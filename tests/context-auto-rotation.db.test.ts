@@ -128,7 +128,7 @@ it('recovers a persisted completed generation checkpoint after restart without a
 });
 it('refuses to publish drafts or replace an epoch that changed after the input was frozen',async()=>{
  const gen=await seedRound(51000);await observeCompleted(service,gen);
- plans=[async()=>{const id=(await import('../src/types/ulid.js')).ulid();await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids) VALUES($1,$2,1,1,'[]','[]')",[id,cid]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,cid]);return{name:'memory_create',args:{section:'DAILY',title:'虚构旧周期建议',content:'不应发布',read_policy:'MANUAL'}};}];
+ plans=[async()=>{const id=(await import('../src/types/ulid.js')).ulid();await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,1,1,'[]','[]',$3)",[id,cid,(await task()).id]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,cid]);return{name:'memory_create',args:{section:'DAILY',title:'虚构旧周期建议',content:'不应发布',read_policy:'MANUAL'}};}];
  await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect((await task()).error_code).toBe('version_conflict');expect((await review.list(agent)).proposals).toHaveLength(0);expect((await t.pool.query('SELECT count(*)::int n FROM context_epoch_v1')).rows[0].n).toBe(1);
 });
 it('small windows trigger using real maintenance headroom before the normal input boundary',async()=>{
