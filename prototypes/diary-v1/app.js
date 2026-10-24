@@ -24,7 +24,7 @@
         emoji: "☾",
         about: "窗边的灯，一直给你留着。",
         prompt: "温柔地陪伴，认真倾听。不要替对方决定感受。",
-        model: "Claude Sonnet 4.6",
+        model: "Claude Opus 5.5",
         connection: "Claude P",
         memory: true,
         tools: { search: true, clock: false },
@@ -94,7 +94,7 @@
         id: "r1",
         name: "Claude P",
         kind: "Claude Code",
-        model: "Claude Sonnet 4.6",
+        model: "Claude Opus 5.5",
         url: "",
         enabled: true,
       },
@@ -1164,8 +1164,8 @@
           status: "未验证",
         },
         {
-          id: "claude-sonnet-4-6",
-          name: "Claude Sonnet 4.6",
+          id: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
           status: "未验证",
         },
       ];
@@ -1376,7 +1376,7 @@
     return page(
       r.name,
       "连接状态仅演示；本原型不会测试或调用任何服务。",
-      `<span class="scope">全局配置</span><form class="form" data-form="provider">${input("名称", "name", r.name)}${r.kind === "Claude Code" ? '<p class="muted">Claude Sonnet 4.5 · 未验证<br>Claude Sonnet 4.6 · 未验证</p>' : input("Base URL（示例）", "url", r.url, "url") + input("示例凭证（不保存，不发送）", "credential", "", "password") + input("手动模型名称", "model", r.model)}<label class="switch">全局启用<input type="checkbox" name="enabled" ${r.enabled ? "checked" : ""}></label><div class="actions"><button class="primary">保存示例配置</button><span class="saved" role="status"></span></div></form><button class="quiet" data-action="demo-test">查看测试状态示例</button>`,
+      `<span class="scope">全局配置</span><form class="form" data-form="provider">${input("名称", "name", r.name)}${r.kind === "Claude Code" ? '<p class="muted">Claude Sonnet 4.5 · 未验证<br>Claude Opus 5.5 · 未验证</p>' : input("Base URL（示例）", "url", r.url, "url") + input("示例凭证（不保存，不发送）", "credential", "", "password") + input("手动模型名称", "model", r.model)}<label class="switch">全局启用<input type="checkbox" name="enabled" ${r.enabled ? "checked" : ""}></label><div class="actions"><button class="primary">保存示例配置</button><span class="saved" role="status"></span></div></form><button class="quiet" data-action="demo-test">查看测试状态示例</button>`,
     );
   }
   function servers() {

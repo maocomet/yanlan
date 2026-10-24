@@ -131,7 +131,7 @@ const backend = http.createServer(async (req, res) => {
   if (/^\/agents\/[^/]+\/rotation$/.test(path)) {
     const agentId=path.split('/')[2];data.autoRotation??={};const config=data.autoRotation[agentId]??{auto_enabled:false,binding_revision:1,conversation_id:null,skill_id:null};
     if(req.method==='PUT')data.autoRotation[agentId]={...config,...input};
-    return answer(res,200,{config:data.autoRotation[agentId]||config,automatic_v1:true,default_threshold:50000,observation:null,saved_binding:null,skills:[],conversations:[],epoch:null,pending_count:0});
+    return answer(res,200,{config:data.autoRotation[agentId]||config,automatic_v1:true,default_threshold:100000,observation:null,saved_binding:null,skills:[],conversations:[],epoch:null,pending_count:0});
   }
   if (path === "/auth/login") {
     logged = true;
@@ -365,8 +365,8 @@ const backend = http.createServer(async (req, res) => {
           availability: "unverified",
         },
         {
-          id: "claude-sonnet-4-6",
-          display_name: "Claude Sonnet 4.6",
+          id: "claude-opus-5-5",
+          display_name: "Claude Opus 5.5",
           availability: "unverified",
         },
       ],

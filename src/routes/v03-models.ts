@@ -16,10 +16,10 @@ export const CLAUDE_MODELS = [
     visible_reasoning: "public_stream_only",
   },
   {
-    id: "claude-sonnet-4-6",
-    display_name: "Claude Sonnet 4.6",
+    id: "claude-opus-5-5",
+    display_name: "Claude Opus 5.5",
     availability: "unverified",
-    reason: "未对当前账号发起真实模型请求",
+    reason: "官方型号；需 Claude Code 2.1.280 或更新版本，当前账号尚未真实请求验证",
     input_modalities: ["text"],
     visible_reasoning: "public_stream_only",
   },

@@ -13,11 +13,12 @@ export function officialGlm52Window(baseUrl:unknown,model:unknown):number|undefi
 }
 export function resolveContextBudget(input:{contextLength?:number|null;params:Record<string,unknown>;capabilities:Record<string,unknown>;tools:unknown;runtimeType?:string;model?:string;baseUrl?:string|null}):ContextBudget{
  validateContextConfiguration(input.capabilities);
- // Base Claude Code window only; never assume optional 1M entitlement or remap an alias.
- const cliKnown=input.runtimeType==='external'&&input.params.adapter==='claude-code'&&/^claude-sonnet-4-(?:5(?:-20250929)?|6)$/.test(input.model??'')?200000:undefined;
+ // Exact Claude model references only: legacy Sonnet standard 200K; Opus 5.5 native 1M.
+ // Never infer these capacities for aliases or non-Claude-Code providers.
+ const cliKnown=input.runtimeType==='external'&&input.params.adapter==='claude-code'?(input.model==='claude-opus-5-5'?1000000:/^claude-sonnet-4-(?:5(?:-20250929)?|6)$/.test(input.model??'')?200000:undefined):undefined;
  const glmKnown=officialGlm52Window(input.baseUrl,input.model);
  const known=positive(input.contextLength)??cliKnown??glmKnown,explicit=input.capabilities.context_window_mode==='auto'?undefined:positive(input.capabilities.context_window_tokens),windowTokens=explicit??known??DEFAULT_CONTEXT_TOKEN_BUDGET;
- if(cliKnown&&explicit&&explicit>cliKnown)throw new AppError('validation_error',{message:'Unverified extended Claude Code window',userMessage:'当前识别的 Claude Code 标准窗口为200000；尚未验证扩展窗口权限，不能通过手动数值启用1M。'});
+ if(cliKnown&&explicit&&explicit>cliKnown)throw new AppError('validation_error',{message:'Unverified extended Claude Code window',userMessage:`当前识别的 Claude Code 模型窗口为${cliKnown}；不能通过手动数值启用未经验证的扩展窗口。`});
  const tools=Array.isArray(input.tools)?input.tools:[];
  const maxTools=positive(input.capabilities.max_tools);
  if(maxTools&&tools.length>maxTools)throw new AppError('validation_error',{message:'Configured provider tool count exceeded',userMessage:`当前启用 ${tools.length} 个工具，配置的接口上限为 ${maxTools}；请减少工具后重试。未自动关闭任何工具。`});

@@ -578,7 +578,7 @@ try {
     "Claude options distinct and unverified",
     (await page.locator("#picker-model .picker-option").allTextContents()).join(
       "|",
-    ) === "Claude Sonnet 4.5未验证|Claude Sonnet 4.6未验证",
+    ) === "Claude Sonnet 4.5未验证|Claude Opus 5.5未验证",
   );
   await page
     .locator("[data-action=choose-model][data-id=claude-sonnet-4-5]")
@@ -603,7 +603,7 @@ try {
       !(await page.locator("#picker-model").evaluate((el) => el.inert)),
   );
   await page
-    .locator("[data-action=choose-model][data-id=claude-sonnet-4-6]")
+    .locator("[data-action=choose-model][data-id=claude-opus-5-5]")
     .click();
   check(
     "picker shows at most three rows",
@@ -1184,7 +1184,7 @@ try {
       const s = JSON.parse(localStorage.getItem("yanlan.diary.prototype.v1"));
       return (
         s.profile.name === "猫猫同学" &&
-        s.partners[0].modelId === "claude-sonnet-4-6"
+        s.partners[0].modelId === "claude-opus-5-5"
       );
     }),
   );

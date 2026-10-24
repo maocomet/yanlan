@@ -15,7 +15,7 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
  const user=await new UserAccountRepository(t.db).create({username:'fictional-cc-upgrade',passwordHash:'unused'});const cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{})).token;
  const actor=await new ActorRepository(t.db).create({slug:'fictional-cc-upgrade',name:'虚构升级伙伴'});await new AgentProfileRepository(t.db).upsert({agentId:actor.id,systemPrompt:'fictional stable persona',userManaged:{configuration_state:'ready'}});
  const external=await new ExternalRuntimeConfigRepository(t.db).create({name:'virtual-worker',baseUrl:'http://127.0.0.1:9',authTokenRef:'fictional-only'});
- await new RuntimeConfigRepository(t.db).create({agentId:actor.id,runtimeType:'external',externalRuntimeConfigId:external.id,model:'claude-sonnet-4-6',params:{adapter:'claude-code'},capabilities:{tools:true}});
+ await new RuntimeConfigRepository(t.db).create({agentId:actor.id,runtimeType:'external',externalRuntimeConfigId:external.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true}});
  const memory=new ManagedMemoryService(t.db);await memory.saveSettings(actor.id,{memory:'managed',tools:{}});const anchor=(await memory.anchors(actor.id))[0]!;await memory.mutate(actor.id,'update',{id:anchor.id,expected_version:anchor.version,content:'frozen-always-upgrade'+'虚构'.repeat(4000)},'user:fictional');await memory.mutate(actor.id,'create',{section:'DAILY',title:'fictional old recall',content:'frozen-recall-upgrade',read_policy:'RECALL',keywords:['pebble']},'user:fictional');
  const bridge=new BridgeGenerationRegistry(),privateTools=new PrivateToolRuntimeService({registry:bridge});
  const conv=await new ConversationRepository(t.db).create({agentId:actor.id});const coordinator=new CcSessionCoordinator(new TransactionManager(t.db));
@@ -36,7 +36,7 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
   const generate=async(text:string)=>{const msg=(await call('POST',`/conversations/${conv.id}/messages`,{content:text})).message;const created=(await call('POST',`/conversations/${conv.id}/generations`,{message_ids:[msg.id]})).generation;await expect.poll(async()=>(await new GenerationRepository(t.db).findById(created.generation_id))?.status,{timeout:10000}).toBe('completed');return created;};
   const skills=new SkillService(t.db),skill=(await skills.install(user.id,packageFiles([{path:'SKILL.md',data:Buffer.from('---\nname: auto-cc-fictional\ndescription: fictional\n---\nfictional skill core')}]),{},'fixture','127.0.0.1')).skill;
   await skills.grant(user.id,actor.id,skill.id,true,'fixture','127.0.0.1');const service=new (await import('../src/rotation/service.js')).RotationService(t.db,skills,memory);await service.save(actor.id,{conversation_id:conv.id,skill_id:skill.id,auto_enabled:true});
-  await generate('猫'.repeat(51000));
+  await generate('猫'.repeat(101000));
   await vi.waitFor(async()=>expect((await t.pool.query("SELECT id FROM rotation_task_v1 WHERE mode='auto'")).rows.length).toBe(1));
   if(unsafe)await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fictional-changed-config',conv.id]);
   const before=await new CcSessionBindingRepository(t.db).findByConversation(conv.id);
@@ -48,7 +48,7 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
   expect(child.captured_session_id).not.toBe(before!.ccSessionId);if(!unsafe)expect(child.requested_session_id).toBe(before!.ccSessionId);
   expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toEqual(before);
   const prompt=selectCcPromptMessages(maintenance.messages,unsafe?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
-  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(50000)))).toBe(unsafe);
+  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(unsafe);
   const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(1);expect(reviews[0].status).toBe('pending');
   await generate('next normal message in same conversation');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');
   await generate('stable epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('resume');

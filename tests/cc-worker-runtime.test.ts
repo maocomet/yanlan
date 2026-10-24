@@ -140,3 +140,12 @@ describe('fake CC adapter/process', () => {
     await expect(collected).resolves.toEqual([]);
   });
 });
+
+it('pins Opus 5.5 exactly for new/resume/fork without alias or fallback substitution',()=>{
+ for(const session of [{mode:'new' as const},{mode:'resume' as const,sessionId:'fixture-parent'},{mode:'fork' as const,sessionId:'fixture-parent'}]){
+  const args=buildClaudeStreamArgv({session,model:'claude-opus-5-5'});
+  expect(args[args.indexOf('--model')+1]).toBe('claude-opus-5-5');
+  expect(args).not.toContain('--fallback-model');
+  expect(args[args.indexOf('--tools')+1]).toBe('');
+ }
+});

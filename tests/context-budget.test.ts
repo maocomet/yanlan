@@ -30,3 +30,13 @@ it('recognizes GLM-5.2 only at its verified official standard endpoint, preservi
  expect(resolveContextBudget({...base,capabilities:{context_window_mode:'manual',context_window_tokens:32768}})).toMatchObject({windowTokens:32768,source:'explicit-configuration'});
  for(const url of ['https://reseller.example/v1','https://open.bigmodel.cn/api/coding/paas/v4','http://open.bigmodel.cn/api/paas/v4','https://open.bigmodel.cn:444/api/paas/v4','https://open.bigmodel.cn/api/paas/v4?key=fictional'])expect(resolveContextBudget({...base,baseUrl:url}).source).toBe('conservative-fallback');
 });
+
+it('uses the native Opus 5.5 1M window only for its exact Claude Code model id',()=>{
+ const input={runtimeType:'external',model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{},tools:[]};
+ expect(resolveContextBudget(input)).toMatchObject({windowTokens:1000000,source:'claude-model-reference'});
+ expect(resolveContextBudget({...input,capabilities:{context_window_mode:'manual',context_window_tokens:65536}})).toMatchObject({windowTokens:65536,source:'explicit-configuration'});
+ expect(resolveContextBudget({...input,model:'opus'}).source).toBe('conservative-fallback');
+ expect(resolveContextBudget({...input,runtimeType:'openai-compatible'}).source).toBe('conservative-fallback');
+ expect(resolveContextBudget({...input,contextLength:131072})).toMatchObject({windowTokens:131072,source:'model-metadata'});
+ expect(()=>resolveContextBudget({...input,capabilities:{context_window_mode:'manual',context_window_tokens:2000000}})).toThrow();
+});
