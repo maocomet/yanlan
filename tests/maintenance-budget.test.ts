@@ -55,3 +55,10 @@ it('official reference never overrides smaller metadata or explicit manual windo
  const metadata=resolveMaintenanceBudget({...base,contextLength:65536});expect(metadata.budget.windowTokens).toBe(65536);expect(metadata.budget.source).toBe('model-metadata');
  const proxy=resolveMaintenanceBudget({...base,baseUrl:'https://reseller.example/v1'});expect(proxy.budget.windowTokens).toBe(32768);expect(proxy.budget.source).toBe('conservative-fallback');
 });
+
+it('uses verified GLM-5.2 capacity without sending unsupported low reasoning or changing explicit output',()=>{
+ const v={...base,model:'glm-5.2'};const normal=resolveContextBudget(v),policy=resolveMaintenanceBudget(v);
+ expect(normal.windowTokens).toBe(1000000);expect(policy.budget.windowTokens).toBe(1000000);expect(policy.budget.outputReserve).toBe(16384);expect(policy.params).not.toHaveProperty('reasoning_effort');
+ expect(resolveMaintenanceBudget({...v,params:{max_tokens:4096,reasoning_effort:'high'}}).params).toEqual({max_tokens:4096,reasoning_effort:'high'});
+ expect(resolveMaintenanceBudget({...v,baseUrl:'https://reseller.example/v1'}).budget.source).toBe('conservative-fallback');
+});

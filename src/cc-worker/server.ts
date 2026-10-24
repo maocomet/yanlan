@@ -1,4 +1,4 @@
-import { publicResultUsage } from './public-usage.js';
+import { publicResultUsage,publicContextUsage,type PublicContextUsage } from './public-usage.js';
 import type { ExternalUsage } from '../external/protocol.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -145,6 +145,7 @@ export class CcWorkerServer {
     let text = '';
     let finalResult = '';
     let resultUsage:ExternalUsage|undefined;
+    let contextUsage:PublicContextUsage|undefined;
     let protocolError = false;
     const seenProtocolEvents = new Set<string>();
     const externalMessageId = `cc:${generationId}`;
@@ -187,7 +188,14 @@ export class CcWorkerServer {
           } else if(mapped.type==='tool.observed'){
             this.sse(res,'tool.observed',{generation_id:generationId,...mapped.data});
           } else if(mapped.type==='context.compacted'){
+            contextUsage=undefined;
             this.sse(res,'context.compacted',{generation_id:generationId});
+          } else if(mapped.type==='context.usage'){
+            contextUsage=mapped.usage;
+            this.sse(res,'context.usage',{generation_id:generationId,...contextUsage});
+          } else if(mapped.type==='context.output'&&contextUsage){
+            contextUsage={...contextUsage,output_tokens:mapped.output};
+            this.sse(res,'context.usage',{generation_id:generationId,...contextUsage});
           } else if (mapped.type === 'runtime.error') {
             protocolError = true;
           }
@@ -290,6 +298,8 @@ export type MappedCcEvent =
   | { type: 'result'; content: string; usage?:ExternalUsage }
   | {type:'tool.observed';data:Record<string,unknown>}
   | {type:'context.compacted'}
+  | {type:'context.usage';usage:PublicContextUsage}
+  | {type:'context.output';output:number}
   | { type: 'runtime.error' };
 
 /** Maps only public-safe output; thinking and unknown events never become Yanlan text.delta. */
@@ -305,14 +315,15 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
   if(event.name==='system.compact_boundary')return [{type:'context.compacted'}];
   if(event.type==='assistant'||event.type==='user'){
     const message=object(raw.message),blocks=Array.isArray(message?.content)?message.content:[];
-    return blocks.flatMap((value):MappedCcEvent[]=>{const b=object(value);if(!b)return [];
+    const usage=event.type==='assistant'?publicContextUsage(message?.usage):undefined;
+    return [...(usage?[{type:'context.usage' as const,usage}]:[]),...blocks.flatMap((value):MappedCcEvent[]=>{const b=object(value);if(!b)return [];
       if(b.type==='tool_use'&&typeof b.id==='string'&&typeof b.name==='string'){
         if(b.name.startsWith('mcp__yanlan-mcp-bridge__'))return [];
         return [{type:'tool.observed',data:{phase:'started',external_tool_call_id:b.id,tool_name:b.name,arguments:b.input}}];
       }
       if(b.type==='tool_result'&&typeof b.tool_use_id==='string')return [{type:'tool.observed',data:{phase:'completed',external_tool_call_id:b.tool_use_id,result:b.content,is_error:b.is_error===true}}];
       return [];
-    });
+    })];
   }
   if (event.type === 'result') {
     if (raw.is_error === true || raw.subtype === 'error' || raw.subtype === 'failed') return [{ type: 'runtime.error' }];
@@ -321,6 +332,8 @@ export function mapCcProtocolEvent(event: CcProtocolEvent): MappedCcEvent[] {
   if (event.type !== 'stream_event') return [];
   const inner = object(raw.event);
   const delta = object(inner?.delta);
+  if(inner?.type==='message_start'){const usage=publicContextUsage(object(inner.message)?.usage);return usage?[{type:'context.usage',usage}]:[];}
+  if(inner?.type==='message_delta'){const output=object(inner.usage)?.output_tokens;return Number.isSafeInteger(output)&&Number(output)>=0?[{type:'context.output',output:Number(output)}]:[];}
   if (inner?.type === 'content_block_delta' && delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
     return [{ type: 'reasoning.delta', delta: delta.thinking.slice(0, 32768) }];
   }

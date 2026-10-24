@@ -296,3 +296,18 @@ describe('CC Worker local IPC server', () => {
     await vi.waitFor(() => expect((server as unknown as { active: Map<string, unknown> }).active.size).toBe(0));
   });
 });
+
+it('emits latest per-request context usage over real IPC without summing requests or aggregate result billing',async()=>{
+ const usage={input_tokens:100,cache_read_input_tokens:1000,cache_creation_input_tokens:10,output_tokens:0};
+ const adapter=new FakeCcRuntimeAdapter([
+  {type:'event',value:{type:'system',subtype:'init',session_id:'fictional-context-session'}},
+  {type:'event',value:{type:'stream_event',event:{type:'message_start',message:{usage}}}},
+  {type:'event',value:{type:'stream_event',event:{type:'message_delta',usage:{output_tokens:12}}}},
+  {type:'event',value:{type:'assistant',message:{content:[],usage:{...usage,input_tokens:10,cache_read_input_tokens:20000,cache_creation_input_tokens:500,output_tokens:44}}}},
+  {type:'event',value:{type:'result',result:'fictional',usage:{input_tokens:90000,cache_read_input_tokens:80000,cache_creation_input_tokens:0,output_tokens:500}}},
+  {type:'exit',code:0}
+ ]);
+ const server=new CcWorkerServer({adapter,serviceToken:'local-service-token-123',version:'test',dependencyReady:async()=>true});servers.push(server);const socket=localSocket('yanlan-context-'+process.pid+'-'+Date.now());await server.listen(socket);
+ const response=await request(socket,'/v1/generate','POST',{generation_id:G1,conversation_id:C1,agent_id:A1,model:'sonnet',system_prompt:'fictional',messages:[{role:'user',content:'fictional'}],params:{cc_session:{mode:'new'}},stream:true});expect(response.status).toBe(200);
+ const samples=response.body.split('\n\n').filter(s=>s.startsWith('event: context.usage')).map(s=>JSON.parse(s.split('\ndata: ')[1]!));expect(samples).toHaveLength(3);expect(samples.at(-1)).toMatchObject({input_tokens:20510,output_tokens:44,source:'claude-message-usage'});expect(samples[0]).toMatchObject({input_tokens:1110,output_tokens:0});expect(samples[1]).toMatchObject({output_tokens:12});
+});

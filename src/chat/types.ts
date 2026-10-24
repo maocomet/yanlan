@@ -22,6 +22,8 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
+  /** Last public Claude model-request sample, never aggregate billing usage. */
+  native_context_usage?:{source:'claude-message-usage';input_tokens:number;output_tokens:number};
   context_epoch_id?:string;
   maintenance_task_id?:string;
   maintenance_part_id?:string;

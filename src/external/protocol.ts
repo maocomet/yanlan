@@ -121,6 +121,7 @@ export type ExternalSseEventType =
   | 'reasoning.delta'
   | 'tool.observed'
   | 'context.compacted'
+  | 'context.usage'
   | 'tool.call'
   | 'message.completed'
   | 'done'

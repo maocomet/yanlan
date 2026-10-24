@@ -1,5 +1,5 @@
 import {sql} from 'drizzle-orm';
-import {GenerationRepository,ConversationRepository,UserAccountRepository} from '../repository/index.js';
+import {GenerationRepository,GenerationUsageRepository,ConversationRepository,UserAccountRepository} from '../repository/index.js';
 import {estimateTokens,estimateMessageTokens} from '../context/truncation.js';
 import {resolveContextBudget,maintenanceToolGrowthReserve,type ContextBudget} from '../context/budget.js';
 import {epochTriggerIds,currentEpoch} from './epoch.js';
@@ -10,7 +10,7 @@ import {ulid} from '../types/ulid.js';
 
 export const AUTO_THRESHOLD=50000;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.min(AUTO_THRESHOLD,Math.floor(budget.inputTokens*.8)));}
-export interface AutoObservation {generation_id:string;epoch_key:string;tokens:number;threshold:number;default_threshold:number;source:'server-estimate';window_source:string;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
+export interface AutoObservation {generation_id:string;epoch_key:string;tokens:number;threshold:number;default_threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -19,12 +19,18 @@ export async function measureContext(service:RotationService,conversationId:stri
  const row=await new GenerationRepository(service.db).findById(gen.id);if(!row)return null;
  const snap=row.runtimeSnapshot as RuntimeSnapshot,epoch=await currentEpoch(service.db,conversationId);
  const rounds=await history(service.db).build(conversationId,undefined,await epochTriggerIds(service.db,conversationId));
- const budget=snap.context_policy?.budget??resolveContextBudget({runtimeType:snap.runtime_type,model:snap.model,params:snap.params??{},capabilities:snap.capabilities??{},tools:snap.tools??[]});
+ const savedBudget=snap.context_policy?.budget;
+ const budget=savedBudget&&savedBudget.source!=='conservative-fallback'?savedBudget:resolveContextBudget({baseUrl:snap.base_url,runtimeType:snap.runtime_type,model:snap.model,params:snap.params??{},capabilities:snap.capabilities??{},tools:snap.tools??[]});
  let safeBudget=budget,unavailable=false;
  if(service.inspectMaintenanceBudget&&row.agentId){try{const maintenance=await service.inspectMaintenanceBudget(row.agentId);safeBudget={...budget,inputTokens:Math.max(1,Math.min(budget.inputTokens,maintenance.inputTokens-maintenanceToolGrowthReserve(maintenance.inputTokens)-512))};}catch{unavailable=true;}}
- const basisTokens=epoch?estimateTokens(row.systemPromptSnapshot)+rounds.filter(r=>epoch.basis_generation_ids.includes(r.generationId)).reduce((n,r)=>n+r.messages.reduce((m,v)=>m+estimateMessageTokens(v),0),0):0;
- const tokens=estimateTokens(row.systemPromptSnapshot)+rounds.reduce((n,r)=>n+r.messages.reduce((m,v)=>m+estimateMessageTokens(v),0),0);
- return{basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),default_threshold:AUTO_THRESHOLD,source:'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
+ const overhead=budget.toolReserve??0;
+ const basisTokens=epoch?overhead+estimateTokens(row.systemPromptSnapshot)+rounds.filter(r=>epoch.basis_generation_ids.includes(r.generationId)).reduce((n,r)=>n+r.messages.reduce((m,v)=>m+estimateMessageTokens(v),0),0):0;
+ const estimate=overhead+estimateTokens(row.systemPromptSnapshot)+rounds.reduce((n,r)=>n+r.messages.reduce((m,v)=>m+estimateMessageTokens(v),0),0);
+ const sample=(snap as unknown as {native_context_usage?:{source?:string;input_tokens?:number;output_tokens?:number}}).native_context_usage;
+ const native=snap.runtime_type==='external'&&(snap.context_epoch_id??null)===(epoch?.id??null)&&sample?.source==='claude-message-usage'&&Number.isSafeInteger(sample.input_tokens)&&Number(sample.input_tokens)>=0&&Number.isSafeInteger(sample.output_tokens)&&Number(sample.output_tokens)>=0&&Number.isSafeInteger(Number(sample.input_tokens)+Number(sample.output_tokens));
+ const usage=snap.runtime_type==='external'&&!native?await new GenerationUsageRepository(service.db).getByGeneration(row.id):undefined;
+ const tokens=native?Number(sample!.input_tokens)+Number(sample!.output_tokens):estimate;
+ return{window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),default_threshold:AUTO_THRESHOLD,source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
 }
 export async function observeCompleted(service:RotationService,generationId:string):Promise<void>{
  const g=await new GenerationRepository(service.db).findById(generationId);if(!g||g.status!=='completed'||!g.agentId)return;

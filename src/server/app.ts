@@ -788,7 +788,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             if (event.type === 'session.captured') {
               await ccSessionCoordinator.capture(event.generationId, event.sessionId, event.processId);
             } else if(event.type==='context.compacted'){
-              await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_visibility}', '"compacted-unverified"'::jsonb) WHERE id=${event.generationId}`);
+              await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot-'native_context_usage','{native_context_visibility}', '"compacted-unverified"'::jsonb) WHERE id=${event.generationId}`);
+            } else if(event.type==='context.usage'){
+              const usage={source:'claude-message-usage',input_tokens:event.inputTokens,output_tokens:event.outputTokens};
+              try{await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_usage}',${JSON.stringify(usage)}::jsonb) WHERE id=${event.generationId} AND status IN ('pending','running','streaming')`);}catch{app.log.warn('Claude context usage could not be persisted; local estimate retained');}
             } else {
               await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }

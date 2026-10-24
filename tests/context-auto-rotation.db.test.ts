@@ -168,3 +168,30 @@ it('memory version conflicts and cross-agent target IDs cannot become writable r
  plans=[async()=>({name:'memory_update',args:{id:target.id,expected_version:target.version,content:'越权尝试'}})];const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect((await review.list(agent)).proposals).toHaveLength(0);expect((await memory.get(foreign,String(target.id))).content).toBe('不应改动');
 });
 function record(x:unknown){return x as Record<string,unknown>;}
+
+it('uses latest Claude request occupancy, never aggregate billing, and invalidates old-epoch samples',async()=>{
+ const id=await seedRound(1000);await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$2::jsonb WHERE id=$1",[id,JSON.stringify({runtime_type:'external',native_context_usage:{source:'claude-message-usage',input_tokens:20000,output_tokens:500}})]);
+ await t.pool.query("INSERT INTO generation_usage(generation_id,input_tokens,accuracy,created_at) VALUES($1,999999,'official',now())",[id]);expect(await measureContext(service,cid)).toMatchObject({tokens:20500,source:'claude-message-usage',threshold:50000});await observeCompleted(service,id);expect(await task()).toBeUndefined();
+ await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{native_context_usage,input_tokens}','50001') WHERE id=$1",[id]);await observeCompleted(service,id);const queued=await task();expect(queued).toBeTruthy();
+ const eid=(await import('../src/types/ulid.js')).ulid();await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,1,1,'[]','[]',$3)",[eid,cid,queued.id]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[eid,cid]);expect((await measureContext(service,cid))?.source).toBe('server-estimate');
+});
+it('includes frozen tool declaration overhead but labels old aggregate usage only as a non-trigger reference',async()=>{
+ const id=await seedRound(1000);await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot||'{\"runtime_type\":\"external\"}'::jsonb,'{context_policy,budget,toolReserve}','4000') WHERE id=$1",[id]);await t.pool.query("INSERT INTO generation_usage(generation_id,input_tokens,accuracy,created_at) VALUES($1,999999,'official',now())",[id]);expect(await measureContext(service,cid)).toMatchObject({tokens:5001,source:'server-estimate',upstream_input_reference:999999});await observeCompleted(service,id);expect(await task()).toBeUndefined();
+});
+
+it('persists real Worker IPC request counters through the production adapter; unsupported retry stays rejected and compaction clears occupancy',async()=>{
+ const{CcWorkerServer,FakeCcRuntimeAdapter}=await import('../src/cc-worker/index.js');const{ExternalRuntimeConfigRepository}=await import('../src/repository/index.js');const{ExternalRuntimeSecretService}=await import('../src/external-runtime/external-runtime-secret.js');
+ let runs=0;const adapter={run:(request:Parameters<InstanceType<typeof FakeCcRuntimeAdapter>['run']>[0])=>{const first=runs++===0;return new FakeCcRuntimeAdapter([
+  {type:'event',value:{type:'system',subtype:'init',session_id:'fictional-measure-session'}},
+  {type:'event',value:{type:'assistant',message:{content:[],usage:{input_tokens:600,cache_read_input_tokens:first?21000:80000,cache_creation_input_tokens:625,output_tokens:565}}}},
+  ...(!first?[{type:'event' as const,value:{type:'system',subtype:'compact_boundary'}}]:[]),
+  {type:'event',value:{type:'result',result:'fictional only',usage:{input_tokens:88888,cache_read_input_tokens:0,cache_creation_input_tokens:0,output_tokens:565}}},
+  {type:'exit',code:0}
+ ]).run(request);}};
+ const worker=new CcWorkerServer({adapter,serviceToken:'fictional-worker-only',version:'fixture',dependencyReady:async()=>true});const socket=dir+'/context-worker.sock';await worker.listen(socket);
+ try{const secret=new InMemorySecretStore(Buffer.alloc(32,9).toString('base64'));const external=await new ExternalRuntimeSecretService(new ExternalRuntimeConfigRepository(t.db),secret).create({name:'fictional context worker',baseUrl:'http+unix://'+encodeURIComponent(socket),authToken:'fictional-worker-only'});await t.pool.query("UPDATE runtime_config SET runtime_type='external',provider_connection_id=NULL,external_runtime_config_id=$1,model='claude-sonnet-4-6',params='{\"adapter\":\"claude-code\"}' WHERE agent_id=$2",[external.id,agent]);
+  await app.close();app=buildApp({db:t.db,logger:false,secretStore:secret,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});const id=await chat('fictional context measurement');
+  expect((await new GenerationRepository(t.db).findById(id))?.runtimeSnapshot).toMatchObject({native_context_usage:{source:'claude-message-usage',input_tokens:22225,output_tokens:565}});expect(await measureContext(service,cid)).toMatchObject({tokens:22790,source:'claude-message-usage'});
+  const refused=await app.inject({method:'POST',url:'/api/v1/generations/'+id+'/retry',headers:{cookie},payload:{}});expect(refused.statusCode).toBe(409);const next=await chat('fictional resumed session with compaction');await vi.waitFor(async()=>expect((await new GenerationRepository(t.db).findById(next))?.status).toBe('completed'),{timeout:10000});expect(((await new GenerationRepository(t.db).findById(next))?.runtimeSnapshot as RuntimeSnapshot).native_context_usage).toBeUndefined();expect((await measureContext(service,cid))?.source).toBe('server-estimate');expect(await task()).toBeUndefined();
+ }finally{await worker.close();}
+});

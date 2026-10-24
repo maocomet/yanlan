@@ -22,3 +22,11 @@ it('manual override wins, unknown fallback is marked, and Claude Code uses its i
  expect(()=>resolveContextBudget({params:{},capabilities:{context_window_mode:'manual',context_window_tokens:-1},tools:[]})).toThrow();
  expect(()=>resolveContextBudget({params:{},capabilities:{max_tools:1},tools:[{name:'one'},{name:'two'}]})).toThrow();
 });
+
+it('recognizes GLM-5.2 only at its verified official standard endpoint, preserving manual and discovered overrides',()=>{
+ const base={model:'glm-5.2',baseUrl:'https://open.bigmodel.cn/api/paas/v4',params:{},capabilities:{},tools:[]};
+ expect(resolveContextBudget(base)).toMatchObject({windowTokens:1000000,source:'official-model-reference',outputReserve:2048});
+ expect(resolveContextBudget({...base,contextLength:65536})).toMatchObject({windowTokens:65536,source:'model-metadata'});
+ expect(resolveContextBudget({...base,capabilities:{context_window_mode:'manual',context_window_tokens:32768}})).toMatchObject({windowTokens:32768,source:'explicit-configuration'});
+ for(const url of ['https://reseller.example/v1','https://open.bigmodel.cn/api/coding/paas/v4','http://open.bigmodel.cn/api/paas/v4','https://open.bigmodel.cn:444/api/paas/v4','https://open.bigmodel.cn/api/paas/v4?key=fictional'])expect(resolveContextBudget({...base,baseUrl:url}).source).toBe('conservative-fallback');
+});

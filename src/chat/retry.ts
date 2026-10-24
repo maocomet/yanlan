@@ -155,6 +155,7 @@ export class GenerationRetryService {
     // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links +
     // Gate 4a 原样复制附件快照（同 `generation_message_link` 同级快照语义）。
     const childSnapshot=structuredClone(parent.runtimeSnapshot as RuntimeSnapshot);
+    delete childSnapshot.native_context_usage;
     delete childSnapshot.last_turn_rebuild;
     const childId = ulid();
     const now = new Date();
