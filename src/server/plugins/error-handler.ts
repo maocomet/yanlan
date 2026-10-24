@@ -1,3 +1,5 @@
+import{currentUserId}from'../../routes/session-guard.js';
+import{captureDiagnostic,describeDiagnostic}from'../../errors/diagnostic.js';
 import type { DiagnosticErrors } from '../diagnostic-errors.js';
 import type { FastifyError, FastifyInstance } from 'fastify';
 import { findPgError } from '../../db/pg-errors.js';
@@ -38,6 +40,8 @@ export function applyErrorHandler(app: FastifyInstance, diagnostics?: Diagnostic
 
   app.setErrorHandler(async (err: FastifyError, req, reply) => {
     const code = resolveCode(err);
+    const diagnostic=captureDiagnostic(err);
+    const guidance=describeDiagnostic(diagnostic);
     const httpStatus = ERROR_CODES[code].httpStatus;
     // 未捕获的内部 / 数据库异常属于不可信边界，message 可能含连接串、SQL 值或凭证。
     // 对外只给稳定通用文案；受控 AppError / schema 错误仍保留经自由文本脱敏后的说明。
@@ -50,6 +54,7 @@ export function applyErrorHandler(app: FastifyInstance, diagnostics?: Diagnostic
       code,
       message: publicMessage,
       request_id: req.id,
+      ...(currentUserId(req)?{diagnostic}:{}),
     };
     if (isAppError(err)) {
       if (err.userMessage !== undefined) errorBody.user_message = err.userMessage;
@@ -59,6 +64,8 @@ export function applyErrorHandler(app: FastifyInstance, diagnostics?: Diagnostic
       if (err.generationId !== undefined) errorBody.generation_id = err.generationId;
       if (err.retryAfterSeconds !== undefined) errorBody.retry_after_seconds = err.retryAfterSeconds;
     }
+
+    if(guidance&&errorBody.user_message===undefined)errorBody.user_message=guidance.summary+'。'+guidance.action;
 
     // 8.1（8-4）：11 项错误码信封完整性兜底（加法，不改码语义）——错误自身未携带时才补齐。
     // database_error 的 technical_details 特殊：从 pg 错误提取 `{ code, constraint? }`（脱敏）。
@@ -78,9 +85,9 @@ export function applyErrorHandler(app: FastifyInstance, diagnostics?: Diagnostic
     }
 
     // 日志同样不得记录原始异常 message；内部异常记录通用文案并用 request_id 关联排查。
-    req.log.error({ err: { code, message: publicMessage } }, 'request error');
+    req.log.error({ err: { code, message: guidance?.summary??'Request failed', diagnostic } }, 'request error');
 
-    diagnostics?.record(req, code, httpStatus, errorBody.technical_details);
+    diagnostics?.record(req, code, httpStatus, errorBody.technical_details,diagnostic,reply.elapsedTime);
     return reply.status(httpStatus).send({ error: errorBody });
   });
 }

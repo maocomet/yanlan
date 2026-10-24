@@ -1,3 +1,4 @@
+import type{SafeDiagnostic}from'../errors/diagnostic.js';
 import type{CompletionDiagnostics}from'../runtime/completion-diagnostics.js';
 /**
  * 4.8 ChatEvent 事件协议（第三关 §6.2 / 第二关 §3.8）：
@@ -151,6 +152,7 @@ export interface GenerationAbortedPayload {
 }
 
 export interface GenerationErrorPayload {
+  diagnostic?:SafeDiagnostic;
   completion_diagnostics?:CompletionDiagnostics;
   usage?:unknown;
   generation_id: string;

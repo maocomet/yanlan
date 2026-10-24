@@ -25,3 +25,30 @@ it('background generation and MCP failures are readable after browser missed the
  const r=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(r.statusCode).toBe(200);expect(r.json().events.map((e:{code:string})=>e.code).sort()).toEqual(['mcp_error','provider_error']);expect(r.body).not.toContain('PRIVATE');
  const again=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(again.json().events).toEqual(r.json().events);
 });
+it('keeps safe request details across a backend recreation without inventing model activity',async()=>{
+ // Use the real rotation settings endpoint; the fictional partner deliberately has memory off.
+ const actor=await new ActorRepository(t.db).create({slug:'fictional-off',name:'fictional'}),conv=await new ConversationRepository(t.db).create({agentId:actor.id});
+ const r=await app.inject({method:'PUT',url:'/api/v1/agents/'+actor.id+'/rotation',headers,payload:{conversation_id:conv.id}});
+ expect(r.statusCode).toBe(409);expect(r.json().error.user_message).toContain('尚未开启记忆');expect(r.json().error.diagnostic.reason).toBe('rotation_memory_disabled');
+ const first=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(first.json().request_error_storage).toBe('persistent');expect(first.json().events[0].diagnostic.reason).toBe('rotation_memory_disabled');
+ await app.close();app=buildApp({db:t.db,logger:false,config:{host:'127.0.0.1',port:0,nodeEnv:'test',logLevel:'silent',logRedact:true,maxRequestBodyBytes:1048576,authToken:'fixture-bootstrap'}});
+ const reload=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(reload.statusCode).toBe(200);expect(reload.json().events).toEqual(first.json().events);
+ expect((await t.pool.query('SELECT count(*)::int n FROM generation')).rows[0].n).toBe(0);expect((await t.pool.query('SELECT count(*)::int n FROM rotation_task_v1')).rows[0].n).toBe(0);
+});
+it('a missing diagnostic store falls back to memory and recovers without breaking other requests',async()=>{
+ await t.pool.query('ALTER TABLE diagnostic_error_v1 RENAME TO diagnostic_error_fixture_unavailable');
+ try{expect((await app.inject({url:'/api/v1/fixture-error',headers})).statusCode).toBe(500);expect((await app.inject({url:'/api/v1/fixture-ok',headers})).statusCode).toBe(200);
+ const r=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(r.json().request_error_storage).toBe('memory-only');expect(r.json().events).toHaveLength(1);
+ }finally{await t.pool.query('ALTER TABLE diagnostic_error_fixture_unavailable RENAME TO diagnostic_error_v1');}
+ const recovered=await app.inject({url:'/api/v1/diagnostics/errors',headers});expect(recovered.json().request_error_storage).toBe('persistent');expect(recovered.json().events).toHaveLength(1);
+});
+it('persistent retention prunes expired and excess diagnostic rows without touching chat history',async()=>{
+ const owner=(await t.pool.query('SELECT id FROM user_account')).rows[0].id;
+ await t.pool.query("INSERT INTO diagnostic_error_v1(id,owner_id,created_at,event) SELECT md5(i::text),$1,now()-interval '8 days','{}'::jsonb FROM generate_series(1,5)i",[owner]);
+ await app.inject({url:'/api/v1/fixture-error',headers});await app.inject({url:'/api/v1/diagnostics/errors',headers});
+ expect((await t.pool.query('SELECT count(*)::int n FROM diagnostic_error_v1')).rows[0].n).toBe(1);
+ await t.pool.query("INSERT INTO diagnostic_error_v1(id,owner_id,created_at,event) SELECT md5(('recent'||i)::text),$1,now(),'{}'::jsonb FROM generate_series(1,405)i",[owner]);
+ await app.inject({url:'/api/v1/fixture-error',headers});await app.inject({url:'/api/v1/diagnostics/errors',headers});
+ expect((await t.pool.query('SELECT count(*)::int n FROM diagnostic_error_v1')).rows[0].n).toBe(400);
+ expect((await t.pool.query('SELECT count(*)::int n FROM user_account')).rows[0].n).toBe(1);
+});

@@ -1,3 +1,4 @@
+import{captureDiagnostic}from'../errors/diagnostic.js';
 import{scanAuto}from'./auto-trigger.js';
 import{runAuto}from'./auto-run.js';
 import{maintenanceDiagnostics,assertMaintenanceOutput}from'./diagnostics.js';
@@ -126,7 +127,7 @@ export class RotationRunner{
    const diagnostic=await maintenanceDiagnostics(db,failing?.generation_id??null);
    const failureStage=error instanceof AppError&&['maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code)?'validating_completion':latest.stage;
    const toolFailures=task.mode==='auto'&&failing?.generation_id?(await db.execute(sql`SELECT tool_name,status,error_code FROM tool_call WHERE generation_id=${failing.generation_id} AND status<>'completed' ORDER BY call_seq LIMIT 20`)).rows.map(r=>({tool_name:/^(?:mcp__yanlan-mcp-bridge__)?(?:memory_|social_|skill_)[a-z_]+$/.test(String(r.tool_name))?String(r.tool_name):'unauthorized_tool',status:String(r.status),error_code:r.error_code??null})):[];
-   const failureEvent={stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,tools:toolFailures,diagnostics:diagnostic};
+   const failureEvent={diagnostic:captureDiagnostic(error),stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,tools:toolFailures,diagnostics:diagnostic};
    await db.transaction(async tx=>{
     await tx.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${task.id} FOR UPDATE`);
     const owned=await s.task(task.id,tx);if(owned.lease_token!==task.lease_token||!['queued','waiting','running','retry_wait'].includes(owned.status))return;

@@ -1,3 +1,4 @@
+import{captureDiagnostic,safeDiagnostic}from'../errors/diagnostic.js';
 import{safeCompletionDiagnostics}from'../runtime/completion-diagnostics.js';
 import{modelToolResult,freezeToolTranscript}from'../context/tool-transcript.js';
 import {withMemoryReference} from '../context/memory-reference.js';
@@ -367,7 +368,7 @@ export class GenerationLifecycleSink {
   }
 
   /** 连接阶段失败 / 终态兜底入口（外部调用：resolveRuntime 失败、stream 异常、EOF 无终态）。 */
-  async handleError(code: string, message: string,observation?:Pick<GenerationErrorPayload,'completion_diagnostics'|'usage'>): Promise<void> {
+  async handleError(code: string, message: string,observation?:Pick<GenerationErrorPayload,'completion_diagnostics'|'usage'|'diagnostic'>): Promise<void> {
     if (this.terminalHandled) return;
     await this.deltaCoalescer.flush();
     const finishedAt = new Date().toISOString();
@@ -380,7 +381,9 @@ export class GenerationLifecycleSink {
       errorEnvelope.technical_details = redactDeep(def.technicalDetails);
     }
     const diagnostic=safeCompletionDiagnostics(observation?.completion_diagnostics);
+    const detail=safeDiagnostic(observation?.diagnostic)??safeDiagnostic({version:1,release:process.env.BUILD_ID});
     const payload: GenerationErrorPayload = {
+      ...(detail?{diagnostic:detail}:{}),
       ...(diagnostic?{completion_diagnostics:diagnostic}:{}),
       ...(observation?.usage?{usage:observation.usage}:{}),
       generation_id: this.genId,
@@ -390,7 +393,7 @@ export class GenerationLifecycleSink {
     };
     // 8.1（增量⑤）：结构化日志行按 generation_id 过滤（child logger 已注入 generation_id 字段）。
     this.deps.log?.warn?.(
-      `[lifecycle] generation ${this.genId} terminal error: ${code} ${message}`,
+      `[lifecycle] generation ${this.genId} terminal error: ${code}`,
     );
     const seq = await this.casTerminalWithEvent('failed', finishedAt, code, 'generation.error', payload, true);
     if (seq === null) {
@@ -874,7 +877,7 @@ export class GenerationLifecycleService {
       runtime = await this.deps.registry.get(snapshot.runtime_type, snapshot);
     } catch (err) {
       const envelope = mapProviderError(err);
-      await sink.handleError(envelope.code, envelope.message);
+      await sink.handleError(envelope.code, envelope.message,{diagnostic:captureDiagnostic(err)});
       return;
     }
 
@@ -931,7 +934,7 @@ export class GenerationLifecycleService {
       } catch (err) {
         // stream() 契约不抛业务错误（连接失败归一化 StreamResult）；防御兜底。
         const envelope = mapProviderError(err);
-        await sink.handleError(envelope.code, envelope.message);
+        await sink.handleError(envelope.code, envelope.message,{diagnostic:captureDiagnostic(err)});
         return;
       }
 
