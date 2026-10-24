@@ -301,7 +301,8 @@ export class ExternalRuntimeAdapter {
     }
     const code = normalizeRuntimeCode(parsed?.error?.code);
     const message = this.sanitize(parsed?.error?.message ?? `external runtime ${endpoint} failed with HTTP ${res.status}`);
-    const kind: RuntimeErrorKind = res.status === 504 || code === 'timeout' ? 'runtime_timeout' : 'runtime_error';
+    const kind: RuntimeErrorKind = code === 'provider_overloaded' ? 'runtime_overloaded'
+      : res.status === 504 || code === 'timeout' ? 'runtime_timeout' : 'runtime_error';
     return new ExternalRuntimeError(kind, message, {
       technicalDetails: { http_status: res.status, endpoint },
     });

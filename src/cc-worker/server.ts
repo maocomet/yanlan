@@ -115,6 +115,7 @@ export class CcWorkerServer {
       return;
     }
     if (this.active.size >= this.maxActive) return this.json(res, 503, { error: { code: 'provider_overloaded', message: 'worker process limit reached' } });
+    if (this.active.has(generationId)) return this.json(res, 409, { error: { code: 'external_runtime_error', message: 'generation already active' } });
     if (this.conversations.has(conversationId)) return this.json(res, 409, { error: { code: 'external_runtime_error', message: 'conversation already active' } });
     const session = parseSession(object(params?.cc_session));
     if (session === undefined) return this.json(res, 400, { error: { code: 'validation_error', message: 'missing cc_session directive' } });
@@ -127,7 +128,11 @@ export class CcWorkerServer {
       systemPrompt: string(body.system_prompt),
       model,
       session,
-      timeoutMs: finite(params?.timeout_ms) ?? this.options.roundTimeoutMs ?? 30 * 60_000,
+      timeoutMs: Math.min(
+        this.options.roundTimeoutMs ?? 30 * 60_000,
+        validRunTimeout(params?.generation_timeout_ms) ?? 30 * 60_000,
+        validRunTimeout(params?.timeout_ms) ?? 30 * 60_000,
+      ),
       firstByteTimeoutMs: finite(params?.first_byte_timeout_ms) ?? this.options.firstByteTimeoutMs ?? 30_000,
       idleTimeoutMs: finite(params?.idle_timeout_ms) ?? this.options.idleTimeoutMs ?? 120_000,
     };
@@ -212,9 +217,16 @@ export class CcWorkerServer {
         });
       }
       void Promise.resolve(this.options.onGenerationFinished?.()).catch(() => undefined);
+    } catch (error) {
+      handle.abort();
+      throw error;
     } finally {
-      this.active.delete(generationId);
-      if (this.conversations.get(conversationId) === generationId) this.conversations.delete(conversationId);
+      // Do not advertise free capacity until the child has actually exited.
+      await handle.completion;
+      if (this.active.get(generationId)?.handle === handle) {
+        this.active.delete(generationId);
+        if (this.conversations.get(conversationId) === generationId) this.conversations.delete(conversationId);
+      }
       res.end();
     }
   }
@@ -225,6 +237,13 @@ export class CcWorkerServer {
     if (generationId === undefined) return this.json(res, 400, { error: { code: 'validation_error', message: 'invalid generation id' } });
     const run = this.active.get(generationId);
     run?.handle.abort();
+    if (run !== undefined) {
+      await run.handle.completion;
+      if (this.active.get(generationId) === run) {
+        this.active.delete(generationId);
+        if (this.conversations.get(run.conversationId) === generationId) this.conversations.delete(run.conversationId);
+      }
+    }
     this.json(res, 200, { generation_id: generationId, status: run === undefined ? 'error' : 'aborted' });
   }
 
@@ -405,6 +424,9 @@ function validCompletionSession(session: CcSessionDirective, captured: string | 
 function object(value: unknown): Record<string, unknown> | undefined { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
 function string(value: unknown): string | undefined { return typeof value === 'string' && value !== '' ? value : undefined; }
 function finite(value: unknown): number | undefined { return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined; }
+function validRunTimeout(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1000 && value <= 30 * 60_000 ? value : undefined;
+}
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/u;
 export function workerId(value: unknown): string | undefined {
   return typeof value === 'string' && ULID.test(value) ? value : undefined;

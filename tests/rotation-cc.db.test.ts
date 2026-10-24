@@ -50,7 +50,7 @@ it('isolates actual maintenance tool execution, forces new on epoch alone, resum
   await generate('fourth before rotation');const beforeEpoch=(await new CcSessionBindingRepository(t.db).findByConversation(conv.id))!;
   const rotation=new RotationService(t.db,skills,memory);await rotation.save(actor.id,{conversation_id:conv.id,skill_id:skill.id});
   const task=await rotation.enqueue(actor.id,'manual');await getRotationRunner(app)!.tick();const finished=await rotation.task(task.id);expect(finished.status).toBe('completed');expect(finished.rotation_saved).toBe(true);
-  const maintenance=wires.filter(w=>w.system_prompt.includes('这是内部维护任务'));expect(maintenance).toHaveLength(1);expect(maintenance[0]!.params.cc_session.mode).toBe('new');expect(maintenance[0]!.conversation_id).not.toBe(conv.id);
+  const maintenance=wires.filter(w=>w.system_prompt.includes('这是内部维护任务'));expect(maintenance).toHaveLength(1);expect(maintenance[0]!.params.cc_session.mode).toBe('new');expect((maintenance[0]!.params as Record<string,unknown>).generation_timeout_ms).toBe(600000);expect(maintenance[0]!.conversation_id).not.toBe(conv.id);
   expect((await new CcSessionBindingRepository(t.db).findByConversation(conv.id))!.ccSessionId).toBe(beforeEpoch.ccSessionId);
   const after=await generate('fifth after explicit epoch');const newWire=wires.at(-1)!;expect(newWire.params.cc_session.mode).toBe('new');
   const privateSnapshot=(await new GenerationRepository(t.db).findById(after.generation_id))!.runtimeSnapshot as RuntimeSnapshot;

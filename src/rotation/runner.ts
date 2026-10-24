@@ -167,7 +167,7 @@ export class RotationRunner{
   const system=this.system(task,part.phase);
   if(estimateTokens(system)+messages.reduce((n,m)=>n+estimateMessageTokens(m),0)>frozen.budget.inputTokens-maintenanceToolGrowthReserve(frozen.budget.inputTokens))throw new AppError('validation_error',{message:'最终摘要综合超过模型窗口，未丢弃分段或轮换'});
   const id=ulid(),convId=ulid(),now=new Date();
-  const snapshot:RuntimeSnapshot={...frozen.snapshot,conversation_id:convId,maintenance_task_id:task.id,maintenance_part_id:part.id,context_messages:messages,params:{...frozen.snapshot.params,generation_timeout_ms:300000},context_policy:{budget:frozen.budget,truncatedMessageCount:0,runtimeContextMode:'server-history-replay'},...(frozen.snapshot.runtime_type==='external'?{cc:{mode:'new' as const,configHash:'maintenance-'+id}}:{})};
+  const snapshot:RuntimeSnapshot={...frozen.snapshot,conversation_id:convId,maintenance_task_id:task.id,maintenance_part_id:part.id,context_messages:messages,params:{...frozen.snapshot.params,generation_timeout_ms:frozen.snapshot.runtime_type==='external'?600000:300000},context_policy:{budget:frozen.budget,truncatedMessageCount:0,runtimeContextMode:'server-history-replay'},...(frozen.snapshot.runtime_type==='external'?{cc:{mode:'new' as const,configHash:'maintenance-'+id}}:{})};
   await db.transaction(async tx=>{
    await tx.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${task.id} FOR UPDATE`);const current=await this.service.task(task.id,tx);if(current.lease_token!==task.lease_token||current.cancel_requested||current.status!=='running')throw new AppError('invalid_state',{message:'维护租约已失效'});
    await tx.execute(sql`SELECT id FROM runtime_config WHERE agent_id=${task.agent_id} FOR SHARE`);

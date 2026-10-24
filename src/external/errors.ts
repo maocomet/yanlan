@@ -10,6 +10,8 @@ export const RUNTIME_ERROR_KINDS = [
   'runtime_unavailable',
   /** 请求超时（客户端侧超时或服务端 504）。 */
   'runtime_timeout',
+  /** Worker or upstream capacity is occupied; this is not a disconnected runtime. */
+  'runtime_overloaded',
   /** Runtime 业务错误：非 2xx / provider error / 401 / 400 校验拒绝。 */
   'runtime_error',
   /** Runtime 中止（abort 路径；不是错误，由 generation.aborted 终态表达）。 */
@@ -23,6 +25,7 @@ export type RuntimeErrorKind = (typeof RUNTIME_ERROR_KINDS)[number];
 const KIND_TO_CODE: Record<RuntimeErrorKind, ErrorCode> = {
   runtime_unavailable: 'external_runtime_error',
   runtime_timeout: 'timeout',
+  runtime_overloaded: 'provider_overloaded',
   runtime_error: 'external_runtime_error',
   runtime_aborted: 'external_runtime_error',
   invalid_runtime_response: 'external_runtime_error',

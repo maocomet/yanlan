@@ -886,7 +886,18 @@ export class GenerationLifecycleService {
     this.deps.runRegistry.register(generationId, runtime, abortController);
     const configuredTimeout=Number(snapshot.params?.generation_timeout_ms);
     const timeoutMs=Number.isSafeInteger(configuredTimeout)&&configuredTimeout>=1000&&configuredTimeout<=1800000?configuredTimeout:snapshot.runtime_type==='external'?1800000:600000;
-    const deadline=setTimeout(()=>{void sink.handleError('timeout','Generation exceeded its configured deadline; partial history retained').catch(()=>undefined).finally(()=>abortController.abort());},timeoutMs);
+    let deadlineCancellation: Promise<void> | undefined;
+    const deadline=setTimeout(()=>{
+      deadlineCancellation=(async()=>{
+        try { await sink.handleError('timeout','Generation exceeded its configured deadline; partial history retained'); }
+        finally {
+          abortController.abort();
+          // Closing the local SSE reader does not stop a remote CLI process.
+          // Keep this execution registered until the same runtime acknowledges cancellation.
+          try { await runtime.abort(generationId); } catch { /* remote watchdog remains authoritative */ }
+        }
+      })().catch(()=>undefined);
+    },timeoutMs);
     deadline.unref();
     try {
       // 注册后再复查一次 Generation 仍 active（abort 可能已赢得 CAS → 本地取消 + 不发起 outbound；
@@ -945,6 +956,7 @@ export class GenerationLifecycleService {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
       this.deps.bridgeRegistry?.unregister(generationId);
       clearTimeout(deadline);
+      await deadlineCancellation;
       this.deps.runRegistry.unregister(generationId);
     }
   }
