@@ -649,7 +649,7 @@
     }
     if (window.YanlanNative && !authenticated) return;
     if (page === "diagnostics") {
-      if(authenticated) void api("/diagnostics/errors").then(r=>diag?.importBackend(r.events)).catch(()=>{});
+      if(authenticated) void api("/diagnostics/errors").then(r=>diag?.importBackend(r.events,r.request_error_storage)).catch(()=>{});
       return;
     } // Local diagnostics must remain reachable offline.
     await flushName();
