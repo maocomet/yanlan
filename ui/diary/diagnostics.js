@@ -18,6 +18,21 @@
     rotation_attachment_missing:['历史附件缺少可恢复的完整文本','保留原文件，检查附件处理状态；未执行轮换。'],
     rotation_context_exceeded:['完整整理输入超过安全上下文预算','检查模型的可信窗口设置；原历史和周期仍保留。']
   };
+  const codeGuidance={
+    invalid_state:['当前操作条件尚未满足，具体原因未提供','展开技术详情或导出这条错误，保留请求编号。'],
+    database_error:['数据库操作失败','查看 SQLSTATE 和请求编号，供排查数据库状态或权限。'],
+    external_runtime_error:['外部模型运行失败','查看技术详情；账号权限、连接或运行状态需要进一步核对。'],
+    provider_error:['模型服务返回错误，具体原因未提供','保留请求编号和 Generation 编号；不会因此自动重试扣费。'],
+    context_budget_exceeded:['本次输入超出安全上下文预算','检查模型窗口设置；这不代表已删除服务器历史。'],
+    unsupported_attachment:['当前运行配置不支持此附件类型','检查模型实际能力和附件转换状态。'],
+    model_output_exhausted:['模型输出额度不足，回复未完成','查看结束原因与输出用量，调整模型输出设置后再决定是否重试。'],
+    empty_response:['模型没有返回可见回复','查看结束原因和思考用量；没有自动重新生成。'],
+    tool_round_limit:['工具循环达到轮次上限','已经完成的工具结果会保留，请确认后再继续。'],
+    network_timeout:['连接或读取超时，具体网络阶段未知','可检查网络后再查看服务端结果，避免重复发送。'],
+    network_interrupted:['连接已中断，具体网络阶段未知','重新连接后先确认服务器是否已完成回复。'],
+    javascript_type_error:['界面脚本发生类型错误','保留记录并查看前端文件位置。'],
+    javascript_error:['界面脚本发生异常','保留记录并查看前端文件位置。']
+  };
   function diagnostic(raw){
     if(!raw||raw.version!==1)return;
     const d={version:1};if(Object.hasOwn(reasonLabels,raw.reason))d.reason=raw.reason;
@@ -58,6 +73,8 @@
       if (Number.isInteger(raw.status) && raw.status >= 100 && raw.status <= 599) e.status = raw.status;
       e.code = codes.has(raw.code) ? raw.code : raw.kind === "sse.interrupted" ? "stream_interrupted" : raw.kind === "javascript.error" ? "javascript_error" : raw.kind === "promise.rejected" ? "promise_rejected" : "unknown_error";
       const detail=diagnostic(raw.diagnostic);if(detail){e.diagnostic=detail;if(detail.reason){e.summary=reasonLabels[detail.reason][0];e.action=reasonLabels[detail.reason][1];}}
+      if(!e.summary&&codeGuidance[e.code]){e.summary=codeGuidance[e.code][0];e.action=codeGuidance[e.code][1];}
+      if(e.databaseCode==='42501'){e.summary='数据库角色权限不足';e.action='需要核对服务端表权限；请保留请求编号。';}
       e.source = raw.source === "backend" ? "backend" : "frontend";
       if (raw.code === "database_error" && typeof raw.databaseCode === "string" && /^[0-9A-Z]{5}$/.test(raw.databaseCode)) e.databaseCode = raw.databaseCode;
       if(raw.completion&&typeof raw.completion==='object'){
