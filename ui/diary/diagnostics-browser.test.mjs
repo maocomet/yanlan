@@ -23,9 +23,14 @@ try{
   await p.route('**/api/v1/fixture',r=>r.fulfill({status,contentType:'application/json',body:'{"error":{"user_message":"PRIVATE"}}'}));
   await p.evaluate(()=>window.YanlanDiaryLive.api('/fixture',{},false).catch(()=>{}));await p.unroute('**/api/v1/fixture');
  }
+ await p.route('**/api/v1/agents/fixture/rotation',r=>r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:{code:'invalid_state',message:'PRIVATE_RAW_ERROR',request_id:'req-9',diagnostic:{version:1,reason:'rotation_memory_disabled',errorType:'AppError',release:'a'.repeat(40),frames:['src/rotation/service.ts:36:1'],originCodes:['invalid_state'],body:'PRIVATE'}}})}));
+ await p.evaluate(()=>window.YanlanDiaryLive.api('/agents/fixture/rotation',{method:'PUT',body:{}}).catch(()=>{}));
  await p.evaluate(()=>window.YanlanDiagnostics.flush());await p.waitForTimeout(350);
  const saved=await p.evaluate(()=>localStorage.getItem('yanlan.diagnostics.v1'));assert.doesNotMatch(saved,/SECRET|PRIVATE|fixture/);assert.match(saved,/mcp.failed/);
  await p.locator('.diag-timeline summary').first().click();assert.equal(await p.locator('.diag-timeline details[open]').count(),1);
+ const detail=p.locator('.diag-timeline details[data-diag-group][open]');await detail.getByText('这位伙伴尚未开启记忆系统',{exact:true}).waitFor();
+ await detail.locator('[data-diag-detail] summary').click();await detail.getByText('技术详情',{exact:true}).waitFor();assert.match(await detail.locator('pre').innerText(),/src\/rotation\/service.ts:36:1/);
+ await p.evaluate(()=>window.YanlanDiagnostics.event('javascript.error',{category:'javascript',code:'javascript_error'}));await p.waitForTimeout(350);assert.equal(await p.locator('[data-diag-detail][open]').count(),1);
  await p.locator('[data-diag-picker="filter"]').click();
  assert.equal(await p.locator('[data-diag-picker="filter"]').getAttribute('aria-expanded'),'true');
  // Live observations must not collapse an open picker or reset its scroll position.

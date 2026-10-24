@@ -63,3 +63,16 @@ test('only errors persist, legacy success rows are removed, exact codes and ULID
  const x=create();await x.useStorage({load:()=>JSON.stringify({version:1,events:[{kind:'request.completed',time:Date.now(),severity:'info'},e]}),save:()=>{}});assert.equal(x.snapshot().events.length,1);
  x.importBackend([e]);assert.equal(x.snapshot().events.length,1);x.clear();x.importBackend([e]);assert.equal(x.snapshot().events.length,0);await d.flush();await x.flush();
 });
+test('specific safe reasons, original codes and build locations persist while arbitrary text is rejected',async()=>{
+ const d=create(),release='a'.repeat(40);
+ d.end(d.begin('/agents/PRIVATE/rotation','PUT'),{status:409,code:'invalid_state',requestId:'req-1',diagnostic:{version:1,reason:'rotation_memory_disabled',release,errorType:'AppError',frames:['src/rotation/service.ts:36:1','/home/PRIVATE/app.js:1:2'],originCodes:['invalid_state','SECRET'],message:'PRIVATE_CHAT'}});
+ const e=d.report('day').events[0];assert.equal(e.path,'/api/v1/agents/:id/rotation');assert.match(e.summary,/尚未开启记忆/);assert.match(e.action,/伙伴→记忆/);assert.equal(e.diagnostic.release,release);assert.deepEqual(e.diagnostic.originCodes,['invalid_state']);assert.doesNotMatch(JSON.stringify(e),/PRIVATE|SECRET/);await d.flush();
+});
+test('backend import enriches the same failed request without duplicating it or losing correlation',async()=>{
+ const d=create(),requestId='01K8AGV2WD7AX3FP3HTRVJ67ME';d.end(d.begin('/agents/PRIVATE/rotation','PUT'),{status:409,code:'invalid_state',requestId});
+ const local=d.snapshot().events[0];d.importBackend([{...local,id:randomUUID(),diagnostic:{version:1,reason:'rotation_memory_disabled'}}]);assert.equal(d.snapshot().events.length,1);assert.equal(d.snapshot().events[0].id,local.id);assert.equal(d.snapshot().events[0].trace,local.trace);assert.match(d.report('fault').events[0].summary,/尚未开启记忆/);await d.flush();
+});
+test('known business guidance catalog stays in parity with backend static explanations',async()=>{
+ const {readFile}=await import('node:fs/promises'),src=await readFile(new URL('../../src/errors/diagnostic.ts',import.meta.url),'utf8');
+ for(const [reason,labels]of Object.entries(globalThis.YanlanDiagnosticsCore.reasonLabels)){assert.ok(src.includes(reason));for(const label of labels)assert.ok(src.includes(label));}
+});

@@ -158,7 +158,7 @@
       error.outcomeUnknown = !reading;
       throw error;
     }
-    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, databaseCode: data?.error?.technical_details?.code, source:"backend", generationId: data?.generation?.generation_id });
+    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, diagnostic:data?.error?.diagnostic, databaseCode: data?.error?.technical_details?.code, source:"backend", generationId: data?.generation?.generation_id });
     if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
     if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
     if (response.ok && /^\/mcp-servers\/[^/]+\/(test|tools\/refresh)$/.test(path) &&
@@ -1768,7 +1768,7 @@
     if (flows.get(f.cid) !== f) return;
     if (id && Number(id) <= f.lastSeq) return;
     if (id) f.lastSeq = Number(id);
-    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq,completion:data.completion_diagnostics,code:data.error?.code || data.code,source:"backend" });
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq,completion:data.completion_diagnostics,diagnostic:data.diagnostic,code:data.error?.code || data.code,source:"backend" });
     if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) f.diagnosticTerminal = true;
     if (event === "tool.started" && (data.tool_kind === "mcp" || data.mcp_server_id)) { f.diagnosticMcpCalls ??= new Set();f.diagnosticMcpCalls.add(data.tool_call_id); }
     if (event === "tool.completed" && (data.is_error || data.error || data.status === "failed")) { const mcp = f.diagnosticMcpCalls?.has(data.tool_call_id);diag?.event(mcp ? "mcp.failed" : "tool.failed", { category: mcp ? "mcp" : "tool", severity: "error", generationId: f.id, seq: f.lastSeq,code:data.error?.code || data.error_code || (mcp ? "mcp_error" : "tool_error"),source:"backend" }); }
