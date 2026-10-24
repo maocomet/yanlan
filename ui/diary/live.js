@@ -1975,7 +1975,7 @@
     }
     if(["rotation-tasks","rotation-detail","rotation-runs","memory-lake"].includes(route.page)){
       const target=root.querySelector('[data-rotation-root]'),host={api,ui};
-      if(!window.YanlanRotation)throw Error('定时任务界面未加载，请刷新页面');
+      if(!window.YanlanRotation)throw Error('上下文轮换界面未加载，请刷新页面');
       const method={"rotation-tasks":"list","rotation-detail":"detail","rotation-runs":"runs","memory-lake":"lake"}[route.page];
       await window.YanlanRotation[method](target,route.pid,host);
     }
@@ -2030,6 +2030,7 @@
         .forEach((n) => n.remove());
     }
     if (route.page === "local-tools") {
+      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui});
       root
         .querySelectorAll(".resource-name small")
         .forEach((n) => (n.textContent = "来自后端工具目录"));

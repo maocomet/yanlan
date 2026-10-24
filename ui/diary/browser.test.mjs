@@ -128,6 +128,11 @@ const backend = http.createServer(async (req, res) => {
     method: req.method,
     key: req.headers["idempotency-key"],
   });
+  if (/^\/agents\/[^/]+\/rotation$/.test(path)) {
+    const agentId=path.split('/')[2];data.autoRotation??={};const config=data.autoRotation[agentId]??{auto_enabled:false,binding_revision:1,conversation_id:null,skill_id:null};
+    if(req.method==='PUT')data.autoRotation[agentId]={...config,...input};
+    return answer(res,200,{config:data.autoRotation[agentId]||config,automatic_v1:true,default_threshold:50000,observation:null,saved_binding:null,skills:[],conversations:[],epoch:null,pending_count:0});
+  }
   if (path === "/auth/login") {
     logged = true;
     return answer(

@@ -1145,7 +1145,7 @@
     const p = partner();
     return (
       header("伙伴") +
-      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("Skill", "", "partner-skills")}${row("定时任务", "", "rotation-tasks")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
+      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("Skill", "", "partner-skills")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
     );
   }
   function providerFor(p) {
@@ -1583,8 +1583,8 @@
       info,
       skills: () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 管理">连接后读取 Skill 库。</div>'),
       "skill-detail": () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 详情">连接后读取 Skill。</div>'),
-      "rotation-tasks":()=>page("定时任务","",'<div data-rotation-root></div>'),
-      "rotation-detail":()=>page("日夜轮换","",'<div data-rotation-root></div>'),
+      "rotation-tasks":()=>page("上下文轮换","",'<div data-rotation-root></div>'),
+      "rotation-detail":()=>page("上下文轮换","",'<div data-rotation-root></div>'),
       "rotation-runs":()=>page("整理记录","",'<div data-rotation-root></div>'),
       "memory-lake":()=>page("湖泊","",'<div data-rotation-root></div>'),
       "partner-skills": () => page("Skill", "", '<div data-skills-root role="region" aria-label="伙伴 Skill 授权">连接后读取授权。</div>'),
