@@ -98,6 +98,13 @@ export class RotationService{
   });
  }
  async assertValid(t:RotationTask){const c=await this.config(t.agent_id);if(c.binding_revision!==t.snapshot.binding_revision||c.conversation_id!==t.conversation_id)throw new AppError('invalid_state',{message:'整理绑定已变化'});const v=await this.validate(t.agent_id,c);if(v.skill.version!==record(t.snapshot.skill).version||runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'整理 Skill、记忆或模型配置已变化'});return v;}
+ async assertAutoRangeCurrent(t:RotationTask,db:DbClient){
+  if(t.mode!=='auto'||!t.range_snapshot)return;
+  const frozen=t.range_snapshot.rounds,ids=frozen.flatMap(r=>r.messages.filter(m=>m.isTrigger).map(m=>m.messageId));
+  const current=await history(db).build(t.conversation_id,undefined,ids);
+  const signature=(rounds:HistoryRound[])=>computeCcConfigHash(rounds.map(r=>({generationId:r.generationId,status:r.status,visibleMessageIds:r.visibleMessageIds,messages:r.messages})));
+  if(signature(current)!==signature(frozen))throw new AppError('version_conflict',{message:'冻结范围内消息已编辑、删除或切换回复版本；草稿未发布，原周期保留'});
+ }
  dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return{...safe,conversation_title:t.snapshot.conversation_title??null,model:t.snapshot.model??null,observation:t.snapshot.observation??null,execution_mode:t.snapshot.execution_mode??null,fallback_reason:t.snapshot.fallback_reason??null,proposal_count:t.proposal_count??0,...(typeof t.error_code==='string'&&(MAINTENANCE_MESSAGES[t.error_code]||(t.mode==='auto'&&AUTO_FAILURE_MESSAGES[t.error_code]))?{error_message:MAINTENANCE_MESSAGES[t.error_code]??AUTO_FAILURE_MESSAGES[t.error_code]}:{})};}
  async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT *, (SELECT count(*)::int FROM memory_review_v1 r WHERE r.task_id=rotation_task_v1.id) AS proposal_count FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
  async cancel(agent:string,id:string){const t=await this.task(id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});await this.db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,updated_at=now() WHERE id=${id} AND status IN ('queued','waiting','running','retry_wait')`);}
@@ -116,6 +123,7 @@ export class RotationService{
    const range=locked.range_snapshot!;
    const activeEpoch=await currentEpoch(db,conv.id),boundary=Math.max(activeEpoch?.boundary_user_seq??0,range.boundary_user_seq);
    if(t.mode==='auto'&&(activeEpoch?.id??null)!==(t.snapshot.created_epoch??null))throw new AppError('version_conflict',{message:'原聊天周期已变化，草稿未发布且未重复轮换'});
+   await this.assertAutoRangeCurrent(t,db);
    let epochId:string|null=null;
    const hasNew=range.source_ids.length>0&&range.boundary_user_seq>(activeEpoch?.boundary_user_seq??0);
    await db.execute(sql`UPDATE memory_review_v1 SET status='pending' WHERE task_id=${t.id} AND status='draft'`);

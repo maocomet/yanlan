@@ -73,6 +73,7 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
   await service.assertValid(task);
   const source=(await tx.execute(sql`SELECT current_epoch_id FROM conversation WHERE id=${task.conversation_id}`)).rows[0];
   if((source?.current_epoch_id??null)!==(task.snapshot.created_epoch??null))throw new AppError('version_conflict',{message:'原聊天周期已变化，未启动旧周期整理'});
+  await service.assertAutoRangeCurrent(task,tx);
   if((await tx.execute(sql`SELECT id FROM generation WHERE conversation_id=${task.conversation_id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length)throw new AppError('invalid_state',{message:'正常聊天已开始，未占用或污染其 Session'});
   if(plan?.mode==='fork'){
    const bound=await new CcSessionBindingRepository(tx).findByConversation(task.conversation_id);
