@@ -354,6 +354,7 @@ it('keeps the real context budget error and does not repeat a deterministic fail
 it('legacy custom titles resolve identically in chat and rotation without rewriting original titles, even for same-name conversations',async()=>{
  await t.pool.query("UPDATE conversation SET title='新的一页' WHERE id=$1",[cid]);
  await t.pool.query("INSERT INTO user_preferences(user_id,data,version,updated_at) VALUES($1,$2::jsonb,1,now()) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data",[uid,JSON.stringify({diary_v1:{conversations:{[cid]:{title:'蓝莓灯塔'}}}})]);
+ const untitled=(await call('POST','/conversations',{agent_id:agent})).conversation.id;expect((await call('GET','/conversations?agent_id='+agent)).conversations.find((c:{id:string})=>c.id===untitled).title).toBeNull();
  const b=(await call('POST','/conversations',{agent_id:agent,title:'蓝莓灯塔'})).conversation.id;
  for(let i=0;i<2;i++){const chat=await call('GET','/conversations?agent_id='+agent),r=await call('GET','/agents/'+agent+'/rotation');expect(chat.conversations.find((c:{id:string})=>c.id===cid).title).toBe('蓝莓灯塔');expect(r.conversations.find((c:{id:string})=>c.id===cid).title).toBe('蓝莓灯塔');expect(r.saved_binding).toMatchObject({id:cid,title:'蓝莓灯塔',short_id:cid.slice(-6)});expect(r.conversations.filter((c:{title:string})=>c.title==='蓝莓灯塔')).toHaveLength(2);}
  expect((await t.pool.query('SELECT title FROM conversation WHERE id=$1',[cid])).rows[0].title).toBe('新的一页');
