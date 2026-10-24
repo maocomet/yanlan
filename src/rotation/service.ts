@@ -1,5 +1,5 @@
 import{conversationTitles}from'../chat/conversation-title.js';
-import{MAINTENANCE_MESSAGES}from'./diagnostics.js';
+import{MAINTENANCE_MESSAGES,AUTO_FAILURE_MESSAGES}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
 import type{Database,DbClient}from'../db/db.js';
 import{AppError}from'../errors/AppError.js';
@@ -10,22 +10,25 @@ import{computeCcConfigHash}from'../cc-worker/session-coordinator.js';
 import{UserAccountRepository,RuntimeConfigRepository,ConversationRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,ToolCallRepository,GenerationEventRepository}from'../repository/index.js';
 import{HistoryBuilder}from'../context/history.js';
 import type{HistoryRound}from'../context/types.js';
-import{currentEpoch}from'./epoch.js';
+import{currentEpoch,epochTriggerIds}from'./epoch.js';
+import{measureContext,AUTO_THRESHOLD}from'./auto-trigger.js';
 import{beijingDay,dayBounds,shiftDay,DEFAULT_MANUAL_PROMPT,DEFAULT_MIDNIGHT_PROMPT}from'./time.js';
 import{record,boundedText}from'./review.js';
-export interface RotationConfig extends Record<string,unknown>{agent_id:string;conversation_id:string|null;skill_id:string|null;enabled:boolean;binding_revision:number;midnight_prompt:string;manual_prompt:string;next_target_day:string|null}
-export interface RotationTask extends Record<string,unknown>{id:string;agent_id:string;conversation_id:string;mode:'midnight'|'manual';target_day:string|null;status:string;stage:string;attempts:number;retry_count:number;lease_token:string|null;snapshot:Record<string,unknown>;range_snapshot:RangeSnapshot|null;cancel_requested:boolean;epoch_id:string|null}
+export interface RotationConfig extends Record<string,unknown>{agent_id:string;conversation_id:string|null;skill_id:string|null;enabled:boolean;auto_enabled?:boolean;auto_observation?:unknown;binding_revision:number;midnight_prompt:string;manual_prompt:string;next_target_day:string|null}
+export interface RotationTask extends Record<string,unknown>{id:string;agent_id:string;conversation_id:string;mode:'midnight'|'manual'|'auto';target_day:string|null;status:string;stage:string;attempts:number;retry_count:number;lease_token:string|null;snapshot:Record<string,unknown>;range_snapshot:RangeSnapshot|null;cancel_requested:boolean;epoch_id:string|null}
 export interface RangeSnapshot{rounds:Array<HistoryRound&{triggerCreatedAt?:string}>;source_ids:string[];boundary_user_seq:number;frozen_at:string;date_start?:string;date_end?:string;version:string}
 export const ACTIVE_TASKS=['queued','waiting','running','retry_wait'];
 export function history(db:DbClient){return new HistoryBuilder({generations:new GenerationRepository(db),links:new GenerationMessageLinkRepository(db),attachmentLinks:new GenerationAttachmentLinkRepository(db),toolCalls:new ToolCallRepository(db),events:new GenerationEventRepository(db)});}
 export function runtimeIdentity(value:unknown):string{const v=value as Record<string,unknown>|undefined;return computeCcConfigHash(v?{model:v.model,params:v.params,capabilities:v.capabilities,runtimeType:v.runtimeType,providerConnectionId:v.providerConnectionId,externalRuntimeConfigId:v.externalRuntimeConfigId}:null);}
 export class RotationService{
+ inspectMaintenanceBudget?: (agent:string)=>Promise<import('../context/budget.js').ContextBudget>;
  constructor(readonly db:Database,readonly skills:SkillService,readonly memory:ManagedMemoryService){}
  async authorize(agent:string,user:string){await this.memory.authorizeUser(user);await this.memory.settings(agent);const r=await this.db.execute(sql`SELECT entity_id FROM sync_tombstone WHERE entity_type='agent' AND entity_id=${agent}`);if(r.rows.length)throw new AppError('not_found',{message:'伙伴已删除'});}
- async config(agent:string,client:DbClient=this.db):Promise<RotationConfig>{return(await client.execute<RotationConfig>(sql`SELECT *,next_target_day::text FROM rotation_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,conversation_id:null,skill_id:null,enabled:false,binding_revision:1,midnight_prompt:DEFAULT_MIDNIGHT_PROMPT,manual_prompt:DEFAULT_MANUAL_PROMPT,next_target_day:null};}
+ async config(agent:string,client:DbClient=this.db):Promise<RotationConfig>{return(await client.execute<RotationConfig>(sql`SELECT *,next_target_day::text FROM rotation_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,conversation_id:null,skill_id:null,enabled:false,auto_enabled:false,binding_revision:1,midnight_prompt:DEFAULT_MIDNIGHT_PROMPT,manual_prompt:DEFAULT_MANUAL_PROMPT,next_target_day:null};}
  async settings(agent:string,userId?:string){const c=await this.config(agent),page=await new ConversationRepository(this.db).listByAgent(agent,{limit:200}),conversations=page.items.filter(v=>!v.deletedAt);if(c.conversation_id&&!conversations.some(v=>v.id===c.conversation_id)){const bound=await new ConversationRepository(this.db).findById(c.conversation_id);if(bound&&bound.agentId===agent&&!bound.deletedAt&&!bound.internalTaskId)conversations.push(bound);}const skills=await this.skills.catalog(agent);const epoch=c.conversation_id?await currentEpoch(this.db,c.conversation_id):null;
   const titles=await conversationTitles(this.db,userId??(await new UserAccountRepository(this.db).getPrimary())?.id,conversations),bound=titles.find(v=>v.id===c.conversation_id);
-  return{saved_binding:bound?{id:bound.id,title:bound.title||'新的一页',short_id:bound.id.slice(-6),binding_revision:c.binding_revision}:null,config:c,conversations_cursor:page.next_cursor,conversations:titles.map(v=>({id:v.id,title:v.title||'新的一页'})),skills,epoch:epoch?{id:epoch.id,ordinal:epoch.ordinal,created_at:(epoch as unknown as Record<string,unknown>).created_at,basis_message_count:epoch.basis_message_ids.length}:null,defaults:{midnight:DEFAULT_MIDNIGHT_PROMPT,manual:DEFAULT_MANUAL_PROMPT},time_zone:'Asia/Shanghai',pending_count:Number((await this.db.execute(sql`SELECT count(*)::int AS n FROM memory_review_v1 WHERE agent_id=${agent} AND status='pending'`)).rows[0]?.n??0)};
+  const observation=c.conversation_id?await measureContext(this,c.conversation_id):null;
+  return{automatic_v1:true,default_threshold:AUTO_THRESHOLD,observation,saved_binding:bound?{id:bound.id,title:bound.title||'新的一页',short_id:bound.id.slice(-6),binding_revision:c.binding_revision}:null,config:c,conversations_cursor:page.next_cursor,conversations:titles.map(v=>({id:v.id,title:v.title||'新的一页'})),skills,epoch:epoch?{id:epoch.id,ordinal:epoch.ordinal,created_at:(epoch as unknown as Record<string,unknown>).created_at,basis_message_count:epoch.basis_message_ids.length}:null,defaults:{midnight:DEFAULT_MIDNIGHT_PROMPT,manual:DEFAULT_MANUAL_PROMPT},time_zone:'Asia/Shanghai',pending_count:Number((await this.db.execute(sql`SELECT count(*)::int AS n FROM memory_review_v1 WHERE agent_id=${agent} AND status='pending'`)).rows[0]?.n??0)};
  }
  async validate(agent:string,c:{conversation_id:string|null;skill_id:string|null},client:DbClient=this.db){
   const conv=c.conversation_id?await new ConversationRepository(client).findById(c.conversation_id):undefined;
@@ -35,19 +38,21 @@ export class RotationService{
   const runtime=await new RuntimeConfigRepository(client).findByAgent(agent);if(!runtime||(runtime.capabilities as Record<string,unknown>)?.tools===false)throw new AppError('invalid_state',{message:'整理模型必须已配置并支持工具调用'});
   return{conv,skill,runtime};
  }
- async save(agent:string,raw:unknown){const o=record(raw);const allowed=['conversation_id','skill_id','enabled','midnight_prompt','manual_prompt'];if(Object.keys(o).some(k=>!allowed.includes(k)))throw new AppError('validation_error',{message:'未知配置字段'});
+ async save(agent:string,raw:unknown){const o=record(raw);const allowed=['conversation_id','skill_id','enabled','auto_enabled','expected_binding_revision','midnight_prompt','manual_prompt'];if(Object.keys(o).some(k=>!allowed.includes(k)))throw new AppError('validation_error',{message:'未知配置字段'});
   return this.db.transaction(async db=>{
-   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);const old=await this.config(agent,db);
+   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);const old=await this.config(agent,db);if(o.expected_binding_revision!==undefined&&o.expected_binding_revision!==old.binding_revision)throw new AppError('version_conflict',{message:'已保存的绑定版本发生变化，请重新读取'});
    const c={...old,...o}as RotationConfig;if(typeof c.enabled!=='boolean')throw new AppError('validation_error',{message:'自动开关必须为布尔值'});
    for(const k of ['conversation_id','skill_id'] as const)if(c[k]!==null&&(typeof c[k]!=='string'||c[k]!.length>100))throw new AppError('validation_error',{message:'绑定标识非法'});
    boundedText(c.midnight_prompt,12000);boundedText(c.manual_prompt,12000);
+   if(c.auto_enabled!==undefined&&typeof c.auto_enabled!=='boolean')throw new AppError('validation_error',{message:'自动轮换开关必须为布尔值'});
    const changed=c.conversation_id!==old.conversation_id||c.skill_id!==old.skill_id;
    if(changed&&(await db.execute(sql`SELECT id FROM rotation_task_v1 WHERE agent_id=${agent} AND status='running' LIMIT 1`)).rows.length)throw new AppError('invalid_state',{message:'整理进行中，请先取消或等待完成后再更换绑定'});
-   if(c.enabled||(changed&&(c.conversation_id||c.skill_id)))await this.validate(agent,c,db);
+   if(o.enabled===true||c.auto_enabled||(changed&&(c.conversation_id||c.skill_id)))await this.validate(agent,c,db);
    if(c.enabled&&!old.enabled)c.next_target_day=beijingDay(new Date());
    if(changed){c.binding_revision++;await db.execute(sql`UPDATE rotation_task_v1 SET status='cancelled',stage='binding_changed',finished_at=now(),updated_at=now() WHERE agent_id=${agent} AND status IN ('queued','waiting','retry_wait')`);c.next_target_day=beijingDay(new Date());}
+   if(old.auto_enabled&&!c.auto_enabled)await db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage='auto_disabled',updated_at=now() WHERE agent_id=${agent} AND mode='auto' AND status IN ('queued','waiting','retry_wait','running')`);
    if(!c.enabled)await db.execute(sql`UPDATE rotation_task_v1 SET status='cancelled',stage='auto_disabled',finished_at=now(),updated_at=now() WHERE agent_id=${agent} AND mode='midnight' AND status IN ('queued','waiting','retry_wait')`);
-   await db.execute(sql`INSERT INTO rotation_config_v1(agent_id,conversation_id,skill_id,enabled,binding_revision,midnight_prompt,manual_prompt,next_target_day) VALUES(${agent},${c.conversation_id},${c.skill_id},${c.enabled},${c.binding_revision},${c.midnight_prompt},${c.manual_prompt},${c.next_target_day}::date) ON CONFLICT(agent_id) DO UPDATE SET conversation_id=excluded.conversation_id,skill_id=excluded.skill_id,enabled=excluded.enabled,binding_revision=excluded.binding_revision,midnight_prompt=excluded.midnight_prompt,manual_prompt=excluded.manual_prompt,next_target_day=excluded.next_target_day,updated_at=now()`);return this.config(agent,db);
+   await db.execute(sql`INSERT INTO rotation_config_v1(agent_id,conversation_id,skill_id,enabled,binding_revision,midnight_prompt,manual_prompt,next_target_day) VALUES(${agent},${c.conversation_id},${c.skill_id},${c.enabled},${c.binding_revision},${c.midnight_prompt},${c.manual_prompt},${c.next_target_day}::date) ON CONFLICT(agent_id) DO UPDATE SET conversation_id=excluded.conversation_id,skill_id=excluded.skill_id,enabled=excluded.enabled,binding_revision=excluded.binding_revision,midnight_prompt=excluded.midnight_prompt,manual_prompt=excluded.manual_prompt,next_target_day=excluded.next_target_day,updated_at=now()`);await db.execute(sql`UPDATE rotation_config_v1 SET auto_enabled=${!!c.auto_enabled},auto_observation=CASE WHEN ${changed||!!c.auto_enabled!==!!old.auto_enabled} THEN NULL ELSE auto_observation END WHERE agent_id=${agent}`);return this.config(agent,db);
   });
  }
  async enqueue(agent:string,mode:'manual'|'midnight',targetDay?:string,now=new Date(),expected?:{conversationId:string;revision:number}):Promise<RotationTask>{
@@ -80,8 +85,9 @@ export class RotationService{
    const ids=source.map(m=>m.id);const inScope=ids.length?sql`m.id IN (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`:sql`false`;
    const active=await db.execute(sql`SELECT g.id FROM generation g JOIN generation_message_link l ON l.generation_id=g.id JOIN message m ON m.id=l.message_id WHERE g.conversation_id=${conv.id} AND g.status IN ('pending','running','streaming') AND l.is_trigger AND ${inScope} LIMIT 1`);
    if(active.rows.length)return null;
-   const known=await history(db).build(conv.id,undefined,ids);const scope=new Set(ids);
-   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&scope.has(first.messageId);}).map(r=>({...r,triggerCreatedAt:new Date(source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)!.created_at).toISOString()}));
+   let scopeIds=ids;if(t.mode==='auto'){const epochIds=await epochTriggerIds(db,conv.id);const eligible=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${Number(t.snapshot.upper_user_seq)} ${epochIds?sql`AND id IN (${epochIds.length?sql.join(epochIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})`:sql``}`)).rows;scopeIds=eligible.map(r=>r.id);}
+   const known=await history(db).build(conv.id,undefined,scopeIds);const scope=new Set(scopeIds);
+   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&scope.has(first.messageId);}).map(r=>({...r,triggerCreatedAt:new Date(source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)?.created_at??String(t.snapshot.requested_at??new Date().toISOString())).toISOString()}));
    const linked=(await db.execute<{message_id:string}>(sql`SELECT DISTINCT l.message_id FROM generation_message_link l WHERE l.is_trigger AND l.message_id IN (${ids.length?sql.join(ids.map(id=>sql`${id}`),sql`,`):sql`NULL`})`)).rows;
    const hasLink=new Set(linked.map(l=>l.message_id));
    if(source.some(m=>!hasLink.has(m.id)))throw new AppError('invalid_state',{message:'范围内存在尚未提交生成的用户消息；原周期保留，请完成或删除未发送草稿后重试'});
@@ -92,8 +98,8 @@ export class RotationService{
   });
  }
  async assertValid(t:RotationTask){const c=await this.config(t.agent_id);if(c.binding_revision!==t.snapshot.binding_revision||c.conversation_id!==t.conversation_id)throw new AppError('invalid_state',{message:'整理绑定已变化'});const v=await this.validate(t.agent_id,c);if(v.skill.version!==record(t.snapshot.skill).version||runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'整理 Skill、记忆或模型配置已变化'});return v;}
- dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return{...safe,...(typeof t.error_code==='string'&&MAINTENANCE_MESSAGES[t.error_code]?{error_message:MAINTENANCE_MESSAGES[t.error_code]}:{})};}
- async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT * FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
+ dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return{...safe,conversation_title:t.snapshot.conversation_title??null,model:t.snapshot.model??null,observation:t.snapshot.observation??null,execution_mode:t.snapshot.execution_mode??null,fallback_reason:t.snapshot.fallback_reason??null,proposal_count:t.proposal_count??0,...(typeof t.error_code==='string'&&(MAINTENANCE_MESSAGES[t.error_code]||(t.mode==='auto'&&AUTO_FAILURE_MESSAGES[t.error_code]))?{error_message:MAINTENANCE_MESSAGES[t.error_code]??AUTO_FAILURE_MESSAGES[t.error_code]}:{})};}
+ async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT *, (SELECT count(*)::int FROM memory_review_v1 r WHERE r.task_id=rotation_task_v1.id) AS proposal_count FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
  async cancel(agent:string,id:string){const t=await this.task(id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});await this.db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,updated_at=now() WHERE id=${id} AND status IN ('queued','waiting','running','retry_wait')`);}
  async complete(t:RotationTask){
   await this.assertValid(t);return this.db.transaction(async db=>{
@@ -109,6 +115,7 @@ export class RotationService{
    const v=await this.validate(t.agent_id,c,db);if(runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'模型配置已变化'});
    const range=locked.range_snapshot!;
    const activeEpoch=await currentEpoch(db,conv.id),boundary=Math.max(activeEpoch?.boundary_user_seq??0,range.boundary_user_seq);
+   if(t.mode==='auto'&&(activeEpoch?.id??null)!==(t.snapshot.created_epoch??null))throw new AppError('version_conflict',{message:'原聊天周期已变化，草稿未发布且未重复轮换'});
    let epochId:string|null=null;
    const hasNew=range.source_ids.length>0&&range.boundary_user_seq>(activeEpoch?.boundary_user_seq??0);
    await db.execute(sql`UPDATE memory_review_v1 SET status='pending' WHERE task_id=${t.id} AND status='draft'`);

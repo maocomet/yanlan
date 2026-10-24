@@ -1,3 +1,5 @@
+import{observeCompleted}from'../rotation/auto-trigger.js';
+import{stageNativeWrite,nativeWrite,NATIVE_MEMORY_TOOLS}from'../rotation/native-review.js';
 import type{RuntimeSnapshot}from'../chat/types.js';
 import{RotationService}from'../rotation/service.js';
 import{RotationRunner}from'../rotation/runner.js';
@@ -824,6 +826,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
         if(bound?.maintenance_task_id){
+          if(bound.params?.auto_rotation_v1===true){
+            const permitted=bound.tools?.some(t=>t.name===call.toolName)&&(NATIVE_MEMORY_TOOLS.has(call.toolName)||['skill_list','skill_read','skill_read_resource'].includes(call.toolName));
+            if(!permitted)return{status:'failed',error:{code:'tool_error',message:'后台轮换仅允许已冻结授权的记忆、社交和 Skill 工具'}};
+            if(nativeWrite(call.toolName)){if(ctx?.signal?.aborted)return{status:'failed',error:{code:'tool_error',message:'整理已取消'}};return stageNativeWrite(rotation,call);}
+            return delegate.execute(call,ctx);
+          }
           const permitted=bound.tools?.some(t=>t.name===call.toolName)&&['skill_list','skill_read','skill_read_resource','memory_get','memory_search','social_person_search','social_person_get','social_event_search','maintenance_propose','maintenance_finish'].includes(call.toolName);
           if(!permitted)return{status:'failed',error:{code:'tool_error',message:'内部整理只允许受控读取与待审核提案，不允许直接写入正式记忆或执行其他工具'}};
           return delegate.execute(call,ctx);
@@ -931,8 +939,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         registry,
         secretStore: opts.secretStore,
         runRegistry,
-        onOrphanRecovered: (generationId) => ccSessionCoordinator.finish(generationId, 'interrupted', 'stream_interrupted'),
-        onRunTerminated:(generationId,status,errorCode)=>ccSessionCoordinator.finish(generationId,status,errorCode),
+        onOrphanRecovered: async(generationId) => {await ccSessionCoordinator.finish(generationId,'interrupted','stream_interrupted');const orphan=await generationRepo.findById(generationId);if((orphan?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='external'&&registry){try{const remote=await registry.get('external',orphan!.runtimeSnapshot);let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([remote.abort(generationId),new Promise<void>(resolve=>{timer=setTimeout(resolve,3000);timer.unref();})]);}finally{if(timer)clearTimeout(timer);}}catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}}},
+        onRunTerminated:async(generationId,status,errorCode)=>{await ccSessionCoordinator.finish(generationId,status,errorCode);if(status==='completed')await observeCompleted(rotation,generationId);},
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
         bridgeRegistry: opts.bridgeRegistry,
@@ -1004,6 +1012,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       executor,
       log: app.log,
     });
+    rotation.inspectMaintenanceBudget=async agent=>(await generationCreateService.freezeForMaintenance(agent,(await resolveTools(agent)).filter(t=>NATIVE_MEMORY_TOOLS.has(t.name)||['skill_list','skill_read','skill_read_resource'].includes(t.name)))).budget;
     if(lifecycle&&abortService){
       rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools});
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;

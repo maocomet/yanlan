@@ -1,3 +1,5 @@
+import{scanAuto}from'./auto-trigger.js';
+import{runAuto}from'./auto-run.js';
 import{maintenanceDiagnostics,assertMaintenanceOutput}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
 import type{NormalizedInputMessage,RuntimeToolDeclaration}from'../runtime/types.js';
@@ -30,6 +32,7 @@ export class RotationRunner{
   const runtime=conv?(await this.service.db.execute(sql`SELECT runtime_type FROM runtime_config WHERE agent_id=${conv.agentId}`)).rows[0]:undefined;
   if(runtime?.runtime_type!=='external')return;
   const reservations=this.normalReservations++;
+  try{await this.waitForForkBoundary(conversationId);}catch(e){this.normalReservations--;throw e;}
   const release=()=>{this.normalReservations--;};
   try{if(!this.currentTask||reservations+await this.foregroundCount()<1)return release;}catch(e){release();throw e;}
   this.foregroundRequested=true;
@@ -46,9 +49,21 @@ export class RotationRunner{
   }catch(e){release();throw e;}finally{this.foregroundRequested=false;}
   return release;
  }
+ private async waitForForkBoundary(conversationId:string){
+  if(!this.currentTask)return;
+  const task=await this.service.task(this.currentTask);if(task.mode!=='auto'||task.conversation_id!==conversationId)return;
+  const deadline=Date.now()+5000;
+  while(this.currentTask===task.id){
+   const p=(await this.parts(task.id))[0];if(!p?.generation_id)return;
+   const run=await this.service.db.execute(sql`SELECT session_mode,status,captured_session_id FROM cc_generation_run WHERE generation_id=${p.generation_id}`);
+   const r=run.rows[0];if(!r||r.session_mode!=='fork'||r.captured_session_id||!['planned','running'].includes(String(r.status)))return;
+   if(Date.now()>=deadline){await this.deps.abort.abort(p.generation_id);return;}
+   await new Promise(resolve=>setTimeout(resolve,30));
+  }
+ }
  async tick(now=new Date()){
   if(this.ticking||this.stopping)return;this.ticking=true;
-  try{await this.service.schedule(now);this.work=this.runOne();await this.work;}finally{this.currentTask=undefined;this.work=undefined;this.ticking=false;}
+  try{void now;await scanAuto(this.service);this.work=this.runOne();await this.work;}finally{this.currentTask=undefined;this.work=undefined;this.ticking=false;}
  }
  private async event(task:RotationTask,stage:string,details:Record<string,unknown>={}){await this.service.db.execute(sql`UPDATE rotation_task_v1 SET stage=${stage},updated_at=now(),events=events||${JSON.stringify([{stage,at:new Date().toISOString(),...details}])}::jsonb WHERE id=${task.id} AND lease_token=${task.lease_token}`);}
  private async claim():Promise<RotationTask|undefined>{
@@ -71,6 +86,7 @@ export class RotationRunner{
    if(!task.range_snapshot){await this.event(task,'freezing');const range=await s.freeze(task);
     if(!range){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage='waiting_cross_midnight_round',lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id}`);return;}task.range_snapshot=range;
    }
+   if(task.mode==='auto'){await runAuto(s,task,this.deps,()=>this.foregroundRequested||this.normalReservations>0);return;}
    if(task.mode==='manual'&&!task.range_snapshot.source_ids.length){await s.complete(task);return;}
    let parts=await this.parts(task.id);
    if(!parts.length){await this.prepare(task);parts=await this.parts(task.id);}
@@ -105,11 +121,12 @@ export class RotationRunner{
    const latest=await s.task(task.id);if(!['queued','waiting','running','retry_wait'].includes(latest.status)||latest.lease_token!==task.lease_token)return;
    const cancel=latest.cancel_requested;
    const priority=this.foregroundRequested;
-   const retry=!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['context_budget_exceeded','version_conflict','unsupported_attachment','validation_error','maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code));
+   const retry=task.mode!=='auto'&&!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['context_budget_exceeded','version_conflict','unsupported_attachment','validation_error','maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code));
    const failing=(await this.parts(task.id)).find(p=>p.status==='running');
    const diagnostic=await maintenanceDiagnostics(db,failing?.generation_id??null);
    const failureStage=error instanceof AppError&&['maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code)?'validating_completion':latest.stage;
-   const failureEvent={stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,diagnostics:diagnostic};
+   const toolFailures=task.mode==='auto'&&failing?.generation_id?(await db.execute(sql`SELECT tool_name,status,error_code FROM tool_call WHERE generation_id=${failing.generation_id} AND status<>'completed' ORDER BY call_seq LIMIT 20`)).rows.map(r=>({tool_name:/^(?:mcp__yanlan-mcp-bridge__)?(?:memory_|social_|skill_)[a-z_]+$/.test(String(r.tool_name))?String(r.tool_name):'unauthorized_tool',status:String(r.status),error_code:r.error_code??null})):[];
+   const failureEvent={stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,tools:toolFailures,diagnostics:diagnostic};
    await db.transaction(async tx=>{
     await tx.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${task.id} FOR UPDATE`);
     const owned=await s.task(task.id,tx);if(owned.lease_token!==task.lease_token||!['queued','waiting','running','retry_wait'].includes(owned.status))return;

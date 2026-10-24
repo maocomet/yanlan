@@ -25,3 +25,5 @@ export function assertMaintenanceOutput(d:MaintenanceDiagnostics,hasFinish:boole
  if(!hasFinish)throw new AppError('maintenance_finish_missing',{message:'Missing persisted maintenance_finish',userMessage:'模型未通过完成工具保存整理结果，未执行轮换'});
 }
 export const MAINTENANCE_MESSAGES:Record<string,string>={context_budget_exceeded:'整理输入及工具结果超过本轮上下文预算；未轮换，请调整可靠的模型窗口或缩小范围后重试',maintenance_output_exhausted:'模型输出额度不足，未完成记忆整理',maintenance_finish_missing:'模型未通过完成工具保存整理结果，未执行轮换',maintenance_skill_unread:'模型没有实际读取指定 Skill，未执行轮换'};
+
+export const AUTO_FAILURE_MESSAGES:Record<string,string>={timeout:'后台整理超过单段时限；对应进程已请求停止，原周期保留，不自动重复扣费',tool_error:'后台有未完成、取消或未解决的写工具错误；草稿未发布，原周期保留',stream_interrupted:'后台运行被中断或重启恢复时无法确认完成；原周期保留，不自动重跑',provider_error:'模型未正常结束或缺少可靠的正常结束信息；未执行轮换',version_conflict:'模型、Skill、绑定或目标版本已变化；原周期保留',invalid_state:'当前绑定、Session 或任务状态不满足安全整理条件；原周期保留'};

@@ -2,17 +2,15 @@ import type{FastifyInstance,FastifyRequest,FastifyReply}from'fastify';
 import{sql}from'drizzle-orm';
 import{requireSession}from'../routes/session-guard.js';
 import{AppError}from'../errors/AppError.js';
-import{MemoryReviewService,record}from'./review.js';
+import{MemoryReviewService}from'./review.js';
 import type{RotationService}from'./service.js';
 import type{RotationRunner}from'./runner.js';
 export function registerRotationRoutes(app:FastifyInstance,service:RotationService,getRunner:()=>RotationRunner|undefined){
  const review=new MemoryReviewService(service.db),base='/api/v1/agents/:agentId';
  async function auth(req:FastifyRequest,reply:FastifyReply){const user=requireSession(req).userId,agent=(req.params as {agentId:string}).agentId;await service.authorize(agent,user);reply.header('cache-control','private, no-store').header('pragma','no-cache').header('vary','Cookie');return{agent,user};}
  app.get(base+'/rotation',async(req,reply)=>{const{agent,user}=await auth(req,reply);return service.settings(agent,user);});
- app.put(base+'/rotation',async(req,reply)=>{const{agent,user}=await auth(req,reply);await service.save(agent,req.body);return service.settings(agent,user);});
- app.post(base+'/rotation/run',async(req,reply)=>{const{agent}=await auth(req,reply);if(record(req.body).confirm_cost!==true)throw new AppError('validation_error',{message:'需要确认目标、模型额度及上下文轮换效果'});const body=record(req.body);let expected: {conversationId:string;revision:number}|undefined;
- if(body.expected_conversation_id!==undefined||body.expected_binding_revision!==undefined){if(typeof body.expected_conversation_id!=='string'||!Number.isSafeInteger(body.expected_binding_revision)||Number(body.expected_binding_revision)<1)throw new AppError('validation_error',{message:'绑定确认信息无效'});expected={conversationId:body.expected_conversation_id,revision:Number(body.expected_binding_revision)};}
- const task=await service.enqueue(agent,'manual',undefined,new Date(),expected);queueMicrotask(()=>{void getRunner()?.tick().catch(()=>undefined);});reply.code(202);return{task:service.dto(task)};});
+ app.put(base+'/rotation',async(req,reply)=>{const{agent,user}=await auth(req,reply);await service.save(agent,req.body);await getRunner()?.cancelCurrent();return service.settings(agent,user);});
+ app.post(base+'/rotation/run',async(req,reply)=>{await auth(req,reply);throw new AppError('invalid_state',{message:'Manual rotation retired',userMessage:'上下文轮换现为自动触发，请在详情中保存绑定并开启自动轮换。'});});
  app.get(base+'/rotation/runs',async(req,reply)=>{const{agent}=await auth(req,reply);return service.runs(agent,(req.query as {before?:string}).before);});
  app.get(base+'/rotation/runs/:id',async(req,reply)=>{const{agent}=await auth(req,reply),t=await service.task((req.params as {id:string}).id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});return{task:service.dto(t)};});
  app.post(base+'/rotation/runs/:id/cancel',async(req,reply)=>{const{agent}=await auth(req,reply);await service.cancel(agent,(req.params as {id:string}).id);void getRunner()?.cancelCurrent().catch(()=>undefined);return{cancel_requested:true};});

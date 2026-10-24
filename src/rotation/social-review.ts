@@ -14,7 +14,7 @@ export function validateSocial(kind:ProposalKind,p:Record<string,unknown>):boole
  const allowed=entity==='person'?['entity','name','owner','aliases','content','opinion','met_how','contact','reason']:['entity','person_id','title','content','keywords','occurred_at','reason'];
  if(Object.keys(p).some(k=>!allowed.includes(k)))invalid('社交提案包含不支持的字段');
  for(const k of ['content','opinion','met_how','contact','reason'])if(p[k]!==undefined&&(typeof p[k]!=='string'||String(p[k]).length>20000))invalid('社交文字不合法');
- if(kind!=='delete'&&(typeof p.content!=='string'||!p.content.trim()))invalid('社交提案需要明确正文');
+ if(kind!=='delete'&&(typeof p.content!=='string'||(entity!=='person'&&!p.content.trim())))invalid('社交提案需要明确正文');
  if(p.owner!==undefined&&!['USER','ASSISTANT'].includes(String(p.owner)))invalid('社交归属不合法');
  if(p.occurred_at!==undefined&&!Number.isSafeInteger(p.occurred_at))invalid('事件时间必须为 Unix 毫秒');
  for(const k of ['aliases','keywords'])if(p[k]!==undefined&&(!Array.isArray(p[k])||(p[k] as unknown[]).length>30||(p[k] as unknown[]).some(v=>typeof v!=='string'||v.length>100)))invalid('社交关键词不合法');
@@ -40,6 +40,7 @@ export function socialPreview(p:ReviewRow):string{
 }
 export async function applySocial(db:DbClient,agent:string,p:ReviewRow,source:string):Promise<string>{
  const entity=socialEntity(p.payload)!,service=new ManagedMemoryService(db),args={...p.payload} as Record<string,unknown>;delete args.entity;
+ if(entity==='event'&&p.kind==='create'){const ref=(await db.execute(sql`SELECT applied_memory_id,status FROM memory_review_v1 WHERE id=${String(args.person_id)} AND agent_id=${agent} AND payload->>'entity'='person'`)).rows[0];if(ref){if(ref.status!=='approved'||!ref.applied_memory_id)throw new AppError('version_conflict',{message:'请先通过关联人物的新增提案，再审核事件'});args.person_id=ref.applied_memory_id;}}
  if(p.kind==='create'){
   // Serialize approvals at the actor lock; same fact from overlapping scopes reuses its identity.
   const same=entity==='person'?(await db.execute(sql`SELECT id FROM social_person_v03 WHERE agent_id=${agent} AND deleted_at IS NULL AND owner=${String(args.owner??'ASSISTANT')} AND data->>'name'=${String(args.name)} AND data->>'first_impression'=${String(args.content)} LIMIT 1`)).rows[0]:(await db.execute(sql`SELECT id FROM social_event_v03 WHERE agent_id=${agent} AND deleted_at IS NULL AND person_id=${String(args.person_id)} AND title=${String(args.title)} AND content=${String(args.content)} LIMIT 1`)).rows[0];

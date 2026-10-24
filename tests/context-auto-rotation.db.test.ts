@@ -1,0 +1,153 @@
+import {beforeAll,beforeEach,afterEach,afterAll,it,expect,vi} from 'vitest';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {createTestDb,resolveTestDatabaseUrl,type TestDb} from './helpers/test-db.js';
+import {buildApp,getRotationRunner} from '../src/server/app.js';
+import {loadConfig} from '../src/config/load.js';
+import {RuntimeRegistry} from '../src/runtime/registry.js';
+import {OpenRouterRuntime} from '../src/runtime/openrouter/runtime.js';
+import {InMemorySecretStore} from '../src/secret/SecretStore.js';
+import {UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ProviderConnectionRepository,RuntimeConfigRepository,ConversationRepository,GenerationRepository,MessageRepository,GenerationMessageLinkRepository} from '../src/repository/index.js';
+import {DeviceSessionService} from '../src/auth/device-session.js';
+import {ManagedMemoryService} from '../src/managed-memory/service.js';
+import {SkillService} from '../src/skills/service.js';
+import {packageFiles} from '../src/skills/package.js';
+import {RotationService} from '../src/rotation/service.js';
+import {MemoryReviewService} from '../src/rotation/review.js';
+import {measureContext,observeCompleted,rotationThreshold,scanAuto} from '../src/rotation/auto-trigger.js';
+import {currentEpoch} from '../src/rotation/epoch.js';
+import {resolveContextBudget} from '../src/context/budget.js';
+import type {RuntimeSnapshot} from '../src/chat/types.js';
+let t:TestDb,app:ReturnType<typeof buildApp>,dir:string,agent:string,cid:string,otherCid:string,uid:string,cookie:string,skills:SkillService,memory:ManagedMemoryService,service:RotationService,review:MemoryReviewService,skillId:string;
+let plans:Array<()=>Promise<{name:string;args:Record<string,unknown>}>>,maintenanceCalls:number,stopReason:string,empty:boolean,normalWrite:boolean;
+const wires:Record<string,unknown>[]=[];
+beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);dir=await mkdtemp('/tmp/yanlan-auto-rotation-');});
+afterAll(async()=>{await t.pool.end();await rm(dir,{recursive:true,force:true});});
+afterEach(async()=>{await app?.close();});
+beforeEach(async()=>{
+ await t.truncateAll();plans=[];maintenanceCalls=0;stopReason='stop';empty=false;normalWrite=false;wires.length=0;
+ const user=await new UserAccountRepository(t.db).create({username:'fictional-auto-owner',passwordHash:'unused'});uid=user.id;
+ cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(uid,{})).token;
+ agent=(await new ActorRepository(t.db).create({slug:'fictional-auto',name:'虚构伙伴'})).id;
+ await new AgentProfileRepository(t.db).upsert({agentId:agent,systemPrompt:'我是虚构伙伴，和猫猫一起生活。',userManaged:{configuration_state:'ready'}});
+ const secret=new InMemorySecretStore(Buffer.alloc(32,9).toString('base64'));
+ const provider=await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'fixture',baseUrl:'https://fixture.example/v1',apiKeyCiphertext:Buffer.from(await secret.encrypt('fictional-only')),keyRef:'fictional'});
+ await new RuntimeConfigRepository(t.db).create({agentId:agent,runtimeType:'openai-compatible',providerConnectionId:provider.id,model:'fictional',params:{},capabilities:{tools:true,context_window_mode:'manual',context_window_tokens:200000}});
+ memory=new ManagedMemoryService(t.db);await memory.saveSettings(agent,{memory:'managed',tools:{}});skills=new SkillService(t.db);
+ const installed=await skills.install(uid,packageFiles([{path:'SKILL.md',data:Buffer.from('---\nname: fictional-auto\ndescription: 虚构回顾参考\n---\n记忆是给未来自己的参考，不是角色扮演剧本。')}]),{type:'upload'},'fixture','127.0.0.1');skillId=installed.skill.id;await skills.grant(uid,agent,skillId,true,'fixture','127.0.0.1');
+ cid=(await new ConversationRepository(t.db).create({agentId:agent,title:'虚构蓝莓灯塔'})).id;otherCid=(await new ConversationRepository(t.db).create({agentId:agent,title:'虚构其他聊天'})).id;
+ service=new RotationService(t.db,skills,memory);review=new MemoryReviewService(t.db);await service.save(agent,{conversation_id:cid,skill_id:skillId,auto_enabled:true});
+ const registry=new RuntimeRegistry().register('openai-compatible',snap=>new OpenRouterRuntime({params:(snap as RuntimeSnapshot).params,apiKey:'fictional',fetchImpl:async(_url,init)=>{
+  const wire=JSON.parse(String(init?.body));wires.push(wire);const internal=String(wire.messages[0].content).includes('[后台上下文轮换权限]');
+  let delta:unknown={content:'虚构正常回复'},finish='stop';
+  if(!internal&&normalWrite&&!wire.messages.some((m:{role:string})=>m.role==='tool')){delta={tool_calls:[{index:0,id:'normal-native-write',type:'function',function:{name:'memory_create',arguments:JSON.stringify({section:'DAILY',title:'虚构日常直接写入',content:'正常聊天原逻辑',read_policy:'MANUAL'})}}]};finish='tool_calls';}
+  if(internal){maintenanceCalls++;if(plans.length){const p=await plans.shift()!();delta={tool_calls:[{index:0,id:'auto-call-'+maintenanceCalls,type:'function',function:{name:p.name,arguments:JSON.stringify(p.args)}}]};finish='tool_calls';}else{delta=empty?{}:{content:'这次阶段性回顾完成。'};finish=stopReason;}}
+  return new Response('data: '+JSON.stringify({choices:[{delta,finish_reason:finish}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+ }}));
+ app=buildApp({db:t.db,logger:false,secretStore:secret,runtimeRegistry:registry,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});
+});
+async function call(method:'GET'|'POST'|'PUT',path:string,payload?:unknown){const r=await app.inject({method,url:'/api/v1'+path,headers:{cookie},payload});expect(r.statusCode,r.body).toBeLessThan(400);return r.json();}
+async function chat(content='虚构日常',conversation=cid){const m=(await call('POST','/conversations/'+conversation+'/messages',{content})).message;const g=(await call('POST','/conversations/'+conversation+'/generations',{message_ids:[m.id]})).generation.generation_id;await vi.waitFor(async()=>expect((await new GenerationRepository(t.db).findById(g))?.status).toBe('completed'),{timeout:10000});return g;}
+async function task(){return(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE mode='auto' ORDER BY created_at DESC LIMIT 1")).rows[0];}
+async function seedRound(size:number,conversation=cid){
+ const messages=new MessageRepository(t.db),user=await messages.create({conversationId:conversation,conversationSeq:await messages.nextConversationSeq(conversation),authorKind:'user',role:'user',content:'猫'.repeat(size)}),ai=await messages.create({conversationId:conversation,conversationSeq:await messages.nextConversationSeq(conversation),authorKind:'ai',authorId:agent,role:'assistant',content:'好',status:'complete'});
+ const budget=resolveContextBudget({params:{},capabilities:{context_window_mode:'manual',context_window_tokens:200000},tools:[]});
+ const gen=await new GenerationRepository(t.db).create({conversationId:conversation,agentId:agent,status:'completed',runtimeSnapshot:{runtime_type:'openai-compatible',model:'fictional',params:{},capabilities:{tools:true},context_policy:{budget,truncatedMessageCount:0}},systemPromptSnapshot:'',createdAt:new Date(),finishedAt:new Date()});
+ const links=new GenerationMessageLinkRepository(t.db);for(const [i,m]of[user,ai].entries())await links.create({generationId:gen.id,messageId:m.id,direction:i?'output':'input',seqInGeneration:i+1,roleSnapshot:i?'assistant':'user',contentSnapshot:m.content,isTrigger:!i});return gen.id;
+}
+it('uses effective current context at 49999/50000, deduplicates callbacks/restart and never invoices cumulative usage',async()=>{
+ const gen=await seedRound(49998);expect((await measureContext(service,cid))?.tokens).toBe(49999);await observeCompleted(service,gen);expect(await task()).toBeUndefined();
+ await t.pool.query("UPDATE message SET content=content||'猫' WHERE id IN (SELECT message_id FROM generation_message_link WHERE generation_id=$1 AND is_trigger)",[gen]);await t.pool.query("UPDATE generation_message_link SET content_snapshot=content_snapshot||'猫' WHERE generation_id=$1 AND is_trigger",[gen]);
+ expect((await measureContext(service,cid))?.tokens).toBe(50000);await Promise.all([observeCompleted(service,gen),observeCompleted(service,gen)]);expect((await task()).snapshot.observation.tokens).toBe(50000);
+ await scanAuto(service);expect((await t.pool.query("SELECT count(*)::int n FROM rotation_task_v1 WHERE mode='auto'")).rows[0].n).toBe(1);
+ expect(rotationThreshold({inputTokens:20000})).toBe(16000);expect(rotationThreshold({inputTokens:100000})).toBe(50000);
+});
+it('normal completion including zero proposals publishes an epoch without skill-read or finish/propose tools',async()=>{
+ empty=true;const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();
+ const run=await task();expect(run.status).toBe('completed');expect(run.proposal_saved).toBe(true);expect(run.rotation_saved).toBe(true);expect(await currentEpoch(t.db,cid)).toBeTruthy();
+ expect((await t.pool.query('SELECT count(*)::int n FROM memory_review_v1')).rows[0].n).toBe(0);
+ const wire=wires.find(w=>String((w.messages as {content:string}[])[0].content).includes('[后台上下文轮换权限]'))!;
+ const names=(wire.tools as {function:{name:string}}[]).map(t=>t.function.name);expect(names).toContain('memory_create');expect(names).not.toContain('maintenance_finish');expect(names).not.toContain('maintenance_propose');expect(JSON.stringify(wire)).toContain('无需重复读取以证明阅读');expect(maintenanceCalls).toBe(1);
+});
+it('actual normal completion hook queues only its bound conversation and ordinary chat native writes remain direct',async()=>{
+ plans=[async()=>({name:'memory_create',args:{section:'DAILY',title:'虚构普通记忆',content:'虚构内容',read_policy:'MANUAL'}})];
+ await chat('猫'.repeat(51000),otherCid);expect(await task()).toBeUndefined();await chat('猫'.repeat(51000));
+ await vi.waitFor(async()=>expect(await task()).toBeTruthy());await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+ const pending=await review.list(agent);expect(pending.proposals).toHaveLength(1);expect((await memory.search(agent,{query:'虚构普通记忆'}))).toHaveLength(0);
+ await review.decide(agent,String(pending.proposals[0]!.id),{expected_version:1},uid,true);expect((await memory.search(agent,{query:'虚构普通记忆'}))).toHaveLength(1);
+});
+it('converts multiple native writes and CAS/opinion/social changes to independent reviews without formal mutation',async()=>{
+ const anchor=(await memory.anchors(agent))[0]!;
+ const ordinary=record(await memory.mutate(agent,'create',{section:'DAILY',title:'虚构待改',content:'原文',read_policy:'MANUAL'},'user:fixture'));
+ const deleted=record(await memory.mutate(agent,'create',{section:'DAILY',title:'虚构待删',content:'原文',read_policy:'MANUAL'},'user:fixture'));
+ const opinion=record(await memory.mutate(agent,'create',{section:'AI_OPINIONS',title:'虚构观点',content:'旧观点',read_policy:'MANUAL'},'user:fixture'));
+ plans=[async()=>({name:'memory_append',args:{id:anchor.id,expected_version:anchor.version,content:'虚构补充'}}),async()=>({name:'memory_update',args:{id:ordinary.id,expected_version:ordinary.version,content:'新正文'}}),async()=>({name:'memory_delete',args:{id:deleted.id,expected_version:deleted.version}}),async()=>({name:'memory_change_opinion',args:{id:opinion.id,expected_version:opinion.version,new_content:'新观点',reason:'虚构的新证据',change_kind:'change'}}),async()=>({name:'social_person_create',args:{owner:'ASSISTANT',name:'虚构蓝莓',first_impression:'虚构人物'}}),async()=>{const p=(await t.pool.query("SELECT id FROM memory_review_v1 WHERE task_id=$1 AND payload->>'entity'='person'",[(await task()).id])).rows[0];return{name:'social_event_create',args:{person_id:p.id,title:'虚构事件',content:'只用于隔离测试'}};}];
+ const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+ const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(6);expect((await memory.get(agent,String(ordinary.id))).content).toBe('原文');expect((await memory.get(agent,String(deleted.id))).content).toBe('原文');
+ const person=pending.find(p=>record(p.payload).entity==='person')!,event=pending.find(p=>record(p.payload).entity==='event')!;
+ await expect(review.decide(agent,String(event.id),{expected_version:1},uid,true)).rejects.toMatchObject({code:'version_conflict'});
+ await review.decide(agent,String(person.id),{expected_version:1},uid,true);await review.decide(agent,String(event.id),{expected_version:1},uid,true);
+ for(const p of pending.filter(p=>p.id!==person.id&&p.id!==event.id))await review.decide(agent,String(p.id),{expected_version:1},uid,true);
+ expect((await memory.get(agent,String(ordinary.id))).content).toBe('新正文');expect((await memory.get(agent,String(opinion.id))).content).toBe('新观点');
+});
+it.each(['length','tool_calls','network_error'])('abnormal final reason %s fails without publishing drafts, epoch, or same-epoch paid retry',async reason=>{
+ stopReason=reason;const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();const calls=maintenanceCalls;await chat('失败后的正常新消息仍可继续');await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect(maintenanceCalls).toBe(calls);
+});
+it('fixed-card deletion and unresolved native write errors fail safely; rejects cross-agent mutation and stale binding save',async()=>{
+ const anchor=(await memory.anchors(agent))[0]!;plans=[async()=>({name:'memory_delete',args:{id:anchor.id,expected_version:anchor.version}})];const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();expect(await memory.get(agent,anchor.id)).toBeTruthy();
+ const revision=(await service.config(agent)).binding_revision;await service.save(agent,{conversation_id:otherCid});await expect(service.save(agent,{conversation_id:cid,expected_binding_revision:revision})).rejects.toMatchObject({code:'version_conflict'});
+ const r=await app.inject({method:'POST',url:'/api/v1/agents/'+agent+'/rotation/run',headers:{cookie},payload:{confirm_cost:true}});expect(r.statusCode).toBe(409);
+});
+it('ordinary chat native writing stays direct with no review entry',async()=>{
+ normalWrite=true;await service.save(agent,{auto_enabled:false});await chat('请记住虚构内容');expect(await memory.search(agent,{query:'虚构日常直接写入'})).toHaveLength(1);expect((await review.list(agent)).proposals).toHaveLength(0);
+});
+it('clear preserves fixed slot and append epoch; USER_OPINIONS approval still needs explicit user confirmation',async()=>{
+ const anchor=(await memory.anchors(agent))[0]!;await memory.mutate(agent,'append',{id:anchor.id,expected_version:anchor.version,content:'旧的虚构追加'},'user:fixture');const fixed=await memory.get(agent,anchor.id);
+ const opinion=record(await memory.mutate(agent,'create',{section:'USER_OPINIONS',title:'虚构用户观点',content:'原观点',read_policy:'MANUAL'},'user:fixture'));
+ plans=[async()=>({name:'memory_clear',args:{id:fixed.id,expected_version:fixed.version}}),async()=>({name:'memory_change_opinion',args:{id:opinion.id,expected_version:opinion.version,new_content:'待本人确认的新观点',reason:'仅虚构验收',change_kind:'change'}})];const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+ const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(2);const clear=pending.find(p=>record(p.payload).clear_current)!,change=pending.find(p=>!record(p.payload).clear_current)!;
+ expect((await memory.get(agent,anchor.id)).appends).toHaveLength(1);await review.decide(agent,String(clear.id),{expected_version:1},uid,true);const now=await memory.get(agent,anchor.id);expect(now.appends).toHaveLength(0);expect(now.append_epoch).toBeGreaterThan(fixed.append_epoch);expect((await memory.history(agent,anchor.id)).items.length).toBeGreaterThan(1);
+ await expect(review.decide(agent,String(change.id),{expected_version:1},uid,true)).rejects.toMatchObject({code:'validation_error'});await review.decide(agent,String(change.id),{expected_version:1,confirm_user_opinion:true},uid,true);expect((await memory.get(agent,String(opinion.id))).content).toBe('待本人确认的新观点');
+});
+it('normal chat added during review remains beyond the frozen boundary and cannot be marked already reviewed',async()=>{
+ const original=await seedRound(51000);await observeCompleted(service,original);
+ let newer:string|undefined;plans=[async()=>{newer=await chat('冻结后新产生的虚构正常聊天');return{name:'memory_create',args:{section:'DAILY',title:'冻结边界虚构提案',content:'只针对冻结输入',read_policy:'MANUAL'}};}];
+ await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');const epoch=await currentEpoch(t.db,cid);const latest=(await t.pool.query('SELECT max(m.conversation_seq)::int AS n FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=$1 AND l.is_trigger',[newer])).rows[0].n;
+ expect(epoch!.boundary_user_seq).toBeLessThan(latest);expect(epoch!.basis_generation_ids).not.toContain(newer);
+});
+it('completed tasks remain idempotent on subsequent scans',async()=>{
+ const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();const completed=await task(),count=maintenanceCalls;await getRotationRunner(app)!.tick();await scanAuto(service);expect(maintenanceCalls).toBe(count);expect((await task()).id).toBe(completed.id);
+});
+it('recovers a persisted completed generation checkpoint after restart without another model call',async()=>{
+ const gen=await seedRound(51000);await observeCompleted(service,gen);
+ const interrupted=vi.spyOn(RotationService.prototype,'complete').mockRejectedValueOnce(new Error('fictional crash before commit'));
+ try{await getRotationRunner(app)!.tick();}finally{interrupted.mockRestore();}
+ const before=await task();expect(before.status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();const calls=maintenanceCalls;
+ // Recreate the durable lease-expired state a process death leaves at this exact checkpoint.
+ await t.pool.query("UPDATE rotation_task_v1 SET status='running',lease_until=now()-interval '1 minute',error_code=NULL WHERE id=$1",[before.id]);
+ await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');expect(await currentEpoch(t.db,cid)).toBeTruthy();expect(maintenanceCalls).toBe(calls);
+});
+it('refuses to publish drafts or replace an epoch that changed after the input was frozen',async()=>{
+ const gen=await seedRound(51000);await observeCompleted(service,gen);
+ plans=[async()=>{const id=(await import('../src/types/ulid.js')).ulid();await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids) VALUES($1,$2,1,1,'[]','[]')",[id,cid]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,cid]);return{name:'memory_create',args:{section:'DAILY',title:'虚构旧周期建议',content:'不应发布',read_policy:'MANUAL'}};}];
+ await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect((await task()).error_code).toBe('version_conflict');expect((await review.list(agent)).proposals).toHaveLength(0);expect((await t.pool.query('SELECT count(*)::int n FROM context_epoch_v1')).rows[0].n).toBe(1);
+});
+it('small windows trigger using real maintenance headroom before the normal input boundary',async()=>{
+ await t.pool.query('UPDATE runtime_config SET capabilities=$1 WHERE agent_id=$2',[{tools:true,context_window_mode:'manual',context_window_tokens:32768},agent]);await chat('虚构的小窗口聊天');
+ const settings=await call('GET','/agents/'+agent+'/rotation');expect(settings.observation.threshold).toBeLessThan(50000);expect(settings.observation.threshold).toBeGreaterThan(0);await chat('猫'.repeat(settings.observation.threshold));
+ await vi.waitFor(async()=>expect(await task()).toBeTruthy());await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+});
+it('native social update/delete preserve the formal graph until each review is approved',async()=>{
+ const person=record(await memory.social(agent,'person_create',{owner:'ASSISTANT',name:'虚构人物甲',first_impression:'原印象'},'user:fixture'));
+ const other=record(await memory.social(agent,'person_create',{owner:'USER',name:'虚构人物乙',first_impression:'原印象'},'user:fixture'));
+ const event=record(await memory.social(agent,'event_create',{person_id:person.id,title:'旧事件标题',content:'原事件'},'user:fixture'));
+ const deleted=record(await memory.social(agent,'event_create',{person_id:other.id,title:'待删事件',content:'原事件'},'user:fixture'));
+ plans=[async()=>({name:'social_person_update',args:{id:person.id,expected_version:person.version,first_impression:'新印象'}}),async()=>({name:'social_event_update',args:{id:event.id,expected_version:event.version,title:'新事件标题'}}),async()=>({name:'social_event_delete',args:{id:deleted.id,expected_version:deleted.version}}),async()=>({name:'social_person_delete',args:{id:other.id,expected_version:other.version}})];
+ const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(4);
+ const before=(await t.pool.query('SELECT data FROM social_person_v03 WHERE id=$1',[person.id])).rows[0];expect(before.data.first_impression).toBe('原印象');for(const p of pending)await review.decide(agent,String(p.id),{expected_version:1},uid,true);
+ expect((await t.pool.query('SELECT data FROM social_person_v03 WHERE id=$1',[person.id])).rows[0].data.first_impression).toBe('新印象');expect((await t.pool.query('SELECT title FROM social_event_v03 WHERE id=$1',[event.id])).rows[0].title).toBe('新事件标题');expect((await t.pool.query('SELECT deleted_at FROM social_person_v03 WHERE id=$1',[other.id])).rows[0].deleted_at).toBeTruthy();
+});
+it('memory version conflicts and cross-agent target IDs cannot become writable review proposals',async()=>{
+ const foreign=(await new ActorRepository(t.db).create({slug:'fictional-foreign',name:'虚构隔离伙伴'})).id;await memory.saveSettings(foreign,{memory:'managed',tools:{}});const target=record(await memory.mutate(foreign,'create',{section:'DAILY',title:'另一个伙伴的虚构记忆',content:'不应改动',read_policy:'MANUAL'},'user:fixture'));
+ plans=[async()=>({name:'memory_update',args:{id:target.id,expected_version:target.version,content:'越权尝试'}})];const gen=await seedRound(51000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect((await review.list(agent)).proposals).toHaveLength(0);expect((await memory.get(foreign,String(target.id))).content).toBe('不应改动');
+});
+function record(x:unknown){return x as Record<string,unknown>;}
