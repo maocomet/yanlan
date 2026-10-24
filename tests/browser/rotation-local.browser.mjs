@@ -9,7 +9,8 @@ try{
   for(const path of ['prototypes/diary-v1/style.css','ui/diary/rotation.css'])await page.addStyleTag({path});
   for(const path of ['prototypes/diary-v1/pencil-switch.js','ui/diary/rotation.js'])await page.addScriptTag({path});
   await page.evaluate(async()=>{
-   window.fixture={enabled:false,revision:1,navigations:[],writes:0,fail:false};
+   window.fixture={enabled:false,revision:1,navigations:[],writes:0,delegatedChanges:0,fail:false};
+   document.addEventListener('change',()=>window.fixture.delegatedChanges++);
    await window.YanlanRotation.local(document.querySelector('main'),'fictional-agent',{
     api:async(path,options)=>{const f=window.fixture;if(options){f.writes++;if(f.fail)throw Error('虚构保存失败');if(options.body.expected_binding_revision!==f.revision)throw Error('stale revision');f.enabled=options.body.auto_enabled;f.revision++;}return{config:{auto_enabled:f.enabled,binding_revision:f.revision}};},
     ui:{go:(...args)=>window.fixture.navigations.push(args)}
@@ -19,7 +20,7 @@ try{
   assert.equal(await page.locator('.permission-list .permission-row.rotation-task-row').count(),1);
   assert.equal((await page.locator('.rotation-task-row').innerText()).includes('›'),false);
   await toggle.click();await page.waitForFunction(()=>!document.querySelector('.rotation-task-row input').disabled);
-  assert.equal(await toggle.isChecked(),true);assert.equal(await page.evaluate(()=>window.fixture.navigations.length),0);
+  assert.equal(await toggle.isChecked(),true);assert.equal(await page.evaluate(()=>window.fixture.delegatedChanges),0);assert.equal(await page.evaluate(()=>window.fixture.navigations.length),0);
   await toggle.focus();await page.keyboard.press('Space');await page.waitForFunction(()=>!document.querySelector('.rotation-task-row input').disabled);
   assert.equal(await toggle.isChecked(),false);
   await page.evaluate(()=>window.fixture.fail=true);await toggle.click();await page.getByRole('status').getByText('虚构保存失败').waitFor();assert.equal(await toggle.isChecked(),false);

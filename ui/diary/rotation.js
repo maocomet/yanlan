@@ -17,7 +17,7 @@
   const data=await host.api(path(id)+'/rotation');if(!root.isConnected)return;
   const row=el('div',undefined,'permission-row rotation-task-row'),label=btn('上下文轮换',()=>host.ui.go('rotation-detail',{pid:id}),'resource-name'),t=toggle(!!data.config.auto_enabled,'');t.input.setAttribute('aria-label','自动上下文轮换');
   row.append(label,t.label);(root.querySelector('.permission-list')||root).append(row);const status=notes(root);window.YanlanPencilSwitch?.enhance(row);t.input.setAttribute('aria-label','自动上下文轮换');
-  t.input.onchange=async()=>{const wanted=t.input.checked;t.input.disabled=true;try{const saved=await host.api(path(id)+'/rotation',{method:'PUT',body:{auto_enabled:wanted,expected_binding_revision:data.config.binding_revision}});data.config=saved.config;t.input.checked=!!saved.config.auto_enabled;status.textContent='';}catch(e){t.input.checked=!wanted;error(status,e);}finally{t.input.disabled=false;window.YanlanPencilSwitch?.enhance(row);}};
+  t.input.onchange=async event=>{event.stopPropagation();const wanted=t.input.checked;t.input.disabled=true;try{const saved=await host.api(path(id)+'/rotation',{method:'PUT',body:{auto_enabled:wanted,expected_binding_revision:data.config.binding_revision}});data.config=saved.config;t.input.checked=!!saved.config.auto_enabled;status.textContent='';}catch(e){t.input.checked=!wanted;error(status,e);}finally{t.input.disabled=false;window.YanlanPencilSwitch?.enhance(row);}};
  }
  async function detail(root,id,host){
   let data=await host.api(path(id)+'/rotation');if(!root.isConnected)return;
