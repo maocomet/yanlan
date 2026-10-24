@@ -2034,10 +2034,7 @@
       root
         .querySelectorAll(".resource-name small")
         .forEach((n) => (n.textContent = "来自后端工具目录"));
-      const fine = root.querySelector(".fineprint");
-      if (fine)
-        fine.textContent =
-          "记忆工具随记忆开关启用；模型工具总开关在其他设置中管理。";
+      root.querySelector(":scope > .fineprint")?.remove();
     }
     if (route.page === "tools" || route.page === "local-tools") {
       if (!p?._runtime?.capabilities?.tools)
