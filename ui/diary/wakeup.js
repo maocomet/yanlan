@@ -130,18 +130,11 @@
     });
   }
   async function list(root, agent, host) {
-    root.replaceChildren();
+    root.replaceChildren(); root.classList.add("paper-settings");
     const s = notice(root);
     try {
       const data = await host.api(base(agent));
       if (!root.isConnected) return;
-      root.append(
-        node(
-          "p",
-          "由服务器执行，不需要一直打开檐岚。每位伙伴24小时最多20次，计划间共享冷却。",
-          "fineprint",
-        ),
-      );
       for (const p of data.plans) {
         const row = node("div", undefined, "permission-row"),
           name = button(
@@ -321,6 +314,7 @@
     );
     const advanced = window.YanlanSettings.fold(settings, "更多设置");
     const zone = field(advanced, "时区", "text", c.timezone);
+    advanced.append(node("p", "伙伴共享额度：24 小时最多 20 次", "fineprint"));
     const delay = field(
         advanced,
         "最大延迟（分钟）",
@@ -522,7 +516,8 @@
     }
   }
   async function record(root, agent, id, host) {
-    root.replaceChildren();
+    const keepDetailsOpen = root.querySelector('[data-wakeup-run-details]')?.open || false;
+    root.replaceChildren(); root.classList.add("paper-settings");
     const m = notice(root);
     try {
       const d = await host.api(
@@ -533,8 +528,10 @@
       );
       if (!root.isConnected) return;
       const r = d.run;
-      root.append(
-        node("h2", r.name),
+      root.append(node("h2", r.name), node("p", statusNames[r.status] || r.status));
+      const details = window.YanlanSettings.fold(root, "执行详情", keepDetailsOpen);
+      details.parentElement.dataset.wakeupRunDetails = "";
+      details.append(
         node(
           "p",
           "伙伴：" +
@@ -542,7 +539,6 @@
             " · 聊天 …" +
             r.conversation_id.slice(-6),
         ),
-        node("p", statusNames[r.status] || r.status),
         node("p", r.source === "test" ? "手动测试" : "自动计划"),
         node("p", "计划时间：" + time(r.scheduled_at)),
         node("p", "实际开始：" + time(r.outbound_started_at || r.started_at)),
@@ -564,7 +560,7 @@
           ),
         );
       const u = d.usage || {};
-      root.append(
+      details.append(
         node(
           "p",
           `输入 ${u.input_tokens ?? "不可用"} · 输出 ${u.output_tokens ?? "不可用"} · 缓存读取 ${u.cache_read_tokens ?? "不可用"} · 缓存建立 ${u.cache_creation_tokens ?? "不可用"}`,
@@ -572,7 +568,7 @@
         ),
       );
       for (const t of d.tools || [])
-        root.append(
+        details.append(
           node(
             "p",
             t.tool_name +

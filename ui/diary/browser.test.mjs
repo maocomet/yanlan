@@ -1857,7 +1857,9 @@ try {
   check('partner wheel deletes its partner and chats without touching other partners',!data.conversations.some(c=>c.id==='delete-agent-chat') && data.agents.some(a=>a.id==='a1') && data.agents.some(a=>a.id==='a2'));
   await nav('chat');await p.locator('[data-action=archived]').waitFor();check('deleted partner chat is absent from conversation list',!await p.locator('[data-action=open-chat][data-id=delete-agent-chat]').count());
   await nav("settings");
-  await click("live-logout");
+  await Promise.all([p.waitForEvent('domcontentloaded'), click("live-logout")]);
+  await p.locator("#live-login").waitFor();
+  await p.locator('#yl-splash').waitFor({state:'detached'});
   check('logout removes private recall DOM and leaves no persisted recall body',await p.evaluate(()=>!document.body.textContent.includes('FROZEN_PRIVATE_FIXTURE')&&!JSON.stringify({...localStorage,...sessionStorage}).includes('FROZEN_PRIVATE_FIXTURE')));
   await p.locator("#live-login").waitFor();
   check(
