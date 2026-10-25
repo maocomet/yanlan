@@ -956,9 +956,32 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         registry,
         secretStore: opts.secretStore,
         runRegistry,
-        onOrphanRecovered: async(generationId) => {await ccSessionCoordinator.finish(generationId,'interrupted','stream_interrupted');const orphan=await generationRepo.findById(generationId);if((orphan?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='external'&&registry){try{const remote=await registry.get('external',orphan!.runtimeSnapshot);let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([remote.abort(generationId),new Promise<void>(resolve=>{timer=setTimeout(resolve,3000);timer.unref();})]);}finally{if(timer)clearTimeout(timer);}}catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}}},
+        onOrphanRecovered: async(generationId) => {
+          const orphan=await generationRepo.findById(generationId);
+          if((orphan?.runtimeSnapshot as RuntimeSnapshot)?.wakeup){
+            try{await cancelWakeupNative(generationId);}catch{app.log.warn('wakeup native cancellation unconfirmed; binding retained');}
+            return;
+          }
+          await ccSessionCoordinator.finish(generationId,'interrupted','stream_interrupted');
+          if((orphan?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='external'&&registry){
+            try{
+              const remote=await registry.get('external',orphan!.runtimeSnapshot);
+              let timer:ReturnType<typeof setTimeout>|undefined;
+              try{await Promise.race([remote.abort(generationId),new Promise<void>(resolve=>{timer=setTimeout(resolve,3000);timer.unref();})]);}
+              finally{if(timer)clearTimeout(timer);}
+            }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
+          }
+        },
         beforeExecute:(id)=>wakeupRunner?.beforeExecute(id)??Promise.resolve(),
-        onRunTerminated:async(generationId,status,errorCode)=>{await ccSessionCoordinator.finish(generationId,status,errorCode);if(status==='completed'){const g=await generationRepo.findById(generationId);if(!(g?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);}},
+        onRunTerminated:async(generationId,status,errorCode)=>{
+          const terminal=await generationRepo.findById(generationId);
+          if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&status!=='completed'){
+            try{await cancelWakeupNative(generationId);}catch{app.log.warn('wakeup native cancellation unconfirmed; binding retained');}
+            return;
+          }
+          await ccSessionCoordinator.finish(generationId,status,errorCode);
+          if(status==='completed'&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);
+        },
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
         bridgeRegistry: opts.bridgeRegistry,
@@ -1005,6 +1028,24 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       log: app.log,
     });
     // 5.5 abort：与生命周期共用 runRegistry（取消 executor 注册的同一 handle）+ bus。
+    async function cancelWakeupNative(id:string):Promise<void>{
+      const gen=await generationRepo.findById(id);
+      const snapshot=gen?.runtimeSnapshot as RuntimeSnapshot|undefined;
+      if(!snapshot?.wakeup||snapshot.runtime_type!=='external'||!registry)return;
+      const pending=(await opts.db!.execute(sql`SELECT generation_id FROM cc_generation_run WHERE generation_id=${id} AND status IN ('planned','running')`)).rows.length;
+      if(!pending)return;
+      // Worker /abort returns only after actual CLI completion. Timeout is not acknowledgement.
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const runtime=await registry.get('external',snapshot);
+        const status=await Promise.race([
+          runtime.abort(id),
+          new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('wakeup cancellation unconfirmed')),3000);}),
+        ]);
+        if(!['aborted','error','completed'].includes(status))throw new Error('wakeup cancellation unconfirmed');
+        await ccSessionCoordinator.finish(id,'aborted','cancelled');
+      }finally{if(timer)clearTimeout(timer);}
+    }
     const abortService =
       lifecycle !== undefined
         ? new GenerationAbortService({
@@ -1035,13 +1076,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools});
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
       app.addHook('onClose',()=>rotationRunner!.close());
-      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier,cancelNative:async id=>{
-        const gen=await generationRepo.findById(id);if(!(gen?.runtimeSnapshot as RuntimeSnapshot|undefined)?.wakeup||(gen?.runtimeSnapshot as RuntimeSnapshot).runtime_type!=='external'||!registry)return;
-        const pending=(await opts.db!.execute(sql`SELECT generation_id FROM cc_generation_run WHERE generation_id=${id} AND status IN ('planned','running')`)).rows.length;if(!pending)return;
-        // /abort acknowledges only after this Worker has awaited actual CLI completion.
-        const status=await (await registry.get('external',gen!.runtimeSnapshot)).abort(id);
-        if(status==='aborted'||status==='error'||status==='completed')await ccSessionCoordinator.finish(id,'aborted','cancelled');
-      }});
+
+      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier,cancelNative:cancelWakeupNative});
       (app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]=wakeupRunner;
       app.addHook('onClose',()=>wakeupRunner!.close());
     }

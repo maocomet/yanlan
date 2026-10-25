@@ -164,6 +164,18 @@ export class WakeupRunner {
       await this.cancelExecution(r.generation_id);
   }
   async recover(now = new Date()) {
+    // A failed network stream is not proof that the native CLI stopped. Retain/reconcile its binding.
+    const nativePending = await this.service.db.execute<{
+      generation_id: string;
+    }>(
+      sql`SELECT r.generation_id FROM wakeup_run_v1 r JOIN cc_generation_run n ON n.generation_id=r.generation_id WHERE r.status IN ('failed','cancelled') AND n.status IN ('planned','running') ORDER BY r.created_at LIMIT 20`,
+    );
+    for (const r of nativePending.rows)
+      try {
+        await this.cancelExecution(r.generation_id);
+      } catch {
+        /* Keep the binding busy until the Worker positively acknowledges cancellation. */
+      }
     const stale = (
       await this.service.db.execute<WakeRun>(
         sql`SELECT * FROM wakeup_run_v1 WHERE status='running' AND lease_until<${now} LIMIT 50`,
@@ -176,8 +188,15 @@ export class WakeupRunner {
             r.generation_id,
           )
         : null;
-      if (g && ["pending", "running", "streaming"].includes(g.status))
-        await this.cancelExecution(g.id);
+      if (g)
+        try {
+          await this.cancelExecution(g.id);
+        } catch {
+          await this.service.db.execute(
+            sql`UPDATE wakeup_run_v1 SET cancel_requested=true,reason='cancellation_unconfirmed',lease_until=${new Date(now.getTime() + 30000)} WHERE id=${r.id} AND status='running'`,
+          );
+          continue;
+        }
       if (g?.status === "completed") await this.finish(r.id);
       else
         await this.service.db.execute(

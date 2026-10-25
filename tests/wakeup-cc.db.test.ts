@@ -85,7 +85,9 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     wires: Array<
       ExternalGenerateRequest & { params: { cc_session: FrozenCcSessionPlan } }
     > = [];
-  let nativeSession = "fixture-session";
+  let nativeSession = "fixture-session",
+    abortAck = "running",
+    abortCalls = 0;
   const registry = new RuntimeRegistry().register(
     "external",
     () =>
@@ -99,6 +101,13 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
             await coordinator.finish(e.generationId, e.status);
         },
         fetchImpl: async (url, init) => {
+          if (String(url).endsWith("/abort")) {
+            abortCalls++;
+            return Response.json({
+              generation_id: JSON.parse(String(init?.body)).generation_id,
+              status: abortAck,
+            });
+          }
           if (String(url).endsWith("/tool-results"))
             return Response.json({ ok: true });
           const w = JSON.parse(String(init?.body));
@@ -309,6 +318,38 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     ).conversation;
     await chat("虚构分叉", fork.id);
     expect(wires.at(-1)!.params.cc_session.mode).toBe("fork");
+    // An orphaned native request is not released until the Worker positively acknowledges its end.
+    await t.db.execute(
+      sql`UPDATE generation SET status='failed' WHERE id=${second.generation_id}`,
+    );
+    await t.db.execute(
+      sql`UPDATE wakeup_run_v1 SET status='failed' WHERE id=${second.id}`,
+    );
+    await t.db.execute(
+      sql`UPDATE cc_generation_run SET status='running' WHERE generation_id=${second.generation_id}`,
+    );
+    await getWakeupRunner(app)!.recover();
+    expect(
+      (
+        await t.pool.query(
+          "SELECT status FROM cc_generation_run WHERE generation_id=$1",
+          [second.generation_id],
+        )
+      ).rows[0].status,
+    ).toBe("running");
+    const wireCount = wires.length;
+    abortAck = "aborted";
+    await getWakeupRunner(app)!.recover();
+    expect(
+      (
+        await t.pool.query(
+          "SELECT status FROM cc_generation_run WHERE generation_id=$1",
+          [second.generation_id],
+        )
+      ).rows[0].status,
+    ).toBe("aborted");
+    expect(abortCalls).toBe(2);
+    expect(wires).toHaveLength(wireCount);
     const details = await service.details(agent, second.id);
     expect(
       details.tools.some(

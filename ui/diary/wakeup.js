@@ -24,6 +24,7 @@
       failed: "执行失败",
     };
   const reasons = {
+    cancellation_unconfirmed: "等待 Worker 确认旧运行已停止；尚未释放 Session，也不会重复生成",
     quiet_hours: "免打扰时段",
     daily_limit: "本计划每日额度已用尽",
     agent_daily_limit: "伙伴24小时保护额度已用尽",
@@ -449,8 +450,10 @@
         button(
           "删除计划",
           async () => {
-            await host.api(base(agent) + "/" + plan.id, { method: "DELETE" });
-            host.ui.go("wakeups", { pid: agent });
+            try {
+              await host.api(base(agent) + "/" + plan.id, { method: "DELETE" });
+              host.ui.go("wakeups", { pid: agent });
+            } catch(e) { error(msg,e); }
           },
           "quiet danger",
         ),
@@ -579,7 +582,7 @@
       if (["queued", "waiting", "running"].includes(r.status)) {
         root.append(
           button("取消本次唤醒", async () => {
-            await host.api(
+            try { await host.api(
               "/agents/" +
                 encodeURIComponent(agent) +
                 "/wakeup-runs/" +
@@ -587,7 +590,7 @@
                 "/cancel",
               { method: "POST", body: {} },
             );
-            await record(root, agent, id, host);
+            await record(root, agent, id, host); } catch(e) { error(m,e); }
           }),
         );
         setTimeout(() => {
