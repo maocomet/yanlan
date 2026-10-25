@@ -267,6 +267,8 @@ async function chat(text: string) {
   return g;
 }
 it("authenticates CRUD, preserves revisions and immutable execution name after rename/delete", async () => {
+  expect((await app.inject({ method: "POST", url: `/api/v1/conversations/${cid}/messages`, payload: { content: "unauthenticated fixture" } })).statusCode).toBe(401);
+  expect((await t.db.execute(sql`SELECT * FROM wakeup_conversation_v1 WHERE conversation_id=${cid}`)).rows).toHaveLength(0);
   const p = await plan(),
     r = await run(p);
   expect(r.status).toBe("sent");
