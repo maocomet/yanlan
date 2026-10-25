@@ -4,8 +4,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createTestDb, resolveTestDatabaseUrl } from "./helpers/test-db.js";
 import { buildApp, getWakeupRunner } from "../src/server/app.js";
 import { loadConfig } from "../src/config/load.js";
-import { RuntimeRegistry } from "../src/runtime/registry.js";
-import { ExternalRuntimeChatRuntime } from "../src/runtime/external-adapter-runtime.js";
 import {
   UserAccountRepository,
   DeviceSessionRepository,
@@ -19,8 +17,6 @@ import {
 } from "../src/repository/index.js";
 import { DeviceSessionService } from "../src/auth/device-session.js";
 import { ManagedMemoryService } from "../src/managed-memory/service.js";
-import { CcSessionCoordinator } from "../src/cc-worker/session-coordinator.js";
-import { TransactionManager } from "../src/db/db.js";
 import {
   selectCcPromptMessages,
   serializeCcContext,
@@ -81,98 +77,85 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
   ).id;
   const bridge = new BridgeGenerationRegistry(),
     privateTools = new PrivateToolRuntimeService({ registry: bridge }),
-    coordinator = new CcSessionCoordinator(new TransactionManager(t.db)),
     wires: Array<
       ExternalGenerateRequest & { params: { cc_session: FrozenCcSessionPlan } }
     > = [];
   let nativeSession = "fixture-session",
     abortAck = "running",
     abortCalls = 0;
-  const registry = new RuntimeRegistry().register(
-    "external",
-    () =>
-      new ExternalRuntimeChatRuntime({
-        baseUrl: "http://fictional.invalid",
-        serviceToken: "fixture",
-        onControl: async (e) => {
-          if (e.type === "session.captured")
-            await coordinator.capture(e.generationId, e.sessionId);
-          else if (e.type === "terminal")
-            await coordinator.finish(e.generationId, e.status);
+  // Exercise the production snapshot registry and its real Session control callbacks.
+  const mockFetch: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("/abort")) {
+      abortCalls++;
+      return Response.json({
+        generation_id: JSON.parse(String(init?.body)).generation_id,
+        status: abortAck,
+      });
+    }
+    if (String(url).endsWith("/tool-results"))
+      return Response.json({ ok: true });
+    const w = JSON.parse(String(init?.body));
+    wires.push(w);
+    if (["new", "fork"].includes(w.params.cc_session.mode))
+      nativeSession = "fixture-session-" + wires.length;
+    else
+      nativeSession = w.params.cc_session.requestedSessionId ?? nativeSession;
+    const f = (type: string, data: unknown) =>
+      `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+    let out = f("started", { cc_session_id: nativeSession });
+    if (
+      w.messages.some(
+        (m: { message_id: string; is_trigger?: boolean }) =>
+          m.is_trigger === true && m.message_id.startsWith("wakeup:"),
+      )
+    ) {
+      const result = await privateTools.call({
+        generationId: w.generation_id,
+        agentId: agent,
+        externalToolCallId: "fixture-wakeup-decision",
+        toolName: "wakeup_decide",
+        arguments: { action: "send" },
+      });
+      expect(result.status).toBe("completed");
+    }
+    out +=
+      f("message.started", {
+        external_message_id: "fictional-" + wires.length,
+        seq_in_generation: 1,
+      }) +
+      f("text.delta", {
+        external_message_id: "fictional-" + wires.length,
+        delta: "虚构Claude回复",
+      }) +
+      f("message.completed", {
+        external_message_id: "fictional-" + wires.length,
+        content: "虚构Claude回复",
+        role: "assistant",
+        seq: 1,
+      }) +
+      f("done", {
+        external_message_ids: ["fictional-" + wires.length],
+        usage: {
+          input_tokens: 123,
+          output_tokens: 17,
+          cache_read_tokens: 80,
+          accuracy: "official",
         },
-        fetchImpl: async (url, init) => {
-          if (String(url).endsWith("/abort")) {
-            abortCalls++;
-            return Response.json({
-              generation_id: JSON.parse(String(init?.body)).generation_id,
-              status: abortAck,
-            });
-          }
-          if (String(url).endsWith("/tool-results"))
-            return Response.json({ ok: true });
-          const w = JSON.parse(String(init?.body));
-          wires.push(w);
-          if (["new", "fork"].includes(w.params.cc_session.mode))
-            nativeSession = "fixture-session-" + wires.length;
-          else
-            nativeSession =
-              w.params.cc_session.requestedSessionId ?? nativeSession;
-          const f = (type: string, data: unknown) =>
-            `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-          let out = f("started", { cc_session_id: nativeSession });
-          if (
-            w.messages.some(
-              (m: { message_id: string; is_trigger?: boolean }) =>
-                m.is_trigger === true && m.message_id.startsWith("wakeup:"),
-            )
-          ) {
-            const result = await privateTools.call({
-              generationId: w.generation_id,
-              agentId: agent,
-              externalToolCallId: "fixture-wakeup-decision",
-              toolName: "wakeup_decide",
-              arguments: { action: "send" },
-            });
-            expect(result.status).toBe("completed");
-          }
-          out +=
-            f("message.started", {
-              external_message_id: "fictional-" + wires.length,
-              seq_in_generation: 1,
-            }) +
-            f("text.delta", {
-              external_message_id: "fictional-" + wires.length,
-              delta: "虚构Claude回复",
-            }) +
-            f("message.completed", {
-              external_message_id: "fictional-" + wires.length,
-              content: "虚构Claude回复",
-              role: "assistant",
-              seq: 1,
-            }) +
-            f("done", {
-              external_message_ids: ["fictional-" + wires.length],
-              usage: {
-                input_tokens: 123,
-                output_tokens: 17,
-                cache_read_tokens: 80,
-                accuracy: "official",
-              },
-            });
-          return new Response(out, {
-            headers: { "content-type": "text/event-stream" },
-          });
-        },
-      }),
+      });
+    return new Response(out, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  vi.stubGlobal("fetch", mockFetch);
+  const secrets = new InMemorySecretStore(
+    Buffer.alloc(32, 4).toString("base64"),
   );
+  await secrets.set("fixture", "fixture");
   const app = buildApp({
     db: t.db,
     logger: false,
     bridgeRegistry: bridge,
-    secretStore: new InMemorySecretStore(
-      Buffer.alloc(32, 4).toString("base64"),
-    ),
-    runtimeRegistry: registry,
+    secretStore: secrets,
     config: loadConfig({
       NODE_ENV: "test",
       LOG_LEVEL: "silent",
@@ -365,6 +348,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     ).toBe(5);
   } finally {
     await app.close();
+    vi.unstubAllGlobals();
     await t.pool.end();
     await rm(dir, { recursive: true, force: true });
   }

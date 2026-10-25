@@ -804,6 +804,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             } else if(event.type==='context.usage-unavailable'){
               try{await opts.db!.execute(sql`UPDATE generation SET runtime_snapshot=runtime_snapshot-'native_context_usage' WHERE id=${event.generationId} AND status IN ('pending','running','streaming')`);}catch{app.log.warn('Claude context sample reset unavailable');}
             } else {
+              const nativeGeneration=await generationRepo.findById(event.generationId);
+              // A disconnected local stream is not a native cancellation acknowledgement.
+              // Wakeup failures release their binding only through cancelWakeupNative below.
+              if((nativeGeneration?.runtimeSnapshot as RuntimeSnapshot|undefined)?.wakeup&&event.status!=='completed')return;
               await ccSessionCoordinator.finish(event.generationId, event.status, event.internalErrorCode ?? event.errorCode);
             }
           },
