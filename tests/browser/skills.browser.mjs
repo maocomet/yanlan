@@ -40,14 +40,15 @@ try{
   await page.locator('.home-carousel').evaluate((el,id)=>{const b=el.querySelector(`[data-shortcut=${id}]`);el.scrollTo({left:([...el.children].indexOf(b)*el.clientWidth)/3,behavior:'instant'});},id);
   await page.waitForFunction(id=>document.querySelector(`[data-shortcut=${id}]`)?.getAttribute('aria-current')==='true',id);await page.waitForTimeout(200);await page.locator(`[data-shortcut=${id}]`).click();
  }
- async function library(){await homeShortcut('settings');await page.locator('[data-action=skills]').click();await page.locator('.skill-import').waitFor();}
+ async function library(){await homeShortcut('settings');await page.locator('[data-action=skills]').click();await page.locator('.skill-list').waitFor();}
  async function partner(i){await homeShortcut('partners');await page.locator(`[data-action=partner][data-id="${actors[i].id}"]`).first().click();await page.locator('[data-action=partner-skills]').click();await page.locator('[data-skills-root] .skill-row').first().waitFor();}
  await library();check('new setting owns the real authenticated Skill library',await page.locator('[aria-label="Skill 库"]').count()===1);
+ await page.locator('summary',{hasText:/^导入方式/}).click();await page.getByRole('radio',{name:'本地文件',exact:true}).click();
  await page.locator('[aria-label="上传 Skill 文件"]').setInputFiles({name:'SKILL.md',mimeType:'text/markdown',buffer:Buffer.from(doc('fictional-local','PRIVATE_FICTIONAL_SKILL_ONLY <img src=x onerror="alert(1)">'))});
  await page.locator('.skill-row',{hasText:'fictional-local'}).waitFor();check('native multipart upload creates a persistent real backend package',(await pool.query('SELECT count(*)::int n FROM skill_package_v1')).rows[0].n===1);
  await page.locator('.skill-row .row-main').first().click();await page.locator('.skill-document').waitFor();await page.waitForFunction(()=>document.querySelector('.skill-document')?.textContent.includes('PRIVATE_FICTIONAL_SKILL_ONLY'));
  check('Skill content is inert text, not HTML or executable UI',await page.locator('.skill-document img').count()===0);
- await library();await page.locator('[aria-label="公开 GitHub Skill 链接"]').fill('https://github.com/fixture/novel');await page.getByRole('button',{name:'从 GitHub 导入'}).click();await page.locator('.skill-row',{hasText:'fictional-github'}).waitFor();check('GitHub UI integrates importer using an explicit simulated official upstream',(await pool.query('SELECT count(*)::int n FROM skill_package_v1')).rows[0].n===2);
+ await library();await page.locator('summary',{hasText:'导入 Skill',exact:true}).click();await page.locator('[aria-label="公开 GitHub Skill 链接"]').fill('https://github.com/fixture/novel');await page.getByRole('button',{name:'从 GitHub 导入'}).click();await page.locator('.skill-row',{hasText:'fictional-github'}).waitFor();check('GitHub UI integrates importer using an explicit simulated official upstream',(await pool.query('SELECT count(*)::int n FROM skill_package_v1')).rows[0].n===2);
  await partner(0);const first=page.locator('.skill-row',{hasText:'fictional-local'}).getByRole('switch');await first.check();await page.waitForFunction(()=>document.querySelector('[role=status].inline-status')?.textContent.includes('已保存'));
  check('partner grant changes actual backend permission',(await pool.query('SELECT enabled FROM agent_skill_v1 WHERE agent_id=$1',[actors[0].id])).rows[0].enabled===true);
  await partner(1);check('another partner remains unauthorized',!await page.locator('.skill-row',{hasText:'fictional-local'}).getByRole('switch').isChecked());

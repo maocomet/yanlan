@@ -60,56 +60,17 @@
   function field(root, label, type, value) {
     const l = node("label", label),
       i = node(type === "textarea" ? "textarea" : "input");
-    if (type !== "textarea") i.type = type;
+    if (type !== "textarea") i.type = ["number", "time", "date"].includes(type) ? "text" : type;
+    if (type === "number") i.inputMode = "numeric";
+    if (type === "time") { i.placeholder = "HH:mm"; i.autocomplete = "off"; }
+    if (type === "date") { i.placeholder = "YYYY-MM-DD"; i.autocomplete = "off"; }
     i.value = value ?? "";
     i.setAttribute("aria-label", label);
     l.append(i);
     root.append(l);
     return i;
   }
-  // A single source of selection state, with native details navigation and keyboard radios.
-  function select(root, label, values, initial) {
-    const d = node("details", undefined, "wakeup-choice"),
-      summary = node("summary"), group = node("div", undefined, "wakeup-choices");
-    d.name = "wakeup-plan-choices";
-    group.setAttribute("role", "radiogroup");
-    group.setAttribute("aria-label", label);
-    let value = initial ?? "";
-    const options = values.map(([v, text]) => {
-      const b = button(text, () => {
-        const changed = value !== v;
-        d.value = v;
-        d.open = false;
-        summary.focus();
-        if (changed) d.dispatchEvent(new Event("change", { bubbles: true }));
-      }, "quiet wakeup-option");
-      b.setAttribute("role", "radio");
-      b.setAttribute("aria-label", text);
-      b.dataset.value = v;
-      group.append(b);
-      return b;
-    });
-    function paint() {
-      summary.textContent = label + " · " + (values.find(([v]) => v === value)?.[1] || "请选择");
-      options.forEach((b, i) => {
-        b.setAttribute("aria-checked", String(values[i][0] === value));
-        b.tabIndex = values[i][0] === value || (!values.some(([v]) => v === value) && i === 0) ? 0 : -1;
-      });
-    }
-    Object.defineProperty(d, "value", { get: () => value, set: (v) => { value = v; paint(); } });
-    group.onkeydown = (e) => {
-      if (e.key === "Escape") { e.preventDefault(); d.open = false; summary.focus(); return; }
-      const index = options.indexOf(document.activeElement);
-      if (index < 0 || !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-      e.preventDefault();
-      const next = e.key === "Home" ? 0 : e.key === "End" ? options.length - 1 : (index + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1) + options.length) % options.length;
-      value = values[next][0]; paint(); options[next].focus();
-      d.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-    if (!values.length) group.append(node("p", "暂无可选择的聊天", "fineprint"));
-    d.append(summary, group); root.append(d); paint();
-    return d;
-  }
+  const select = (...args) => window.YanlanSettings.choice(...args);
   function toggle(on, label, fn) {
     const l = node("label", undefined, "switch wakeup-switch"),
       i = node("input");
@@ -235,6 +196,7 @@
   }
   async function detail(root, agent, id, host) {
     root.replaceChildren();
+    root.classList.add("paper-settings");
     const msg = notice(root);
     let data;
     try {
@@ -268,10 +230,10 @@
     );
     if (!c.conversation_id) conv.value = "";
     const en = toggle(c.enabled, "启用定时唤醒", () => dirty());
-    settings.append(node("span", "启用状态"), en);
+    const enableRow = node("div", undefined, "paper-switch-row");
+    enableRow.append(node("span", "启用状态"), en); settings.append(enableRow);
     const fixed = node("section", undefined, "wakeup-mode"),
       idle = node("section", undefined, "wakeup-mode");
-    const zone = field(settings, "IANA 时区", "text", c.timezone);
     settings.append(fixed, idle);
     function paintMode() {
       settings.hidden = !mode.value;
@@ -313,8 +275,8 @@
       days.push(i);
       week.append(l);
     }
-    const weekdays = node("details", undefined, "wakeup-choice"), daySummary = node("summary", "每周星期");
-    weekdays.name = "wakeup-plan-choices";
+    const weekdays = node("details", undefined, "paper-choice"), daySummary = node("summary", "每周星期");
+    weekdays.name = "paper-plan-choices";
     weekdays.append(daySummary, week); fixed.append(weekdays);
     const paintDays = () => { daySummary.textContent = "每周星期 · " + (days.filter(i => i.checked).map(i => ["", "一", "二", "三", "四", "五", "六", "日"][Number(i.dataset.weekday)]).join("、") || "请选择"); };
     week.addEventListener("change", paintDays); paintDays();
@@ -329,42 +291,48 @@
     paintRepeat();
     const min = field(
         idle,
-        "最低空闲（分钟）",
+        "最少空闲（分钟）",
         "number",
         c.idle.minimum_minutes,
       ),
       lo = field(idle, "随机下限（分钟）", "number", c.idle.random_min_minutes),
       hi = field(idle, "随机上限（分钟）", "number", c.idle.random_max_minutes);
     const continuous = toggle(c.idle.continuous, "持续空闲唤醒", () => dirty());
+    const continuousRow = node("div", undefined, "paper-switch-row");
+    continuousRow.append(node("span", "持续唤醒"), continuous);
     idle.append(
-      node("span", "持续唤醒"),
-      continuous,
+      continuousRow,
       node(
         "p",
-        "默认实际在有效锚点40～60分钟后触发；预计时间由后端保存，页面不自行抽取。",
+        "默认 40～60 分钟后唤醒",
         "fineprint",
       ),
     );
-    const prompt = field(settings, "唤醒提示词", "textarea", c.prompt);
+    const promptSettings = window.YanlanSettings.fold(settings, "唤醒提示词");
+    const prompt = field(promptSettings, "唤醒提示词", "textarea", c.prompt);
+    prompt.parentElement.firstChild.textContent = "";
     prompt.rows = 8;
     prompt.maxLength = 24000;
-    settings.append(
+    promptSettings.append(
       button("恢复本模式默认提示词", () => {
         prompt.value = data.prompts[c.mode];
         dirty();
       }),
     );
+    const advanced = window.YanlanSettings.fold(settings, "更多设置");
+    const zone = field(advanced, "时区", "text", c.timezone);
     const delay = field(
-        settings,
+        advanced,
         "最大延迟（分钟）",
         "number",
         c.max_delay_minutes,
       ),
-      limit = field(settings, "每日最多调用次数", "number", c.daily_limit),
+      limit = field(advanced, "每日最多调用次数", "number", c.daily_limit),
       quiet = toggle(c.quiet.enabled, "开启免打扰", () => { paintQuiet(); dirty(); });
-    settings.append(node("span", "免打扰"), quiet);
-    const start = field(settings, "免打扰开始", "time", c.quiet.start),
-      end = field(settings, "免打扰结束", "time", c.quiet.end);
+    const quietRow = node("div", undefined, "paper-switch-row");
+    quietRow.append(node("span", "免打扰"), quiet); advanced.append(quietRow);
+    const start = field(advanced, "免打扰开始", "time", c.quiet.start),
+      end = field(advanced, "免打扰结束", "time", c.quiet.end);
     function paintQuiet() {
       start.parentElement.hidden = end.parentElement.hidden = !quiet.querySelector("input").checked;
     }
@@ -372,15 +340,15 @@
     const bound = node(
         "p",
         plan
-          ? "已保存绑定：" +
+          ? "当前对话：" +
               (data.conversations.find((v) => v.id === plan.conversation_id)
                 ?.title || "原聊天") +
               " · …" +
               plan.conversation_id.slice(-6)
-          : "尚未保存绑定",
+          : "尚未保存",
         "fineprint",
       ),
-      next = node("p", "预计下次：" + time(plan?.next_at), "fineprint");
+      next = node("p", "下次唤醒：" + time(plan?.next_at), "fineprint");
     settings.append(
       bound,
       next,
@@ -392,19 +360,18 @@
           : "尚未执行",
         "fineprint",
       ),
-      node(
-        "p",
-        "Claude Session延续与提示缓存不同；40～60分钟不保证命中缓存。",
-        "fineprint",
-      ),
+
     );
     let changed = !plan;
+    bound.hidden = !!plan;
     const save = button(
       "保存计划",
       async () => {
         if (!mode.value) { msg.textContent = "请先选择唤醒模式。"; return; }
         save.disabled = true;
         try {
+          if (mode.value === "fixed" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at.value.trim())) throw Error("时间请填写 HH:mm，例如 08:30");
+          if (mode.value === "fixed" && repeat.value === "once" && !/^\d{4}-\d{2}-\d{2}$/.test(date.value.trim())) throw Error("日期请填写 YYYY-MM-DD");
           c = {
             conversation_id: conv.value,
             name: name.value,
@@ -414,8 +381,8 @@
             prompt: prompt.value,
             fixed: {
               repeat: repeat.value,
-              time: at.value,
-              ...(repeat.value === "once" ? { date: date.value } : {}),
+              time: at.value.trim(),
+              ...(repeat.value === "once" ? { date: date.value.trim() } : {}),
               weekdays: days
                 .filter((i) => i.checked)
                 .map((i) => Number(i.dataset.weekday)),
@@ -430,8 +397,8 @@
             daily_limit: Number(limit.value),
             quiet: {
               enabled: quiet.querySelector("input").checked,
-              start: start.value,
-              end: end.value,
+              start: start.value.trim(),
+              end: end.value.trim(),
             },
           };
           const result = await host.api(
@@ -446,7 +413,7 @@
           );
           plan = result.plan;
           changed = false;
-          msg.textContent = "已保存；执行只使用服务端绑定。";
+          msg.textContent = "已保存";
           await host.ui.go("wakeup-detail", { pid: agent, wid: plan.id });
         } catch (e) {
           error(msg, e);
@@ -475,9 +442,10 @@
     });
     function dirty() {
       changed = true;
+      bound.hidden = false;
       save.disabled = !mode.value;
       test.disabled = true;
-      msg.textContent = "有未保存修改，请先保存；测试不会使用未保存的绑定。";
+      msg.textContent = "尚未保存";
     }
     form.addEventListener("input", dirty);
     form.addEventListener("change", dirty);
@@ -487,7 +455,7 @@
     test.disabled = !plan;
     enhance(root); // Skin switches before awaiting history; slow history must not flash raw checkboxes.
     if (plan) {
-      root.append(
+      advanced.append(
         button(
           "删除计划",
           async () => {
@@ -499,7 +467,7 @@
           "quiet danger",
         ),
       );
-      await runs(root, agent, plan.id, host, false);
+      await runs(window.YanlanSettings.fold(root, "唤醒记录"), agent, plan.id, host, false);
     }
     enhance(root);
   }

@@ -771,6 +771,7 @@
   async function bootstrap() {
     if (window.YanlanNative) {
       document.body.dataset.mode = "live";
+      window.YanlanSplash?.status('正在读取本地小屋…');
       const saved = await window.YanlanNative.restore();
       if (saved) Object.assign(state, saved);
       document.body.dataset.auth = "ready";
@@ -782,6 +783,7 @@
       return state;
     }
     document.body.dataset.mode = "live";
+    window.YanlanSplash?.status('正在确认登录…');
     try {
       await api("/auth/session", {}, false);
       authenticated = true;

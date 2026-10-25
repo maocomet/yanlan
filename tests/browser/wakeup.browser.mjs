@@ -197,7 +197,7 @@ try {
   await page.locator("[data-action=wakeups]").click();
   await page.getByRole("button", { name: "＋ 添加定时唤醒" }).click();
   const choose = async (label, value) => {
-    const picker = page.locator("details.wakeup-choice").filter({ has: page.locator("summary", { hasText: new RegExp("^" + label + " ·") }) });
+    const picker = page.locator("details.paper-choice").filter({ has: page.locator("summary", { hasText: new RegExp("^" + label + " ·") }) });
     if (!(await picker.evaluate(e => e.open))) await picker.locator(":scope > summary").click();
     await picker.getByRole("radio", { name: value, exact: true }).click();
   };
@@ -206,10 +206,11 @@ try {
   await page.getByLabel("名称", { exact: true }).fill("虚构早安 <script>");
   await choose("绑定聊天", "虚构蓝莓灯塔 · …" + c.id.slice(-6));
   await choose("重复方式", "单次");
+  check("time and date use keyboard text fields without native pickers", await page.getByLabel("当地时间", { exact: true }).getAttribute("type") === "text" && await page.getByLabel("日期", { exact: true }).getAttribute("type") === "text");
   await page.getByLabel("日期", { exact: true }).fill("2099-10-25");
   await page.getByLabel("当地时间", { exact: true }).fill("08:27");
   check("single fixed schedule allows manually entered date/time", await page.getByLabel("日期", { exact: true }).inputValue() === "2099-10-25");
-  const repeatPicker = page.locator("details.wakeup-choice").filter({ has: page.locator("summary", { hasText: /^重复方式 ·/ }) });
+  const repeatPicker = page.locator("details.paper-choice").filter({ has: page.locator("summary", { hasText: /^重复方式 ·/ }) });
   await repeatPicker.locator(":scope > summary").click();
   await repeatPicker.getByRole("radio", { name: "单次", exact: true }).focus();
   await page.keyboard.press("End");
@@ -220,17 +221,17 @@ try {
   await page.locator('[data-weekday="3"]').check();
   await choose("重复方式", "每日");
   check("daily hides weekday and date controls", !(await page.locator("summary", { hasText: /^每周星期 ·/ }).isVisible()) && !(await page.getByLabel("日期", { exact: true }).isVisible()));
+  await page.locator("summary", { hasText: "唤醒提示词", exact: true }).click();
   await page.getByLabel("唤醒提示词", { exact: true }).fill("FICTIONAL_PRIVATE_WAKE_PROMPT 不应写入本地诊断");
   await choose("唤醒模式", "空闲随机");
-  check("idle shows only idle fields without overwriting custom prompt", await page.getByLabel("最低空闲（分钟）", { exact: true }).isVisible() && !(await page.getByLabel("当地时间", { exact: true }).isVisible()) && (await page.getByLabel("唤醒提示词", { exact: true }).inputValue()).includes("FICTIONAL_PRIVATE_WAKE_PROMPT"));
+  check("idle shows only idle fields without overwriting custom prompt", await page.getByLabel("最少空闲（分钟）", { exact: true }).isVisible() && !(await page.getByLabel("当地时间", { exact: true }).isVisible()) && (await page.getByLabel("唤醒提示词", { exact: true }).inputValue()).includes("FICTIONAL_PRIVATE_WAKE_PROMPT"));
   await choose("唤醒模式", "固定时间");
   check("switching mode preserves typed settings", await page.getByLabel("当地时间", { exact: true }).inputValue() === "08:27");
   await choose("唤醒模式", "空闲随机");
   check("unsaved plan cannot run", await page.getByRole("button", { name: "立即测试唤醒" }).isDisabled());
   await page.getByRole("button", { name: "保存计划", exact: true }).click();
-  await page.waitForFunction(() =>
-    document.body.textContent.includes("已保存绑定：虚构蓝莓灯塔"),
-  );
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(el => el.textContent === '立即测试唤醒' && !el.disabled) && [...document.querySelectorAll('.paper-choice')].some(el => el.value && el.textContent.includes('虚构蓝莓灯塔')));
+  await page.getByRole('button', { name: '立即测试唤醒', exact: true }).waitFor();
   await page.getByRole('switch',{name:'启用定时唤醒',exact:true}).waitFor();
   check('reuses accessible paper switches before history fetch completes',await page.locator('.wakeup-form .pencil-switch').count()===3);
   const persisted = (await pool.query("SELECT * FROM wakeup_plan_v1")).rows[0];
@@ -246,9 +247,8 @@ try {
   );
   await choose("绑定聊天", "虚构蓝莓灯塔 · …" + c.id.slice(-6));
   await page.getByRole("button", { name: "保存计划", exact: true }).click();
-  await page.waitForFunction(() =>
-    document.body.textContent.includes("已保存绑定：虚构蓝莓灯塔"),
-  );
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(el => el.textContent === '立即测试唤醒' && !el.disabled) && [...document.querySelectorAll('.paper-choice')].some(el => el.value && el.textContent.includes('虚构蓝莓灯塔')));
+  await page.getByRole('button', { name: '立即测试唤醒', exact: true }).waitFor();
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 844 });
     check(

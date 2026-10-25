@@ -7,7 +7,7 @@ try{
   const page=await browser.newPage({viewport:{width,height:800}});
   await page.setContent('<main class="page"><form class="form permission-list"><div class="permission-row"><button class="resource-name">已有工具</button></div></form></main>');
   for(const path of ['prototypes/diary-v1/style.css','ui/diary/rotation.css'])await page.addStyleTag({path});
-  for(const path of ['prototypes/diary-v1/pencil-switch.js','ui/diary/rotation.js'])await page.addScriptTag({path});
+  for(const path of ['prototypes/diary-v1/pencil-switch.js','ui/diary/settings.js','ui/diary/rotation.js'])await page.addScriptTag({path});
   await page.evaluate(async()=>{
    window.fixture={enabled:false,revision:1,navigations:[],writes:0,delegatedChanges:0,fail:false};
    document.addEventListener('change',()=>window.fixture.delegatedChanges++);

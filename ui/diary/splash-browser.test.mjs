@@ -8,7 +8,7 @@ const doc = await readFile(new URL('../../docs/yanlan-splash-for-codex.md', impo
 const block = language => doc.match(new RegExp('```' + language + '\\n([\\s\\S]*?)\\n```'))[1];
 const suppliedCSS = block('css').replace('--paper:#f5f4f0','--paper:#f5f5f2').replace('z-index:600','z-index:1200');
 assert.ok((await readFile(new URL('./splash.css',import.meta.url),'utf8')).startsWith(suppliedCSS));
-assert.ok((await readFile(new URL('./splash.js',import.meta.url),'utf8')).includes(block('js')));
+// SVG and original keyframes stay unchanged; readiness now owns the overlay lifetime.
 assert.equal((await readFile(new URL('./splash.html',import.meta.url),'utf8')).match(/<svg[\s\S]*?<\/svg>/)[0],block('html').match(/<svg[\s\S]*?<\/svg>/)[0]);
 
 let mode = 'ready', release;
@@ -44,16 +44,18 @@ try {
   check('loading never shows retry or the old title',await page.locator('[data-boot-retry]').count()===0 && !(await page.locator('#app').innerText()).includes('小屋的灯还亮着'));
   check('splash paper matches the home paper token',await page.evaluate(()=>getComputedStyle(document.getElementById('yl-splash')).backgroundColor==='rgb(245, 245, 242)'));
   check('status is small and below the scene',await page.evaluate(()=>{const scene=document.querySelector('.yl-scene').getBoundingClientRect(),status=document.querySelector('#yl-splash [data-boot-status]'),box=status.getBoundingClientRect();return box.top>=scene.bottom&&parseFloat(getComputedStyle(status).fontSize)===12;}));
-  await page.locator('#yl-splash').waitFor({state:'detached'});
-  check('slow resources do not delay or loop the supplied timeline',await page.locator('.boot-page').count()===1 && await page.locator('[data-boot-retry]').count()===0);
-  release();await page.locator('.home').waitFor();
+  await page.waitForTimeout(3000);
+  check('slow resources retain the real loading overlay and infinite chime',await page.locator('#yl-splash').isVisible() && await page.locator('#app').evaluate(el=>el.inert) && await page.locator('.yl-chime').evaluate(el=>getComputedStyle(el).animationIterationCount.includes('infinite')));
+  await page.locator('#yl-splash').click();check('click cannot bypass pending application loading',await page.locator('#yl-splash').isVisible());
+  release();await page.locator('.home').waitFor();await page.locator('#yl-splash').waitFor({state:'detached'});
   check('finished splash restores interaction',await page.locator('#app').evaluate(el=>!el.inert));
   await page.reload({waitUntil:'domcontentloaded'});await page.locator('.home').waitFor();
-  check('same tab session does not replay',await page.locator('#yl-splash').count()===0 && await page.evaluate(()=>sessionStorage.getItem('yl-splash'))==='1');
+  await page.locator('#yl-splash').waitFor({state:'detached'});check('same tab reload settles without stale loading',await page.locator('.home').count()===1&&await page.locator('[data-boot-retry]').count()===0);
   for(const width of [320,390,768,1280]){
     await page.setViewportSize({width,height:844});
     await page.evaluate(()=>sessionStorage.removeItem('yl-splash'));await page.reload({waitUntil:'domcontentloaded'});
     check('scene fits viewport '+width,await page.locator('#yl-splash .yl-scene').evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;}));
+    await page.waitForFunction(()=>document.querySelector('#yl-splash')?.getAttribute('aria-busy')==='false');
     await page.locator('#yl-splash').click({position:{x:15,y:15}});
     if (width === 320) check('fade immediately releases the underlying page',await page.locator('#app').evaluate(el=>!el.inert));
     await page.locator('#yl-splash').waitFor({state:'detached'});
@@ -61,14 +63,16 @@ try {
   }
   check('click anywhere skips without blocking the home',await page.locator('#app').evaluate(el=>!el.inert));
   await page.evaluate(()=>sessionStorage.removeItem('yl-splash'));await page.reload({waitUntil:'domcontentloaded'});
-  await page.locator('#yl-splash').focus();await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#yl-splash')?.getAttribute('aria-busy')==='false');await page.locator('#yl-splash').focus();await page.keyboard.press('Enter');
   await page.locator('#yl-splash').waitFor({state:'detached'});
   check('keyboard can skip',await page.locator('#app').evaluate(el=>!el.inert));
   await context.close();
 
+  gate=new Promise(resolve=>{release=resolve;});
   const reduced=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
   const rp=await reduced.newPage();await rp.goto(base,{waitUntil:'domcontentloaded'});
   check('reduced motion uses the supplied static drawing',await rp.locator('.yl-cat').evaluate(el=>getComputedStyle(el).animationName==='none'&&getComputedStyle(el).transform==='none'));
+  check('reduced motion still waits for real data',await rp.locator('#yl-splash').isVisible());release();
   await rp.locator('#yl-splash').waitFor({state:'detached',timeout:2500});
   check('reduced motion exits without waiting the normal timeline',await rp.locator('#app').evaluate(el=>!el.inert));
   await reduced.close();
@@ -78,7 +82,7 @@ try {
   await fp.locator('[data-boot-retry]').waitFor();await fp.locator('#yl-splash').waitFor({state:'detached'});
   check('actual bootstrap failure shows a single reload action',await fp.locator('[data-boot-retry]').count()===1);
   await fp.screenshot({path:screenshotDir+'/mobile-failure.png'});
-  mode='ready';await fp.locator('[data-boot-retry]').click();await fp.locator('.home').waitFor();
+  mode='ready';await fp.locator('[data-boot-retry]').click();await fp.locator('.home').waitFor();await fp.locator('#yl-splash').waitFor({state:'detached'});
   check('reload recovers without replay or stale retry',await fp.locator('[data-boot-retry]').count()===0&&await fp.locator('#yl-splash').count()===0);
   await failure.close();
   for (const resource of ['app.js','live.js']) {

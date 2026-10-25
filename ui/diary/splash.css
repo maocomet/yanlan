@@ -56,3 +56,8 @@
 #yl-splash [data-boot-status]{position:absolute;top:calc(50% + min(16vw,70px) + 12px);left:16px;right:16px;margin:0;text-align:center;font-size:12px;line-height:1.7;color:#747971;cursor:inherit}
 #yl-splash:focus-visible{outline:1px dashed var(--ink);outline-offset:-12px}
 #yl-splash ~ #app .boot-page [data-boot-status]{visibility:hidden}
+/* Loading waits for the application, while the original wind chime keeps moving. */
+#yl-splash{cursor:progress}
+#yl-splash.yl-ready{cursor:pointer}
+#yl-splash .yl-chime{animation:yl-in .3s ease .9s forwards,yl-sway 1.6s ease-in-out .9s infinite}
+@media(prefers-reduced-motion:reduce){#yl-splash{transition:none}}
