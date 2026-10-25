@@ -220,6 +220,8 @@ try {
   await page.waitForFunction(() =>
     document.body.textContent.includes("已保存绑定：虚构蓝莓灯塔"),
   );
+  await page.getByRole('switch',{name:'启用定时唤醒',exact:true}).waitFor();
+  check('reuses accessible paper switches before history fetch completes',await page.locator('.wakeup-form .pencil-switch').count()===3);
   const persisted = (await pool.query("SELECT * FROM wakeup_plan_v1")).rows[0];
   check(
     "real backend persisted stable conversation ID",

@@ -445,6 +445,7 @@
     form.addEventListener("change", dirty);
     root.append(save, test);
     test.disabled = !plan;
+    enhance(root); // Skin switches before awaiting history; slow history must not flash raw checkboxes.
     if (plan) {
       root.append(
         button(
