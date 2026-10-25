@@ -492,6 +492,7 @@
       role: m.role,
       text: m.content || "",
       thought: m.reasoning || "",
+      wakeup: m.source_event?.kind==='wakeup_trigger'?m.source_event:null,
       usage: m.usage,
       createdAt: m.created_at || null,
       generationId: m.generation_id,
@@ -1056,6 +1057,7 @@
   }
 
   function action(a, id, b) {
+    if(a==='wake-record')return handled(()=>ui.go('wakeup-run',{pid:state.conversations.find(c=>c.id===ui.route().cid)?.partner,wid:id}));
     if (a === "last-turn-edit") return handled(() => lastTurnUI.edit());
     const p = state.partners.find((p) => p.id === ui.route().pid);
     if (
@@ -1973,6 +1975,14 @@
           usageTracker?.label() ||
           "今天在檐岚 <small>正在读取使用时长…</small>";
     }
+    if(["wakeups","wakeup-detail","wakeup-history","wakeup-run"].includes(route.page)){
+      const target=root.querySelector('[data-wakeup-root]'),host={api,ui};
+      if(!window.YanlanWakeup)throw Error('唤醒界面未加载，请刷新');
+      if(route.page==='wakeups')await window.YanlanWakeup.list(target,route.pid,host);
+      if(route.page==='wakeup-detail')await window.YanlanWakeup.detail(target,route.pid,route.wid,host);
+      if(route.page==='wakeup-history')await window.YanlanWakeup.runs(target,route.pid,route.wid,host);
+      if(route.page==='wakeup-run')await window.YanlanWakeup.record(target,route.pid,route.wid,host);
+    }
     if(["rotation-tasks","rotation-detail","rotation-runs","memory-lake"].includes(route.page)){
       const target=root.querySelector('[data-rotation-root]'),host={api,ui};
       if(!window.YanlanRotation)throw Error('上下文轮换界面未加载，请刷新页面');
@@ -2100,6 +2110,7 @@
         );
         if (article && !(flows.get(route.cid) && ((flows.get(route.cid).id && flows.get(route.cid).id === m.generationId) || article.querySelector(".ink-status")))) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
       }
+      if(route.mid){const target=[...root.querySelectorAll('[data-message]')].find(n=>n.dataset.message===route.mid);if(target)requestAnimationFrame(()=>{target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});target.tabIndex=-1;target.focus({preventScroll:true});});}
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
       if (f) ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
@@ -2249,6 +2260,24 @@
   }
   setInterval(() => {
     if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid))) void recoverConnection();
+  }, 5000);
+  // Discover server-created replies without a browser activity heartbeat or a model request.
+  let checkingWakeup = false;
+  setInterval(async () => {
+    const cid = ui?.route().page === "chat" ? ui.route().cid : null;
+    if (!authenticated || !cid || document.hidden || checkingWakeup || flows.has(cid) || attempts.has(cid)) return;
+    checkingWakeup = true;
+    try {
+      const epoch = sessionEpoch, c = state.conversations.find(c => c.id === cid);
+      const result = await api("/conversations/" + enc(cid) + "/messages?order=desc&limit=1");
+      if (epoch !== sessionEpoch || ui.route().cid !== cid) return;
+      const latest = result.messages?.[0];
+      if (latest?.source_event?.kind === "wakeup_trigger" && latest.id !== c?.messages.at(-1)?.id) {
+        await loadChat(cid);
+        if (ui.route().cid === cid) ui.render();
+      }
+    } catch { /* No polling retry of paid work; existing history remains readable. */ }
+    finally { checkingWakeup = false; }
   }, 5000);
   window.addEventListener("online", () => void recoverConnection());
   window.addEventListener("pageshow", () => void recoverConnection());

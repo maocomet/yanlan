@@ -321,7 +321,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -710,7 +710,8 @@
       thoughtId = "thought-" + id,
       open = !window.YanlanRecallPanels?.active && expandedThoughts.has(id);
     const thinking = m.role === "assistant" && (m.thought || (m.pending && generation?.phase !== "sending"));
-    return `<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
+    const label=m.wakeup&&conv().messages.findIndex(x=>x.wakeup?.wakeup_run_id===m.wakeup.wakeup_run_id)===index?`<button class="wakeup-trigger" data-action="wake-record" data-id="${esc(m.wakeup.wakeup_run_id)}">定时唤醒：${esc(m.wakeup.name)}</button>`:'';
+    return `${label}<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
   }
   function generationLabel() {
     return ({sending:"发送中", replying:"回复中", stopping:"停止中"})[generation?.phase] || "思考中";
@@ -1145,7 +1146,7 @@
     const p = partner();
     return (
       header("伙伴") +
-      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("Skill", "", "partner-skills")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
+      `<main class="page partner-detail"><div class="partner-identity compact-identity">${av(p, true)}<h1>${esc(p.name)}</h1></div><nav class="partner-sections" aria-label="伙伴设置">${row("基础信息", "", "basic")}${row("提示词", "", "prompt")}${row("记忆", p.memory ? "已启用" : "未启用", "memory")}${row("MCP 工具", "", "tools")}${row("Skill", "", "partner-skills")}${row("定时唤醒", "", "wakeups")}${row("本地工具", "", "local-tools")}${row("查看历史聊天", "", "partner-history")}${row("其他设置", "", "model")}</nav></main>`
     );
   }
   function providerFor(p) {
@@ -1583,6 +1584,10 @@
       info,
       skills: () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 管理">连接后读取 Skill 库。</div>'),
       "skill-detail": () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 详情">连接后读取 Skill。</div>'),
+      wakeups:()=>page("定时唤醒","",'<div data-wakeup-root></div>'),
+      "wakeup-detail":()=>page("唤醒计划","",'<div data-wakeup-root></div>'),
+      "wakeup-history":()=>page("唤醒记录","",'<div data-wakeup-root></div>'),
+      "wakeup-run":()=>page("唤醒详情","",'<div data-wakeup-root></div>'),
       "rotation-tasks":()=>page("上下文轮换","",'<div data-rotation-root></div>'),
       "rotation-detail":()=>page("上下文轮换","",'<div data-rotation-root></div>'),
       "rotation-runs":()=>page("整理记录","",'<div data-rotation-root></div>'),
@@ -1982,7 +1987,7 @@
         "local-tools",
         "skills",
         "partner-skills",
-        "rotation-tasks","rotation-detail","rotation-runs","memory-lake",
+        "rotation-tasks","rotation-detail","rotation-runs","memory-lake","wakeups","wakeup-detail","wakeup-history","wakeup-run",
         "prompt",
         "memory",
         "tools",
