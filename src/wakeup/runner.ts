@@ -107,7 +107,9 @@ export class WakeupRunner {
       );
       await new ConversationRepository(tx).lockById(gen!.conversationId);
       const r = await this.service.run(gen!.agentId!, w.runId, tx);
-      const reason = await this.service.eligibility(r, tx);
+      const reason =
+        (await this.service.eligibility(r, tx)) ??
+        (r.deadline < new Date() ? "max_delay_exceeded" : null);
       const epoch =
         (
           await tx.execute(
@@ -272,7 +274,7 @@ export class WakeupRunner {
       const token = ulid();
       return (
         await db.execute<WakeRun>(
-          sql`UPDATE wakeup_run_v1 SET status='running',anchor_user_seq=${activity.seq},started_at=${now},lease_token=${token},lease_until=${new Date(now.getTime() + 90000)} WHERE id=${candidate.id} RETURNING *`,
+          sql`UPDATE wakeup_run_v1 SET status='running',reason=NULL,anchor_user_seq=${activity.seq},started_at=${now},lease_token=${token},lease_until=${new Date(now.getTime() + 90000)} WHERE id=${candidate.id} RETURNING *`,
         )
       ).rows[0];
     });
@@ -305,7 +307,7 @@ export class WakeupRunner {
       }, 2000);
       heartbeat.unref();
       await this.deps.lifecycle.run(result.generationId);
-      await this.finish(r.id);
+      if (!(await this.deferUnstarted(r))) await this.finish(r.id);
     } catch (error) {
       const code =
         error instanceof AppError
@@ -314,6 +316,7 @@ export class WakeupRunner {
               error.name === "ContextBudgetExceededError"
             ? "context_budget_exceeded"
             : "execution_failed";
+      if (await this.deferUnstarted(r, code)) return;
       await this.service.db.execute(
         sql`UPDATE wakeup_run_v1 SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,reason=coalesce(reason,${code}),finished_at=now(),lease_until=NULL WHERE id=${r.id} AND status='running' AND lease_token=${r.lease_token}`,
       );
@@ -322,6 +325,19 @@ export class WakeupRunner {
       if (heartbeat) clearInterval(heartbeat);
       this.deps.sync?.bump();
     }
+  }
+  /** Only retry preflight work proven not to have reached a model; paid/uncertain requests never requeue. */
+  private async deferUnstarted(
+    r: WakeRun,
+    reason: string | null = null,
+  ): Promise<boolean> {
+    return (
+      (
+        await this.service.db.execute(
+          sql`UPDATE wakeup_run_v1 SET status='waiting',reason=coalesce(reason,${reason}),available_at=now()+interval '15 seconds',generation_id=NULL,epoch_id=NULL,lease_until=NULL WHERE id=${r.id} AND status='running' AND lease_token=${r.lease_token} AND NOT cancel_requested AND outbound_started_at IS NULL AND deadline>now() AND coalesce(reason,${reason}) IN ('rotation_busy','chat_busy','foreground_priority','cooldown','epoch_changed','preflight_changed','generation_in_progress') AND (generation_id IS NULL OR EXISTS(SELECT 1 FROM generation g WHERE g.id=wakeup_run_v1.generation_id AND g.status IN ('failed','aborted'))) RETURNING id`,
+        )
+      ).rows.length > 0
+    );
   }
   private async hide(id: string) {
     await this.service.db.execute(

@@ -704,3 +704,42 @@ it("a fixed occurrence deferred by normal activity takes the latest history at d
     "虚构排队期间新发生的对话",
   );
 });
+
+it("rotation starting at final preflight defers an uncharged attempt and rebuilds only after the rotation finishes", async () => {
+  const p = await plan(),
+    r = await test(p),
+    runner = getWakeupRunner(app)!;
+  const original = runner.beforeExecute.bind(runner);
+  let injected = false;
+  const spy = vi
+    .spyOn(runner, "beforeExecute")
+    .mockImplementation(async (id) => {
+      if (!injected) {
+        injected = true;
+        await t.db.execute(
+          sql`INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot,events) VALUES('01K00000000000000000000299',${agent},${cid},'auto','queued','queued','fictional-preflight-rotation','{}','[]')`,
+        );
+      }
+      return original(id);
+    });
+  await runner.tick();
+  spy.mockRestore();
+  expect((await s.run(agent, r.id)).status).toBe("waiting");
+  expect(calls).toBe(0);
+  await t.db.execute(
+    sql`UPDATE rotation_task_v1 SET status='completed',stage='rotated' WHERE id='01K00000000000000000000299'`,
+  );
+  await t.db.execute(
+    sql`UPDATE wakeup_run_v1 SET available_at=now()-interval '1 second' WHERE id=${r.id}`,
+  );
+  await runner.tick();
+  expect((await s.run(agent, r.id)).status).toBe("sent");
+  expect(
+    (
+      await t.db.execute(
+        sql`SELECT status FROM generation WHERE runtime_snapshot->'wakeup'->>'runId'=${r.id} ORDER BY created_at`,
+      )
+    ).rows.map((g) => g.status),
+  ).toEqual(["failed", "completed"]);
+  expect(calls).toBe(2);
+});
