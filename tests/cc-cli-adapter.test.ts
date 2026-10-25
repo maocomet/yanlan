@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {publicThinkingExtraBody}from'../src/cc-worker/session.js';
 import { ClaudeCliAdapter } from '../src/cc-worker/index.js';
 import { validateStrictMcpConfig } from '../src/cc-worker/main.js';
 
@@ -277,3 +278,15 @@ describe('Claude CLI runtime adapter', () => {
     expect(spawnImpl).not.toHaveBeenCalled();
   });
 });
+
+it.each([['claude-opus-5-5',{type:'adaptive',display:'summarized'}],['claude-sonnet-4-5-20250929',{type:'enabled',budget_tokens:31999,display:'summarized'}]] as const)('requests only public summaries for supported %s without changing output/effort',async(model,thinking)=>{
+ expect(JSON.parse(publicThinkingExtraBody(model)!)).toEqual({thinking});
+ for(const mode of ['new','resume','fork'] as const){
+  const root=mkdtempSync(join(tmpdir(),'yanlan-summary-env-'));tempDirs.push(root);const child=fakeChild();let options:Record<string,unknown>={};
+  const adapter=new ClaudeCliAdapter({binaryPath:join(root,'claude'),cwd:root,mcpConfigPath:join(root,'mcp.json'),privateTempDir:join(root,'private'),env:{PATH:root},spawnImpl:((_binary:unknown,_args:unknown,opts:Record<string,unknown>)=>{options=opts;return child;}) as unknown as typeof import('node:child_process').spawn});
+  const handle=adapter.run({generationId:'fixture',agentId:'fixture',prompt:'fictional',model,session:mode==='new'?{mode}:{mode,sessionId:'fixture-parent'}});
+  expect(JSON.parse((options.env as NodeJS.ProcessEnv).CLAUDE_CODE_EXTRA_BODY!)).toEqual({thinking});
+  child.emit('close',1,null);await handle.completion;
+ }
+});
+it('does not guess thinking configuration for unknown/custom models',()=>{for(const model of [undefined,'custom-model','sonnet','claude-sonnet-4-6'])expect(publicThinkingExtraBody(model)).toBeUndefined();});

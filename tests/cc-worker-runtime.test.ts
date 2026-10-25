@@ -14,7 +14,7 @@ describe('CC session argv contract', () => {
       '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
       '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
       '--setting-sources', '', '--disable-slash-commands',
-      '--settings', '{"showThinkingSummaries":true}', '--strict-mcp-config',
+      '--strict-mcp-config',
       '--model', 'sonnet',
     ]);
     const resume = buildClaudeStreamArgv({ session: { mode: 'resume', sessionId: 'session-1' } });
@@ -24,7 +24,7 @@ describe('CC session argv contract', () => {
       '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', '',
       '--allowedTools', 'mcp__yanlan-mcp-bridge__*',
       '--setting-sources', '', '--disable-slash-commands',
-      '--settings', '{"showThinkingSummaries":true}', '--strict-mcp-config',
+      '--strict-mcp-config',
       '--resume', 'session-1',
     ]);
     expect(fork).toEqual([...resume, '--fork-session']);
@@ -152,15 +152,10 @@ it('pins Opus 5.5 exactly for new/resume/fork without alias or fallback substitu
  }
 });
 
- it('requests public summaries consistently for new, resume and fork without broadening settings or tool access',()=>{
-  for(const session of [{mode:'new' as const},{mode:'resume' as const,sessionId:'fixture-parent'},{mode:'fork' as const,sessionId:'fixture-parent'}]){
-   const args=buildClaudeStreamArgv({session,model:'claude-opus-5-5'});
-   expect(args.filter(a=>a==='--settings')).toHaveLength(1);
-   expect(JSON.parse(args[args.indexOf('--settings')+1]!)).toEqual({showThinkingSummaries:true});
-   expect(args[args.indexOf('--setting-sources')+1]).toBe('');
-   expect(args[args.indexOf('--tools')+1]).toBe('');
-   expect(args[args.indexOf('--allowedTools')+1]).toBe('mcp__yanlan-mcp-bridge__*');
-   expect(args).not.toContain('--thinking-display');
-   expect(args).not.toContain('--effort');
-  }
- });
+it('does not use the ineffective interactive summary setting or hidden display flags',()=>{
+ for(const session of [{mode:'new' as const},{mode:'resume' as const,sessionId:'fixture-parent'},{mode:'fork' as const,sessionId:'fixture-parent'}]){
+  const args=buildClaudeStreamArgv({session,model:'claude-opus-5-5'});
+  expect(args).not.toContain('--settings');expect(args).not.toContain('--thinking-display');expect(args).not.toContain('--effort');
+  expect(args[args.indexOf('--setting-sources')+1]).toBe('');
+ }
+});

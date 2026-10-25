@@ -5,7 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import type { CcAllowedResultSubtype, CcAllowedSignal, CcFailureCode, CcProcessHandle, CcRunCompletion, CcRunRequest, CcRuntimeAdapter, CcWorkerEvent } from './adapter.js';
 import { classifyCcEvent } from './events.js';
 import { IncrementalNdjsonParser } from './ndjson.js';
-import { assertClaudeModel, buildClaudeStreamArgv, captureSessionId } from './session.js';
+import { assertClaudeModel, buildClaudeStreamArgv, captureSessionId, publicThinkingExtraBody } from './session.js';
 import { StderrFailureClassifier } from './stderr.js';
 
 export interface ClaudeCliAdapterOptions {
@@ -51,6 +51,7 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
     };
     try {
       const argv = buildClaudeStreamArgv({ session: request.session, model: request.model, mcpConfigPath: this.options.mcpConfigPath, systemPromptPath });
+      const thinkingBody=publicThinkingExtraBody(request.model);
       const child = (this.options.spawnImpl ?? spawn)(this.options.binaryPath, argv, {
         shell: false,
         cwd: this.options.cwd,
@@ -58,6 +59,7 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
           ...this.options.env,
           DISABLE_AUTOUPDATER: '1',
           DISABLE_UPDATES: '1',
+          ...(thinkingBody?{CLAUDE_CODE_EXTRA_BODY:thinkingBody}:{}),
           YANLAN_GENERATION_ID: request.generationId,
           YANLAN_AGENT_ID: request.agentId,
         },

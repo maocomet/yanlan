@@ -48,9 +48,6 @@ export function buildClaudeStreamArgv(input: ClaudeStreamArgvInput): string[] {
     '--allowedTools', buildYanlanMcpAllowedTool(YANLAN_MCP_SERVER_NAME),
     // Do not inherit user/project/local settings, hooks, plugins, skills, or auto-discovered MCP.
     '--setting-sources', '', '--disable-slash-commands',
-    // Explicit official display setting; do not inherit any user/project settings.
-    // Requests public summaries only, without changing thinking effort or permissions.
-    '--settings', JSON.stringify({ showThinkingSummaries: true }),
     // The sole Yanlan stdio bridge is supplied explicitly below.
     '--strict-mcp-config',
   ];
@@ -85,4 +82,13 @@ export function captureSessionId(event: CcProtocolSessionEvent): string | undefi
 export interface CcProtocolSessionEvent {
   session_id?: unknown;
   [key: string]: unknown;
+}
+
+/** Official documented EXTRA_BODY is a shallow override, so keep the exact
+ * thinking mode/budget observed in the pinned 2.1.280 CLI mock-request probe.
+ * Do not apply a guessed thinking shape to unknown/custom models. */
+export function publicThinkingExtraBody(model:string|undefined):string|undefined{
+ if(model==='claude-opus-5-5')return JSON.stringify({thinking:{type:'adaptive',display:'summarized'}});
+ if(model==='claude-sonnet-4-5-20250929')return JSON.stringify({thinking:{type:'enabled',budget_tokens:31999,display:'summarized'}});
+ return undefined;
 }
