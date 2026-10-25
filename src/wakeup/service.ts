@@ -349,7 +349,11 @@ export class WakeupService {
                 sql`SELECT id FROM generation WHERE conversation_id=${p.conversation_id} AND NOT(runtime_snapshot ? 'wakeup') AND status IN ('pending','running','streaming') LIMIT 1`,
               )
             ).rows.length > 0;
-          if (a.seq !== locked.idle_user_seq || busy) {
+          if (
+            a.seq !== locked.idle_user_seq ||
+            busy ||
+            (a.anchor && (!locked.idle_anchor || a.anchor > locked.idle_anchor))
+          ) {
             await db.execute(
               sql`UPDATE wakeup_run_v1 SET status='cancelled',reason='new_user_activity',finished_at=${now} WHERE plan_id=${p.id} AND source='scheduled' AND status IN ('queued','waiting')`,
             );

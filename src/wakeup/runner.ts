@@ -265,10 +265,14 @@ export class WakeupRunner {
         ).rows.length
       )
         return;
+      const activity = await this.service.activity(
+        candidate.conversation_id,
+        db,
+      );
       const token = ulid();
       return (
         await db.execute<WakeRun>(
-          sql`UPDATE wakeup_run_v1 SET status='running',started_at=${now},lease_token=${token},lease_until=${new Date(now.getTime() + 90000)} WHERE id=${candidate.id} RETURNING *`,
+          sql`UPDATE wakeup_run_v1 SET status='running',anchor_user_seq=${activity.seq},started_at=${now},lease_token=${token},lease_until=${new Date(now.getTime() + 90000)} WHERE id=${candidate.id} RETURNING *`,
         )
       ).rows[0];
     });

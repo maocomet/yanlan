@@ -141,10 +141,14 @@ beforeEach(async () => {
           const wire = JSON.parse(String(init?.body));
           wires.push(wire);
           calls++;
-          if(mode==='hold')await new Promise<never>((_,reject)=>{
-            const stop=()=>reject(new DOMException('Cancelled fixture','AbortError'));
-            if(init?.signal?.aborted)stop();else init?.signal?.addEventListener('abort',stop,{once:true});
-          });
+          if (mode === "hold")
+            await new Promise<never>((_, reject) => {
+              const stop = () =>
+                reject(new DOMException("Cancelled fixture", "AbortError"));
+              if (init?.signal?.aborted) stop();
+              else
+                init?.signal?.addEventListener("abort", stop, { once: true });
+            });
           const wake = wire.messages.some((m: { content: unknown }) =>
             String(m.content).includes("YANLAN_WAKEUP_TRIGGER_V1"),
           );
@@ -582,24 +586,121 @@ it("historical user edit is rejected after an autonomous reply to preserve causa
   });
 });
 
-it('foreground user message cancels a real in-flight simulated wake, then generates normally',async()=>{
- const p=await plan(),r=await test(p);mode='hold';const running=getWakeupRunner(app)!.tick();
- await vi.waitFor(()=>expect(calls).toBe(1),{timeout:5000});mode='send';
- await chat('虚构用户优先发言');await running;
- expect((await s.run(agent,r.id)).status).toBe('cancelled');
- expect((await call('GET',`/conversations/${cid}/messages`)).messages.some((m:{source_event?:unknown})=>!!m.source_event)).toBe(false);
+it("foreground user message cancels a real in-flight simulated wake, then generates normally", async () => {
+  const p = await plan(),
+    r = await test(p);
+  mode = "hold";
+  const running = getWakeupRunner(app)!.tick();
+  await vi.waitFor(() => expect(calls).toBe(1), { timeout: 5000 });
+  mode = "send";
+  await chat("虚构用户优先发言");
+  await running;
+  expect((await s.run(agent, r.id)).status).toBe("cancelled");
+  expect(
+    (await call("GET", `/conversations/${cid}/messages`)).messages.some(
+      (m: { source_event?: unknown }) => !!m.source_event,
+    ),
+  ).toBe(false);
 });
-it('concurrent scheduler scans persist a due occurrence exactly once',async()=>{
- const p=await plan();await t.db.execute(sql`UPDATE wakeup_plan_v1 SET next_at=now()-interval '1 second' WHERE id=${p.id}`);
- await Promise.all([s.scan(),new WakeupService(t.db).scan()]);
- expect((await t.db.execute(sql`SELECT id FROM wakeup_run_v1 WHERE plan_id=${p.id}`)).rows).toHaveLength(1);
+it("concurrent scheduler scans persist a due occurrence exactly once", async () => {
+  const p = await plan();
+  await t.db.execute(
+    sql`UPDATE wakeup_plan_v1 SET next_at=now()-interval '1 second' WHERE id=${p.id}`,
+  );
+  await Promise.all([s.scan(), new WakeupService(t.db).scan()]);
+  expect(
+    (
+      await t.db.execute(
+        sql`SELECT id FROM wakeup_run_v1 WHERE plan_id=${p.id}`,
+      )
+    ).rows,
+  ).toHaveLength(1);
 });
-it('feature-aware read-only downgrade preserves sent and silent audit records, then permits re-upgrade',async()=>{
- const p=await plan(),r=await run(p);await app.close();
- app=buildApp({db:t.db,logger:false,config:{...loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'}),readOnlyMode:true}});
- expect((await call('GET',`/conversations/${cid}/messages`)).messages).toHaveLength(1);
- expect((await app.inject({method:'POST',url:`/api/v1/agents/${agent}/wakeups`,headers:{cookie},payload:{config:p.config}})).statusCode).toBe(503);
- expect((await s.run(agent,r.id)).status).toBe('sent');await app.close();
- app=buildApp({db:t.db,logger:false,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});
- expect((await call('GET',`/conversations/${cid}/messages`)).messages).toHaveLength(1);expect((await s.plan(agent,p.id)).id).toBe(p.id);
+it("feature-aware read-only downgrade preserves sent and silent audit records, then permits re-upgrade", async () => {
+  const p = await plan(),
+    r = await run(p);
+  await app.close();
+  app = buildApp({
+    db: t.db,
+    logger: false,
+    config: {
+      ...loadConfig({
+        NODE_ENV: "test",
+        LOG_LEVEL: "silent",
+        YANLAN_ATTACHMENT_DIR: dir,
+        AVATAR_DATA_DIR: dir + "/avatars",
+      }),
+      readOnlyMode: true,
+    },
+  });
+  expect(
+    (await call("GET", `/conversations/${cid}/messages`)).messages,
+  ).toHaveLength(1);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: `/api/v1/agents/${agent}/wakeups`,
+        headers: { cookie },
+        payload: { config: p.config },
+      })
+    ).statusCode,
+  ).toBe(503);
+  expect((await s.run(agent, r.id)).status).toBe("sent");
+  await app.close();
+  app = buildApp({
+    db: t.db,
+    logger: false,
+    config: loadConfig({
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      YANLAN_ATTACHMENT_DIR: dir,
+      AVATAR_DATA_DIR: dir + "/avatars",
+    }),
+  });
+  expect(
+    (await call("GET", `/conversations/${cid}/messages`)).messages,
+  ).toHaveLength(1);
+  expect((await s.plan(agent, p.id)).id).toBe(p.id);
+});
+
+it("a quick ordinary retry resets the idle anchor even though the user message sequence is unchanged", async () => {
+  const original = await chat("虚构重新生成前的用户消息"),
+    p = await plan();
+  const retry = (await call("POST", `/generations/${original}/retry`, {}))
+    .generation.generation_id;
+  await vi.waitFor(
+    async () =>
+      expect(
+        (await new GenerationRepository(t.db).findById(retry))?.status,
+      ).toBe("completed"),
+    { timeout: 5000 },
+  );
+  await s.scan();
+  const updated = await s.plan(agent, p.id),
+    activity = await s.activity(cid);
+  expect(updated.idle_user_seq).toBe(p.idle_user_seq);
+  expect(updated.idle_anchor!.getTime()).toBe(activity.anchor!.getTime());
+  expect(updated.idle_anchor!.getTime()).toBeGreaterThan(
+    new Date(p.idle_anchor!).getTime(),
+  );
+  expect(updated.next_at!.getTime()).toBeGreaterThanOrEqual(
+    activity.anchor!.getTime() + 40 * 60000,
+  );
+});
+
+it("a fixed occurrence deferred by normal activity takes the latest history at dispatch", async () => {
+  const p = await plan({ mode: "fixed" }),
+    r = await s.enqueue(p, "scheduled", new Date());
+  await chat("虚构排队期间新发生的对话");
+  await getWakeupRunner(app)!.tick();
+  const done = await s.run(agent, r!.id);
+  expect(done.status, done.reason ?? "").toBe("sent");
+  expect(done.anchor_user_seq).toBeGreaterThan(r!.anchor_user_seq);
+  const gen = await new GenerationRepository(t.db).findById(
+    done.generation_id!,
+  );
+  expect(JSON.stringify(gen!.runtimeSnapshot)).toContain(
+    "虚构排队期间新发生的对话",
+  );
 });

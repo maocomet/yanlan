@@ -1580,7 +1580,18 @@ try {
   await p.getByLabel('发送消息',{exact:true}).waitFor();
   const externalBefore=data.generations.size;
   await p.getByLabel('消息',{exact:true}).fill('slow-reply');await click('send');
-  await waitUntil(()=>data.generations.size===externalBefore+1);
+  await waitUntil(()=>data.generations.size===externalBefore+1).catch(async error=>{
+    // Fictional fixture diagnostics only; keep the original deadline and assertion.
+    const uiState=await p.evaluate(()=>({
+      inputLength:document.querySelector('[name=message]')?.value?.length??null,
+      sendAction:document.querySelector('form[data-form=send] .send')?.dataset.action??null,
+      stopVisible:!!document.querySelector('[aria-label="停止生成"]'),
+      pending:!!sessionStorage.getItem('yanlan.diary.live.pending.v1'),
+      auth:document.body.dataset.auth,
+    }));
+    console.error('FICTIONAL_EXTERNAL_SEND_TIMEOUT',{expected:externalBefore+1,actual:data.generations.size,uiState});
+    throw error;
+  });
   await p.getByText('思考中',{exact:true}).waitFor();
   check('external mode uses thinking status after acceptance',await p.locator('.ink-status-label').innerText()==='思考中');
   await p.getByText('回复中',{exact:true}).waitFor();
