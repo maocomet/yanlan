@@ -1,4 +1,4 @@
-import{wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
+import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
 import{resolveContextBudget,resolveMaintenanceBudget,maintenanceToolGrowthReserve}from'../context/budget.js';
 import {withMemoryReference} from '../context/memory-reference.js';
@@ -183,6 +183,7 @@ export class GenerationCreateService {
         throw new AppError('invalid_state', {
           message: 'only last user message can be regenerated',
         });
+      await assertNoLaterWakeup(client,conversationId,messageId);
       await assertSingleTriggerSource(client, messageId);
       if (expectedVersion !== undefined)
         await assertTurnVersion(client, messageId, expectedVersion);
@@ -229,6 +230,7 @@ export class GenerationCreateService {
         throw new AppError('invalid_state', {
           message: 'last-turn editing is API-only',
         });
+      await assertNoLaterWakeup(client,input.conversationId,input.messageId);
       const last = await client.execute(
         sql`SELECT id FROM message WHERE conversation_id=${input.conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`,
       );

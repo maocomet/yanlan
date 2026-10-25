@@ -1,3 +1,4 @@
+import{assertNoLaterWakeup}from'../wakeup/trigger.js';
 import{assertCurrentEpoch}from'../rotation/epoch.js';
 import{freezeRetryTools}from'../context/retry-tools.js';
 import {sql} from 'drizzle-orm';
@@ -168,6 +169,7 @@ export class GenerationRetryService {
         const conv=await new ConversationRepository(client).lockById(parent.conversationId);
         if(!conv || conv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
         await assertCurrentEpoch(client,parent.conversationId,parentSnapshot);
+        for(const link of inputLinks.filter(l=>l.isTrigger))await assertNoLaterWakeup(client,parent.conversationId,link.messageId);
         if(parentSnapshot.runtime_type!=='external') {
         const latest=await client.execute(sql`SELECT id FROM message WHERE conversation_id=${parent.conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`);
         const triggers=inputLinks.filter(l=>l.isTrigger);
@@ -209,6 +211,7 @@ export class GenerationRetryService {
         }
 
         await assertCurrentEpoch(client,parent.conversationId,parentSnapshot);
+        for(const link of inputLinks.filter(l=>l.isTrigger))await assertNoLaterWakeup(client,parent.conversationId,link.messageId);
         if(parentSnapshot.runtime_type!=='external')for(const link of inputLinks.filter(l=>l.isTrigger))await selectTurn(client,link.messageId,childId);
         const attachmentLinkRepo = attachmentLinkRepoFactory(client);
         for (const al of parentAttachmentLinks) {

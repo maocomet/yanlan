@@ -1035,7 +1035,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools});
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
       app.addHook('onClose',()=>rotationRunner!.close());
-      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier});
+      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier,cancelNative:async id=>{
+        const gen=await generationRepo.findById(id);if(!(gen?.runtimeSnapshot as RuntimeSnapshot|undefined)?.wakeup||(gen?.runtimeSnapshot as RuntimeSnapshot).runtime_type!=='external'||!registry)return;
+        const pending=(await opts.db!.execute(sql`SELECT generation_id FROM cc_generation_run WHERE generation_id=${id} AND status IN ('planned','running')`)).rows.length;if(!pending)return;
+        // /abort acknowledges only after this Worker has awaited actual CLI completion.
+        const status=await (await registry.get('external',gen!.runtimeSnapshot)).abort(id);
+        if(status==='aborted'||status==='error'||status==='completed')await ccSessionCoordinator.finish(id,'aborted','cancelled');
+      }});
       (app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]=wakeupRunner;
       app.addHook('onClose',()=>wakeupRunner!.close());
     }
