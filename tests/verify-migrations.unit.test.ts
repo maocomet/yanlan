@@ -42,7 +42,7 @@ function ops(inspectDatabase: ExternalVerificationOps['inspectDatabase']): Exter
 beforeEach(() => { vi.restoreAllMocks(); });
 
 describe('migration journal contract', () => {
-  it('accepts the repository migration chain through 0029', () => {
+  it('accepts the repository migration chain through 0030', () => {
     expect(() => assertMigrationJournal()).not.toThrow();
   });
 

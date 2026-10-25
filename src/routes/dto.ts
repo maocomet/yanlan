@@ -43,6 +43,7 @@ export function toMessageDto(row: MessageRow, attachments: AttachmentAssetRow[] 
     conversation_id: row.conversationId,
     conversation_seq: row.conversationSeq,
     author_kind: row.authorKind,
+    ...(row.sourceEvent?{source_event:row.sourceEvent}:{}),
     agent_id: row.agentId,
     role: row.role,
     content_type: row.contentType,

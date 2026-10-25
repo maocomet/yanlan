@@ -87,7 +87,7 @@ export class RotationService{
    if(active.rows.length)return null;
    let scopeIds=ids;if(t.mode==='auto'){const epochIds=await epochTriggerIds(db,conv.id);const eligible=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${Number(t.snapshot.upper_user_seq)} ${epochIds?sql`AND id IN (${epochIds.length?sql.join(epochIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})`:sql``}`)).rows;scopeIds=eligible.map(r=>r.id);}
    const known=await history(db).build(conv.id,undefined,scopeIds);const scope=new Set(scopeIds);
-   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&scope.has(first.messageId);}).map(r=>({...r,triggerCreatedAt:new Date(source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)?.created_at??String(t.snapshot.requested_at??new Date().toISOString())).toISOString()}));
+   const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&(scope.has(first.messageId)||r.wakeup&&!!r.wakeupAt&&new Date(r.wakeupAt)<=new Date(String(t.created_at)));}).map(r=>({...r,triggerCreatedAt:new Date(r.wakeupAt??source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)?.created_at??String(t.snapshot.requested_at??new Date().toISOString())).toISOString()}));
    const linked=(await db.execute<{message_id:string}>(sql`SELECT DISTINCT l.message_id FROM generation_message_link l WHERE l.is_trigger AND l.message_id IN (${ids.length?sql.join(ids.map(id=>sql`${id}`),sql`,`):sql`NULL`})`)).rows;
    const hasLink=new Set(linked.map(l=>l.message_id));
    if(source.some(m=>!hasLink.has(m.id)))throw new AppError('invalid_state',{message:'范围内存在尚未提交生成的用户消息；原周期保留，请完成或删除未发送草稿后重试'});

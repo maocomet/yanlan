@@ -65,7 +65,7 @@ export class ContextAssembler {
     const caps = input.attachmentCapabilities ?? { image: false, file: false, audio: false };
     const model = input.model ?? 'unknown';
 
-    const triggers = await this.deps.triggerSelector.select(input.conversationId, input.triggerMessageIds);
+    const triggers = input.internalTrigger?[]:await this.deps.triggerSelector.select(input.conversationId, input.triggerMessageIds);
     const triggerIds = new Set(triggers.map((t) => t.id));
 
     // Gate 4a：Trigger 消息的附件（当前 `message_attachment` 状态 + 资源 + 派生）→ 有序 content parts。
@@ -138,6 +138,7 @@ export class ContextAssembler {
       };
     });
 
+    if(input.internalTrigger)triggerMessages.push(input.internalTrigger);
     const budget = input.tokenBudget ?? DEFAULT_CONTEXT_TOKEN_BUDGET;
     const needsReferences=estimateTokens(systemPrompt)+[...historyRounds.flat(),...triggerMessages].reduce((n,m)=>n+estimateMessageTokens(m),0)>budget;
     const fittedRounds=historyRounds.map(r=>fitAttachmentMessages(r,input.sourceGenerationId??'legacy',budget,needsReferences));

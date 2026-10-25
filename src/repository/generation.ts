@@ -90,8 +90,9 @@ export class GenerationRepository extends BaseRepository {
    * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
    */
   async listCompletedByConversation(conversationId: string,triggerIds?:string[]): Promise<GenerationRow[]> {
-    if(triggerIds?.length===0)return[];
-    const scope=triggerIds?sql`EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${sql.join(triggerIds.map(id=>sql`${id}`),sql`,`)}))`:sql`true`;
+
+    const wakeScope=sql`(${generation.runtimeSnapshot} ? 'wakeup' AND ${generation.status}='completed' AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
+    const scope=triggerIds?sql`(${wakeScope} OR EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${triggerIds.length?sql.join(triggerIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})))`:sql`true`;
     return this.db
       .select()
       .from(generation)
@@ -110,6 +111,8 @@ export class GenerationRepository extends BaseRepository {
         ))`))
       .orderBy(asc(generation.createdAt), asc(generation.id));
   }
+
+  async isPublic(id:string){return (await this.db.execute(sql`SELECT id FROM generation WHERE id=${id} AND (NOT(runtime_snapshot ? 'wakeup') OR EXISTS(SELECT 1 FROM wakeup_run_v1 r WHERE r.generation_id=generation.id AND r.decision='send' AND r.status IN ('running','sent')))`)).rows.length>0;}
 
   /** 单会话 active Generation（pending/running/streaming），供并发检查预检。 */
   async findActiveByConversation(conversationId: string): Promise<GenerationRow | undefined> {
@@ -131,6 +134,7 @@ export class GenerationRepository extends BaseRepository {
       .where(
         and(
           eq(generation.conversationId, conversationId),
+          sql`(NOT(${generation.runtimeSnapshot} ? 'wakeup') OR EXISTS(SELECT 1 FROM wakeup_run_v1 w WHERE w.generation_id=${generation.id} AND w.decision='send' AND w.status IN ('running','sent')))` ,
           cursor !== undefined && cursor !== '' ? gt(generation.id, cursor) : undefined,
         ),
       )

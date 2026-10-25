@@ -1,3 +1,7 @@
+import{WakeupService}from'../wakeup/service.js';
+import{WakeupRunner}from'../wakeup/runner.js';
+import{registerWakeupRoutes}from'../wakeup/routes.js';
+import{registerWakeupTool,WAKEUP_DECIDE}from'../wakeup/tools.js';
 import{observeCompleted}from'../rotation/auto-trigger.js';
 import{stageNativeWrite,nativeWrite,NATIVE_MEMORY_TOOLS}from'../rotation/native-review.js';
 import type{RuntimeSnapshot}from'../chat/types.js';
@@ -166,6 +170,8 @@ import { registerTestRoutes } from './__test/routes.js';
 import { registerAppUiRoutes } from './app-ui.js';
 
 /** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
+export const APP_WAKEUP_RUNNER=Symbol.for('yanlan.app.wakeupRunner');
+export function getWakeupRunner(app:FastifyInstance):WakeupRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]as WakeupRunner|undefined;}
 export const APP_ROTATION_RUNNER=Symbol.for('yanlan.app.rotationRunner');
 export function getRotationRunner(app:FastifyInstance):RotationRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]as RotationRunner|undefined;}
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
@@ -646,6 +652,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerManagedMemoryRoutes(app, managedMemory);
     const rotation=new RotationService(opts.db,skills,managedMemory);
     let rotationRunner:RotationRunner|undefined;
+    const wakeup=new WakeupService(opts.db);let wakeupRunner:WakeupRunner|undefined;
+    registerWakeupRoutes(app,wakeup,()=>wakeupRunner);
     registerRotationRoutes(app,rotation,()=>rotationRunner);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);
@@ -723,6 +731,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       tools.push(...await skills.declarations(agentId));
+      tools.push(WAKEUP_DECIDE);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
     const mcpLinkRepo = new AgentMCPLinkRepository(opts.db);
@@ -822,6 +831,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
+      registerWakeupTool(toolRegistry,opts.db);
       skills.register(toolRegistry);
       registerMaintenanceTools(toolRegistry,rotation);
       registerHistoryTools(toolRegistry,opts.db);
@@ -830,6 +840,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
+        if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
+        if(call.toolName==='wakeup_decide'){if(!bound?.wakeup||!bound.tools?.some(t=>t.name==='wakeup_decide'))return{status:'failed',error:{code:'tool_error',message:'此工具仅限授权的后台唤醒'}};return delegate.execute(call,ctx);}
         if(bound?.maintenance_task_id){
           if(bound.params?.auto_rotation_v1===true){
             const permitted=bound.tools?.some(t=>t.name===call.toolName)&&(NATIVE_MEMORY_TOOLS.has(call.toolName)||['skill_list','skill_read','skill_read_resource'].includes(call.toolName));
@@ -945,7 +957,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         secretStore: opts.secretStore,
         runRegistry,
         onOrphanRecovered: async(generationId) => {await ccSessionCoordinator.finish(generationId,'interrupted','stream_interrupted');const orphan=await generationRepo.findById(generationId);if((orphan?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='external'&&registry){try{const remote=await registry.get('external',orphan!.runtimeSnapshot);let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([remote.abort(generationId),new Promise<void>(resolve=>{timer=setTimeout(resolve,3000);timer.unref();})]);}finally{if(timer)clearTimeout(timer);}}catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}}},
-        onRunTerminated:async(generationId,status,errorCode)=>{await ccSessionCoordinator.finish(generationId,status,errorCode);if(status==='completed')await observeCompleted(rotation,generationId);},
+        beforeExecute:(id)=>wakeupRunner?.beforeExecute(id)??Promise.resolve(),
+        onRunTerminated:async(generationId,status,errorCode)=>{await ccSessionCoordinator.finish(generationId,status,errorCode);if(status==='completed'){const g=await generationRepo.findById(generationId);if(!(g?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);}},
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
         bridgeRegistry: opts.bridgeRegistry,
@@ -967,7 +980,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
-      beforeNormal:(conversationId)=>rotationRunner?.beforeNormal(conversationId)??Promise.resolve(),
+      beforeNormal:async(conversationId)=>{await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,
       conversationRepo,
       generationRepo,
@@ -1022,6 +1035,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools});
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
       app.addHook('onClose',()=>rotationRunner!.close());
+      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier});
+      (app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]=wakeupRunner;
+      app.addHook('onClose',()=>wakeupRunner!.close());
     }
     registerGenerationRoutes(app, {
       createService: generationCreateService,

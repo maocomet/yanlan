@@ -178,7 +178,7 @@ export class SyncService {
       const rows = await this.db
         .select({ conversationId: message.conversationId, n: sql<number>`count(*)::int` })
         .from(message)
-        .where(and(inArray(message.conversationId, ids), isNull(message.deletedAt)))
+        .where(and(inArray(message.conversationId, ids), isNull(message.deletedAt),sql`NOT ${message.hidden}`))
         .groupBy(message.conversationId);
       for (const r of rows) counts.set(r.conversationId, r.n);
     }

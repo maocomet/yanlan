@@ -1,3 +1,4 @@
+import{wakeupMessage}from'../wakeup/trigger.js';
 import type {
   GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
@@ -57,7 +58,7 @@ export class HistoryBuilder {
       const partsByMessage = await this.loadPartsByMessage(g.id);
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
       const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
-      const messages = links
+      const messages:import('./types.js').HistoryMessage[] = links
         .filter((l) => l.messageDeletedAt === null)
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
@@ -72,6 +73,8 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
+      const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
+      if(wake){if(g.status!=='completed')continue;const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);messages.unshift({...structuredClone(frozen),role:'system',sourceContent:frozen.content,isTrigger:true,seqInGeneration:0});}
       const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
       if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}
@@ -84,8 +87,8 @@ export class HistoryBuilder {
       }
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
-        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({visibleMessageIds:links.filter(l=>l.messageDeletedAt===null).map(l=>l.messageId),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
-      }else rounds.push({visibleMessageIds:links.filter(l=>l.messageDeletedAt===null).map(l=>l.messageId), status:g.status,generationId: g.id, messages });
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId), status:g.status,generationId: g.id, messages });
     }
     return rounds;
   }

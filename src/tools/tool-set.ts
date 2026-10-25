@@ -111,7 +111,7 @@ export function computeConflictedToolNames(enabledServers: ReadonlyArray<{ cache
 
 /** 6.5 B1：是否内置保留工具名（MCP 声明 / handler 一律排除）。 */
 export function isReservedBuiltinName(name: string): boolean {
-  return BUILTIN_RESERVED_TOOL_NAMES.includes(name) || (name.startsWith('skill_')||name.startsWith('maintenance_')) || name.startsWith('memory_') || name.startsWith('social_');
+  return BUILTIN_RESERVED_TOOL_NAMES.includes(name) || (name.startsWith('skill_')||name.startsWith('maintenance_')||name.startsWith('wakeup_')) || name.startsWith('memory_') || name.startsWith('social_');
 }
 
 /**

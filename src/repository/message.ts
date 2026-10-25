@@ -52,6 +52,7 @@ export class MessageRepository extends BaseRepository {
         contentType: input.contentType ?? 'text',
         content: input.content ?? '',
         reasoning: input.reasoning ?? '',
+        hidden:input.hidden??false,sourceEvent:input.sourceEvent,
         status: input.status ?? 'complete',
         editedAt: input.editedAt,
         createdAt: input.createdAt ?? ts,
@@ -86,6 +87,7 @@ export class MessageRepository extends BaseRepository {
       opts.cursor !== undefined && opts.cursor !== '' ? decodeMessageCursor(opts.cursor) : undefined;
 
     const conditions = [
+      eq(message.hidden,false),
       eq(message.conversationId, conversationId),
     ];
     if (!(opts.includeDeleted ?? false)) {

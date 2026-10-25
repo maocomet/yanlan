@@ -89,6 +89,7 @@ export interface LifecycleLogger {
 }
 
 export interface GenerationLifecycleDeps {
+  beforeExecute?:(generationId:string)=>Promise<void>;
   tx: TransactionManager;
   generationRepo: GenerationRepository;
   linkRepo: GenerationMessageLinkRepository;
@@ -219,6 +220,20 @@ function partKind(p: NormalizedContentPart): string {
  * - `terminalHandled` guard：终态只处理一次（CAS 失败 → 不产生双终态）。
  */
 export class GenerationLifecycleSink {
+  private publishedWakeSeq=0;
+  private async publish(generationId:string,event:Parameters<GenerationEventBus['publish']>[1]){
+    const wake=(this.deps.gen.runtimeSnapshot as RuntimeSnapshot).wakeup;
+    if(!wake){this.deps.bus.publish(generationId,event);return;}
+    const allowed=await this.deps.tx.tx(async db=>(await db.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${wake.runId} AND decision='send' AND status IN ('running','sent') AND NOT cancel_requested`)).rows.length>0);
+    if(!allowed)return;
+    const events=await this.deps.tx.tx(db=>new GenerationEventRepository(db).listAfter(generationId,this.publishedWakeSeq));
+    for(const e of events){this.deps.bus.publish(generationId,{id:e.seq,event:e.eventType as ChatEventType,data:e.payload as ChatEventPayloadMap[ChatEventType]});this.publishedWakeSeq=e.seq;}
+  }
+  private async wakeFields(client:import('../db/db.js').DbClient){
+    const wake=(this.deps.gen.runtimeSnapshot as RuntimeSnapshot).wakeup;if(!wake)return{};
+    const r=(await client.execute(sql`SELECT decision,status,cancel_requested FROM wakeup_run_v1 WHERE id=${wake.runId}`)).rows[0];
+    return{hidden:r?.decision!=='send'||r.cancel_requested===true,sourceEvent:{kind:'wakeup_trigger',wakeup_run_id:wake.runId,name:wake.name}};
+  }
   private readonly genId: string;
   private readonly deltaCoalescer: DeltaCoalescer;
   private readonly createdMessageIds: string[] = [];
@@ -275,7 +290,7 @@ export class GenerationLifecycleSink {
           if (row.rowCount !== 1) return null;
           return {seq:(await new GenerationEventRepository(client).appendNext(this.genId, 'reasoning.delta', { ...p, delta: bounded })).seq,delta:bounded};
         });
-        if (seq !== null) this.deps.bus.publish(this.genId, { id: seq.seq, event: 'reasoning.delta', data: { ...p, delta: seq.delta } });
+        if (seq !== null) await this.publish(this.genId, { id: seq.seq, event: 'reasoning.delta', data: { ...p, delta: seq.delta } });
         return;
       }
       case 'text.delta':
@@ -401,7 +416,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.error', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.error', data: payload });
   }
 
   /** aborted 终态（5.5 前防御；adapter 可能在流中自中止）。 */
@@ -414,7 +429,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.aborted', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.aborted', data: payload });
   }
 
   /**
@@ -425,7 +440,7 @@ export class GenerationLifecycleSink {
   private async persistAndPublish<T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<void> {
     if (!(await this.isGenerationActive())) return;
     const row = await this.deps.eventRepo.appendNext(this.genId, type, payload);
-    this.deps.bus.publish(this.genId, { id: row.seq, event: type, data: payload });
+    await this.publish(this.genId, { id: row.seq, event: type, data: payload });
   }
 
   private async persistTextDelta(payload:TextDeltaPayload):Promise<void>{
@@ -436,7 +451,7 @@ export class GenerationLifecycleSink {
       if(updated.rowCount!==1)return null;
       return new GenerationEventRepository(client).appendNext(this.genId,'text.delta',payload);
     });
-    if(event)this.deps.bus.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
+    if(event)await this.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
   }
 
   /** Generation 是否仍 active（非终态）。5.5 abort/complete 竞态下，终态后流事件不得再持久化。 */
@@ -515,7 +530,7 @@ export class GenerationLifecycleSink {
       return { seq: row.seq, payload: evtPayload };
     });
     if (seq === null || seq.seq === -1) return;
-    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.started', data: seq.payload });
+    await this.publish(this.genId, { id: seq.seq, event: 'tool.started', data: seq.payload });
   }
 
   /**
@@ -565,7 +580,7 @@ export class GenerationLifecycleSink {
       return { seq: row.seq, payload: evtPayload };
     });
     if (seq === null) return;
-    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.completed', data: seq.payload });
+    await this.publish(this.genId, { id: seq.seq, event: 'tool.completed', data: seq.payload });
   }
 
   /**
@@ -586,6 +601,7 @@ export class GenerationLifecycleSink {
         id: payload.message_id,
         conversationId: this.deps.gen.conversationId,
         conversationSeq: cseq,
+        ...(await this.wakeFields(client)),
         authorKind: 'ai',
         agentId: this.deps.gen.agentId,
         role: 'assistant',
@@ -620,7 +636,8 @@ export class GenerationLifecycleSink {
           id: payload.message_id,
           conversationId: this.deps.gen.conversationId,
           conversationSeq: cseq,
-          authorKind: 'ai',
+          ...(await this.wakeFields(client)),
+        authorKind: 'ai',
           agentId: this.deps.gen.agentId,
           role: 'assistant',
           contentType: 'text',
@@ -649,7 +666,7 @@ export class GenerationLifecycleSink {
       return row.seq;
     });
     if (seq === null) return;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'message.completed', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'message.completed', data: payload });
     this.deps.syncNotifier?.bump();
   }
 
@@ -675,7 +692,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.completed', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.completed', data: payload });
   }
 
   /**
@@ -911,6 +928,7 @@ export class GenerationLifecycleService {
         return;
       }
 
+      await this.deps.beforeExecute?.(generationId);
       if (this.deps.bridgeRegistry !== undefined && this.deps.toolExecutor !== undefined) {
         this.deps.bridgeRegistry.register({
           generationId,

@@ -12,6 +12,7 @@ import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMess
 
 /** ContextAssembler 输入。 */
 export interface ContextAssembleInput {
+  internalTrigger?:NormalizedInputMessage;
   unsupportedAttachments?: "placeholder";
   excludeTriggerRounds?: boolean;
   retainInterruptedTriggerHistory?:boolean;
@@ -63,7 +64,7 @@ export interface HistoryMessage {
   sourceContent?:string;
   historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'system';
   /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */
   content: string;
   /**
@@ -78,6 +79,7 @@ export interface HistoryMessage {
 
 /** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
 export interface HistoryRound {
+  wakeup?:boolean;contextEpochId?:string;wakeupAt?:string;
   visibleMessageIds?:string[];
   status?:string;
   generationId: string;

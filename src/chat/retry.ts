@@ -115,6 +115,7 @@ export class GenerationRetryService {
     }
 
     // 会话已删除 → 历史只读，不创建子 Generation（与创建一致）。
+    if((parent.runtimeSnapshot as RuntimeSnapshot).wakeup)throw new AppError('invalid_state',{message:'wakeup retry requires explicit test',userMessage:'主动唤醒不自动重试；请在对应计划中明确测试，以避免重复扣费。'});
     const conv = await this.deps.conversationRepo.findById(parent.conversationId);
     if (conv === undefined) {
       throw new AppError('not_found', { message: `conversation not found: ${parent.conversationId}` });

@@ -12,6 +12,7 @@ export type LinkDirection = 'input' | 'output';
 /** 历史重建行：link 快照 + message 当前 `deleted_at`（ContextAssembler 排除已删消息）。 */
 export interface LinkWithMessageStatus extends GenerationMessageLinkRow {
   messageDeletedAt: Date | null;
+  messageHidden?:boolean;
 }
 
 /**
@@ -90,6 +91,7 @@ export class GenerationMessageLinkRepository extends BaseRepository {
         roleSnapshot: generationMessageLink.roleSnapshot,
         contentSnapshot: generationMessageLink.contentSnapshot,
         messageDeletedAt: message.deletedAt,
+        messageHidden:message.hidden,
       })
       .from(generationMessageLink)
       .innerJoin(message, eq(message.id, generationMessageLink.messageId))

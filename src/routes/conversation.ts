@@ -141,7 +141,7 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
     if (!deps.generationRepo) throw new AppError('internal_error', { message: 'generation recovery unavailable' });
     const active = await deps.generationRepo.findActiveByConversation(id);
     reply.header('Cache-Control', 'no-store');
-    return { active_generation: active ? { generation_id: active.id, status: active.status } : null };
+    return { active_generation: active && await deps.generationRepo.isPublic(active.id) ? { generation_id: active.id, status: active.status } : null };
   });
 
   app.get('/api/v1/conversations/:id', async (req) => {
