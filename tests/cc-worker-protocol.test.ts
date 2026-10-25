@@ -86,6 +86,8 @@ describe('CC Worker NDJSON protocol', () => {
   it('maps public text and visible thinking separately, never opaque signatures/tool input/unknown content', () => {
     const text = classifyCcEvent({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hello' } } });
     expect(mapCcProtocolEvent(text)).toEqual([{ type: 'text.delta', delta: 'hello' }]);
+    expect(mapCcProtocolEvent(classifyCcEvent({type:'stream_event',event:{type:'content_block_delta',delta:{type:'thinking_delta',thinking:'fictional public summary'}}}))).toEqual([{type:'reasoning.delta',delta:'fictional public summary'}]);
+    expect(mapCcProtocolEvent(classifyCcEvent({type:'stream_event',event:{type:'content_block_start',content_block:{type:'thinking',thinking:''}}}))).toEqual([]);
     expect(mapCcProtocolEvent(classifyCcEvent({type:'result',subtype:'success',result:'fictional',usage:{input_tokens:60,output_tokens:101,cache_read_input_tokens:59900}}))).toEqual([{type:'result',content:'fictional',usage:{input_tokens:60,output_tokens:101,cache_read_tokens:59900,accuracy:'official'}}]);
     for (const raw of [
       { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'opaque' } } },

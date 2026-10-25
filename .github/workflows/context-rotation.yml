@@ -1,7 +1,7 @@
 name: Context rotation and memory review v1
 on:
   push:
-    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify', 'codex/yanlan-rotation-100k-opus55', 'codex/yanlan-diagnostic-details-v1']
+    branches: ['codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify', 'codex/yanlan-rotation-100k-opus55', 'codex/yanlan-diagnostic-details-v1', 'codex/yanlan-claude-thinking-summary-fix']
   workflow_dispatch:
 permissions:
   contents: read

@@ -311,3 +311,21 @@ it('emits latest per-request context usage over real IPC without summing request
  const response=await request(socket,'/v1/generate','POST',{generation_id:G1,conversation_id:C1,agent_id:A1,model:'sonnet',system_prompt:'fictional',messages:[{role:'user',content:'fictional'}],params:{cc_session:{mode:'new'}},stream:true});expect(response.status).toBe(200);
  const samples=response.body.split('\n\n').filter(s=>s.startsWith('event: context.usage')).map(s=>JSON.parse(s.split('\ndata: ')[1]!));expect(samples).toHaveLength(3);expect(samples.at(-1)).toMatchObject({input_tokens:20510,output_tokens:44,source:'claude-message-usage'});expect(samples[0]).toMatchObject({input_tokens:1110,output_tokens:0});expect(samples[1]).toMatchObject({output_tokens:12});
 });
+
+it.each(['new','resume','fork'] as const)('streams only supplied public summaries before text in %s mode',async mode=>{
+ const adapter=new FakeCcRuntimeAdapter([
+  {type:'event',value:{type:'system',subtype:'init',session_id:mode==='resume'?'fixture-parent':'fixture-summary-session'}},
+  {type:'event',value:{type:'stream_event',event:{type:'content_block_delta',delta:{type:'thinking_delta',thinking:'fictional visible summary'}}}},
+  {type:'event',value:{type:'stream_event',event:{type:'content_block_delta',delta:{type:'signature_delta',signature:'opaque-not-for-ui'}}}},
+  {type:'event',value:{type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'fictional answer'}}}},
+  {type:'event',value:{type:'result',subtype:'success',is_error:false,result:'fictional answer'}},
+  {type:'exit',code:0},
+ ]);
+ const server=new CcWorkerServer({adapter,serviceToken:'local-service-token-123',version:'test',dependencyReady:async()=>true});servers.push(server);
+ const socket=localSocket(`yanlan-summary-${mode}-${process.pid}-${Date.now()}`);await server.listen(socket);
+ const response=await request(socket,'/v1/generate','POST',{generation_id:G1,conversation_id:C1,agent_id:A1,messages:[],params:{cc_session:mode==='new'?{mode}:{mode,sessionId:'fixture-parent'}}});
+ expect(response.status).toBe(200);expect(response.body).toContain('event: reasoning.delta');expect(response.body).toContain('fictional visible summary');
+ expect(response.body.indexOf('event: reasoning.delta')).toBeLessThan(response.body.indexOf('event: text.delta'));
+ expect(response.body).toContain('event: done');expect(response.body).not.toContain('opaque-not-for-ui');
+ expect(adapter.requests[0]?.session.mode).toBe(mode);
+});
