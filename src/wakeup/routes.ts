@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { requireSession } from "../routes/session-guard.js";
+import { requireSession, optionalSession } from "../routes/session-guard.js";
 import { AppError } from "../errors/AppError.js";
 import type { WakeupService } from "./service.js";
 import type { WakeupRunner } from "./runner.js";
@@ -94,13 +94,14 @@ export function registerWakeupRoutes(
         path,
       );
     if (m) {
-      const user = requireSession(req).userId;
+      // Global onRequest authentication has already accepted a device session or legacy Bearer.
+      const user = optionalSession(req)?.userId;
       const row = (
         await service.db.execute(
           sql`SELECT agent_id FROM conversation WHERE id=${m[1]!}`,
         )
       ).rows[0];
-      if (row?.agent_id) await service.authorize(String(row.agent_id), user);
+      if (user && row?.agent_id) await service.authorize(String(row.agent_id), user);
       await runner()?.beforeNormal(m[1]!);
     }
   });
