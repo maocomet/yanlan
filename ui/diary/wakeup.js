@@ -67,19 +67,48 @@
     root.append(l);
     return i;
   }
-  function select(root, label, values, value) {
-    const l = node("label", label),
-      s = node("select");
-    s.setAttribute("aria-label", label);
-    for (const [v, t] of values) {
-      const o = node("option", t);
-      o.value = v;
-      s.append(o);
+  // A single source of selection state, with native details navigation and keyboard radios.
+  function select(root, label, values, initial) {
+    const d = node("details", undefined, "wakeup-choice"),
+      summary = node("summary"), group = node("div", undefined, "wakeup-choices");
+    d.name = "wakeup-plan-choices";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", label);
+    let value = initial ?? "";
+    const options = values.map(([v, text]) => {
+      const b = button(text, () => {
+        const changed = value !== v;
+        d.value = v;
+        d.open = false;
+        summary.focus();
+        if (changed) d.dispatchEvent(new Event("change", { bubbles: true }));
+      }, "quiet wakeup-option");
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-label", text);
+      b.dataset.value = v;
+      group.append(b);
+      return b;
+    });
+    function paint() {
+      summary.textContent = label + " · " + (values.find(([v]) => v === value)?.[1] || "请选择");
+      options.forEach((b, i) => {
+        b.setAttribute("aria-checked", String(values[i][0] === value));
+        b.tabIndex = values[i][0] === value || (!values.some(([v]) => v === value) && i === 0) ? 0 : -1;
+      });
     }
-    s.value = value;
-    l.append(s);
-    root.append(l);
-    return s;
+    Object.defineProperty(d, "value", { get: () => value, set: (v) => { value = v; paint(); } });
+    group.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); d.open = false; summary.focus(); return; }
+      const index = options.indexOf(document.activeElement);
+      if (index < 0 || !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const next = e.key === "Home" ? 0 : e.key === "End" ? options.length - 1 : (index + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1) + options.length) % options.length;
+      value = values[next][0]; paint(); options[next].focus();
+      d.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    if (!values.length) group.append(node("p", "暂无可选择的聊天", "fineprint"));
+    d.append(summary, group); root.append(d); paint();
+    return d;
   }
   function toggle(on, label, fn) {
     const l = node("label", undefined, "switch wakeup-switch"),
@@ -224,38 +253,38 @@
     const form = node("form", undefined, "form wakeup-form");
     form.onsubmit = (e) => e.preventDefault();
     root.append(form);
-    const name = field(form, "名称", "text", c.name);
+    const mode = select(form, "唤醒模式", [["fixed", "固定时间"], ["idle", "空闲随机"]], plan ? c.mode : "");
+    mode.open = !plan;
+    const settings = node("div", undefined, "wakeup-config");
+    form.append(settings);
+    settings.hidden = !mode.value;
+    const name = field(settings, "名称", "text", c.name);
     name.maxLength = 80;
     const conv = select(
-      form,
+      settings,
       "绑定聊天",
       data.conversations.map((v) => [v.id, v.title + " · …" + v.id.slice(-6)]),
       c.conversation_id,
     );
-    if (!c.conversation_id) conv.selectedIndex = -1;
+    if (!c.conversation_id) conv.value = "";
     const en = toggle(c.enabled, "启用定时唤醒", () => dirty());
-    form.append(node("span", "启用状态"), en);
-    const zone = field(form, "IANA 时区", "text", c.timezone);
-    const fixed = node("details", undefined, "wakeup-mode"),
-      idle = node("details", undefined, "wakeup-mode");
-    fixed.append(node("summary", "固定时间"));
-    idle.append(node("summary", "空闲随机"));
-    form.append(fixed, idle);
-    fixed.open = c.mode === "fixed";
-    idle.open = c.mode === "idle";
-    for (const [d, other, mode] of [
-      [fixed, idle, "fixed"],
-      [idle, fixed, "idle"],
-    ])
-      d.addEventListener("toggle", () => {
-        if (d.open) {
-          other.open = false;
-          if (c.mode !== mode) {
-            c.mode = mode;
-            dirty();
-          }
-        }
-      });
+    settings.append(node("span", "启用状态"), en);
+    const fixed = node("section", undefined, "wakeup-mode"),
+      idle = node("section", undefined, "wakeup-mode");
+    const zone = field(settings, "IANA 时区", "text", c.timezone);
+    settings.append(fixed, idle);
+    function paintMode() {
+      settings.hidden = !mode.value;
+      fixed.hidden = mode.value !== "fixed";
+      idle.hidden = mode.value !== "idle";
+      actions.hidden = !mode.value;
+    }
+    mode.onchange = () => {
+      if (prompt.value === data.prompts[c.mode] || (!plan && prompt.value === data.defaults.prompt))
+        prompt.value = data.prompts[mode.value];
+      c.mode = mode.value;
+      paintMode();
+    };
     const repeat = select(
         fixed,
         "重复方式",
@@ -284,10 +313,14 @@
       days.push(i);
       week.append(l);
     }
-    fixed.append(week);
+    const weekdays = node("details", undefined, "wakeup-choice"), daySummary = node("summary", "每周星期");
+    weekdays.name = "wakeup-plan-choices";
+    weekdays.append(daySummary, week); fixed.append(weekdays);
+    const paintDays = () => { daySummary.textContent = "每周星期 · " + (days.filter(i => i.checked).map(i => ["", "一", "二", "三", "四", "五", "六", "日"][Number(i.dataset.weekday)]).join("、") || "请选择"); };
+    week.addEventListener("change", paintDays); paintDays();
     const paintRepeat = () => {
       date.parentElement.hidden = repeat.value !== "once";
-      week.hidden = repeat.value !== "weekly";
+      weekdays.hidden = repeat.value !== "weekly";
     };
     repeat.onchange = () => {
       paintRepeat();
@@ -312,26 +345,30 @@
         "fineprint",
       ),
     );
-    const prompt = field(form, "唤醒提示词", "textarea", c.prompt);
+    const prompt = field(settings, "唤醒提示词", "textarea", c.prompt);
     prompt.rows = 8;
     prompt.maxLength = 24000;
-    form.append(
+    settings.append(
       button("恢复本模式默认提示词", () => {
         prompt.value = data.prompts[c.mode];
         dirty();
       }),
     );
     const delay = field(
-        form,
+        settings,
         "最大延迟（分钟）",
         "number",
         c.max_delay_minutes,
       ),
-      limit = field(form, "每日最多调用次数", "number", c.daily_limit),
-      quiet = toggle(c.quiet.enabled, "开启免打扰", () => dirty());
-    form.append(node("span", "免打扰"), quiet);
-    const start = field(form, "免打扰开始", "time", c.quiet.start),
-      end = field(form, "免打扰结束", "time", c.quiet.end);
+      limit = field(settings, "每日最多调用次数", "number", c.daily_limit),
+      quiet = toggle(c.quiet.enabled, "开启免打扰", () => { paintQuiet(); dirty(); });
+    settings.append(node("span", "免打扰"), quiet);
+    const start = field(settings, "免打扰开始", "time", c.quiet.start),
+      end = field(settings, "免打扰结束", "time", c.quiet.end);
+    function paintQuiet() {
+      start.parentElement.hidden = end.parentElement.hidden = !quiet.querySelector("input").checked;
+    }
+    paintQuiet();
     const bound = node(
         "p",
         plan
@@ -344,7 +381,7 @@
         "fineprint",
       ),
       next = node("p", "预计下次：" + time(plan?.next_at), "fineprint");
-    root.append(
+    settings.append(
       bound,
       next,
       node(
@@ -365,6 +402,7 @@
     const save = button(
       "保存计划",
       async () => {
+        if (!mode.value) { msg.textContent = "请先选择唤醒模式。"; return; }
         save.disabled = true;
         try {
           c = {
@@ -437,13 +475,15 @@
     });
     function dirty() {
       changed = true;
-      save.disabled = false;
+      save.disabled = !mode.value;
       test.disabled = true;
       msg.textContent = "有未保存修改，请先保存；测试不会使用未保存的绑定。";
     }
     form.addEventListener("input", dirty);
     form.addEventListener("change", dirty);
-    root.append(save, test);
+    const actions = node("div", undefined, "wakeup-actions");
+    actions.append(save, test); root.append(actions); paintMode();
+    save.disabled = !mode.value;
     test.disabled = !plan;
     enhance(root); // Skin switches before awaiting history; slow history must not flash raw checkboxes.
     if (plan) {

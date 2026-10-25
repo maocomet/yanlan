@@ -112,3 +112,15 @@
 [data-wakeup-root] .permission-row .resource-name{flex:1;text-align:left}
 [data-wakeup-root] .permission-row .switch{flex:0 0 72px}
 .wakeup-form .wakeup-switch{display:inline-flex;vertical-align:middle;margin:.4rem 0 .8rem}
+
+/* Selection first; hidden mode fields must remain hidden despite shared form styles. */
+.wakeup-form [hidden], .wakeup-actions[hidden] { display: none !important; }
+.wakeup-choice { border: 0; border-bottom: 1px dashed #b5b1a680; padding: .55rem 0; }
+.wakeup-choice > summary { cursor: pointer; padding: .5rem 0; min-height: 44px; box-sizing: border-box; line-height: 1.6; overflow-wrap: anywhere; }
+.wakeup-choice[open] > summary { color: #59745e; }
+.wakeup-choices { max-height: 13rem; overflow-y: auto; padding: .2rem .3rem .5rem; }
+.wakeup-option { display: block; width: 100%; min-height: 44px; text-align: left; padding: .6rem .5rem; border: 0; background: transparent; border-radius: .4rem; overflow-wrap: anywhere; }
+.wakeup-option[aria-checked="true"] { color: #526d58; background: #879d8614; }
+.wakeup-option[aria-checked="true"]::after { content: " ✓"; }
+.wakeup-option:focus-visible, .wakeup-choice > summary:focus-visible { outline: 1px dashed currentColor; outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) { .wakeup-choice[open] > .wakeup-choices, .wakeup-config { animation: wakeup-arrive .25s ease-out; } }
