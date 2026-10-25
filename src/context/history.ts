@@ -57,9 +57,11 @@ export class HistoryBuilder {
       // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
       const partsByMessage = await this.loadPartsByMessage(g.id);
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
+      const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
+      const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));
       const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
       const messages:import('./types.js').HistoryMessage[] = links
-        .filter((l) => l.messageDeletedAt === null)
+        .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
           const base={
@@ -73,8 +75,7 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
         });
-      const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
-      if(wake){if(g.status!=='completed')continue;const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);messages.unshift({...structuredClone(frozen),role:'system',sourceContent:frozen.content,isTrigger:true,seqInGeneration:0});}
+      if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',sourceContent:content,isTrigger:true,seqInGeneration:0});}
       const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
       if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}
@@ -85,6 +86,9 @@ export class HistoryBuilder {
           if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='text.delta'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
         }
       }
+      // Silent/failed/cancelled execution must not turn hidden assistant prose into delivered history.
+      // Keep actual tool calls/results, including failures, without re-executing them.
+      if(hiddenWake&&transcript)transcript.pieces=transcript.pieces.filter(p=>p.role==='tool'||p.toolCalls.length>0).map(p=>p.role==='assistant'?{...p,content:''}:p);
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
         if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}

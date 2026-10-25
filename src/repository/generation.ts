@@ -91,12 +91,12 @@ export class GenerationRepository extends BaseRepository {
    */
   async listCompletedByConversation(conversationId: string,triggerIds?:string[]): Promise<GenerationRow[]> {
 
-    const wakeScope=sql`(${generation.runtimeSnapshot} ? 'wakeup' AND ${generation.status}='completed' AND EXISTS(SELECT 1 FROM wakeup_run_v1 w WHERE w.generation_id=${generation.id} AND w.status IN ('sent','silent')) AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
+    const wakeScope=sql`(${generation.runtimeSnapshot} ? 'wakeup' AND (EXISTS(SELECT 1 FROM tool_call t WHERE t.generation_id=${generation.id}) OR EXISTS(SELECT 1 FROM generation_message_link o JOIN message m ON m.id=o.message_id WHERE o.generation_id=${generation.id} AND o.direction='output' AND NOT m.hidden AND m.deleted_at IS NULL)) AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
     const scope=triggerIds?sql`(${wakeScope} OR EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${triggerIds.length?sql.join(triggerIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})))`:sql`true`;
     return this.db
       .select()
       .from(generation)
-       .where(and(scope,eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
+       .where(and(scope,sql`(NOT(${generation.runtimeSnapshot} ? 'wakeup') OR ${wakeScope})`,eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
         (${generation.runtimeSnapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
           SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id
           LEFT JOIN chat_turn_selection s ON s.message_id=l.message_id

@@ -43,7 +43,7 @@ let t: TestDb,
   cid: string,
   other: string,
   s: WakeupService,
-  mode: "send" | "silent" | "missing" | "toolerror" | "hold" = "send",
+  mode: "send" | "silent" | "silent-text" | "missing" | "toolerror" | "hold" = "send",
   calls = 0;
 let wires: Array<{
   messages: Array<{
@@ -149,9 +149,9 @@ beforeEach(async () => {
               else
                 init?.signal?.addEventListener("abort", stop, { once: true });
             });
-          const wake = wire.messages.some((m: { content: unknown }) =>
+          const wake = wire.messages.findLastIndex((m: { content: unknown }) =>
             String(m.content).includes("YANLAN_WAKEUP_TRIGGER_V1"),
-          );
+          ) > wire.messages.findLastIndex((m: { role: string }) => m.role === "user");
           let delta: unknown = { content: "虚构正常回复" },
             finish = "stop";
           const decided = wire.messages.some(
@@ -168,7 +168,7 @@ beforeEach(async () => {
                   function: {
                     name: "wakeup_decide",
                     arguments: JSON.stringify({
-                      action: mode === "toolerror" ? "invalid" : mode,
+                      action: mode === "toolerror" ? "invalid" : mode === "silent-text" ? "silent" : mode,
                     }),
                   },
                 },
@@ -176,7 +176,7 @@ beforeEach(async () => {
             };
             finish = "tool_calls";
           } else if (wake)
-            delta = mode === "silent" ? {} : { content: "虚构主动消息" };
+            delta = mode === "silent" ? {} : { content: mode === "silent-text" ? "FICTIONAL_HIDDEN_NOTE" : "虚构主动消息" };
           return new Response(
             "data: " +
               JSON.stringify({
@@ -334,6 +334,17 @@ it("silence is explicit, persists execution, and creates no visible placeholder 
   ).toBeNull();
   expect((await s.details(agent, r.id)).messages).toHaveLength(0);
 });
+it("silent private prose is excluded while actual decision results remain historical", async () => {
+  mode = "silent-text";
+  const r = await run(await plan());
+  expect(r.status).toBe("silent");
+  mode = "send";
+  await chat("虚构后续用户消息");
+  const wire = JSON.stringify(wires.at(-1));
+  expect(wire).not.toContain("FICTIONAL_HIDDEN_NOTE");
+  expect(wire).toContain("wakeup_decide");
+  expect(wire).toContain("no visible reply was delivered");
+});
 it("normal model text without an explicit decision fails and remains hidden", async () => {
   mode = "missing";
   const r = await run(await plan());
@@ -342,6 +353,11 @@ it("normal model text without an explicit decision fails and remains hidden", as
   expect(
     (await call("GET", `/conversations/${cid}/messages`)).messages,
   ).toHaveLength(0);
+  mode = "send";
+  await chat("虚构失败后的用户消息");
+  const wire = JSON.stringify(wires.at(-1));
+  expect(wire).not.toContain("虚构主动消息");
+  expect(wire).not.toContain("YANLAN_WAKEUP_TRIGGER_V1");
 });
 it("test confirmation and keys prevent accidental/duplicate paid dispatch and do not change idle sampling", async () => {
   const p = await plan(),
@@ -538,6 +554,12 @@ it("failed decision tool cannot publish text or become a silent success", async 
       )
     ).rows.some((x) => x.status === "failed"),
   ).toBe(true);
+  mode = "send";
+  await chat("虚构工具失败后的用户消息");
+  const wire = JSON.stringify(wires.at(-1));
+  expect(wire).toContain("wakeup_decide");
+  expect(wire).toContain("no visible reply was delivered");
+  expect(wire).not.toContain("虚构主动消息");
 });
 it("five-turn normal history keeps the actual wake between its causal neighbours", async () => {
   await chat("虚构第一轮");

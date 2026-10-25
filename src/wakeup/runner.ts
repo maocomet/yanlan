@@ -51,6 +51,8 @@ export class WakeupRunner {
     await this.deps.cancelNative?.(id);
   }
   async beforeNormal(cid: string) {
+    const completed=await this.service.db.execute<{id:string}>(sql`SELECT r.id FROM wakeup_run_v1 r JOIN generation g ON g.id=r.generation_id WHERE r.conversation_id=${cid} AND r.status='running' AND g.status='completed'`);
+    for(const r of completed.rows)await this.finish(r.id);
     const ids = await this.service.db.transaction(async (db) => {
       await new ConversationRepository(db).lockById(cid);
       await db.execute(
@@ -66,13 +68,15 @@ export class WakeupRunner {
           )
         ).rows[0]?.runtime_type === "external";
       return (
-        await db.execute<{ generation_id: string | null }>(
-          sql`UPDATE wakeup_run_v1 SET cancel_requested=true,reason='foreground_priority' WHERE (conversation_id=${cid} OR (${native} AND generation_id IN(SELECT id FROM generation WHERE runtime_snapshot->>'runtime_type'='external'))) AND status='running' RETURNING generation_id`,
+        await db.execute<{ id:string;generation_id: string | null }>(
+          sql`UPDATE wakeup_run_v1 SET cancel_requested=true,reason='foreground_priority' WHERE (conversation_id=${cid} OR (${native} AND generation_id IN(SELECT id FROM generation WHERE runtime_snapshot->>'runtime_type'='external'))) AND status='running' RETURNING id,generation_id`,
         )
       ).rows;
     });
-    for (const r of ids)
+    for (const r of ids){
       if (r.generation_id) await this.cancelExecution(r.generation_id);
+      await this.finish(r.id);
+    }
     // Native runtime must have released its actual run; terminal DB state alone is insufficient.
     const deadline = Date.now() + 6000;
     while (ids.some((r) => !!r.generation_id)) {
