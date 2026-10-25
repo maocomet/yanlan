@@ -946,7 +946,7 @@ try {
     data.messages.c1.find((m) => m.role === "user").content ===
       "first-live-protocol-message",
   );
-  await p.reload();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});
   await p.locator(".conversation").waitFor();
   check(
     "refresh restores selected reply version",
@@ -1204,7 +1204,7 @@ try {
   );
   await click("back");
   await p.context().route('https://oauth.fixture.example/**',r=>r.fulfill({status:200,contentType:'text/html',body:'<p>Fictional OAuth authorization page</p>'}));
-  const reloadMcp = async () => { await p.reload();await p.locator('#app .topbar').waitFor();await nav('settings');await click('servers'); };
+  const reloadMcp = async () => { await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('#app .topbar').waitFor();await nav('settings');await click('servers'); };
   data.fixtureOAuthDiscovery='none';await reloadMcp();
   await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').waitFor({state:'visible'});
   check('anonymous MCP handshake hides OAuth and shows the enable switch',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible());
@@ -1390,7 +1390,7 @@ try {
     data.conversations.at(-1).agent_id === created.id,
   );
   await p.getByLabel("消息", { exact: true }).fill("保留但不发送的草稿");
-  await p.reload();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});
   await p.locator(".conversation").waitFor();
   check(
     "live draft survives reload without extra sends",
@@ -1417,7 +1417,7 @@ try {
   check('assistant stream does not stretch the user bubble',Math.abs(beforeBubble.height-afterBubble.height)<1 && Math.abs(beforeBubble.width-afterBubble.width)<1);
   check('regenerate is absent while a generation is active',await p.getByRole('button',{name:'重新生成',exact:true}).count()===0);
 
-  await p.reload();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});
   await p.locator(".conversation").waitFor();
   await p.getByLabel("发送消息", { exact: true }).waitFor();
   check(
@@ -1528,7 +1528,7 @@ try {
   );
   check("diagnostics observes actual SSE interruption and recovery without reply payloads", await p.evaluate(() => { const e=window.YanlanDiagnostics.snapshot().events;return e.some(x=>x.kind==="sse.interrupted") && !e.some(x=>x.kind==="sse.recovered") && window.YanlanDiagnostics.snapshot().reconnect === "已恢复事件读取" && !JSON.stringify(e).includes("paper-ui-long-stream"); }));
   await p.unroute("**/generations/*/stream");
-  await p.reload();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});
   await p.locator(".conversation").waitFor();
   await p.locator(".thought-trigger").last().click();
   check(
@@ -1576,7 +1576,7 @@ try {
   const recoveryAgent=data.conversations.find(c=>c.id===cid).agent_id;
   const priorRuntime=data.runtime[recoveryAgent];
   data.runtime[recoveryAgent]={...priorRuntime,runtime_type:'external'};
-  await p.reload();await p.locator('.conversation').waitFor();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('.conversation').waitFor();
   await p.getByLabel('发送消息',{exact:true}).waitFor();
   const externalBefore=data.generations.size;
   await p.getByLabel('消息',{exact:true}).fill('slow-reply');await click('send');
@@ -1601,7 +1601,7 @@ try {
   check('external reply recall is scoped to its own generation',await p.locator('.message.assistant').last().locator('[data-action=recall]').getAttribute('aria-expanded')==='true');
 
   data.pref.data.diary_v1.active={};
-  await p.reload();await p.locator('.conversation').waitFor();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('.conversation').waitFor();
   await p.getByLabel('发送消息',{exact:true}).waitFor();
   check('external runtime refresh discovers original generation without saved active preference',data.generations.size===externalBefore+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
   // The generation POST commits, but its 202 response never reaches the browser.
@@ -1616,7 +1616,7 @@ try {
   await p.waitForTimeout(900);
   check('unconfirmed submission retains original idempotency identity',await p.evaluate(()=>!!JSON.parse(sessionStorage.getItem('yanlan.diary.live.pending.v1'))?.attempts?.[0]?.generationKey));
   data.pref.data.diary_v1.active={};
-  await p.reload();await p.locator('.conversation').waitFor();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('.conversation').waitFor();
   await p.waitForFunction(()=>!sessionStorage.getItem('yanlan.diary.live.pending.v1'));
   await p.getByLabel('发送消息',{exact:true}).waitFor();
   check('lost POST response plus reload replays same request without another CLI turn',data.generations.size===lostBefore+1 && data.messages[cid].filter(m=>m.role==='user').length===usersBefore+1 && (await p.locator('.message-text').last().innerText()).replace(/\s/g,'')==='这是真实协议的模拟回复');
@@ -1677,7 +1677,7 @@ try {
     "font preference persisted to backend",
     data.pref.data.diary_v1.fontSize === 28,
   );
-  await p.reload();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});
   await p.locator(".conversation").waitFor();
   await nav("appearance");
   await p.locator(".appearance-form").waitFor();
@@ -1770,7 +1770,7 @@ try {
   const attachmentAgent=data.conversations.find(c=>c.id===cid).agent_id,originalAttachmentRuntime=data.runtime[attachmentAgent];
   data.runtime[attachmentAgent]={...originalAttachmentRuntime,runtime_type:'deepseek',model:'deepseek-flash'};
   data.pref.data.diary_v1.last=cid;
-  await p.reload();await p.locator('.conversation').waitFor();await p.getByLabel('发送消息',{exact:true}).waitFor();
+  await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('.conversation').waitFor();await p.getByLabel('发送消息',{exact:true}).waitFor();
   for(const [name,mime] of [['fictional-note.txt','text/plain'],['fictional-image.png','image/png']]){
     const attachmentId='fictional-upload-'+name;
     await p.route('**/api/v1/attachments',route=>route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({attachment:{id:attachmentId,original_name:name,mime_type:mime,status:'ready'}})}));
