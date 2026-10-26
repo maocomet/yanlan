@@ -17,8 +17,9 @@
       "seven_day"
     ],
     "chat_credential_probe_http": 429,
-    "same_account": "unverified_missing_chat_account_metadata",
-    "automatic_oauth_renewal": false
+    "same_account": "user_confirmed; independent_profile_pin_retained; chat_profile_lacks_comparable_uuid",
+    "automatic_oauth_renewal": false,
+    "independent_access_token_expired_at_latest_check": true
   },
   "push": {
     "production_enabled": false,
@@ -29,12 +30,15 @@
     "real_fcm_accepted_verified": false,
     "real_device_received_verified": false,
     "real_system_displayed_verified": false,
-    "real_notification_opened_verified": false
+    "real_notification_opened_verified": false,
+    "root_private_credential_metadata_verified": true,
+    "production_credential_mounted": false
   },
   "recovery": {
     "fictional_database_dump_restore_verified": true,
     "production_consistent_backup_this_round": false,
-    "production_restore_this_round_verified": false
+    "production_restore_this_round_verified": false,
+    "fictional_restore_rechecked_20261027": true
   },
   "approval_required": [
     "safe_maintenance_window_and_consistent_production_backup_restore",
@@ -59,9 +63,10 @@
     "remaining_conditions": [
       "separate_production_approval",
       "consistent_production_backup_restore",
-      "verified_same_account_quota_authorization",
-      "server_only_firebase_credentials",
-      "patched_dependency_rollback_artifact_verification"
+      "patched_dependency_rollback_artifact_verification",
+      "independent_quota_authorization_renewal_and_pinned_configuration",
+      "systemd_server_credential_mount_and_real_authorization_verification"
     ]
-  }
+  },
+  "preparation_update": "final-release-preparation.md"
 }

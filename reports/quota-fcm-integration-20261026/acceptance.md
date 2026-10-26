@@ -1,3 +1,5 @@
+> 更新：当前凭据核验、额度过期状态和最终发布门槛见 [final-release-preparation.md](final-release-preparation.md)。下文旧依赖告警已由 security/assessment.md 的修复结果替代；原始旧构建不能直接充当安全回退产物。
+
 # Claude P 额度与 Android FCM 联调／上线准备
 
 后续依赖安全修复已完成：原 7 high／2 critical 的最新结论见 [专项安全报告](security/assessment.md)。本文件中依赖数量描述为修复前历史状态；正式部署及凭据门槛仍有效。
