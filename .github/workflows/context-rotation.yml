@@ -11,7 +11,7 @@ concurrency:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16
@@ -35,6 +35,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Auditable production and tooling dependency gate
+        run: npm run audit:release
       - run: npm run lint && npm run typecheck && npm run build && npm run build:scripts
       - name: Verify isolated migration and reapplication
         run: |
@@ -49,7 +51,7 @@ jobs:
         run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
       - name: Notification upgrade, private fixture restore and disabled-feature rollback
         run: node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs && node reports/android/preview3-20261026/application-role-check.mjs
-      - run: npx vitest run tests/android-push.test.ts tests/cc-worker-config.test.ts tests/external-runtime-config-route.test.ts tests/cc-worker-quota.test.ts tests/cc-worker-quota-auth.test.ts tests/wakeup-control.test.ts tests/wakeup-schedule.test.ts tests/wakeup.db.test.ts tests/wakeup-cc.db.test.ts tests/context-measurement.test.ts tests/context-auto-rotation.db.test.ts tests/context-auto-rotation-cc.db.test.ts tests/rotation.db.test.ts tests/rotation-cc.db.test.ts tests/verify-migrations.unit.test.ts tests/schema.test.ts tests/skills-package.test.ts tests/skills-github.test.ts tests/skills.db.test.ts tests/skills-cc.db.test.ts tests/release-upgrade-rollback.db.test.ts tests/cc-upgrade-context.db.test.ts tests/context-continuity.db.test.ts tests/generation-retry.test.ts tests/generation-create.test.ts tests/context-budget.test.ts tests/maintenance-budget.test.ts tests/api-stability.test.ts tests/chat-transport.test.ts tests/responses-protocol.test.ts tests/diagnostic-errors.db.test.ts tests/diagnostic-detail.test.ts tests/generation-lifecycle.test.ts tests/tool-call-lifecycle.test.ts tests/errors.test.ts tests/openrouter-runtime.test.ts tests/deepseek-runtime.test.ts tests/glm-runtime.test.ts tests/tool-loop.test.ts tests/tool-set.test.ts tests/cc-worker-server.test.ts tests/cc-cli-adapter.test.ts tests/cc-worker-runtime.test.ts tests/v03-network-headers.test.ts tests/cc-timeout-cleanup.test.ts tests/cc-timeout-lifecycle.db.test.ts tests/cc-worker-protocol.test.ts tests/mcp-bridge-service.test.ts tests/mcp-bridge-stdio.test.ts tests/memory-integrity.db.test.ts tests/memory-snapshot.db.test.ts tests/conversation-purge.db.test.ts tests/agent-delete.db.test.ts tests/v03-integration.test.ts
+      - run: npm test
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
       - run: npx playwright install chromium
       - name: Real backend rotation and review browser acceptance

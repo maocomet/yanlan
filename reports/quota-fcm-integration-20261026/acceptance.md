@@ -1,5 +1,7 @@
 # Claude P 额度与 Android FCM 联调／上线准备
 
+后续依赖安全修复已完成：原 7 high／2 critical 的最新结论见 [专项安全报告](security/assessment.md)。本文件中依赖数量描述为修复前历史状态；正式部署及凭据门槛仍有效。
+
 本轮使用 `codex/yanlan-quota-fcm-integration`，从 `5f12ee2` 继承 Preview 3；正式后端、前端和 Worker 的提交均是其祖先。未使用 dev，未重建 APK，未修改已验收 UI、正式服务、正式数据库或任何网络配置。
 
 ## 真实只读证据

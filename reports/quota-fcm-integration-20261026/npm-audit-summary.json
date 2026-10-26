@@ -66,5 +66,7 @@
       "automated_fix_available": false
     }
   ],
-  "deployment_gate": "review_runtime_reachability_and_remediation_before_production_approval; no_force_update_applied"
+  "deployment_gate": "review_runtime_reachability_and_remediation_before_production_approval; no_force_update_applied",
+  "superseded_by": "security/assessment.md",
+  "historical_snapshot_not_current_release_status": true
 }

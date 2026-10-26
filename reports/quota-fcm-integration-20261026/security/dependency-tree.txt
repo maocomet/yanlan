@@ -1,0 +1,16 @@
+yanlan-backend@0.3.0 /home/codexdev/workspaces/yanlan
+├─┬ fastify@5.12.7
+│ ├─┬ @fastify/ajv-compiler@4.0.6
+│ │ ├─┬ ajv-formats@3.0.1
+│ │ │ └─┬ ajv@8.20.0
+│ │ │   └── fast-uri@3.1.9 overridden
+│ │ ├─┬ ajv@8.20.0
+│ │ │ └── fast-uri@3.1.9 overridden
+│ │ └── fast-uri@4.2.3 overridden
+│ └─┬ fast-json-stringify@7.0.1
+│   ├─┬ ajv@8.20.0
+│   │ └── fast-uri@3.1.9 overridden
+│   └── fast-uri@4.2.3 deduped
+└─┬ vitest@3.2.7
+  └── tinypool@2.1.2 overridden
+
