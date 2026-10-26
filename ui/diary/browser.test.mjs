@@ -1799,7 +1799,13 @@ try {
     await p.evaluate(() => !document.cookie.includes("yanlan_session")),
   );
   await nav("settings");
+  check("settings reuses avatar selector and removes duplicate account and gesture entries",(await p.locator('[data-action="profile-avatar"]').count())===1 && !(await p.locator('#app').innerText()).includes('手势锁') && !(await p.locator('#app').innerText()).includes('当前设备已登录'));
+  const ordered=await p.locator('#app [data-action="explain-account"],#app [data-action="local-files"],#app [data-action="message-notifications"]').locator("strong").allTextContents();
+  check("settings orders devices, local files and notifications",ordered.join('|')==='设备与登录|本机文件|消息通知');
+  for(const width of [320,390,768]){await p.setViewportSize({width,height:844});check('compact shared settings fit '+width,await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));}
+  await p.setViewportSize({width:390,height:844});
   await p.locator(".application-info > summary").click();
+  await p.screenshot({path:'/tmp/yanlan-preview3-settings.png',fullPage:true});
   await p.locator("[data-pwa-install]").waitFor();
   check("formal entry removes acceptance banner", (await p.locator(".prototype-note").count()) === 0);
   check("application info has real install action and no prototype disclaimer",

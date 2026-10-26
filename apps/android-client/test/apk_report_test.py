@@ -17,4 +17,13 @@ class UpgradeTest(unittest.TestCase):
         for field,value in [('application_id','other'),('certificate_sha256','cd'*32),('version_code',1)]:
             new=self.report();new[field]=value
             with self.assertRaises(ValueError):verify(self.report(),new)
+validate_firebase=runpy.run_path(str(pathlib.Path(__file__).resolve().parent.parent/'scripts/validate-firebase.py'))['validate']
+class FirebaseClientTest(unittest.TestCase):
+    def value(self):return dict(project_info=dict(project_id='yanlan'),client=[dict(client_info=dict(mobilesdk_app_id='fictional-client',android_client_info=dict(package_name='im.maomao.yanlan.preview')))])
+    def test_matching_client(self):self.assertTrue(validate_firebase(self.value()))
+    def test_wrong_client_and_server_credentials_rejected(self):
+        value=self.value();value['client'][0]['client_info']['android_client_info']['package_name']='wrong'
+        with self.assertRaises(ValueError):validate_firebase(value)
+        value=self.value();value['nested']={'private_key':'FICTIONAL-NEVER-A-KEY'}
+        with self.assertRaises(ValueError):validate_firebase(value)
 if __name__=='__main__': unittest.main()

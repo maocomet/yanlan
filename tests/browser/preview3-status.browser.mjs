@@ -9,6 +9,7 @@ try{for(const width of [320,390,768]){
  await p.addScriptTag({content:await readFile('ui/diary/status.js','utf8')});
  await p.evaluate(()=>{window.YanlanStatus.paint();window.YanlanStatus.notice('本地资料已锁定',{label:'解锁',run:()=>window.__unlock=true},{persistent:true});});
  assert.match(await p.locator('[data-cloud-status]').getAttribute('aria-label'),/离线/);checks++;
+ await p.evaluate(()=>window.YanlanStatus.notice('普通错误不能覆盖解锁入口'));
  await p.getByRole('button',{name:'解锁',exact:true}).click();assert.equal(await p.evaluate(()=>window.__unlock),true);checks++;
  const box=await p.locator('#notice').boundingBox();assert.ok(box.y>80&&box.y<140&&box.x>=0&&box.x+box.width<=width);checks++;
  await p.evaluate(()=>{window.YanlanStatus.set('connected');window.YanlanStatus.dismiss();});assert.equal(await p.locator('[data-cloud-status]').getAttribute('aria-label'),'云端已连接');checks++;

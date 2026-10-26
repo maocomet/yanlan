@@ -217,7 +217,7 @@ class YanlanNativePlugin: Plugin() {
         val rows=JSONArray();stats.values.filter{it.totalTimeInForeground>0}.forEach{rows.put(JSONObject().put("package",it.packageName).put("foregroundMs",it.totalTimeInForeground))}
         call.resolve(JSObject().put("from",start).put("to",end).put("apps",rows).put("metric","cumulative_foreground_not_screen_on"))
     }
-    override fun handleOnResume(){notifyListeners("resumed",JSObject())}
+    override fun handleOnResume(){if(::vault.isInitialized&&runCatching{vault.requireUnlocked()}.isFailure){(activity as MainActivity).setContentUnlocked(false);notifyListeners("locked",JSObject())};notifyListeners("resumed",JSObject())}
     override fun handleOnStop(){PushVisibility.currentConversation=null;if(!externalUI){vault.lock();(activity as MainActivity).setContentUnlocked(false);network.cancelAll();notifyListeners("locked",JSObject())}}
     override fun handleOnDestroy(){network.cancelAll();pool.shutdownNow();streams.shutdownNow();vault.close()}
     companion object{

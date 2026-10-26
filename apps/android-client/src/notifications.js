@@ -32,7 +32,7 @@ export function notifications(plugin,host){
    try{
     if(toggle.checked){const permission=await plugin.pushPermission();if(!permission.granted)throw Error('系统通知权限未开启');}
     state=await plugin.pushConfigure({enabled:toggle.checked,privacy:privacy.value});status();
-   }catch{note.textContent=state.firebaseConfigured?'尚未保存；请检查通知权限、网络及后端配置':'此安装包尚未配置 Firebase，普通聊天不受影响';toggle.checked=!!state.enabled;privacy.value=state.privacy||'hidden';}
+   }catch{try{state=await plugin.pushStatus();}catch{/* Keep last observed state when status itself is unavailable. */}note.textContent=state.firebaseConfigured?'尚未保存；请检查通知权限、网络及后端配置':'此安装包尚未配置 Firebase，普通聊天不受影响';toggle.checked=!!state.enabled;privacy.value=state.privacy||'hidden';}
    finally{busy=false;toggle.disabled=false;window.YanlanPencilSwitch?.sync(toggle);}
   }
   toggle.onchange=()=>void save();privacy.addEventListener('change',()=>void save());
