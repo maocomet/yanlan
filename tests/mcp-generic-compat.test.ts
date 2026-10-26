@@ -1,3 +1,4 @@
+import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.6 · MCP 通用兼容验证（顺序书 §5 阶段 6.6，chat_backend_test，fake MCP Server，本地 HTTP）。
  *
@@ -264,6 +265,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
       expect(snap.tools).toEqual([
         ...AVATAR_DECLS,
         expect.objectContaining({ name: 'generic_query', tool_kind: 'mcp', mcp_server_id: mcpServerId }),
+        WAKEUP_DECIDE,
       ]);
 
       // 5) 执行：tools/call → NormalizedToolResult → tool_call 行 tool_kind='mcp'+mcp_server_id completed

@@ -305,7 +305,7 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
     }
   });
 
-  it('GLM 特有敏感拦截：finish_reason=sensitive → generation.error(provider_error)；部分消息保留；无 usage', async () => {
+  it('GLM 特有敏感拦截：finish_reason=sensitive → generation.error(provider_error)；部分消息保留；usage明确不可用', async () => {
     mock = createMockGlmServer({ defaultScenario: 'sensitive', chunkDelayMs: 5 });
     await mock.start();
     const { conv } = await seedChain(mock.baseUrl, 2);
@@ -324,7 +324,7 @@ runIfDb('5.9 · GLM 主链路端到端（fake 端点，chat_backend_test）', ()
       const body = snap.json();
       expect(body.generation.status).toBe('failed');
       expect(body.generation.error.code).toBe('provider_error');
-      expect(body.generation.usage).toBeNull();
+      expect(body.generation.usage).toMatchObject({accuracy:'unavailable',input_tokens:null,output_tokens:null,reasoning_tokens:null,total_tokens:null,cache_read_tokens:null,cache_creation_tokens:null});
 
       const streamRes = await app.inject({
         method: 'GET',

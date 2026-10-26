@@ -2,7 +2,7 @@
 
 本轮基线：`codex/yanlan-quota-fcm-integration` / `effcf85`。仅修改根工程依赖、锁文件、安全回归、扫描脚本与文档；没有修改 PWA UI、Android Preview 3、生产数据库、服务、OAuth 或 Firebase 凭据。
 
-**结论：原 7 项生产 high 包告警及 2 项 critical 包告警的根因已修复。当前扫描生产依赖 0 告警；全量仍有 6 项 moderate 开发工具告警，已逐项保留与评估，不等同于零风险。** 正式发布仍需单独批准；正式备份恢复尚未进行。
+**结论：本开发分支中原 7 项生产 high 包告警及 2 项 critical 包告警的根因已修复。当前扫描生产依赖 0 告警；全量仍有 6 项 moderate 开发工具告警，已逐项保留与评估，不等同于零风险。** 正式发布仍需单独批准；正式备份恢复尚未进行，当前生产旧构建不因本分支修复而自动获得补丁。
 
 ## 证据和可复查方式
 
@@ -23,6 +23,8 @@
 | ajv-formats 3.0.1 | compiler→ajv-formats→Ajv→URI | 没有本批独立 GHSA，经 Ajv/URI 传播 | 不单独换主版本；覆盖实际嵌套 URI |
 | fast-json-stringify 7.0.1 | Fastify 及其序列化 compiler→该库→Ajv／URI | 没有本批独立 GHSA，URI 引用解析链传播；schema 序列化可达 | 不更换序列化主版本，URI 4.x 与嵌套 3.x 均修复 |
 | fast-uri 4.1.2、3.1.5（三份） | 上述校验和序列化链的 URI resolver | 自身 10 个 GHSA；本工程 `src` 无直接 fast-uri import，未发现用它执行外连或作为 SSRF 出口判定。不能把“URI 库可达”直接写成“已证实可 SSRF” | 精确 major-scoped overrides：`fast-uri@^3.0.0=3.1.9`、`fast-uri@^4.0.0=4.2.3` |
+
+上轮 `fixAvailable:false` 只表示 npm 未给当前依赖树生成自动修复方案，不能推出上游没有补丁；本轮按官方 advisory 的首个修复版本和 registry 可用版本逐项核实。
 
 因此本批不是“7 个独立漏洞”，而是 **7 个被标记的包名，归因于 Fastify 7 个、fast-uri 10 个独立 advisory**，再经依赖传播。部分独立 advisory 为 moderate／low，包的 high 是最高严重级别聚合，不代表每条 advisory 都是 high。保留所有原始范围，不隐去较低等级项。
 
@@ -63,7 +65,7 @@
 
 ## CI 两项 critical：工具链真实风险与修复
 
-原路径 **vitest 3.2.7（dev）→tinypool 1.1.1（dev）**；生产 omit-dev 树无二者，src 无导入。npm 的“2 critical”是两个包条目：tinypool 根因及其向 vitest 传播，不能解释成两个生产组件可远程执行。Tinypool 本身有两个独立 GHSA：
+原路径 **vitest 3.2.7（dev）→tinypool 1.1.1（dev）**；生产 omit-dev 树无二者，src 无导入。这不证明旧发布目录的磁盘里没有安装开发包；若目录含全量 node_modules，仍须禁止其测试／开发服务入口对外。建议构建和运行依赖分离并验证 omit-dev 运行包，不能擅自清理当前正式发布目录。npm 的“2 critical”是两个包条目：tinypool 根因及其向 vitest 传播，不能解释成两个生产组件可远程执行。Tinypool 本身有两个独立 GHSA：
 
 - [GHSA-5gmw-xhrv-c9v3](https://github.com/advisories/GHSA-5gmw-xhrv-c9v3)：<=2.1.0，2.1.1 修复。已有原型污染可将 env／execArgv 继承值重新物化成 Worker 自有参数。
 - [GHSA-85c8-ppgw-ccpr](https://github.com/advisories/GHSA-85c8-ppgw-ccpr)：<2.1.2，2.1.2 修复。已有原型污染与自定义 run options 可替换 worker filename。

@@ -44,7 +44,7 @@ let t: TestDb,
   cid: string,
   other: string,
   s: WakeupService,
-  mode: "send" | "silent" | "silent-text" | "missing" | "toolerror" | "hold" = "send",
+  mode: "send" | "silent" | "silent-text" | "missing" | "toolerror" | "hold" | "ordinary-decision" = "send",
   calls = 0;
 const pushDeliveries: Array<{token:string;eventId:string;deviceId:string;title:string;body:string}>=[];
 let pushFailure: Error|undefined;
@@ -163,7 +163,10 @@ beforeEach(async () => {
             (m: { role: string; content: unknown }) =>
               m.role === "tool" && String(m.content).includes('"action"'),
           );
-          if (wake && !decided && mode !== "missing") {
+          if (!wake && mode === "ordinary-decision" && !wire.messages.some((m:{role:string})=>m.role==='tool')) {
+            delta={tool_calls:[{index:0,id:'fictional-untrusted-decision',type:'function',function:{name:'wakeup_decide',arguments:JSON.stringify({action:'send'})}}]};
+            finish='tool_calls';
+          } else if (wake && !decided && mode !== "missing") {
             delta = {
               tool_calls: [
                 {
@@ -862,4 +865,12 @@ it('ordinary completed replies enqueue once; observed read suppresses delivery a
 it('unseen ordinary reply uses same outbox, default hidden content and no replay or paid retry',async()=>{
  await registerPush();await chat('FICTIONAL unseen request');const ps=getAndroidPush(app)!.service;const before=calls;await ps.tick(new Date(Date.now()+3000));await ps.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(1);expect(pushDeliveries[0].body).not.toContain('虚构正常回复');expect(calls).toBe(before);
  await call('GET','/conversations/'+cid);await call('GET','/android-push/unread');expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(1);
+});
+
+it('normal chat cannot execute a background wake decision even when its declaration is visible',async()=>{
+ mode='ordinary-decision';const generation=await chat('FICTIONAL ordinary conversation');
+ expect((await new GenerationRepository(t.db).findById(generation))?.runtimeSnapshot).not.toHaveProperty('wakeup');
+ const rows=(await t.pool.query("SELECT status,error_code FROM tool_call WHERE generation_id=$1 AND tool_name='wakeup_decide'",[generation])).rows;
+ expect(rows).toEqual([{status:'failed',error_code:'tool_error'}]);
+ expect((await t.pool.query('SELECT count(*)::int n FROM wakeup_run_v1')).rows[0].n).toBe(0);
 });

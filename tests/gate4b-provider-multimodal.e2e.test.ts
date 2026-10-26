@@ -361,8 +361,8 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
     }
   });
 
-  it('DeepSeek 不支持图片 → 本地 422 unsupported_attachment，上游调用 0', { timeout: 120_000 }, async () => {
-    // 统计出站：即使 runtime 被调用也会打到本 mock；deepseek 官方契约仅字符串文本 → 必须本地失败。
+  it('DeepSeek 不支持图片 → 明确占位并继续生成，原始附件仍可读取', { timeout: 120_000 }, async () => {
+    // 当前批准的兼容策略：仅向模型发送明确占位，绝不谎称已看图或发送二进制。
     const server = createMockOpenRouterServer({ content: 'unused' });
     orMock = server;
     await server.start();
@@ -374,25 +374,27 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
       await seedRuntime(agent.id, { provider: 'deepseek', baseUrl: server.baseUrl, capabilities: { image: true } });
       const conv = await seedConversation(agent.id);
       const imgId = await upload(app, MIN_PNG, 'photo.png', 'image/png');
-      await postMessage(app, conv.id, '看图', [imgId]);
+      const msg=await postMessage(app, conv.id, '看图', [imgId]);
 
       const genRes = await postGeneration(app, conv.id);
-      expect(genRes.statusCode).toBe(422);
-      const err = (genRes.json() as { error: { code: string; user_message?: string } }).error;
-      expect(err.code).toBe('unsupported_attachment');
-      expect(err.user_message).toContain('photo.png');
-      expect(err.user_message).toContain('图片');
-
-      // 本地快速失败：上游调用 0、无 Generation 落库
-      expect(server.requests).toHaveLength(0);
-      const gens = await new GenerationRepository(t.db).findByStatus(
-        ['pending', 'running', 'streaming', 'completed', 'failed', 'aborted'],
-        { limit: 100 },
-      );
-      expect(gens.items).toHaveLength(0);
-      // 附件上传已完成（可下载，字节经受鉴权端点读取），但消息不被回答。
+      expect(genRes.statusCode).toBe(202);
+      const genId=genRes.json().generation.generation_id;
+      await waitGenerationTerminal(genId);
+      expect((await new GenerationRepository(t.db).findById(genId))?.status).toBe('completed');
+      expect(server.requests).toHaveLength(1);
+      const sent=JSON.stringify(server.requests[0]!.body);
+      expect(sent).toContain('photo.png');
+      expect(sent).toContain('无法读取此附件');
+      expect(sent).not.toContain('data:image');
+      expect(sent).not.toContain(MIN_PNG.toString('base64'));
+      const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(genId);
+      expect(links).toHaveLength(1);
+      expect(links[0]!.snapshot).toMatchObject({message_id:msg.id});
+      // 上传原件仍受鉴权保护，模型收到占位不代表原件已删除或读取。
       const content = await app.inject({ method: 'GET', url: `/api/v1/attachments/${imgId}/content`, headers: AUTH });
       expect(content.statusCode).toBe(200);
+      expect(content.rawPayload.equals(MIN_PNG)).toBe(true);
+      expect((await app.inject({method:'GET',url:`/api/v1/attachments/${imgId}/content`})).statusCode).toBe(401);
     } finally {
       await app.close();
     }
