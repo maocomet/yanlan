@@ -6,10 +6,11 @@ export function notifications(plugin,host){
   pending.add(eventId);
   try{
    const {event}=await plugin.pushEvent({eventId,opened:open});
+   if(!host.ready())return;
    if(event.already_read&&!open)return;
    if(event.source==='test'){host.message('测试通知已收到');if(open)await plugin.pushConsume({eventId});return;}
    if(open){await window.YanlanDiaryLive.nativeOpenNotification(event);await plugin.pushConsume({eventId});}
-   else {if(window.YanlanDiaryLive.nativeContext()?.cid===event.conversation_id){await window.YanlanDiaryLive.refreshVisibleChat?.(event.conversation_id);await new Promise(r=>setTimeout(r,800));if(window.YanlanNewMessages?.isRead(event.conversation_id,event.last_message_seq))return;}host.message('有一条新的伙伴消息',{label:'查看',run:()=>void handle(eventId,true)});}
+   else {if(window.YanlanDiaryLive.nativeContext()?.cid===event.conversation_id){await window.YanlanDiaryLive.refreshVisibleChat?.(event.conversation_id);await new Promise(r=>setTimeout(r,800));if(window.YanlanNewMessages?.isRead(event.conversation_id,event.last_message_seq))return;}if(window.YanlanNewMessages&&!window.YanlanNewMessages.shouldRemind(event.conversation_id,event.last_message_seq))return;host.message('有一条新的伙伴消息',{label:'查看',run:()=>void handle(eventId,true)});}
   }catch{host.message('通知暂未同步，聊天记录仍保留在云端');}
   finally{pending.delete(eventId);}
  }

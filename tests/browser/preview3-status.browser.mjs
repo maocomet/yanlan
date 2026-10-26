@@ -20,5 +20,6 @@ try{for(const width of [320,390,768]){
  await p.waitForFunction(()=>window.__writes.length===1);assert.equal(await p.evaluate(()=>window.YanlanNewMessages.isRead('conversation',2)),true);checks++;
  await p.evaluate(()=>window.YanlanNewMessages.poll());assert.equal(await p.locator('.unread-badge').innerText(),'1');checks++;
  await p.evaluate(()=>{window.YanlanNewMessages.reset();window.YanlanStatus.set('offline');});assert.equal(await p.evaluate(()=>window.YanlanNewMessages.isRead('conversation',2)),false);checks++;
+ assert.equal(await p.evaluate(()=>window.YanlanNewMessages.shouldRemind('another',4)),true);checks++;assert.equal(await p.evaluate(()=>window.YanlanNewMessages.shouldRemind('another',4)),false);checks++;
  await p.close();
 }console.log('PASS Preview3 shared notice/status/visible-read browser checks:',checks);}finally{await browser.close();}
