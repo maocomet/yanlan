@@ -1367,7 +1367,7 @@
         row("Skill", "共享文档库，伙伴独立授权", "skills") +
         row("文件存储", "附件用量与文件清理", "storage") +
         row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
-        `<details class="paper-fold application-info"><summary>应用信息</summary><div data-application-info></div></details>`,
+        `<details class="paper-fold application-info"><summary>应用信息</summary><div class="paper-fold-body" data-application-info></div></details>`,
     );
   }
   function storage() { return page("文件存储", "", '<div data-storage-page role="status">正在读取附件存储…</div>'); }

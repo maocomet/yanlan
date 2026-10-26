@@ -190,3 +190,11 @@ body[data-mode="live"] .composer-note {
 #notice.visible { pointer-events: auto; }
 
 .read-marker{display:block;height:1px;width:1px;pointer-events:none}.unread-badge{color:var(--muted);font-size:11px;margin-left:6px}
+
+.application-info .fineprint{font-family:inherit;font-size:.8rem;line-height:1.6}
+@supports(interpolate-size:allow-keywords){
+ .application-info{interpolate-size:allow-keywords}
+ .application-info::details-content{block-size:0;opacity:0;overflow:clip;transition:block-size .24s ease,opacity .2s ease,content-visibility .24s allow-discrete}
+ .application-info[open]::details-content{block-size:auto;opacity:1}
+}
+@media(prefers-reduced-motion:reduce){.application-info::details-content{transition:none}}
