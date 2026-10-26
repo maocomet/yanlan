@@ -64,7 +64,7 @@ export class AndroidPushService {
   if(!['received','displayed','opened'].includes(state))throw bad();
   const column=sql.raw(state+'_at');await this.db.execute(sql`UPDATE android_push_outbox_v1 o SET ${column}=coalesce(${column},now()),updated_at=now() FROM android_push_device_v1 d WHERE o.event_id=${id} AND o.device_id=${deviceId} AND d.id=o.device_id AND d.session_id=${session.id} AND d.owner_id=${session.userId}`);return {recorded:true};
  }
- async statuses(userId:string,runId:string){return (await this.db.execute(sql`SELECT o.status,o.attempts,o.error_code,o.accepted_at,o.received_at,o.displayed_at,o.opened_at FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.owner_id=${userId} AND e.wakeup_run_id=${runId} ORDER BY o.created_at LIMIT 32`)).rows;}
+ async statuses(userId:string,runId:string){if(!this.enabled)return [];return (await this.db.execute(sql`SELECT o.status,o.attempts,o.error_code,o.accepted_at,o.received_at,o.displayed_at,o.opened_at FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.owner_id=${userId} AND e.wakeup_run_id=${runId} ORDER BY o.created_at LIMIT 32`)).rows;}
  async tick(now=new Date()){
   if(!this.enabled||!this.sender.available)return;
   const row=await this.db.transaction(async tx=>{

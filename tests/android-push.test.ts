@@ -10,3 +10,12 @@ describe('official FCM adapter without credentials or live network',()=>{
  it('uses registration token HTTP-v1 data payload, bounded TTL and no remote navigation URL',async()=>{sdk.send.mockResolvedValue('fiction-fcm-response');await expect(new FirebasePushSender('fiction',true).send(envelope)).resolves.toBe('fiction-fcm-response');const payload=sdk.send.mock.calls[0][0];expect(payload).toEqual({token:envelope.token,data:{event_id:envelope.eventId,device_id:envelope.deviceId,kind:'yanlan_wakeup',title:'檐岚',body:envelope.body,conversation_id:envelope.conversationId},android:{priority:'high',ttl:3600000,collapseKey:envelope.eventId}});expect(payload.notification).toBeUndefined();});
  it.each([['messaging/registration-token-not-registered','token_unregistered',true,true],['messaging/authentication-error','fcm_configuration_or_payload',true,false],['messaging/server-unavailable','fcm_unavailable',false,false]])('maps %s to safe code only',async(code,mapped,permanent,invalidToken)=>{sdk.send.mockRejectedValue({code,message:'fiction private upstream detail'});await expect(new FirebasePushSender('fiction',true).send(envelope)).rejects.toMatchObject({code:mapped,permanent,invalidToken,message:'Notification send failed'});});
 });
+
+it('disabled notification status and wake completion never query additive tables on legacy deployments',async()=>{
+ const {AndroidPushService}=await import('../src/android-push/service.js');
+ const execute=vi.fn(()=>{throw Error('No notification schema in legacy fixture');});
+ const db={execute} as unknown as import('../src/db/db.js').Database;
+ const secrets={} as import('../src/secret/SecretStore.js').SecretStore;
+ const service=new AndroidPushService(db,secrets,{available:true,send:sdk.send},false);
+ expect(await service.statuses('fiction-user','fiction-run')).toEqual([]);await service.enqueueWake(db,'fiction-run');await service.tick();expect(execute).not.toHaveBeenCalled();
+});
