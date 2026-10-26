@@ -23,15 +23,16 @@ import okio.buffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-@CapacitorPlugin(name="YanlanNative")
+@CapacitorPlugin(name="YanlanNative",permissions=[com.getcapacitor.annotation.Permission(alias="notifications",strings=[android.Manifest.permission.POST_NOTIFICATIONS])])
 class YanlanNativePlugin: Plugin() {
     private var externalUI = false
     private val pool=Executors.newFixedThreadPool(4)
     private val streams=Executors.newFixedThreadPool(4)
     lateinit var vault: LocalVault
+    lateinit var push:PushController
     lateinit var files: NativeFiles
     lateinit var network: NativeNetwork
-    override fun load() { vault=LocalVault(context);network=NativeNetwork(vault);files=NativeFiles(context,vault,network) }
+    override fun load() { vault=LocalVault(context);network=NativeNetwork(vault);files=NativeFiles(context,vault,network);push=PushController(context,network);PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))} }
     private fun task(call: PluginCall, executor: java.util.concurrent.ExecutorService = pool, fn: ()->Unit) { executor.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
     @PluginMethod fun unlock(call: PluginCall) {
         val manager=context.getSystemService(KeyguardManager::class.java)
@@ -56,6 +57,7 @@ class YanlanNativePlugin: Plugin() {
     }
     @PluginMethod fun request(call: PluginCall)=task(call){
         val r=network.request(call.getString("id")?:UUID.randomUUID().toString(),call.getString("path")?:error("path"),call.getString("method")?:"GET",call.getObject("headers")?:JSObject(),call.getString("body"))
+        if((r.optInt("status")==401)||(call.getString("path")=="/api/v1/auth/logout"&&r.optInt("status")in 200..299))push.stop()
         call.resolve(JSObject(r.toString()))
     }
     @PluginMethod fun cancel(call: PluginCall){call.getString("id")?.let{network.cancellations.cancel(it)};call.resolve()}
@@ -82,6 +84,24 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun pickFile(call: PluginCall){
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         externalUI=true;startActivityForResult(call,intent,"fileResult")
+    }
+    @PluginMethod fun pickImage(call:PluginCall){
+        val intent=if(android.os.Build.VERSION.SDK_INT>=33)Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*") else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        externalUI=true;startActivityForResult(call,intent,"fileResult")
+    }
+    @PluginMethod fun capturePhoto(call:PluginCall)=task(call){
+        files.recoverCamera();val name="capture-"+UUID.randomUUID().toString()+".jpg";val dir=File(context.cacheDir,"explicit-share").apply{mkdirs()};val target=File(dir,name);target.createNewFile()
+        vault.put("camera.pending",JSONObject().put("name",name).toString());call.data.put("captureName",name)
+        val uri=androidx.core.content.FileProvider.getUriForFile(context,context.packageName+".fileprovider",target)
+        val intent=Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT,uri).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData=android.content.ClipData.newRawUri("capture",uri)
+        activity.runOnUiThread{externalUI=true;startActivityForResult(call,intent,"photoResult")}
+    }
+    @ActivityCallback private fun photoResult(call:PluginCall?,result:ActivityResult){
+        externalUI=false;if(call==null)return
+        task(call){val name=call.getString("captureName")?:error("capture");require(Regex("capture-[a-zA-Z0-9-]+\\.jpg").matches(name));val file=File(context.cacheDir,"explicit-share/$name")
+        if(result.resultCode!=Activity.RESULT_OK){file.delete();vault.put("camera.pending","null");call.reject("拍照已取消","CANCELLED");return@task}
+        val saved=files.stage(file.inputStream().use{readLimited(it,NativeFiles.MAX_BYTES)},"照片.jpg","image/jpeg","pending-files");vault.put("camera.pending","null");file.delete();call.resolve(JSObject(saved.toString()))}
     }
     @ActivityCallback private fun fileResult(call: PluginCall?, result: ActivityResult){
         externalUI=false
@@ -117,7 +137,7 @@ class YanlanNativePlugin: Plugin() {
             }
         }
         val req=Request.Builder().url(NetworkPolicy.ORIGIN+path).header("Idempotency-Key",key).post(progressBody).build()
-        val native=network.client.newCall(req);network.calls[id]=native;network.cancellations.track(id){native.cancel()}
+        val native=network.client.newBuilder().callTimeout(5,TimeUnit.MINUTES).readTimeout(2,TimeUnit.MINUTES).build().newCall(req);network.calls[id]=native;network.cancellations.track(id){native.cancel()}
         try{native.execute().use{r->val text=r.body?.byteStream()?.use{String(readLimited(it,1024*1024))}?:"";vault.put("transfer:$fileId",JSONObject().put("fileId",fileId).put("path",path).put("key",key).put("status",if(r.isSuccessful)"confirmed" else "rejected").toString());call.resolve(JSObject().put("status",r.code).put("body",text))}}
         finally{network.calls.remove(id);network.cancellations.finish(id)}
     }
@@ -144,6 +164,19 @@ class YanlanNativePlugin: Plugin() {
             uris.forEachIndexed{i,uri->val key="share.import:$receipt:$i";val old=vault.get(key);val file=if(old!=null)JSONObject(old)else files.stage(uri).also{vault.put(key,it.toString())};rows.put(file)}
         };call.resolve(JSObject().put("files",rows))
     }
+    @PluginMethod fun pushContext(call:PluginCall){val id=call.getString("conversationId");PushVisibility.currentConversation=if(id!=null&&PushPolicy.validId(id))id else null;call.resolve()}
+    @PluginMethod fun pushStatus(call:PluginCall)=task(call){call.resolve(JSObject(push.status().toString()))}
+    @PluginMethod fun pushConfigure(call:PluginCall)=task(call){val result=push.configure(call.getBoolean("enabled")?:false,call.getString("privacy")?:"hidden");PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))};call.resolve(JSObject(result.toString()))}
+    @PluginMethod fun pushTest(call:PluginCall)=task(call){call.resolve(JSObject(push.test().toString()))}
+    @PluginMethod fun pushEvent(call:PluginCall)=task(call){call.resolve(JSObject(push.event(call.getString("eventId")?:error("id"),call.getBoolean("opened")?:false).toString()))}
+    @PluginMethod fun pushFlush(call:PluginCall)=task(call){push.flushReceipts();call.resolve()}
+    @PluginMethod fun pushPending(call:PluginCall)=task(call){val id=activity.intent.getStringExtra("yanlan.notification.event");call.resolve(JSObject().put("eventId",if(push.store.get().optBoolean("enabled")&&id!=null&&PushPolicy.validId(id))id else null))}
+    @PluginMethod fun pushConsume(call:PluginCall){if(activity.intent.getStringExtra("yanlan.notification.event")==call.getString("eventId"))activity.intent.removeExtra("yanlan.notification.event");call.resolve()}
+    @PluginMethod fun pushPermission(call:PluginCall){
+        YanlanMessagingService.createChannel(context)
+        if(android.os.Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED)requestPermissionForAlias("notifications",call,"pushPermissionResult") else call.resolve(JSObject().put("granted",androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()))
+    }
+    @com.getcapacitor.annotation.PermissionCallback private fun pushPermissionResult(call:PluginCall){call.resolve(JSObject().put("granted",androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()))}
     @PluginMethod fun pendingOperations(call: PluginCall)=task(call){call.resolve(JSObject().put("operations",vault.journal("operations")))}
     @PluginMethod fun storageInfo(call: PluginCall)=task(call){vault.requireUnlocked();call.resolve(JSObject().put("databaseBytes",vault.privateBytes()).put("cacheBytes",File(context.cacheDir,"media").walkTopDown().filter{it.isFile}.sumOf{it.length()}).put("pendingFileBytes",File(context.filesDir,"pending-files").walkTopDown().filter{it.isFile}.sumOf{it.length()}))}
     @PluginMethod fun clearCache(call: PluginCall)=task(call){vault.requireUnlocked();File(context.cacheDir,"media").deleteRecursively();call.resolve()}
@@ -175,7 +208,7 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("from",start).put("to",end).put("apps",rows).put("metric","cumulative_foreground_not_screen_on"))
     }
     override fun handleOnResume(){notifyListeners("resumed",JSObject())}
-    override fun handleOnStop(){if(!externalUI){vault.lock();network.cancelAll();notifyListeners("locked",JSObject())}}
+    override fun handleOnStop(){PushVisibility.currentConversation=null;if(!externalUI){vault.lock();network.cancelAll();notifyListeners("locked",JSObject())}}
     override fun handleOnDestroy(){network.cancelAll();pool.shutdownNow();streams.shutdownNow();vault.close()}
     companion object{
         fun readLimited(input:java.io.InputStream,limit:Int):ByteArray{val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192);while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=limit){"FILE_TOO_LARGE"};out.write(b,0,n)};return out.toByteArray()}

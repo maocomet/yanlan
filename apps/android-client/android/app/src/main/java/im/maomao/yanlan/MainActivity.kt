@@ -6,6 +6,8 @@ import androidx.activity.OnBackPressedCallback
 import com.getcapacitor.BridgeActivity
 
 class MainActivity: BridgeActivity() {
+    override fun onResume(){super.onResume();PushVisibility.foreground=true}
+    override fun onPause(){PushVisibility.foreground=false;super.onPause()}
     var shareReceiptId=java.util.UUID.randomUUID().toString()
     override fun onSaveInstanceState(outState:Bundle){outState.putString("yanlan.share.receipt",shareReceiptId);super.onSaveInstanceState(outState)}
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);shareReceiptId=java.util.UUID.randomUUID().toString()}

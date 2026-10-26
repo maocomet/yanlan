@@ -25,7 +25,7 @@ class NativeFiles(private val context:Context,private val vault:LocalVault,priva
     }
     private fun summary(meta:JSONObject)=JSONObject().put("nativeFileId",meta.getString("id")).put("name",meta.getString("name")).put("mime",meta.getString("mime")).put("size",meta.getInt("size")).put("kind",meta.getString("kind"))
     fun list():JSONArray{
-        vault.requireUnlocked();val out=JSONArray()
+        vault.requireUnlocked();recoverCamera();val out=JSONArray()
         for(kind in listOf("pending-files","downloads"))File(context.filesDir,kind).listFiles().orEmpty().filter{runCatching{UUID.fromString(it.name)}.isSuccess}.forEach{f->
             val m=vault.get("file:${f.name}")?.let{JSONObject(it)}?:return@forEach
             // Phase-1 files had no id/kind in metadata; enrich only the local index.
@@ -40,8 +40,18 @@ class NativeFiles(private val context:Context,private val vault:LocalVault,priva
             require(r.isSuccessful){"DOWNLOAD_HTTP_${r.code}"}
             val type=r.header("Content-Type")?.substringBefore(';')?:"application/octet-stream"
             val content=r.body?:error("No file");val bytes=content.byteStream().use{YanlanNativePlugin.readLimited(it,MAX_BYTES)}
-            stage(bytes,"附件-"+path.split('/')[4],type,"downloads")
+            val disposition=r.header("Content-Disposition").orEmpty().take(2000)
+            val encoded=Regex("filename\\*=UTF-8''([^;]+)",RegexOption.IGNORE_CASE).find(disposition)?.groupValues?.get(1)
+            val name=if(encoded!=null)runCatching{java.net.URLDecoder.decode(encoded,"UTF-8")}.getOrNull() else Regex("filename=\"?([^;\"]+)",RegexOption.IGNORE_CASE).find(disposition)?.groupValues?.get(1)
+            stage(bytes,name?:"附件-"+path.split('/')[4],type,"downloads")
         };vault.put(key,body.getString("nativeFileId"));return body
+    }
+    fun recoverCamera(){
+        val raw=vault.get("camera.pending");if(raw==null||raw=="null")return
+        val name=JSONObject(raw).getString("name");require(Regex("capture-[a-zA-Z0-9-]+\\.jpg").matches(name))
+        val temp=File(context.cacheDir,"explicit-share/$name");if(!temp.isFile||temp.length()==0L)return
+        stage(temp.inputStream().use{YanlanNativePlugin.readLimited(it,MAX_BYTES)},"照片.jpg","image/jpeg","pending-files")
+        vault.put("camera.pending","null");temp.delete()
     }
     fun metadata(id:String):JSONObject{require(UUID.fromString(id).toString()==id);val m=JSONObject(vault.get("file:$id")?:error("Unknown file"));if(!m.has("kind"))m.put("kind","pending-files");return m}
     fun bytes(id:String):ByteArray{val m=metadata(id);return vault.decrypt("file:$id",File(context.filesDir,m.getString("kind")+"/"+id).readBytes())}
