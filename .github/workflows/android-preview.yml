@@ -7,7 +7,7 @@ on:
         required: true
         type: number
 permissions:
-  contents: read
+  contents: write
   actions: read
 concurrency:
   group: yanlan-fixed-preview
@@ -40,31 +40,55 @@ jobs:
           YANLAN_TEST_STORE_PASSWORD: ${{ secrets.ANDROID_TEST_STORE_PASSWORD }}
           YANLAN_TEST_KEY_ALIAS: ${{ secrets.ANDROID_TEST_KEY_ALIAS }}
           YANLAN_TEST_KEY_PASSWORD: ${{ secrets.ANDROID_TEST_KEY_PASSWORD }}
-          EXPECTED_CERT: ${{ secrets.ANDROID_TEST_CERT_SHA256 }}
+          YANLAN_TEST_CERT_SHA256: ${{ secrets.ANDROID_TEST_CERT_SHA256 }}
+          FIREBASE_CONFIG_B64: ${{ secrets.ANDROID_FIREBASE_GOOGLE_SERVICES_BASE64 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           LAST_VERSION_CODE: ${{ vars.ANDROID_TEST_LAST_VERSION_CODE }}
           NEXT_VERSION_CODE: ${{ inputs.version_code }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_B64" && test -n "$EXPECTED_CERT" && test -n "$LAST_VERSION_CODE"
+          test -n "$KEYSTORE_B64" && test -n "$YANLAN_TEST_CERT_SHA256" && test -n "$LAST_VERSION_CODE"
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          python3 apps/android-client/scripts/preview-history.py > android-preview-upgrade.json
           test "$NEXT_VERSION_CODE" -gt "$LAST_VERSION_CODE"
           umask 077
-          trap 'rm -f "$YANLAN_TEST_KEYSTORE"' EXIT
+          trap 'rm -f "$YANLAN_TEST_KEYSTORE" "$GITHUB_WORKSPACE/apps/android-client/android/app/src/preview/google-services.json"' EXIT
+          if [ -n "$FIREBASE_CONFIG_B64" ]; then
+            mkdir -p apps/android-client/android/app/src/preview
+            printf '%s' "$FIREBASE_CONFIG_B64" | base64 --decode > apps/android-client/android/app/src/preview/google-services.json
+          fi
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$YANLAN_TEST_KEYSTORE"
           cd apps/android-client/android
-          ./gradlew :app:assemblePreviewRelease -PyanlanVersionCode="$NEXT_VERSION_CODE" --no-daemon --max-workers=2
+          ./gradlew :app:testDevelopmentDebugUnitTest :app:lintPreviewRelease :app:assemblePreviewRelease -PyanlanVersionCode="$NEXT_VERSION_CODE" --no-daemon --max-workers=2
           cd ../../..
           python3 apps/android-client/scripts/apk-report.py apps/android-client/android/app/build/outputs/apk/preview/release/app-preview-release.apk > android-preview-report.json
           python3 - <<'PY'
           import json,os
           r=json.load(open('android-preview-report.json'))
-          assert r['certificate_sha256'].lower().replace(':','')==os.environ['EXPECTED_CERT'].lower().replace(':','')
-          assert "im.maomao.yanlan.preview" in r['package']
+          assert r['certificate_sha256'].lower().replace(':','')==os.environ['YANLAN_TEST_CERT_SHA256'].lower().replace(':','')
+          assert r['application_id']=='im.maomao.yanlan.preview'
+          assert r['version_code']==int(os.environ['NEXT_VERSION_CODE'])
           PY
+      - name: Retain private Preview identity ledger and APK (unpublished draft only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          NEXT_VERSION_CODE: ${{ inputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          echo '固定签名 Preview 内测；未经真机验收，不是正式发布。身份、版本和 APK 哈希见 JSON。' > android-preview-notes.md
+          gh release create "android-preview-$NEXT_VERSION_CODE-$BUILD_SHA" --target "$BUILD_SHA" --draft --prerelease --title "檐岚 Preview $NEXT_VERSION_CODE" --notes-file android-preview-notes.md apps/android-client/android/app/build/outputs/apk/preview/release/app-preview-release.apk android-preview-report.json android-preview-upgrade.json
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: yanlan-fixed-preview-${{ inputs.version_code }}-${{ github.sha }}
           path: |
             apps/android-client/android/app/build/outputs/apk/preview/release/*.apk
             android-preview-report.json
+            android-preview-upgrade.json
           retention-days: 14

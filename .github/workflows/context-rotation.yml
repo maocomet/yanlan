@@ -1,7 +1,7 @@
 name: Context rotation and memory review v1
 on:
   push:
-    branches: ['codex/yanlan-wakeup-isolation-subscription-quota', 'codex/yanlan-paper-settings-splash-ui', 'codex/yanlan-wakeup-mode-first-ui', 'codex/yanlan-scheduled-wakeup-v1', 'codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify', 'codex/yanlan-rotation-100k-opus55', 'codex/yanlan-diagnostic-details-v1', 'codex/yanlan-claude-thinking-summary-fix']
+    branches: ['codex/yanlan-android-preview-phase2', 'codex/yanlan-wakeup-isolation-subscription-quota', 'codex/yanlan-paper-settings-splash-ui', 'codex/yanlan-wakeup-mode-first-ui', 'codex/yanlan-scheduled-wakeup-v1', 'codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify', 'codex/yanlan-rotation-100k-opus55', 'codex/yanlan-diagnostic-details-v1', 'codex/yanlan-claude-thinking-summary-fix']
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,3 +59,6 @@ jobs:
       - name: Check Android bundled resources and JS bridge policy without building or publishing an APK
         run: npm ci --ignore-scripts && npm run assets && npm test
         working-directory: apps/android-client
+
+      - name: Android local UI and native notification bridge browser mocks
+        run: node apps/android-client/test/offline-browser.mjs && node apps/android-client/test/notifications-browser.mjs

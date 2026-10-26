@@ -8,7 +8,7 @@ android {
         applicationId "im.maomao.yanlan"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "1")
+        versionCode Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "2")
         versionName "0.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -19,8 +19,8 @@ android {
     }
     flavorDimensions += "channel"
     productFlavors {
-        development { dimension "channel"; applicationIdSuffix ".debug"; resValue "string", "app_name", "檐岚 Debug" }
-        preview { dimension "channel"; applicationIdSuffix ".preview"; resValue "string", "app_name", "檐岚 内测" }
+        development { dimension "channel"; versionNameSuffix "-debug.2"; applicationIdSuffix ".debug"; resValue "string", "app_name", "檐岚 Debug" }
+        preview { dimension "channel"; versionNameSuffix "-preview."+(project.findProperty("yanlanVersionCode") ?: "2"); applicationIdSuffix ".preview"; resValue "string", "app_name", "檐岚 内测" }
         production { dimension "channel"; resValue "string", "app_name", "檐岚" }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_21; targetCompatibility JavaVersion.VERSION_21 }
@@ -37,11 +37,13 @@ android {
     }
     productFlavors.preview.signingConfig = signingConfigs.fixedPreview
     gradle.taskGraph.whenReady { graph ->
+        if(graph.allTasks.any { it.name.toLowerCase().contains("previewdebug") }) throw new GradleException("Preview requires fixed Release signing; use developmentDebug for ordinary debug")
+        if(graph.allTasks.any { it.name.toLowerCase().contains("production") }) throw new GradleException("Production signing/release needs separate authorization")
         if (graph.allTasks.any { it.name.toLowerCase().contains("previewrelease") }) {
-            ["YANLAN_TEST_KEYSTORE","YANLAN_TEST_STORE_PASSWORD","YANLAN_TEST_KEY_ALIAS","YANLAN_TEST_KEY_PASSWORD"].each {
+            ["YANLAN_TEST_KEYSTORE","YANLAN_TEST_STORE_PASSWORD","YANLAN_TEST_KEY_ALIAS","YANLAN_TEST_KEY_PASSWORD","YANLAN_TEST_CERT_SHA256"].each {
                 if (!System.getenv(it)) throw new GradleException("Fixed preview signing is not provisioned; refusing an ephemeral identity")
             }
-            if (Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "1") <= 1)
+            if (Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "2") <= 1)
                 throw new GradleException("Preview versionCode must exceed the initial debug candidate")
         }
     }
@@ -62,6 +64,7 @@ repositories {
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    implementation "com.google.firebase:firebase-messaging:26.0.1"
     implementation "androidx.work:work-runtime-ktx:2.10.5"
 
     implementation fileTree(include: ['*.jar'], dir: 'libs')
@@ -77,11 +80,10 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+// Configuration belongs to the user-provisioned flavor, not the repository.
+if (file('google-services.json').exists() || file('src/preview/google-services.json').exists() || file('src/development/google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+    tasks.configureEach { task ->
+        if (task.name.contains('Development') && task.name.endsWith('GoogleServices') && !file('google-services.json').exists() && !file('src/development/google-services.json').exists()) task.enabled=false
     }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }

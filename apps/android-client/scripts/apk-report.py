@@ -15,7 +15,7 @@ def main():
     badging=subprocess.check_output([str(tools/'aapt'),'dump','badging',str(apk)],text=True).splitlines()[0]
     with zipfile.ZipFile(apk) as z:
         source=json.loads(z.read('assets/public/asset-manifest.json'))
-    print(json.dumps({'commit':source['commit'],'apk':apk.name,'sha256':hashlib.sha256(apk.read_bytes()).hexdigest(),'certificate_sha256':signing_digest(verify),'package':badging,'channel':'fixed-preview' if 'preview-release' in apk.name else 'ordinary-debug-NOT-stable-preview'},ensure_ascii=False,indent=2))
+    print(json.dumps({'commit':source['commit'],'apk':apk.name,'sha256':hashlib.sha256(apk.read_bytes()).hexdigest(),'certificate_sha256':signing_digest(verify),'package':badging,'application_id':re.search(r"name='([^']+)'",badging).group(1),'version_code':int(re.search(r"versionCode='(\d+)'",badging).group(1)),'version_name':re.search(r"versionName='([^']+)'",badging).group(1),'channel':'fixed-preview' if 'preview-release' in apk.name else 'ordinary-debug-NOT-stable-preview'},ensure_ascii=False,indent=2))
 
 if __name__=='__main__':
     main()
