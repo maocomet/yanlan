@@ -49,6 +49,19 @@
     "all_high": 0,
     "all_critical": 0,
     "all_moderate_dev_findings": 6,
-    "production_changed": false
+    "production_changed": false,
+    "scope": "candidate root backend lockfile, not deployed modules or nested Android project",
+    "tested_sha": "a1910ded1998bdc5b8f218711bbdbefeb87f5f76",
+    "ci_run": 40417958386,
+    "ci_conclusion": "success",
+    "full_test_files": 168,
+    "full_tests_passed": 1665,
+    "remaining_conditions": [
+      "separate_production_approval",
+      "consistent_production_backup_restore",
+      "verified_same_account_quota_authorization",
+      "server_only_firebase_credentials",
+      "patched_dependency_rollback_artifact_verification"
+    ]
   }
 }
