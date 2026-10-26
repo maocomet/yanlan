@@ -27,3 +27,17 @@
 @media(prefers-reduced-motion:no-preference){.paper-choice[open] > .paper-choices,.paper-fold[open] > .paper-fold-body { animation:paper-unfold .22s ease-out; }@keyframes paper-unfold {from{opacity:.4;transform:translateY(-2px)}to{opacity:1;transform:none}}}
 .paper-settings .paper-switch-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:44px;padding:.65rem 0}
 .paper-settings .paper-switch-row label{display:inline-flex;margin:0;flex:0 0 auto}
+
+/* A quiet pencil track, never a guessed zero when subscription data is absent. */
+.subscription-quota { margin-top: 1.5rem; padding-top: .5rem; }
+.quota-heading, .quota-label { display:flex; align-items:center; justify-content:space-between; gap:.75rem; }
+.quota-heading { color:var(--muted, #77746e); font-size:.85rem; }
+.quota-heading button { background:transparent; border:0; padding:.45rem; color:inherit; font:inherit; }
+.quota-heading button:focus-visible { outline:1px dashed currentColor; outline-offset:2px; }
+.quota-row { margin:1rem 0; }
+.quota-label { font-size:.9rem; }
+.quota-track { height:9px; margin:.5rem 0; overflow:hidden; border:1px solid #a7a298; border-radius:48% 44% 46% 42% / 4px 5px 4px 5px; background:repeating-linear-gradient(135deg,transparent 0 4px,#8e8b8010 4px 5px); }
+.quota-track > span { display:block; height:100%; background:repeating-linear-gradient(135deg,#b0bca0 0 3px,#a3b192 3px 4px); transition:width .25s ease; }
+.quota-unknown { opacity:.45; }
+.quota-row small { color:var(--muted, #77746e); font-size:.72rem; }
+@media (prefers-reduced-motion:reduce) { .quota-track > span { transition:none; } }

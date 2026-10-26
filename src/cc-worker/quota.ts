@@ -47,7 +47,7 @@ export function parseQuota(payload: unknown, observedAt = new Date()): QuotaSnap
     window.usedPercentage = nullableFinite(source.usedPercentage ?? source.used_percentage ?? source.utilization);
     window.remainingPercentage = nullableFinite(source.remainingPercentage ?? source.remaining_percentage)
       ?? (window.usedPercentage === undefined || window.usedPercentage === null ? undefined : Math.max(0, 100 - window.usedPercentage));
-    window.resetsAt = nullableString(source.resetsAt ?? source.reset_at);
+    window.resetsAt = nullableString(source.resetsAt ?? source.resets_at ?? source.reset_at);
     delete window.reset_at;
     return [window];
   });
@@ -197,7 +197,7 @@ export class QuotaEndpointClient {
     const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 5_000);
     try {
       const response = await (this.options.fetchImpl ?? fetch)(this.options.endpoint, {
-        headers: { Authorization: `Bearer ${this.options.authorization}`, Accept: 'application/json' }, signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.options.authorization}`, Accept: 'application/json', 'anthropic-beta': 'oauth-2025-04-20' }, redirect: 'error', signal: controller.signal,
       });
       if (response.status === 401 || response.status === 403) {
         return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'usage_unauthorized' };

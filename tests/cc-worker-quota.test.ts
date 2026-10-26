@@ -20,7 +20,7 @@ describe('CC quota windows', () => {
   it('compatibly normalizes both historical endpoint shapes into generic windows', () => {
     const first = parseQuota({ five_hour: { utilization: 35, resets_at: '2026-08-25T05:00:00Z' }, seven_day: { utilization: 50 } });
     expect(first.windows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'five_hour', usedPercentage: 35, remainingPercentage: 65 }),
+      expect.objectContaining({ kind: 'five_hour', usedPercentage: 35, remainingPercentage: 65, resetsAt: '2026-08-25T05:00:00Z' }),
       expect.objectContaining({ kind: 'seven_day', usedPercentage: 50, remainingPercentage: 50 }),
     ]));
     const second = parseQuota({ limits: [{ type: 'monthly_agent_sdk', used_percentage: 12 }], session: { utilization: 20 }, weekly_all: { utilization: null } });
@@ -157,4 +157,12 @@ describe('CC quota windows', () => {
     controller.abort();
     await expect(pending).rejects.toThrow('aborted');
   });
+});
+
+it('quota read sends required beta header, rejects redirects, and never logs credentials', async () => {
+  const fetchImpl = vi.fn(async () => Response.json({ five_hour:{utilization:17,resets_at:'2026-10-26T12:00:00Z'},seven_day:{utilization:39} }));
+  const result=await new QuotaEndpointClient({enabled:true,endpoint:'https://fixture.invalid/usage',authorization:'fictional-only',fetchImpl}).load();
+  expect(fetchImpl.mock.calls[0]).toEqual(['https://fixture.invalid/usage', expect.objectContaining({ redirect:'error',headers:expect.objectContaining({'anthropic-beta':'oauth-2025-04-20'}) })]);
+  expect(result.windows[0]).toMatchObject({usedPercentage:17,resetsAt:'2026-10-26T12:00:00Z'});
+  expect(JSON.stringify(result)).not.toContain('fictional-only');
 });

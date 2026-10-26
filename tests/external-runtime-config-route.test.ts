@@ -234,6 +234,7 @@ runIfDb('7.3 · External Runtime 配置管理 API（chat_backend_test）', () =>
 
       const quota = await app.inject({ method: 'GET', url: `/api/v1/external-runtimes/${id}/quota`, headers: AUTH });
       expect(quota.statusCode).toBe(200);
+      expect(quota.headers['cache-control']).toBe('no-store');
       expect(quota.json().quota.supported).toBe(true);
       expect(quota.json().quota.available).toBe(true);
       expect(JSON.stringify(status.json())).not.toContain(EXTERNAL_TOKEN);

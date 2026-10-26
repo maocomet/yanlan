@@ -100,18 +100,55 @@
     const { api } = host;
     const path = "/provider-connections/" + enc(item._raw.id);
     if (item.id.startsWith("e:")) {
-      root.innerHTML =
-        scope +
-        "<p>由独立 Worker 提供连接。请在伙伴基础信息中选择模型；这里不修改 Worker 或运行凭证。</p><div data-model-list></div>";
+      root.innerHTML = '<div data-model-list></div><section class="subscription-quota" aria-label="Claude 订阅额度"><div class="quota-heading"><span>订阅额度 · 已用</span><button type="button" data-quota-refresh>刷新</button></div><div data-quota-rows></div><p class="fineprint" role="status" aria-live="polite" data-quota-status>正在读取额度…</p></section>';
+      const rows = root.querySelector("[data-quota-rows]"),
+        note = root.querySelector("[data-quota-status]"),
+        refresh = root.querySelector("[data-quota-refresh]");
+      function renderQuota(quota = {}) {
+        rows.replaceChildren();
+        for (const [kind, label] of [["seven_day", "周额度"], ["five_hour", "5 小时额度"]]) {
+          const w = quota.supported === true && Array.isArray(quota.windows)
+            ? quota.windows.find((v) => v.kind === kind || v.id === kind) : null;
+          const raw = w?.usedPercentage;
+          const valid = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100;
+          const row = document.createElement("div");row.className = "quota-row";
+          const heading = document.createElement("div");heading.className = "quota-label";
+          const title = document.createElement("span");title.textContent = label;
+          const value = document.createElement("span");value.textContent = valid ? `${Math.round(raw * 10) / 10}%` : "暂不可用";
+          heading.append(title, value);row.append(heading);
+          const bar = document.createElement("div");bar.className = "quota-track";
+          if (valid) {
+            bar.setAttribute("role", "progressbar");bar.setAttribute("aria-label", label + "已用");
+            bar.setAttribute("aria-valuemin", "0");bar.setAttribute("aria-valuemax", "100");bar.setAttribute("aria-valuenow", String(raw));
+            const fill = document.createElement("span");fill.style.width = raw + "%";bar.append(fill);
+          } else { bar.classList.add("quota-unknown");bar.setAttribute("aria-label", label + "暂不可用"); }
+          row.append(bar);
+          const reset = new Date(w?.resetsAt || "");
+          if (Number.isFinite(reset.getTime())) { const t = document.createElement("small");t.textContent = "重置于 " + reset.toLocaleString();row.append(t); }
+          rows.append(row);
+        }
+      }
+      renderQuota();
+      async function loadQuota() {
+        refresh.disabled = true;note.textContent = "正在读取额度…";
+        try {
+          const { quota } = await api("/external-runtimes/" + enc(item._raw.id) + "/quota");
+          if (!root.isConnected) return;
+          renderQuota(quota);
+          const stamp = new Date(quota?.observedAt || "");
+          note.textContent = quota?.supported && quota?.available !== false
+            ? (quota.stale ? "上次记录 · 当前读取失败" : "最近更新") + (Number.isFinite(stamp.getTime()) ? " " + stamp.toLocaleString() : "")
+            : quota?.reason === "usage_unauthorized" ? "当前登录授权无法读取订阅额度" : "暂时无法读取订阅额度";
+        } catch { if (root.isConnected) note.textContent = "额度读取失败，可稍后重试"; }
+        finally { refresh.disabled = false; }
+      }
+      refresh.addEventListener("click", loadQuota);
+      const pending = loadQuota();
       await host.loadModels(item);
       if (root.isConnected)
         root.querySelector("[data-model-list]").innerHTML =
-          item.models
-            .map(
-              (m) =>
-                `<div class="resource-model"><span>${esc(m.name)}</span><small>${esc(m.id)} · ${esc(m.status || "未验证")}</small></div>`,
-            )
-            .join("") || '<p class="muted">此连接没有可枚举的模型目录。</p>';
+          item.models.map((m) => `<div class="resource-model"><span>${esc(m.name)}</span><small>${esc(m.id)} · ${esc(m.status || "未验证")}</small></div>`).join("") || '<p class="muted">此连接没有可枚举的模型目录。</p>';
+      await pending;
       return;
     }
     root.innerHTML =

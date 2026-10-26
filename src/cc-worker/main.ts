@@ -1,3 +1,4 @@
+import { EnvHttpProxyAgent } from 'undici';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { delimiter, isAbsolute } from 'node:path';
@@ -73,7 +74,7 @@ export function loadWorkerConfig(): WorkerConfig {
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
     cliEnv,
     quotaEndpointEnabled: process.env.CC_QUOTA_ENDPOINT_ENABLED === '1',
-    ...(process.env.CC_QUOTA_ENDPOINT === undefined ? {} : { quotaEndpoint: process.env.CC_QUOTA_ENDPOINT }),
+    quotaEndpoint: process.env.CC_QUOTA_ENDPOINT ?? 'https://api.anthropic.com/api/oauth/usage',
     ...(process.env.CC_QUOTA_ENDPOINT_ENABLED === '1' ? { quotaAuthorization: oauthToken } : {}),
   };
 }
@@ -130,7 +131,14 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     privateTempDir: config.privateTempDir,
     env: config.cliEnv,
   });
+  // Use the very same isolated egress as the CLI, never a new direct-network route.
+  const quotaDispatcher = new EnvHttpProxyAgent({
+    ...(config.cliEnv.HTTP_PROXY ? { httpProxy: config.cliEnv.HTTP_PROXY } : {}),
+    ...(config.cliEnv.HTTPS_PROXY ? { httpsProxy: config.cliEnv.HTTPS_PROXY } : {}),
+    noProxy: config.cliEnv.NO_PROXY ?? '',
+  });
   const quotaClient = new QuotaEndpointClient({
+    fetchImpl: (input, init) => fetch(input, { ...init, dispatcher: quotaDispatcher } as unknown as RequestInit),
     enabled: config.quotaEndpointEnabled,
     ...(config.quotaEndpoint === undefined ? {} : { endpoint: config.quotaEndpoint }),
     ...(config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),

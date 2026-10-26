@@ -200,7 +200,8 @@ export function registerExternalRuntimeConfigRoutes(
   });
 
   // quota 预留只读端点（§16 §13 ⑦）：supported / unsupported 均非失败；adapter 无法访问 → 502 信封。
-  app.get('/api/v1/external-runtimes/:id/quota', async (req) => {
+  app.get('/api/v1/external-runtimes/:id/quota', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const { id } = req.params as { id: string };
     const row = await deps.service.findById(id);
     if (row === undefined) {
