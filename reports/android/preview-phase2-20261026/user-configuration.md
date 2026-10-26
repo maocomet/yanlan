@@ -35,7 +35,7 @@ Environment Variable `ANDROID_TEST_LAST_VERSION_CODE` 初始填 `0`；如已有�
 
 ## Firebase服务端凭据（另行批准部署后）
 
-创建只用于檐岚通知发送的独立服务账号，授予该项目发送FCM消息所需最小权限；不要授予Owner/Editor。优先采用官方支持的受控ADC/短期身份；确需JSON私钥时，由你安全保管，并通过安全文件渠道交给部署管理员，不能贴聊天、进Git或作为Android构建Secrets。
+创建只用于檐岚通知发送的独立服务账号，授予该项目发送FCM消息所需最小权限；不要授予Owner/Editor。目标项目发送权限为 `cloudmessaging.messages.create`；可使用仅含必要权限的自定义角色，或官方文档列出的 `roles/firebasecloudmessaging.admin`，配置后核对实际权限范围（[官方IAM列表](https://docs.cloud.google.com/iam/docs/roles-permissions/firebasecloudmessaging)、[HTTP v1指南](https://firebase.google.com/docs/cloud-messaging/send/v1-api)）。优先采用官方支持的受控ADC/短期身份；确需JSON私钥时，由你安全保管，并通过安全文件渠道交给部署管理员，不能贴聊天、进Git或作为Android构建Secrets。
 
 待你明确批准生产后端升级后，管理员才把服务端凭据放入仅Yanlan应用角色可读的服务端安全目录（示例 `/etc/yanlan-v03/private/firebase-service-account.json`，目录0700/文件0600并设置正确所有者），配置：
 
