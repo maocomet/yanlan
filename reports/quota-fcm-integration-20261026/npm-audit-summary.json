@@ -1,0 +1,70 @@
+{
+  "scope": "npm audit advisory inventory; not exploitability proof",
+  "package_lock_unchanged_this_round": true,
+  "ci_install_report": {
+    "moderate": 5,
+    "high": 6,
+    "critical": 2
+  },
+  "local_audit": {
+    "info": 0,
+    "low": 1,
+    "moderate": 5,
+    "high": 22,
+    "critical": 2,
+    "total": 30
+  },
+  "local_production_only_audit": {
+    "info": 0,
+    "low": 0,
+    "moderate": 0,
+    "high": 7,
+    "critical": 0,
+    "total": 7
+  },
+  "production_findings": [
+    {
+      "package": "@fastify/ajv-compiler",
+      "severity": "high",
+      "version": "4.0.6",
+      "automated_fix_available": false
+    },
+    {
+      "package": "@fastify/fast-json-stringify-compiler",
+      "severity": "high",
+      "version": "5.1.0",
+      "automated_fix_available": false
+    },
+    {
+      "package": "ajv",
+      "severity": "high",
+      "version": "6.15.0",
+      "automated_fix_available": false
+    },
+    {
+      "package": "ajv-formats",
+      "severity": "high",
+      "version": "3.0.1",
+      "automated_fix_available": false
+    },
+    {
+      "package": "fast-json-stringify",
+      "severity": "high",
+      "version": "7.0.1",
+      "automated_fix_available": false
+    },
+    {
+      "package": "fast-uri",
+      "severity": "high",
+      "version": "4.1.2",
+      "automated_fix_available": false
+    },
+    {
+      "package": "fastify",
+      "severity": "high",
+      "version": "5.12.0",
+      "automated_fix_available": false
+    }
+  ],
+  "deployment_gate": "review_runtime_reachability_and_remediation_before_production_approval; no_force_update_applied"
+}

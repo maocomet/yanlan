@@ -1,0 +1,40 @@
+{
+  "production_changed": false,
+  "backend_and_frontend_sha": "b1965937b2e9018d2ec13d5ff344f4a6ef4f2400",
+  "own_worker_sha": "fad92c6b5cdd8cb12b9475e5c8864cb7a50d8c24",
+  "migration_count": 31,
+  "pending_migrations": ["0031_android_push", "0032_message_read_state"],
+  "quota": {
+    "endpoint_enabled": true,
+    "independent_auth_wired_to_production": false,
+    "separate_profile_probe_http": 200,
+    "separate_profile_probe_at": "2026-10-26T22:01:39Z",
+    "observed_windows": ["five_hour", "seven_day"],
+    "chat_credential_probe_http": 429,
+    "same_account": "unverified_missing_chat_account_metadata",
+    "automatic_oauth_renewal": false
+  },
+  "push": {
+    "production_enabled": false,
+    "production_project_configured": false,
+    "production_adc_path_configured": false,
+    "preview3_client_config_verified": true,
+    "mock_delivery_verified": true,
+    "real_fcm_accepted_verified": false,
+    "real_device_received_verified": false,
+    "real_system_displayed_verified": false,
+    "real_notification_opened_verified": false
+  },
+  "recovery": {
+    "fictional_database_dump_restore_verified": true,
+    "production_consistent_backup_this_round": false,
+    "production_restore_this_round_verified": false
+  },
+  "approval_required": [
+    "safe_maintenance_window_and_consistent_production_backup_restore",
+    "production_0031_0032_migrations_and_application_role_verification",
+    "production_frontend_backend_and_own_worker_update_restart",
+    "verified_same_account_independent_quota_authorization_configuration_and_renewal",
+    "server_only_firebase_credentials_configuration_and_real_push_enable"
+  ]
+}
