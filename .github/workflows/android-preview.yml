@@ -1,0 +1,22 @@
+# Registration only: business/build code intentionally remains on the Android branch.
+# workflow_dispatch must exist on the default branch for the Run workflow UI.
+name: Android fixed-signature private preview
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Preview versionCode; select codex/yanlan-android-preview-phase2 above'
+        required: true
+        default: 2
+        type: number
+permissions: {}
+jobs:
+  select-trusted-android-branch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Default branch registers the entry only; it cannot access signing secrets
+        shell: bash
+        run: |
+          echo '::error::Select codex/yanlan-android-preview-phase2 in Use workflow from, enter version_code=2 for the first Preview, then run again. This default-branch entry never builds or accesses android-preview secrets.'
+          exit 1
