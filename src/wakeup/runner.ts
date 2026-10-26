@@ -61,15 +61,9 @@ export class WakeupRunner {
       await db.execute(
         sql`UPDATE wakeup_run_v1 SET status='cancelled',reason='foreground_priority',finished_at=now() WHERE conversation_id=${cid} AND status IN ('queued','waiting') AND config->>'mode'='idle' AND source='scheduled'`,
       );
-      const native =
-        (
-          await db.execute(
-            sql`SELECT runtime_type FROM runtime_config WHERE agent_id=(SELECT agent_id FROM conversation WHERE id=${cid})`,
-          )
-        ).rows[0]?.runtime_type === "external";
       return (
         await db.execute<{ id:string;generation_id: string | null }>(
-          sql`UPDATE wakeup_run_v1 SET cancel_requested=true,reason='foreground_priority' WHERE (conversation_id=${cid} OR (${native} AND generation_id IN(SELECT id FROM generation WHERE runtime_snapshot->>'runtime_type'='external'))) AND status='running' RETURNING id,generation_id`,
+          sql`UPDATE wakeup_run_v1 SET cancel_requested=true,reason='foreground_priority' WHERE conversation_id=${cid} AND status='running' RETURNING id,generation_id`,
         )
       ).rows;
     });

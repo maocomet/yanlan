@@ -314,7 +314,6 @@
     );
     const advanced = window.YanlanSettings.fold(settings, "更多设置");
     const zone = field(advanced, "时区", "text", c.timezone);
-    advanced.append(node("p", "伙伴共享额度：24 小时最多 20 次", "fineprint"));
     const delay = field(
         advanced,
         "最大延迟（分钟）",

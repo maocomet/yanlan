@@ -153,7 +153,7 @@ export class WakeupService {
       defaults: DEFAULT_CONFIG,
       prompts: DEFAULT_PROMPTS,
       limits: {
-        agent_daily: 20,
+        agent_daily: null,
         conversation_cooldown_minutes: 5,
         agent_cooldown_minutes: 2,
       },
@@ -433,16 +433,6 @@ export class WakeupService {
       )
     ).rows[0];
     if (Number(count?.n) >= r.config.daily_limit) return "daily_limit";
-    if (
-      Number(
-        (
-          await db.execute(
-            sql`SELECT count(*)::int AS n FROM wakeup_run_v1 WHERE agent_id=${r.agent_id} AND id<>${r.id} AND outbound_started_at>${new Date(now.getTime() - 86400000)}`,
-          )
-        ).rows[0]?.n,
-      ) >= 20
-    )
-      return "agent_daily_limit";
     if (
       (
         await db.execute(

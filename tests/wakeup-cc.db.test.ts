@@ -83,6 +83,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
   let nativeSession = "fixture-session",
     abortAck = "running",
     abortCalls = 0;
+  let holdWake = false, releaseWake = () => {};
   // Exercise the production snapshot registry and its real Session control callbacks.
   const mockFetch: typeof fetch = async (url, init) => {
     if (String(url).endsWith("/abort")) {
@@ -142,6 +143,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
           accuracy: "official",
         },
       });
+    if (holdWake && w.messages.some((m: {message_id:string}) => m.message_id.startsWith("wakeup:"))) await new Promise<void>((resolve) => { releaseWake = resolve; });
     return new Response(out, {
       headers: { "content-type": "text/event-stream" },
     });
@@ -301,6 +303,20 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     ).conversation;
     await chat("虚构分叉", fork.id);
     expect(wires.at(-1)!.params.cc_session.mode).toBe("fork");
+    // Real external Runtime + Bridge: foreground in B must not cancel wakeup in A.
+    await t.db.execute(sql`UPDATE wakeup_run_v1 SET outbound_started_at=now()-interval '10 minutes'`);
+    holdWake = true;
+    const cross = (await call("POST", `/agents/${agent}/wakeups/${plan.id}/test`, { confirm_usage:true, request_key:"fixture-native-cross-conversation" })).run;
+    const pendingTick = getWakeupRunner(app)!.tick();
+    await vi.waitFor(async () => expect((await service.run(agent, cross.id)).outbound_started_at).toBeTruthy());
+    await vi.waitFor(() => expect(wires.at(-1)!.messages.some(m => m.message_id?.startsWith("wakeup:"))).toBe(true));
+    const wakeSession = wires.at(-1)!.params.cc_session.requestedSessionId;
+    await chat("虚构其他对话继续聊天", fork.id);
+    expect((await service.run(agent, cross.id))).toMatchObject({ status:"running", cancel_requested:false, reason:null });
+    expect(wires.at(-1)!.params.cc_session.requestedSessionId).not.toBe(wakeSession);
+    expect(abortCalls).toBe(0);
+    holdWake = false;releaseWake();await pendingTick;
+    expect((await service.run(agent, cross.id)).status).toBe("sent");
     // An orphaned native request is not released until the Worker positively acknowledges its end.
     await t.db.execute(
       sql`UPDATE generation SET status='failed' WHERE id=${second.generation_id}`,
@@ -345,8 +361,9 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
           "SELECT count(*)::int n FROM message WHERE author_kind='user'",
         )
       ).rows[0].n,
-    ).toBe(5);
+    ).toBe(6);
   } finally {
+    releaseWake();
     await app.close();
     vi.unstubAllGlobals();
     await t.pool.end();

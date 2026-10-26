@@ -767,3 +767,15 @@ it("rotation starting at final preflight defers an uncharged attempt and rebuild
   ).toEqual(["failed", "completed"]);
   expect(calls).toBe(2);
 });
+
+it("more than 20 partner dispatches do not block another plan; per-plan limit remains", async () => {
+  const historical = await plan({ daily_limit:24 });
+  const base = await test(historical);
+  await t.pool.query("UPDATE wakeup_run_v1 SET status='silent',outbound_started_at=now()-interval '3 hours' WHERE id=$1", [base.id]);
+  await t.pool.query(`INSERT INTO wakeup_run_v1(id,plan_id,plan_version,owner_id,agent_id,conversation_id,source,scheduled_at,available_at,deadline,config,status,outbound_started_at)
+    SELECT '01K1111111111111111111'||lpad(n::text,5,'0'),plan_id,plan_version,owner_id,agent_id,conversation_id,source,scheduled_at-n*interval '1 minute',available_at,deadline,config,'silent',now()-interval '3 hours'
+    FROM wakeup_run_v1 CROSS JOIN generate_series(1,20) n WHERE id=$1`, [base.id]);
+  const done = await run(await plan());
+  expect(done.status).toBe("sent");
+  expect((await s.settings(agent,uid)).limits.agent_daily).toBeNull();
+});
