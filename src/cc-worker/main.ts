@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { ClaudeCliAdapter } from './cli-adapter.js';
 import { CcWorkerServer } from './server.js';
 import { QuotaEndpointClient, QuotaRefreshCoordinator } from './quota.js';
+import {readQuotaAuthorization} from './quota-auth.js';
 
 export interface WorkerConfig {
   socketPath: string;
@@ -22,6 +23,7 @@ export interface WorkerConfig {
   quotaEndpointEnabled: boolean;
   quotaEndpoint?: string;
   quotaAuthorization?: string;
+  quotaAuthFile?: string;
 }
 
 function required(name: string): string {
@@ -73,6 +75,7 @@ export function loadWorkerConfig(): WorkerConfig {
     expectedClaudeVersion: required('CLAUDE_CODE_VERSION'),
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
     cliEnv,
+    ...(process.env.CC_QUOTA_AUTH_FILE ? {quotaAuthFile:process.env.CC_QUOTA_AUTH_FILE} : {}),
     quotaEndpointEnabled: process.env.CC_QUOTA_ENDPOINT_ENABLED === '1',
     quotaEndpoint: process.env.CC_QUOTA_ENDPOINT ?? 'https://api.anthropic.com/api/oauth/usage',
     ...(process.env.CC_QUOTA_ENDPOINT_ENABLED === '1' ? { quotaAuthorization: oauthToken } : {}),
@@ -141,7 +144,7 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     fetchImpl: (input, init) => fetch(input, { ...init, dispatcher: quotaDispatcher } as unknown as RequestInit),
     enabled: config.quotaEndpointEnabled,
     ...(config.quotaEndpoint === undefined ? {} : { endpoint: config.quotaEndpoint }),
-    ...(config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),
+    ...(config.quotaAuthFile ? {authorizationProvider:(now:Date)=>readQuotaAuthorization(config.quotaAuthFile!,now)} : config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),
   });
   const quota = new QuotaRefreshCoordinator((now) => quotaClient.load(now), { ttlMs: 600_000, maxStaleMs: 24 * 60 * 60 * 1_000 });
   const server = new CcWorkerServer({

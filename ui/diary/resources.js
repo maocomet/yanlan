@@ -106,7 +106,9 @@
         refresh = root.querySelector("[data-quota-refresh]");
       function renderQuota(quota = {}) {
         rows.replaceChildren();
-        for (const [kind, label] of [["seven_day", "周额度"], ["five_hour", "5 小时额度"]]) {
+        const labels = [["seven_day", "周额度"], ["five_hour", "5 小时额度"]];
+        for(const w of quota.windows || []) { const k=w.kind||w.id;if(/^seven_day_(opus|sonnet|oauth_apps)$/.test(k))labels.push([k,k==='seven_day_opus'?'Opus 周额度':k==='seven_day_sonnet'?'Sonnet 周额度':'OAuth 应用周额度']); }
+        for (const [kind, label] of labels) {
           const w = quota.supported === true && Array.isArray(quota.windows)
             ? quota.windows.find((v) => v.kind === kind || v.id === kind) : null;
           const raw = w?.usedPercentage;
@@ -138,7 +140,7 @@
           const stamp = new Date(quota?.observedAt || "");
           note.textContent = quota?.supported && quota?.available !== false
             ? (quota.stale ? "上次记录 · 当前读取失败" : "最近更新") + (Number.isFinite(stamp.getTime()) ? " " + stamp.toLocaleString() : "")
-            : quota?.reason === "usage_unauthorized" ? "当前登录授权无法读取订阅额度" : "暂时无法读取订阅额度";
+            : ["usage_unauthorized","quota_reauthentication_required"].includes(quota?.reason) ? "额度授权已失效或缺少权限，需要重新授权" : quota?.reason === "endpoint_disabled" ? "额度服务尚未启用" : "暂时无法读取订阅额度";
         } catch { if (root.isConnected) note.textContent = "额度读取失败，可稍后重试"; }
         finally { refresh.disabled = false; }
       }

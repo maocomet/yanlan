@@ -62,7 +62,7 @@ export function parseQuota(payload: unknown, observedAt = new Date()): QuotaSnap
 
 /** Feature-flag compatibility shapes only; canonical consumers always receive generic windows[]. */
 function legacyQuotaWindows(record: Record<string, unknown>): unknown[] | undefined {
-  const direct = ['five_hour', 'seven_day', 'session', 'weekly_all', 'weekly_scoped']
+  const direct = ['five_hour', 'seven_day', 'session', 'weekly_all', 'weekly_scoped', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps']
     .flatMap((kind) => {
       const value = record[kind];
       return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -179,6 +179,7 @@ export interface QuotaEndpointClientOptions {
   enabled: boolean;
   endpoint?: string;
   authorization?: string;
+  authorizationProvider?: (now:Date)=>Promise<string|undefined>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxResponseBytes?: number;
@@ -190,8 +191,9 @@ export class QuotaEndpointClient {
 
   async load(now = new Date(), signal?: AbortSignal): Promise<QuotaSnapshot> {
     if (!this.options.enabled) return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_disabled' };
-    if (this.options.endpoint === undefined || this.options.authorization === undefined) {
-      return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'endpoint_unconfigured' };
+    const authorization = this.options.authorizationProvider ? await this.options.authorizationProvider(now) : this.options.authorization;
+    if (this.options.endpoint === undefined || authorization === undefined) {
+      return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: this.options.authorizationProvider ? 'quota_reauthentication_required' : 'endpoint_unconfigured' };
     }
     const controller = new AbortController();
     const abortFromCaller = (): void => controller.abort();
@@ -200,7 +202,7 @@ export class QuotaEndpointClient {
     const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 5_000);
     try {
       const response = await (this.options.fetchImpl ?? fetch)(this.options.endpoint, {
-        headers: { Authorization: `Bearer ${this.options.authorization}`, Accept: 'application/json', 'anthropic-beta': 'oauth-2025-04-20' }, redirect: 'error', signal: controller.signal,
+        headers: { Authorization: `Bearer ${authorization}`, Accept: 'application/json', 'anthropic-beta': 'oauth-2025-04-20' }, redirect: 'error', signal: controller.signal,
       });
       if (response.status === 401 || response.status === 403) {
         return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'usage_unauthorized' };

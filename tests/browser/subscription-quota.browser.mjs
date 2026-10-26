@@ -39,7 +39,7 @@ try {
   await page.getByText('上次记录 · 当前读取失败',{exact:false}).waitFor();checks++;
   await page.evaluate(()=>{window.fixtureQuota={supported:false,reason:'usage_unauthorized'};});
   await page.getByRole('button',{name:'刷新'}).click();
-  await page.getByText('当前登录授权无法读取订阅额度').waitFor();
+  await page.getByText('额度授权已失效或缺少权限，需要重新授权').waitFor();
   assert.equal(await page.getByRole('progressbar').count(),0);checks++;
   assert.equal(await page.getByText('暂不可用',{exact:true}).count(),2);checks++;
   await page.evaluate(()=>{window.fixtureFail=true;});
