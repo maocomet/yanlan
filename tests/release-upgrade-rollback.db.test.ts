@@ -20,7 +20,7 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   await pool.query("INSERT INTO managed_memory(id,agent_id,section,space,type,title,content,read_policy,fixed_slot) VALUES($1,$2,'AI_PROFILE','LINK','NORMAL','虚构档案','legacy-fictional-body','ALWAYS','AI_PROFILE')",[memory,agent]);
   await pool.query("INSERT INTO memory_append_v03(id,memory_id,content) VALUES($1,$2,'legacy-fictional-append')",[ulid(),memory]);
   await migrate(drizzle(pool),{migrationsFolder:'drizzle'});const db=createDb(pool),service=new ManagedMemoryService(db);
-  expect((await pool.query('SELECT count(*)::int n FROM drizzle.__drizzle_migrations')).rows[0].n).toBe(31);
+  expect((await pool.query('SELECT count(*)::int n FROM drizzle.__drizzle_migrations')).rows[0].n).toBe(32);
   expect((await service.get(agent,memory)).content).toBe('legacy-fictional-body');
   await service.mutate(agent,'clear',{id:memory,expected_version:1},'user:fictional');await service.mutate(agent,'append',{id:memory,expected_version:2,content:'post-upgrade-fictional-append'},'user:fictional');
   const conv=await new ConversationRepository(db).create({agentId:agent});await new MessageRepository(db).create({conversationId:conv.id,conversationSeq:1,authorKind:'user',role:'user',content:'post-upgrade-fictional-chat'});
