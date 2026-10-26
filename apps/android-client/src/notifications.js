@@ -20,7 +20,7 @@ export function notifications(plugin,host){
   let state;
   try{state=await plugin.pushStatus();}catch{body.textContent='通知状态暂时不可用';sheet.showModal();return;}
   const note=document.createElement('p');note.className='fineprint';note.setAttribute('role','status');body.append(note);
-  const status=()=>note.textContent=!state.firebaseConfigured?'尚未配置 Firebase 客户端':!state.permission?'尚未允许系统通知':state.registered?'本机已注册 · 投递时间受网络与系统限制':'本机尚未注册推送';status();
+  const status=()=>note.textContent=!state.enabled&&state.serverUnregisterPending?'本机已关闭 · 联网后注销云端登记':!state.firebaseConfigured?'尚未配置 Firebase 客户端':!state.permission?'尚未允许系统通知':state.registered?'本机已注册 · 投递时间受网络与系统限制':'本机尚未注册推送';status();
   const row=document.createElement('label');row.className='switch paper-switch-row';row.textContent='主动消息通知';
   const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=!!state.enabled;row.append(toggle);body.append(row);
   window.YanlanPencilSwitch?.enhance(body);
