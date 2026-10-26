@@ -988,6 +988,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
           }
         },
+        onCompletedInTransaction:(db,id)=>push?.enqueueGeneration(db,id)??Promise.resolve(),
         beforeExecute:(id)=>wakeupRunner?.beforeExecute(id)??Promise.resolve(),
         onRunTerminated:async(generationId,status,errorCode)=>{
           const terminal=await generationRepo.findById(generationId);

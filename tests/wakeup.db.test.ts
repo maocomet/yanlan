@@ -794,21 +794,22 @@ async function registerPush(privacy='hidden') {
 it('FCM outbox is created only after the wake reply and tools are fully persisted, and one event covers the run',async()=>{
   const reg=await registerPush();
   await chat('虚构正常聊天');
-  expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(0);
+  expect((await t.pool.query("SELECT count(*)::int n FROM android_notification_v1 WHERE source='generation'")).rows[0].n).toBe(1);
+  const seq=(await t.pool.query("SELECT max(conversation_seq)::int seq FROM message WHERE conversation_id=$1 AND author_kind='ai'",[cid])).rows[0].seq;await call('PUT','/android-push/read/'+cid,{seq});
   const done=await run(await plan());
   const ps=getAndroidPush(app)!.service;
   expect(done.status).toBe('sent');
   expect(pushDeliveries).toHaveLength(0);
-  const rows=(await t.pool.query("SELECT e.*,o.status FROM android_notification_v1 e JOIN android_push_outbox_v1 o ON o.event_id=e.id")).rows;
+  const rows=(await t.pool.query("SELECT e.*,o.status FROM android_notification_v1 e JOIN android_push_outbox_v1 o ON o.event_id=e.id WHERE e.source='wakeup'")).rows;
   expect(rows).toHaveLength(1);expect(rows[0].generation_id).toBe(done.generation_id);expect(rows[0].status).toBe('pending');
-  await ps.enqueueWake(t.db,done.id);expect((await t.pool.query('SELECT count(*)::int n FROM android_push_outbox_v1')).rows[0].n).toBe(1);
-  await Promise.all([ps.tick(),ps.tick()]);
+  await ps.enqueueWake(t.db,done.id);expect((await t.pool.query("SELECT count(*)::int n FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.source='wakeup'")).rows[0].n).toBe(1);
+  await Promise.all([ps.tick(new Date(Date.now()+3000)),ps.tick(new Date(Date.now()+3000))]);
   expect(pushDeliveries).toHaveLength(1);expect(pushDeliveries[0].body).not.toContain('虚构主动消息');
   const event=await call('GET','/android-push/events/'+rows[0].id);expect(event.event.conversation_id).toBe(cid);
   const stored=(await t.pool.query('SELECT token_ciphertext,refresh_hash FROM android_push_device_v1')).rows[0];expect(JSON.stringify(stored)).not.toContain('fictional-fcm-token');expect(JSON.stringify(stored)).not.toContain(reg.refresh_secret);
-  const out=(await t.pool.query('SELECT * FROM android_push_outbox_v1')).rows[0];expect(out.status).toBe('accepted');expect(out.displayed_at).toBeNull();
+  const out=(await t.pool.query("SELECT o.* FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.source='wakeup'")).rows[0];expect(out.status).toBe('accepted');expect(out.displayed_at).toBeNull();
   await call('POST','/android-push/events/'+rows[0].id+'/receipt',{device_id:reg.device.id,state:'displayed'});
-  expect((await t.pool.query('SELECT displayed_at FROM android_push_outbox_v1')).rows[0].displayed_at).toBeTruthy();
+  expect((await t.pool.query("SELECT o.displayed_at FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.source='wakeup'")).rows[0].displayed_at).toBeTruthy();
 });
 it('silent and failed wakes never create successful notifications',async()=>{
  await registerPush();mode='silent';await run(await plan());mode='missing';await run(await plan());
@@ -816,25 +817,25 @@ it('silent and failed wakes never create successful notifications',async()=>{
 });
 it('FCM failure retries notification only, not Generation, and restart lease dedup remains device-event scoped',async()=>{
  const reg=await registerPush();const event=await call('POST','/android-push/devices/'+reg.device.id+'/test');const ps=getAndroidPush(app)!.service;
- pushFailure=Error('fictional failure must not be logged');await ps.tick();
+ pushFailure=Error('fictional failure must not be logged');await ps.tick(new Date(Date.now()+3000));
  // Unknown internal errors stop; transport errors have a bounded retry category.
  expect((await t.pool.query('SELECT status,error_code FROM android_push_outbox_v1')).rows[0]).toMatchObject({status:'failed',error_code:'push_internal_error'});
  await t.pool.query("UPDATE android_push_outbox_v1 SET status='leased',lease_until=now()-interval '1 minute',available_at=now()-interval '1 minute',attempts=1 WHERE event_id=$1",[event.event_id]);pushFailure=undefined;
- await ps.tick();expect(pushDeliveries).toHaveLength(1);expect(calls).toBe(0);
- await ps.tick();expect(pushDeliveries).toHaveLength(1);
+ await ps.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(1);expect(calls).toBe(0);
+ await ps.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(1);
 });
 it('push token rotation is narrow authenticated, DTO is redacted, logout prevents queued delivery',async()=>{
  const reg=await registerPush();const dto=await call('GET','/android-push/status');expect(JSON.stringify(dto)).not.toContain('fictional-fcm-token');expect(JSON.stringify(dto)).not.toContain(reg.refresh_secret);
  const denied=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',payload:{device_id:reg.device.id,token:'fictional-new-token-000'}});expect(denied.statusCode).toBe(401);
  const ok=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',headers:{authorization:'Bearer '+reg.refresh_secret},payload:{device_id:reg.device.id,token:'fictional-new-token-000'}});expect(ok.statusCode,ok.body).toBe(200);
- await call('POST','/android-push/devices/'+reg.device.id+'/test');await call('POST','/auth/logout');await getAndroidPush(app)!.service.tick();expect(pushDeliveries).toHaveLength(0);
+ await call('POST','/android-push/devices/'+reg.device.id+'/test');await call('POST','/auth/logout');await getAndroidPush(app)!.service.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(0);
  const revoked=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',headers:{authorization:'Bearer '+reg.refresh_secret},payload:{device_id:reg.device.id,token:'fictional-new-token-111'}});expect(revoked.statusCode).toBe(401);
 });
 it('explicit notification privacy modes control previews and unregistered tokens disable only their current revision',async()=>{
- const reg=await registerPush('preview');const done=await run(await plan());await getAndroidPush(app)!.service.tick();expect(pushDeliveries[0].body).toContain('虚构主动消息');
+ const reg=await registerPush('preview');const done=await run(await plan());await getAndroidPush(app)!.service.tick(new Date(Date.now()+3000));expect(pushDeliveries[0].body).toContain('虚构主动消息');
  const details=await s.details(agent,done.id);expect(details.run.status).toBe('sent');
  const {PushSendError}=await import('../src/android-push/fcm.js');pushFailure=new PushSendError('token_unregistered',true,true);
- await call('POST','/android-push/devices/'+reg.device.id+'/test');await getAndroidPush(app)!.service.tick();
+ await call('POST','/android-push/devices/'+reg.device.id+'/test');await getAndroidPush(app)!.service.tick(new Date(Date.now()+3000));
  expect((await t.pool.query('SELECT enabled,invalidated_at FROM android_push_device_v1')).rows[0]).toMatchObject({enabled:false,invalidated_at:expect.any(Date)});
 });
 
@@ -843,6 +844,22 @@ it('transient notification retries are bounded; test cooldown and renewal creden
  const again=await app.inject({method:'POST',url:'/api/v1/android-push/devices/'+reg.device.id+'/test',headers:{cookie},payload:{}});expect(again.statusCode).toBeGreaterThanOrEqual(400);
  const forbidden=await app.inject({method:'GET',url:'/api/v1/conversations',headers:{authorization:'Bearer '+reg.refresh_secret}});expect(forbidden.statusCode).toBe(401);
  const {PushSendError}=await import('../src/android-push/fcm.js');pushFailure=new PushSendError('fcm_unavailable');const ps=getAndroidPush(app)!.service;
- for(let i=0;i<5;i++){await ps.tick();await t.pool.query("UPDATE android_push_outbox_v1 SET available_at=now()-interval '1 minute' WHERE status='pending'");}
+ for(let i=0;i<5;i++){await ps.tick(new Date(Date.now()+3000));await t.pool.query("UPDATE android_push_outbox_v1 SET available_at=now()-interval '1 minute' WHERE status='pending'");}
  expect((await t.pool.query('SELECT status,attempts FROM android_push_outbox_v1')).rows[0]).toMatchObject({status:'failed',attempts:5});expect(calls).toBe(0);
+});
+
+it('ordinary completed replies enqueue once; observed read suppresses delivery across devices without deleting messages',async()=>{
+ await registerPush();await chat('FICTIONAL ordinary input');
+ const events=(await t.pool.query("SELECT * FROM android_notification_v1 WHERE source='generation'")).rows;expect(events).toHaveLength(1);const event=events[0];
+ const unread=await call('GET','/android-push/unread');expect(unread.conversations.find((v:{conversation_id:string})=>v.conversation_id===cid).unread).toBe(1);
+ const forged=await app.inject({method:'PUT',url:'/api/v1/android-push/read/'+cid,headers:{cookie},payload:{seq:999999}});expect(forged.statusCode).toBe(404);
+ await call('PUT','/android-push/read/'+cid,{seq:event.last_message_seq});await call('PUT','/android-push/read/'+cid,{seq:0});
+ expect((await t.pool.query('SELECT read_seq FROM conversation_read_v1')).rows[0].read_seq).toBe(event.last_message_seq);
+ const ps=getAndroidPush(app)!.service;await ps.enqueueGeneration(t.db,event.generation_id);await ps.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(0);
+ expect((await call('GET','/android-push/events/'+event.id)).event.already_read).toBe(true);expect((await call('GET','/android-push/unread')).conversations).toHaveLength(0);
+ expect((await t.pool.query('SELECT count(*)::int n FROM message WHERE conversation_id=$1',[cid])).rows[0].n).toBe(2);
+});
+it('unseen ordinary reply uses same outbox, default hidden content and no replay or paid retry',async()=>{
+ await registerPush();await chat('FICTIONAL unseen request');const ps=getAndroidPush(app)!.service;const before=calls;await ps.tick(new Date(Date.now()+3000));await ps.tick(new Date(Date.now()+3000));expect(pushDeliveries).toHaveLength(1);expect(pushDeliveries[0].body).not.toContain('虚构正常回复');expect(calls).toBe(before);
+ await call('GET','/conversations/'+cid);await call('GET','/android-push/unread');expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(1);
 });

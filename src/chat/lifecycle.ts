@@ -90,6 +90,7 @@ export interface LifecycleLogger {
 
 export interface GenerationLifecycleDeps {
   beforeExecute?:(generationId:string)=>Promise<void>;
+  onCompletedInTransaction?:(client:import('../db/db.js').DbClient,generationId:string)=>Promise<void>;
   tx: TransactionManager;
   generationRepo: GenerationRepository;
   linkRepo: GenerationMessageLinkRepository;
@@ -148,6 +149,7 @@ export interface GenerationLifecycleDeps {
 
 /** sink 依赖（gen 行 + 组装好的请求 + 事务/仓储/bus）。 */
 interface SinkDeps {
+  onCompletedInTransaction?:GenerationLifecycleDeps['onCompletedInTransaction'];
   tx: TransactionManager;
   generationRepo: GenerationRepository;
   linkRepo: GenerationMessageLinkRepository;
@@ -685,6 +687,7 @@ export class GenerationLifecycleSink {
       }
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(this.genId, 'generation.completed', payload);
+      await this.deps.onCompletedInTransaction?.(client,this.genId);
       return row.seq;
     });
     if (seq === null) {
@@ -874,6 +877,7 @@ export class GenerationLifecycleService {
     // conversation_id 结构化字段；父行保留，格式不破坏）。run() 已按 generation_id 绑定 child
     // logger，这里复用（不重复 child 创建）；直接构造调用（无 runLog）时按 gen 绑定。
     const sink = new GenerationLifecycleSink({
+      ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
       tx: this.deps.tx,
       generationRepo: this.deps.generationRepo,
       linkRepo: this.deps.linkRepo,
@@ -1081,6 +1085,7 @@ export class GenerationLifecycleService {
       messages: [],
     };
     return new GenerationLifecycleSink({
+      ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
       tx: this.deps.tx,
       generationRepo: this.deps.generationRepo,
       linkRepo: this.deps.linkRepo,

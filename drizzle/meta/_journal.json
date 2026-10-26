@@ -225,6 +225,13 @@
       "when": 1793131200000,
       "tag": "0031_android_push",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793217600000,
+      "tag": "0032_message_read_state",
+      "breakpoints": true
     }
   ]
 }

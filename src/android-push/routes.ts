@@ -6,6 +6,8 @@ import type {AndroidPushService} from './service.js';
 export function registerAndroidPushRoutes(app:FastifyInstance,s:AndroidPushService){
  const base='/api/v1/android-push';
  app.addHook('onSend',async(req,reply,payload)=>{if(req.url.startsWith(base)){reply.header('Cache-Control','private, no-store');reply.header('Vary','Cookie');}return payload;});
+ app.get(base+'/unread',async req=>({conversations:await s.unread(requireSession(req))}));
+ app.put(base+'/read/:id',async req=>s.markRead(requireSession(req),(req.params as {id:string}).id,(req.body as {seq?:unknown})?.seq));
  app.get(base+'/status',async req=>{const session=requireSession(req);return{enabled:s.enabled,server_configured:s.sender.available,devices:s.enabled?await s.device(session):[]};});
  app.put(base+'/devices',async req=>s.register(requireSession(req),req.body));
  app.delete(base+'/devices/:id',async req=>s.unregister(requireSession(req),(req.params as {id:string}).id));
