@@ -20,6 +20,8 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/api/v1/auth/refresh',
   '/api/v1/auth/logout',
   '/api/v1/auth/recover',
+  // Uses a separate device-scoped renewal secret, validated by its route; never anonymous.
+  '/api/v1/android-push/refresh',
 ]);
 
 function isExempt(path: string): boolean {

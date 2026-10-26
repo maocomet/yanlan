@@ -550,6 +550,11 @@
           "fineprint",
         ),
       );
+      if(d.notifications){
+        details.append(node("p",r.status==='sent'?'消息已入库并发布':r.status==='silent'?'已完成，选择沉默':'消息尚未发布',"fineprint"));
+        if(!d.notifications.length)details.append(node('p','没有安排系统通知','fineprint'));
+        for(const n of d.notifications){const state=n.displayed_at?'手机已确认显示':n.received_at?'手机已确认接收':n.status==='accepted'?'FCM 已接受 · 手机显示未确认':({pending:'通知等待发送',leased:'正在提交通知',cancelled:'设备授权已失效',expired:'通知已过期',failed:'通知发送失败'}[n.status]||'通知状态未知');details.append(node('p',state+(n.error_code?' · '+n.error_code:''),'fineprint'));}
+      }
       if (r.reason)
         root.append(
           node(

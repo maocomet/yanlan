@@ -9,12 +9,13 @@ import {
 } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { sql } from "drizzle-orm";
+import {migrate} from "drizzle-orm/node-postgres/migrator";
 import {
   createTestDb,
   resolveTestDatabaseUrl,
   type TestDb,
 } from "./helpers/test-db.js";
-import { buildApp, getWakeupRunner } from "../src/server/app.js";
+import { buildApp, getWakeupRunner, getAndroidPush } from "../src/server/app.js";
 import { loadConfig } from "../src/config/load.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import { OpenRouterRuntime } from "../src/runtime/openrouter/runtime.js";
@@ -45,6 +46,8 @@ let t: TestDb,
   s: WakeupService,
   mode: "send" | "silent" | "silent-text" | "missing" | "toolerror" | "hold" = "send",
   calls = 0;
+const pushDeliveries: Array<{token:string;eventId:string;deviceId:string;title:string;body:string}>=[];
+let pushFailure: Error|undefined;
 let wires: Array<{
   messages: Array<{
     role: string;
@@ -54,6 +57,7 @@ let wires: Array<{
 }>;
 beforeAll(async () => {
   t = await createTestDb(resolveTestDatabaseUrl()!);
+  await migrate(t.db,{migrationsFolder:"drizzle"});
   dir = await mkdtemp("/tmp/yanlan-wakeup-fixtures-");
 });
 afterAll(async () => {
@@ -67,6 +71,7 @@ beforeEach(async () => {
   await t.truncateAll();
   mode = "send";
   calls = 0;
+  pushDeliveries.length=0;pushFailure=undefined;
   wires = [];
   const user = await new UserAccountRepository(t.db).create({
     username: "fictional-wakeup-owner",
@@ -198,8 +203,10 @@ beforeEach(async () => {
     logger: false,
     secretStore: secret,
     runtimeRegistry: registry,
+    androidPushSender:{available:true,send:async p=>{if(pushFailure)throw pushFailure;pushDeliveries.push(p);return "fictional-fcm-id";}},
     config: loadConfig({
       NODE_ENV: "test",
+      ANDROID_PUSH_ENABLED:"true",
       LOG_LEVEL: "silent",
       YANLAN_ATTACHMENT_DIR: dir,
       AVATAR_DATA_DIR: dir + "/avatars",
@@ -677,6 +684,7 @@ it("feature-aware read-only downgrade preserves sent and silent audit records, t
     logger: false,
     config: loadConfig({
       NODE_ENV: "test",
+      ANDROID_PUSH_ENABLED:"true",
       LOG_LEVEL: "silent",
       YANLAN_ATTACHMENT_DIR: dir,
       AVATAR_DATA_DIR: dir + "/avatars",
@@ -778,4 +786,63 @@ it("more than 20 partner dispatches do not block another plan; per-plan limit re
   const done = await run(await plan());
   expect(done.status).toBe("sent");
   expect((await s.settings(agent,uid)).limits.agent_daily).toBeNull();
+});
+
+async function registerPush(privacy='hidden') {
+  return call('PUT','/android-push/devices',{installation_id:'fictional-installation-00001',app_id:'im.maomao.yanlan.preview',token:'fictional-fcm-token-never-log',enabled:true,privacy});
+}
+it('FCM outbox is created only after the wake reply and tools are fully persisted, and one event covers the run',async()=>{
+  const reg=await registerPush();
+  await chat('虚构正常聊天');
+  expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(0);
+  const done=await run(await plan());
+  const ps=getAndroidPush(app)!.service;
+  expect(done.status).toBe('sent');
+  expect(pushDeliveries).toHaveLength(0);
+  const rows=(await t.pool.query("SELECT e.*,o.status FROM android_notification_v1 e JOIN android_push_outbox_v1 o ON o.event_id=e.id")).rows;
+  expect(rows).toHaveLength(1);expect(rows[0].generation_id).toBe(done.generation_id);expect(rows[0].status).toBe('pending');
+  await ps.enqueueWake(t.db,done.id);expect((await t.pool.query('SELECT count(*)::int n FROM android_push_outbox_v1')).rows[0].n).toBe(1);
+  await Promise.all([ps.tick(),ps.tick()]);
+  expect(pushDeliveries).toHaveLength(1);expect(pushDeliveries[0].body).not.toContain('虚构主动消息');
+  const event=await call('GET','/android-push/events/'+rows[0].id);expect(event.event.conversation_id).toBe(cid);
+  const stored=(await t.pool.query('SELECT token_ciphertext,refresh_hash FROM android_push_device_v1')).rows[0];expect(JSON.stringify(stored)).not.toContain('fictional-fcm-token');expect(JSON.stringify(stored)).not.toContain(reg.refresh_secret);
+  const out=(await t.pool.query('SELECT * FROM android_push_outbox_v1')).rows[0];expect(out.status).toBe('accepted');expect(out.displayed_at).toBeNull();
+  await call('POST','/android-push/events/'+rows[0].id+'/receipt',{device_id:reg.device.id,state:'displayed'});
+  expect((await t.pool.query('SELECT displayed_at FROM android_push_outbox_v1')).rows[0].displayed_at).toBeTruthy();
+});
+it('silent and failed wakes never create successful notifications',async()=>{
+ await registerPush();mode='silent';await run(await plan());mode='missing';await run(await plan());
+ expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(0);expect(pushDeliveries).toHaveLength(0);
+});
+it('FCM failure retries notification only, not Generation, and restart lease dedup remains device-event scoped',async()=>{
+ const reg=await registerPush();const event=await call('POST','/android-push/devices/'+reg.device.id+'/test');const ps=getAndroidPush(app)!.service;
+ pushFailure=Error('fictional failure must not be logged');await ps.tick();
+ // Unknown internal errors stop; transport errors have a bounded retry category.
+ expect((await t.pool.query('SELECT status,error_code FROM android_push_outbox_v1')).rows[0]).toMatchObject({status:'failed',error_code:'push_internal_error'});
+ await t.pool.query("UPDATE android_push_outbox_v1 SET status='leased',lease_until=now()-interval '1 minute',available_at=now()-interval '1 minute',attempts=1 WHERE event_id=$1",[event.event_id]);pushFailure=undefined;
+ await ps.tick();expect(pushDeliveries).toHaveLength(1);expect(calls).toBe(0);
+ await ps.tick();expect(pushDeliveries).toHaveLength(1);
+});
+it('push token rotation is narrow authenticated, DTO is redacted, logout prevents queued delivery',async()=>{
+ const reg=await registerPush();const dto=await call('GET','/android-push/status');expect(JSON.stringify(dto)).not.toContain('fictional-fcm-token');expect(JSON.stringify(dto)).not.toContain(reg.refresh_secret);
+ const denied=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',payload:{device_id:reg.device.id,token:'fictional-new-token-000'}});expect(denied.statusCode).toBe(401);
+ const ok=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',headers:{authorization:'Bearer '+reg.refresh_secret},payload:{device_id:reg.device.id,token:'fictional-new-token-000'}});expect(ok.statusCode,ok.body).toBe(200);
+ await call('POST','/android-push/devices/'+reg.device.id+'/test');await call('POST','/auth/logout');await getAndroidPush(app)!.service.tick();expect(pushDeliveries).toHaveLength(0);
+ const revoked=await app.inject({method:'POST',url:'/api/v1/android-push/refresh',headers:{authorization:'Bearer '+reg.refresh_secret},payload:{device_id:reg.device.id,token:'fictional-new-token-111'}});expect(revoked.statusCode).toBe(401);
+});
+it('explicit notification privacy modes control previews and unregistered tokens disable only their current revision',async()=>{
+ const reg=await registerPush('preview');const done=await run(await plan());await getAndroidPush(app)!.service.tick();expect(pushDeliveries[0].body).toContain('虚构主动消息');
+ const details=await s.details(agent,done.id);expect(details.run.status).toBe('sent');
+ const {PushSendError}=await import('../src/android-push/fcm.js');pushFailure=new PushSendError('token_unregistered',true,true);
+ await call('POST','/android-push/devices/'+reg.device.id+'/test');await getAndroidPush(app)!.service.tick();
+ expect((await t.pool.query('SELECT enabled,invalidated_at FROM android_push_device_v1')).rows[0]).toMatchObject({enabled:false,invalidated_at:expect.any(Date)});
+});
+
+it('transient notification retries are bounded; test cooldown and renewal credential cannot authorize chats',async()=>{
+ const reg=await registerPush();await call('POST','/android-push/devices/'+reg.device.id+'/test');
+ const again=await app.inject({method:'POST',url:'/api/v1/android-push/devices/'+reg.device.id+'/test',headers:{cookie},payload:{}});expect(again.statusCode).toBeGreaterThanOrEqual(400);
+ const forbidden=await app.inject({method:'GET',url:'/api/v1/conversations',headers:{authorization:'Bearer '+reg.refresh_secret}});expect(forbidden.statusCode).toBe(401);
+ const {PushSendError}=await import('../src/android-push/fcm.js');pushFailure=new PushSendError('fcm_unavailable');const ps=getAndroidPush(app)!.service;
+ for(let i=0;i<5;i++){await ps.tick();await t.pool.query("UPDATE android_push_outbox_v1 SET available_at=now()-interval '1 minute' WHERE status='pending'");}
+ expect((await t.pool.query('SELECT status,attempts FROM android_push_outbox_v1')).rows[0]).toMatchObject({status:'failed',attempts:5});expect(calls).toBe(0);
 });

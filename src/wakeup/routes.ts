@@ -8,6 +8,7 @@ export function registerWakeupRoutes(
   app: FastifyInstance,
   service: WakeupService,
   runner: () => WakeupRunner | undefined,
+  notifications?: (user:string,runId:string)=>Promise<unknown[]>,
 ) {
   const base = "/api/v1/agents/:agentId/wakeups";
   async function auth(req: FastifyRequest, reply: FastifyReply) {
@@ -76,7 +77,9 @@ export function registerWakeupRoutes(
   });
   app.get("/api/v1/agents/:agentId/wakeup-runs/:id", async (req, reply) => {
     const { agent } = await auth(req, reply);
-    return service.details(agent, (req.params as { id: string }).id);
+    const id=(req.params as { id:string }).id;
+    const result=await service.details(agent,id);
+    return {...result,...(notifications?{notifications:await notifications(requireSession(req).userId,id)}:{})};
   });
   app.post(
     "/api/v1/agents/:agentId/wakeup-runs/:id/cancel",

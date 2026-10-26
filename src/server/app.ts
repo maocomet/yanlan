@@ -1,3 +1,6 @@
+import {AndroidPushService} from '../android-push/service.js';
+import {FirebasePushSender,type PushSender} from '../android-push/fcm.js';
+import {registerAndroidPushRoutes,AndroidPushLoop} from '../android-push/routes.js';
 import{WakeupService}from'../wakeup/service.js';
 import{WakeupRunner}from'../wakeup/runner.js';
 import{registerWakeupRoutes}from'../wakeup/routes.js';
@@ -170,6 +173,8 @@ import { registerTestRoutes } from './__test/routes.js';
 import { registerAppUiRoutes } from './app-ui.js';
 
 /** 启动恢复（orphan Generation）handle 挂在 app 上的 key（5.4 Review B：接入真实启动路径）。 */
+export const APP_ANDROID_PUSH=Symbol.for('yanlan.app.androidPush');
+export const getAndroidPush=(app:FastifyInstance)=>(app as unknown as Record<symbol,unknown>)[APP_ANDROID_PUSH] as {service:AndroidPushService;loop:AndroidPushLoop}|undefined;
 export const APP_WAKEUP_RUNNER=Symbol.for('yanlan.app.wakeupRunner');
 export function getWakeupRunner(app:FastifyInstance):WakeupRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]as WakeupRunner|undefined;}
 export const APP_ROTATION_RUNNER=Symbol.for('yanlan.app.rotationRunner');
@@ -335,6 +340,7 @@ export interface BuildAppOptions {
   bus?: GenerationEventBus;
   /** 5.4 SecretStore（提供时启用生命周期编排；缺省不启用，external 无法解析 token）。 */
   secretStore?: SecretStore;
+  androidPushSender?:PushSender;
   /** 5.4 snapshot 感知 RuntimeRegistry（缺省按 secretStore 构造 external）。 */
   runtimeRegistry?: RuntimeRegistry;
   /** 5.3+ 生成创建后的调度入口（优先显式注入；缺省用 5.4 生命周期 executor）。 */
@@ -652,8 +658,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerManagedMemoryRoutes(app, managedMemory);
     const rotation=new RotationService(opts.db,skills,managedMemory);
     let rotationRunner:RotationRunner|undefined;
+    let push:AndroidPushService|undefined;
+    if(opts.secretStore&&!config.readOnlyMode){
+      push=new AndroidPushService(opts.db,opts.secretStore,opts.androidPushSender??new FirebasePushSender(config.firebaseProjectId,config.androidPushEnabled??false),config.androidPushEnabled??false);
+      registerAndroidPushRoutes(app,push);const loop=new AndroidPushLoop(push);
+      (app as unknown as Record<symbol,unknown>)[APP_ANDROID_PUSH]={service:push,loop};app.addHook('onClose',()=>loop.close());
+    }
     const wakeup=new WakeupService(opts.db);let wakeupRunner:WakeupRunner|undefined;
-    registerWakeupRoutes(app,wakeup,()=>wakeupRunner);
+    registerWakeupRoutes(app,wakeup,()=>wakeupRunner,push?.enabled?(user,id)=>push!.statuses(user,id):undefined);
     registerRotationRoutes(app,rotation,()=>rotationRunner);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
     registerV03ModelRoutes(app, opts.db);
@@ -1081,7 +1093,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
       app.addHook('onClose',()=>rotationRunner!.close());
 
-      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier,cancelNative:cancelWakeupNative});
+      wakeupRunner=new WakeupRunner(wakeup,{create:generationCreateService,lifecycle,abort:abortService,sync:syncNotifier,cancelNative:cancelWakeupNative,onSent:push?(db,id)=>push!.enqueueWake(db,id):undefined});
       (app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]=wakeupRunner;
       app.addHook('onClose',()=>wakeupRunner!.close());
     }

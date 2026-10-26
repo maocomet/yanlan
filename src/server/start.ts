@@ -4,7 +4,7 @@ import pg from 'pg';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { createDb, type Database } from '../db/db.js';
 import { createSecretStore, type SecretStore } from '../secret/index.js';
-import { getWakeupRunner, getRotationRunner, buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
+import { getAndroidPush, getWakeupRunner, getRotationRunner, buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
 import { AuditLogRepository } from '../repository/audit-log.js';
 import { BridgeGenerationRegistry, PrivateToolRuntimeServer, PrivateToolRuntimeService } from '../mcp-bridge/index.js';
 
@@ -107,6 +107,6 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
     app.log.info({ servers: h.servers, toolsSeen: h.toolsSeen }, 'startup MCP tool registry hydration complete');
   }
 
-  if(!config.readOnlyMode&&db){await db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status='cancelled',stage='legacy_schedule_retired',finished_at=now(),updated_at=now(),events=events||jsonb_build_array(jsonb_build_object('stage','legacy_schedule_retired','at',now())) WHERE mode IN ('midnight','manual') AND status IN ('queued','waiting','retry_wait','running')`);getRotationRunner(app)?.start();getWakeupRunner(app)?.start();}
+  if(!config.readOnlyMode&&db){await db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status='cancelled',stage='legacy_schedule_retired',finished_at=now(),updated_at=now(),events=events||jsonb_build_array(jsonb_build_object('stage','legacy_schedule_retired','at',now())) WHERE mode IN ('midnight','manual') AND status IN ('queued','waiting','retry_wait','running')`);getRotationRunner(app)?.start();getWakeupRunner(app)?.start();getAndroidPush(app)?.loop.start();}
   return app;
 }

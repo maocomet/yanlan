@@ -24,6 +24,7 @@ export class WakeupRunner {
       lifecycle: GenerationLifecycleService;
       abort: GenerationAbortService;
       sync?: { bump(): void };
+      onSent?: (db: import("../db/db.js").DbClient, runId:string)=>Promise<void>;
       cancelNative?: (id: string) => Promise<void>;
     },
   ) {}
@@ -402,6 +403,7 @@ export class WakeupRunner {
       await db.execute(
         sql`UPDATE wakeup_run_v1 SET status=${status},reason=${reason},finished_at=now(),lease_until=NULL WHERE id=${id}`,
       );
+      if(status === "sent")await this.deps.onSent?.(db,id);
       if (status !== "sent")
         await db.execute(
           sql`UPDATE message SET hidden=true WHERE source_event->>'wakeup_run_id'=${id}`,
