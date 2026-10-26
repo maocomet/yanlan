@@ -2,7 +2,7 @@ package im.maomao.yanlan
 
 /** Kept platform independent for JVM tests. No arbitrary URL / headers bridge. */
 object NetworkPolicy {
-    const val ORIGIN="https://yanlan.maomao.im"
+    const val ORIGIN="https://miao.maomao.im"
     val methods=setOf("GET","HEAD","POST","PUT","PATCH","DELETE")
     val headers=setOf("accept","content-type","idempotency-key","if-match","last-event-id","range")
     fun path(value: String): String {
@@ -11,5 +11,5 @@ object NetworkPolicy {
         require(!decoded.contains("..") && !decoded.contains("//") && !decoded.contains("\\"))
         return value
     }
-    fun cacheable(path: String)=!Regex("/(auth|devices|secrets|skills|rotation|memory-review|wakeups|wakeup-runs)(/|$)|/headers(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
+    fun cacheable(path: String)=!Regex("/(auth|devices|secrets|skills|rotation|memory-review|wakeups|wakeup-runs|android-push)(/|$)|/headers(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
 }

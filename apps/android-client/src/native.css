@@ -3,3 +3,5 @@ html{color-scheme:light}body{padding-top:env(safe-area-inset-top);padding-bottom
 #native-status button{font:inherit;border:0;background:transparent;text-decoration:underline;color:inherit;margin-left:8px}
 body[data-native-locked="true"] #app,body[data-native-locked="true"] #floatingSpark{visibility:hidden}
 .native-storage{padding:16px}.native-storage button{border:0;background:#e9eee7;padding:8px;margin:5px;border-radius:16px}
+
+.native-file-row{padding:14px 0;border-bottom:1px dashed #aaa8a166}.native-file-row small{display:block}.native-file-row button{font-size:13px}body[data-native-locked="true"] dialog{visibility:hidden}

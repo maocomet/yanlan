@@ -6,9 +6,19 @@ import androidx.activity.OnBackPressedCallback
 import com.getcapacitor.BridgeActivity
 
 class MainActivity: BridgeActivity() {
+    var shareReceiptId=java.util.UUID.randomUUID().toString()
+    override fun onSaveInstanceState(outState:Bundle){outState.putString("yanlan.share.receipt",shareReceiptId);super.onSaveInstanceState(outState)}
+    override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);shareReceiptId=java.util.UUID.randomUUID().toString()}
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(YanlanNativePlugin::class.java)
         super.onCreate(savedInstanceState)
+        shareReceiptId=savedInstanceState?.getString("yanlan.share.receipt")?:java.util.UUID.randomUUID().toString()
+        androidx.core.view.WindowCompat.getInsetsController(window,bridge.webView).apply{isAppearanceLightStatusBars=true;isAppearanceLightNavigationBars=true}
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(bridge.webView){view,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            val ime=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left,bars.top,bars.right,kotlin.math.max(bars.bottom,ime.bottom));insets
+        }
         val plugin = bridge.getPlugin("YanlanNative").instance as YanlanNativePlugin
         bridge.webView.webViewClient = PrivateMediaClient(bridge, plugin)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

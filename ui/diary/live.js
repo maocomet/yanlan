@@ -1965,6 +1965,7 @@
     }
   }
   async function rendered(route) {
+    window.YanlanNative?.onRendered?.(route);
     if (!authenticated) return;
     const p = state.partners.find((p) => p.id === route.pid),
       root =
@@ -2305,6 +2306,7 @@
   window.YanlanDiaryLive = {
     bootstrap,
     nativeReconnect,
+    nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
     nativeBack: () => { if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
