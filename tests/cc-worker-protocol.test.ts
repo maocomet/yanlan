@@ -96,6 +96,7 @@ describe('CC Worker NDJSON protocol', () => {
       { type: 'future', body: 'private' },
     ]) expect(mapCcProtocolEvent(classifyCcEvent(raw))).toEqual([]);
     expect(mapCcProtocolEvent(classifyCcEvent({ type: 'result', subtype: 'error', result: 'must-not-complete' }))).toEqual([{ type: 'runtime.error' }]);
+    expect(extractQuotaPayload(classifyCcEvent({type:'rate_limit_event',rate_limit_info:{status:'allowed',rateLimitType:'five_hour',resetsAt:1787616000}}))).toMatchObject({windows:[{kind:'five_hour'}]});
     expect(extractQuotaPayload(classifyCcEvent({ type: 'result', subtype: 'success', rate_limits: { windows: [] } }))).toEqual({ windows: [] });
     expect(extractQuotaPayload(classifyCcEvent({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rate_limit_type: 'future_window', utilization: 0.42, resetsAt: 1787616000 } }))).toMatchObject({
       source: 'claude_stream_json', windows: [{ kind: 'future_window', used_percentage: 42, status: 'allowed_warning' }],

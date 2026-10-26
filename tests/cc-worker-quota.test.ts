@@ -166,3 +166,16 @@ it('quota read sends required beta header, rejects redirects, and never logs cre
   expect(result.windows[0]).toMatchObject({usedPercentage:17,resetsAt:'2026-10-26T12:00:00Z'});
   expect(JSON.stringify(result)).not.toContain('fictional-only');
 });
+
+it('status-only passive CLI events do not suppress a real endpoint read or overwrite last good utilization', async () => {
+  const now=new Date('2026-10-26T12:00:00Z');
+  const load=vi.fn(async()=>parseQuota({supported:false,reason:'usage_unauthorized'},now));
+  const q=new QuotaRefreshCoordinator(load,{ttlMs:600000,maxStaleMs:3600000});
+  q.observe({windows:[{kind:'five_hour',status:'allowed',resetsAt:'2026-10-26T15:00:00Z'}]},now);
+  expect(q.snapshot(now)).toMatchObject({supported:false,reason:'not_observed'});
+  await expect(q.refresh(now)).resolves.toMatchObject({supported:false,reason:'usage_unauthorized'});
+  expect(load).toHaveBeenCalledOnce();
+  q.observe({windows:[{kind:'five_hour',usedPercentage:23}]},now);
+  q.observe({windows:[{kind:'five_hour',status:'allowed'}]},new Date(now.getTime()+1000));
+  expect(q.snapshot(now)).toMatchObject({supported:true,windows:[{kind:'five_hour',usedPercentage:23}]});
+});

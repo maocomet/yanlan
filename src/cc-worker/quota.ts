@@ -119,15 +119,18 @@ export class QuotaRefreshCoordinator {
   /** Records passive stream-json quota in the same state chain used by refresh and /v1/quota. */
   observe(payload: unknown, now = new Date()): QuotaSnapshot {
     const snapshot = parseQuota(payload, now);
-    if (snapshot.supported) {
+    // An "allowed" CLI event may have a reset time but no utilization. It is
+    // not a quota measurement and must not mask the authenticated endpoint/last good data.
+    const measured = snapshot.windows.some((w) =>
+      (typeof w.usedPercentage === 'number' && w.usedPercentage >= 0 && w.usedPercentage <= 100)
+      || (typeof w.limit === 'number' && w.limit > 0 && typeof w.remaining === 'number'));
+    if (snapshot.supported && measured) {
       this.visible = this.cache.record(snapshot);
       this.lastAttemptAt = now.getTime();
       this.failures = 0;
       this.nextAllowedAt = 0;
-    } else if (this.visible === undefined) {
-      this.visible = snapshot;
     }
-    return structuredClone(this.visible ?? snapshot);
+    return this.snapshot(now);
   }
 
   snapshot(now = new Date()): QuotaSnapshot {

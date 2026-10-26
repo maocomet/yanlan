@@ -360,7 +360,7 @@ export function extractQuotaPayload(event: CcProtocolEvent): unknown {
     const reset = typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1_000).toISOString()
       : typeof info.resets_at === 'number' ? new Date(info.resets_at * 1_000).toISOString() : undefined;
     return { source: 'claude_stream_json', windows: [{
-      kind: typeof info.rate_limit_type === 'string' ? info.rate_limit_type : 'unknown',
+      kind: typeof info.rateLimitType === 'string' ? info.rateLimitType : typeof info.rate_limit_type === 'string' ? info.rate_limit_type : 'unknown',
       used_percentage: utilization,
       ...(reset === undefined ? {} : { reset_at: reset }),
       ...(typeof info.status === 'string' ? { status: info.status } : {}),
