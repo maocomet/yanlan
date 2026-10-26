@@ -210,6 +210,18 @@ export interface TestDb {
   truncateAll: () => Promise<void>;
 }
 
+/** Test fixture only: PostgreSQL rolls back the whole TRUNCATE statement on
+ * 40P01. Retry that cleanup, never the test body or a model/tool operation. */
+export async function retryTestCleanup(work:()=>Promise<unknown>,pause:(ms:number)=>Promise<void>=sleep):Promise<void>{
+  for(let attempt=0;attempt<3;attempt++){
+    try{await work();return;}catch(error){
+      if((error as {code?:unknown}|null)?.code!=='40P01'||attempt===2)throw error;
+      console.warn(`[isolated-test-db] atomic cleanup deadlock; retry ${attempt+1}/2`);
+      await pause(100*(attempt+1));
+    }
+  }
+}
+
 /**
  * 建立测试库连接。连接后校验目标确实是 `chat_backend_test`；
  * 校验失败 → 抛错（不执行任何 DDL / DML）。
@@ -249,7 +261,7 @@ export async function createTestDb(url: string): Promise<TestDb> {
   const db = createDb(pool);
   const truncateAll = async (): Promise<void> => {
     const names = tableNames().join(', ');
-    await pool.query(`TRUNCATE TABLE ${names} RESTART IDENTITY CASCADE`);
+    await retryTestCleanup(()=>pool.query(`TRUNCATE TABLE ${names} RESTART IDENTITY CASCADE`));
   };
 
   return { pool, db, truncateAll };
