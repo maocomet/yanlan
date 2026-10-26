@@ -7,5 +7,7 @@
  function notice(text,action,options={}){clearTimeout(timer);if(options.persistent)critical={text,action};else toast={text,action};render();if(!options.persistent)timer=setTimeout(()=>{toast=null;render();},options.duration??3500);}
  function opening(){const token={};let visible=false;const t=setTimeout(()=>{visible=true;pending.add(token);render();},150);return()=>{clearTimeout(t);if(visible)pending.delete(token);render();};}
  function set(state){connection=state;if(state==='connected')stamp=new Date().toISOString();paint();}
+ window.addEventListener('offline',()=>set('offline'));
+ window.addEventListener('online',()=>set('checking'));
  window.YanlanStatus={notice,opening,set,paint,dismiss(){clearTimeout(timer);critical=null;toast=null;render();},snapshot:()=>({connection,lastSync:stamp})};
 })();

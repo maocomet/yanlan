@@ -13,6 +13,8 @@ try{for(const width of [320,390,768]){
  await p.getByRole('button',{name:'解锁',exact:true}).click();assert.equal(await p.evaluate(()=>window.__unlock),true);checks++;
  const box=await p.locator('#notice').boundingBox();assert.ok(box.y>80&&box.y<140&&box.x>=0&&box.x+box.width<=width);checks++;
  await p.evaluate(()=>{window.YanlanStatus.set('connected');window.YanlanStatus.dismiss();});assert.equal(await p.locator('[data-cloud-status]').getAttribute('aria-label'),'云端已连接');checks++;
+ await p.evaluate(()=>window.dispatchEvent(new Event('offline')));assert.notEqual(await p.locator('[data-cloud-status]').getAttribute('aria-label'),'云端已连接');checks++;
+ await p.evaluate(()=>window.dispatchEvent(new Event('online')));assert.equal(await p.locator('[data-cloud-status]').getAttribute('aria-label'),'正在核对云端连接');checks++;
  await p.evaluate(()=>{window.__writes=[];window.__epoch=1;window.__route={page:'chat',cid:'conversation'};window.YanlanDiaryLive={accountEpoch:()=>window.__epoch,notificationPreference:()=>true,isAuthenticated:()=>true,flowRunning:()=>false,state:{conversations:[{id:'conversation',messages:[{id:'fixture',role:'assistant',seq:2}]}]},api:async(path,o)=>{if(o){window.__writes.push(o.body.seq);return{read_seq:o.body.seq};}return{conversations:[{conversation_id:'conversation',agent_id:'agent',unread:1,last_message_seq:2,latest_at:new Date().toISOString()}]};},refreshVisibleChat:async()=>{},nativeOpenNotification:async()=>{}};});
  await p.addScriptTag({content:await readFile('ui/diary/new-messages.js','utf8')});await p.evaluate(()=>window.YanlanNewMessages.rendered(window.__route));
  await p.waitForFunction(()=>window.__writes.length===1);assert.equal(await p.evaluate(()=>window.YanlanNewMessages.isRead('conversation',2)),true);checks++;
