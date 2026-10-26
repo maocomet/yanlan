@@ -15,7 +15,7 @@ if (window.Capacitor?.isNativePlatform()) {
   const dialog=document.getElementById('sheet'),body=document.getElementById('sheet-body');document.getElementById('sheet-title').textContent='本机文件';body.replaceChildren();
   const {files=[]}=await plugin.localFiles();
   for(const file of files){const row=document.createElement('section');row.className='native-file-row';const name=document.createElement('p');name.textContent=file.name;row.append(name);const note=document.createElement('small');note.textContent=(file.kind==='downloads'?'已下载 · 可离线保存':'本机原件 · 上传状态需云端核对')+' · '+file.size+' 字节';row.append(note);if(file.kind==='pending-files')button(row,'添加到当前聊天',()=>window.YanlanDiaryLive?.nativeAttach(file));button(row,'保存到系统',()=>plugin.saveFile({fileId:file.nativeFileId}));button(row,'分享',()=>plugin.shareFile({fileId:file.nativeFileId}));body.append(row);}
-  if(!files.length)body.textContent='本机还没有保存的文件。';dialog.showModal();
+  if(!files.length)body.textContent='本机还没有保存的文件。';button(body,'本地存储与导出',()=>{dialog.close();return window.YanlanNative.storage();});dialog.showModal();
  }
  async function get(key){const r=await plugin.read({key});return r.value?JSON.parse(r.value):null;}
  function put(key,value){writes=writes.catch(()=>undefined).then(()=>plugin.write({key,value:JSON.stringify(value)}));return writes;}
