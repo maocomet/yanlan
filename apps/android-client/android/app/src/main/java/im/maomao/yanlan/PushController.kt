@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 class PushController(private val context:Context,private val network:NativeNetwork){
  val store=PushStore(context)
  private fun configured()=FirebaseApp.getApps(context).isNotEmpty()
- fun status():JSONObject {val s=store.get();return JSONObject().put("firebaseConfigured",configured()).put("permission",NotificationManagerCompat.from(context).areNotificationsEnabled()).put("enabled",s.optBoolean("enabled")).put("registered",s.optBoolean("registered")).put("privacy",s.optString("privacy","hidden")).put("deviceId",s.optString("deviceId")).put("serverUnregisterPending",s.optString("pendingUnregister").isNotEmpty())}
+ fun status():JSONObject {val s=store.get();val server=runCatching{request("GET","/status")}.getOrNull();return JSONObject().put("serverReady",server?.optBoolean("enabled")==true&&server.optBoolean("server_configured")).put("serverObserved",server!=null).put("firebaseConfigured",configured()).put("permission",NotificationManagerCompat.from(context).areNotificationsEnabled()).put("enabled",s.optBoolean("enabled")).put("registered",s.optBoolean("registered")).put("privacy",s.optString("privacy","hidden")).put("deviceId",s.optString("deviceId")).put("serverUnregisterPending",s.optString("pendingUnregister").isNotEmpty())}
  @Synchronized fun configure(enabled:Boolean,privacy:String):JSONObject{
   require(privacy in setOf("hidden","name","preview"));val old=store.get()
   if(!enabled){var pending="";try{if(old.optString("deviceId").isNotEmpty())request("DELETE","/devices/"+old.getString("deviceId"))}catch(_:Exception){pending=old.optString("deviceId")}finally{stop();store.update{it.put("privacy",privacy);if(pending.isNotEmpty())it.put("pendingUnregister",pending)}};return status()}

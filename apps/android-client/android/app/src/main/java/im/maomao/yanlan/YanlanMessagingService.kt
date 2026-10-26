@@ -27,8 +27,9 @@ class YanlanMessagingService:FirebaseMessagingService(){
    val event=message.data["event_id"]?:return;val device=message.data["device_id"]?:return
    if(!PushPolicy.validId(event))return
    val store=PushStore(this);store.consume(event,device){state->
-   val action=PushPolicy.action(true,device,device,PushVisibility.foreground,PushVisibility.currentConversation,message.data["conversation_id"])
-   if(action=="suppress"||action=="in_app"){
+   val action=PushPolicy.action(true,device,device,PushVisibility.foreground,PushVisibility.currentConversation,message.data["conversation_id"],message.data["last_message_seq"]?.toIntOrNull()?.let{seq->(state.optJSONObject("read")?.optInt(message.data["conversation_id"]?:"",0)?:0)>=seq}?:false)
+   if(action=="suppress")return@consume
+   if(action=="in_app"){
     val receipts=state.optJSONObject("receipts")?:JSONObject();receipts.put(event,"received");state.put("receipts",receipts)
     PushVisibility.onEvent?.invoke(event);return@consume
    }
@@ -47,6 +48,6 @@ class YanlanMessagingService:FirebaseMessagingService(){
   }
  }
  override fun onDeletedMessages(){runCatching{PushStore(this).update{it.put("needsSync",true)}}}
- companion object{const val CHANNEL="yanlan_partner_messages";fun createChannel(context:Context){context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL,"伙伴主动消息",NotificationManager.IMPORTANCE_DEFAULT).apply{description="定时或空闲唤醒完成后的提醒"})}}
+ companion object{const val CHANNEL="yanlan_partner_messages";fun createChannel(context:Context){context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL,"伙伴新消息",NotificationManager.IMPORTANCE_DEFAULT).apply{description="已入库且尚未阅读的新消息提醒"})}}
 }
 object PushVisibility {@Volatile var foreground=false;@Volatile var currentConversation:String?=null;@Volatile var onEvent:((String)->Unit)?=null}

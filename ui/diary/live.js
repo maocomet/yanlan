@@ -75,6 +75,8 @@
   let usageTracker, lastTurnUI;
   const turns = new Map();
   function privateClear() {
+    window.YanlanNewMessages?.reset();
+    window.YanlanStatus?.set("offline");
     usageTracker?.stop();
     lastTurnUI?.clear();
     window.YanlanRecallPanels?.clearPrivateState();
@@ -148,6 +150,7 @@
         data = {};
       }
     } catch (cause) {
+      window.YanlanStatus?.set("offline");
       if (cause.code === "invalid_api_response") { diag?.end(observation, { failed: true, status: response?.status, code: cause.code });throw cause; }
       const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
       const error = new Error(reading
@@ -199,6 +202,7 @@
       e.requestId = error.request_id;
       throw e;
     }
+    if(authenticated&&!window.YanlanNative)window.YanlanStatus?.set("connected");
     return data;
   }
   const api = request;
@@ -705,6 +709,7 @@
     }
   }
   async function nativeReconnect(interactive = true) {
+    window.YanlanStatus?.set("checking");
     if (!window.YanlanNative) return;
     try {
       await api("/auth/session", {}, false);
@@ -816,6 +821,7 @@
       window.YanlanSplash?.status('正在恢复上次聊天…');
       await loadChat(state.last);
     }
+    window.YanlanStatus?.set("connected");
     return state;
   }
   function startupFailed() {
@@ -1269,13 +1275,15 @@
         await ui.closeSheet();
       });
     if (a === "live-resume") return handled(() => follow(flows.get(id)));
+    if(a==='local-files')return handled(()=>window.YanlanNative?window.YanlanNative.files():ui.showSheet('本机文件','<p>网页版没有原生本机文件库。</p><button class="quiet" data-action="storage">查看云端文件存储</button>'));
+    if(a==='message-notifications')return handled(async()=>{
+      if(window.YanlanNative)return window.YanlanNative.notifications();
+      ui.showSheet('消息通知','<label class="switch">应用内新消息提醒<input type="checkbox" data-in-app-notices></label><p class="fineprint">当前网页版不提供后台 Web Push。</p>');
+      const input=document.querySelector('[data-in-app-notices]');input.checked=prefs().inAppNotifications!==false;input.onchange=()=>void savePreferences({inAppNotifications:input.checked}).catch(report);window.YanlanPencilSwitch?.enhance(input.parentElement);
+    });
+    if(a==='privacy-security'&&window.YanlanNative)return handled(()=>window.YanlanNative.privacy());
     if (a === "explain-account")
       return handled(async () => {
-        if (b.textContent.includes("手势锁"))
-          return ui.showSheet(
-            "本地手势锁",
-            "<p>这个独立验收入口暂未接入本地手势锁。登录仍由后端安全会话校验，正式切换前会单独验证本地锁与 PWA。</p>",
-          );
         const result = await api("/auth/devices");
         ui.showSheet(
           "登录设备",
@@ -1967,6 +1975,7 @@
   }
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
+    window.YanlanNewMessages?.rendered(route);
     if (!authenticated) return;
     const p = state.partners.find((p) => p.id === route.pid),
       root =
@@ -2013,31 +2022,15 @@
         '<button class="row" data-action="live-logout">退出当前设备登录</button>',
       );
     }
-    if (route.page === "account") {
-      root
-        .querySelectorAll(".page-intro p")
-        .forEach((n) => (n.textContent = "当前设备已登录 CC 验收环境"));
+    if(route.page==='gallery')root.querySelector('.fineprint').textContent='';
+    if(route.page==='settings'||route.page==='account'){
+      const info=root.querySelector('[data-application-info]');
+      if(info){info.innerHTML=window.YanlanNative?'<button type="button" class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供，请从受信任的私有构建下载。</p>':'<button class="quiet" type="button" data-pwa-install>安装 PWA</button><p class="fineprint" data-pwa-status></p><button class="quiet" disabled>检查更新</button><p class="fineprint">在线版本检查尚未提供。</p>';window.YanlanInstall?.refresh();}
     }
-    if (route.page === "gallery") {
-      root.querySelector(".fineprint").textContent = "";
+    if(route.page==='info'){
+      root.innerHTML=window.YanlanNative?'<p>檐岚 Android Preview</p><button class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供。</p>':'<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><button class="quiet" data-pwa-install>安装 PWA</button><p data-pwa-status class="fineprint"></p></section>';window.YanlanInstall?.refresh();
     }
-    if (route.page === "account") {
-      for (const row of root.querySelectorAll(
-        "[data-action=explain-account]",
-      )) {
-        const note = row.querySelector("small");
-        if (note)
-          note.textContent = row.textContent.includes("手势锁")
-            ? "此验收入口尚待接入"
-            : "查看并撤销当前账号的登录设备";
-      }
-    }
-    if (route.page === "info") {
-      root.querySelector(".page-intro p")?.remove();
-      root.innerHTML =
-        '<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><p>檐岚 · 你的小小 AI 小屋</p><button class="quiet" type="button" data-pwa-install>安装到桌面</button><p class="fineprint" data-pwa-status role="status" aria-live="polite">安装后，可以从桌面打开小屋。聊天仍需要网络连接。</p></section>';
-      window.YanlanInstall?.refresh();
-    }
+    window.YanlanStatus?.paint();
     if (route.page === "memory") {
       root
         .querySelectorAll(".memory-dots,.memory-pins,.social-graph,.muted")
@@ -2306,6 +2299,10 @@
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
     bootstrap,
+    accountEpoch:()=>sessionEpoch,
+    notificationPreference:()=>prefs().inAppNotifications,
+    flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
+    refreshVisibleChat:async(cid)=>{if(ui.route().page==='chat'&&ui.route().cid===cid){await loadChat(cid);ui.render();}},
     nativeContext:()=>({cid:ui?.route().page==='chat'?ui.route().cid:null}),
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,

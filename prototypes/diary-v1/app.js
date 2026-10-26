@@ -282,6 +282,7 @@
     }
   }
   function notice(text) {
+    if(window.YanlanStatus)return window.YanlanStatus.notice(text);
     const n = document.getElementById("notice");
     n.textContent = text;
     n.classList.add("visible");
@@ -321,12 +322,13 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
   let navigationStatus = null;
   async function prepareNavigation(destination, ticket) {
+    if(window.YanlanStatus){const release=window.YanlanStatus.opening();try{await live.beforeNavigate(destination.page,destination);}finally{release();}return;}
     navigationStatus?.remove();
     const status = document.createElement("div");
     status.className = "navigation-status";
@@ -904,7 +906,7 @@
   function home() {
     const arrival = !homeWelcomeShown;
     homeWelcomeShown = true;
-    return `<main class="page home"><div class="home-heading"><div class="home-greeting"><h1 data-annotate><button class="welcome-name ${arrival ? "is-arriving" : ""}" data-action="profile-name" aria-label="修改我的名字"><span class="welcome-cat" aria-hidden="true">${catDrawing}</span><span class="welcome-text">${esc(state.profile.name)}</span></button>，你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div><button class="home-avatar-frame" data-action="choose-avatar" data-target="profile" aria-label="修改我的头像">${avatarContent(state.profile)}</button></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}" ${item.id === "coming" ? 'aria-disabled="true"' : ""}><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
+    return `<main class="page home"><div class="home-heading"><div class="home-greeting"><button class="cloud-status" type="button" data-cloud-status aria-label="尚未连接云端"></button><h1 data-annotate><button class="welcome-name ${arrival ? "is-arriving" : ""}" data-action="profile-name" aria-label="修改我的名字"><span class="welcome-cat" aria-hidden="true">${catDrawing}</span><span class="welcome-text">${esc(state.profile.name)}</span></button>，你回来啦。</h1><p>灯还亮着，今天也可以慢慢来。</p></div><button class="home-avatar-frame" data-action="choose-avatar" data-target="profile" aria-label="修改我的头像">${avatarContent(state.profile)}</button></div><img class="home-illustration" src="room.svg" alt="窗边的小书桌，月亮与睡着的猫"><section class="home-launcher" aria-label="小屋快捷入口"><p class="home-time">今天在檐岚 <strong>32 分钟</strong><small>时长示例</small></p><div class="home-carousel" role="group" aria-label="左右滑动选择快捷入口">${carouselItems.map((item, index) => `<button type="button" class="home-shortcut" ${index === 0 || index === carouselItems.length - 1 ? 'data-clone aria-hidden="true" tabindex="-1"' : ""} data-shortcut="${item.id}${index === 0 || index === carouselItems.length - 1 ? "-loop" : ""}" aria-label="${item.label}" ${item.id === "coming" ? 'aria-disabled="true"' : ""}><svg viewBox="0 0 64 64" aria-hidden="true"><path d="${item.paths}"/></svg><span>${item.label}</span></button>`).join("")}</div><div class="carousel-controls"><button type="button" data-action="shortcut-prev" aria-label="上一个快捷入口">‹</button><small id="carousel-hint" aria-live="polite">左右滑动选择，点中间进入</small><button type="button" data-action="shortcut-next" aria-label="下一个快捷入口">›</button></div></section></main>`;
   }
   function setupCarousel() {
     const track = app.querySelector(".home-carousel");
@@ -1355,13 +1357,17 @@
     return page(
       "设置",
       "照顾好小屋，其余的留给聊天。",
-      row("我的资料与账号安全", "头像、设备与手势锁", "account") +
+      `<section class="account-summary"><button class="profile-avatar" data-action="profile-avatar" aria-label="修改我的头像">${av(state.profile)}</button><button class="quiet" data-action="profile-name">${esc(state.profile.name)}</button></section>` +
+        row("设备与登录", "", "explain-account") +
+        row("本机文件", "", "local-files") +
+        row("消息通知", "", "message-notifications") +
+        (window.YanlanNative?row("隐私与安全", "", "privacy-security"):"") +
         row("模型与连接", "共享 Provider 与 Claude P", "providers") +
         row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
         row("Skill", "共享文档库，伙伴独立授权", "skills") +
         row("文件存储", "附件用量与文件清理", "storage") +
         row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
-        row("应用信息", "同步、安装与更新", "info"),
+        `<details class="paper-fold application-info"><summary>应用信息</summary><div data-application-info></div></details>`,
     );
   }
   function storage() { return page("文件存储", "", '<div data-storage-page role="status">正在读取附件存储…</div>'); }
@@ -1418,11 +1424,7 @@
     );
   }
   function account() {
-    return page(
-      "我的资料与账号安全",
-      "原型没有登录真实账号。",
-      `<div class="partner-identity">${av(state.profile)}<h2>${esc(state.profile.name)}</h2></div>${row("我的头像", "选择当前浏览器的头像", "profile-avatar")}${row("设备与登录", "原型未接入账号接口", "explain-account")}${row("手势锁", "原型不读取或修改正式锁", "explain-account")}`,
-    );
+    return page("账号", "", `<section class="account-summary"><button class="profile-avatar" data-action="profile-avatar" aria-label="修改我的头像">${av(state.profile)}</button><button class="quiet" data-action="profile-name">${esc(state.profile.name)}</button></section>${row("设备与登录", "", "explain-account")}${row("本机文件", "", "local-files")}${row("消息通知", "", "message-notifications")}`);
   }
   function gallery() {
     return page(

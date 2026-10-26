@@ -1799,7 +1799,7 @@ try {
     await p.evaluate(() => !document.cookie.includes("yanlan_session")),
   );
   await nav("settings");
-  await click("info");
+  await p.locator(".application-info > summary").click();
   await p.locator("[data-pwa-install]").waitFor();
   check("formal entry removes acceptance banner", (await p.locator(".prototype-note").count()) === 0);
   check("application info has real install action and no prototype disclaimer",

@@ -33,7 +33,7 @@ class YanlanNativePlugin: Plugin() {
     lateinit var files: NativeFiles
     lateinit var network: NativeNetwork
     override fun load() { vault=LocalVault(context);network=NativeNetwork(vault);files=NativeFiles(context,vault,network);push=PushController(context,network);PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))} }
-    private fun task(call: PluginCall, executor: java.util.concurrent.ExecutorService = pool, fn: ()->Unit) { executor.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
+    private fun task(call: PluginCall, executor: java.util.concurrent.ExecutorService = pool, fn: ()->Unit) { executor.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){(activity as MainActivity).setContentUnlocked(false);notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
     @PluginMethod fun unlock(call: PluginCall) {
         val manager=context.getSystemService(KeyguardManager::class.java)
         if(!manager.isDeviceSecure){call.reject("请先设置 Android 系统锁屏，以保护私人资料","SYSTEM_LOCK_REQUIRED");return}
@@ -44,8 +44,14 @@ class YanlanNativePlugin: Plugin() {
         externalUI=false
         if(call==null)return
         if(result.resultCode!=Activity.RESULT_OK){call.reject("解锁已取消","LOCAL_LOCKED");return}
-        task(call){vault.unlock();call.resolve()}
+        task(call){vault.unlock();(activity as MainActivity).setContentUnlocked(true);call.resolve()}
     }
+    @PluginMethod fun capturePolicy(call:PluginCall)=task(call){
+        vault.requireUnlocked();val a=activity as MainActivity
+        call.getBoolean("blocked")?.let{a.setCaptureBlocked(it)}
+        call.resolve(JSObject().put("blocked",a.captureBlocked()))
+    }
+    @PluginMethod fun captureSensitive(call:PluginCall){(activity as MainActivity).setSensitive(call.getBoolean("sensitive")?:false);call.resolve()}
     @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
     @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events"));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
@@ -164,6 +170,10 @@ class YanlanNativePlugin: Plugin() {
             uris.forEachIndexed{i,uri->val key="share.import:$receipt:$i";val old=vault.get(key);val file=if(old!=null)JSONObject(old)else files.stage(uri).also{vault.put(key,it.toString())};rows.put(file)}
         };call.resolve(JSObject().put("files",rows))
     }
+    @PluginMethod fun pushRead(call:PluginCall)=task(call){
+        vault.requireUnlocked();val id=call.getString("conversationId")?:error("id");val seq=call.getInt("seq")?:error("seq");require(PushPolicy.validId(id)&&seq>=0)
+        push.store.update{state->val read=state.optJSONObject("read")?:JSONObject();read.put(id,kotlin.math.max(seq,read.optInt(id)));while(read.length()>500)read.remove(read.keys().next());state.put("read",read)};call.resolve()
+    }
     @PluginMethod fun pushContext(call:PluginCall){val id=call.getString("conversationId");PushVisibility.currentConversation=if(id!=null&&PushPolicy.validId(id))id else null;call.resolve()}
     @PluginMethod fun pushStatus(call:PluginCall)=task(call){call.resolve(JSObject(push.status().toString()))}
     @PluginMethod fun pushConfigure(call:PluginCall)=task(call){val result=push.configure(call.getBoolean("enabled")?:false,call.getString("privacy")?:"hidden");PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))};call.resolve(JSObject(result.toString()))}
@@ -208,7 +218,7 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("from",start).put("to",end).put("apps",rows).put("metric","cumulative_foreground_not_screen_on"))
     }
     override fun handleOnResume(){notifyListeners("resumed",JSObject())}
-    override fun handleOnStop(){PushVisibility.currentConversation=null;if(!externalUI){vault.lock();network.cancelAll();notifyListeners("locked",JSObject())}}
+    override fun handleOnStop(){PushVisibility.currentConversation=null;if(!externalUI){vault.lock();(activity as MainActivity).setContentUnlocked(false);network.cancelAll();notifyListeners("locked",JSObject())}}
     override fun handleOnDestroy(){network.cancelAll();pool.shutdownNow();streams.shutdownNow();vault.close()}
     companion object{
         fun readLimited(input:java.io.InputStream,limit:Int):ByteArray{val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192);while(true){val n=input.read(b);if(n<0)break;require(out.size()+n<=limit){"FILE_TOO_LARGE"};out.write(b,0,n)};return out.toByteArray()}

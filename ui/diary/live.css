@@ -178,3 +178,15 @@ body[data-mode="live"] .composer-note {
 .recall-item{margin:8px 0}
 .recall-text{white-space:pre-wrap;margin:3px 0}
 .message-head .thought-trigger:focus-visible,.message-head .recall-trigger:focus-visible{outline:1px dashed currentColor;outline-offset:3px}
+
+/* Unified paper notices live above the reading/input area, including the keyboard viewport. */
+#notice,.navigation-status{top:calc(env(safe-area-inset-top,0px) + 12.5vh);top:calc(env(safe-area-inset-top,0px) + 12.5dvh);bottom:auto!important;left:50%;transform:translateX(-50%);max-width:min(88vw,440px);white-space:normal;z-index:1400;line-height:1.5}
+#notice button{font:inherit;border:0;background:transparent;color:inherit;text-decoration:underline;margin-left:8px}
+.cloud-status{display:block;width:28px;height:28px;padding:2px;margin:0 0 7px;border:0;background:none;color:var(--muted)}
+.cloud-status svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+.cloud-status[data-state=connected]{color:#72836b}.cloud-status[data-state=checking]{opacity:.6}
+.account-summary{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 0 22px}.account-summary .avatar{width:66px;height:66px}.account-summary .profile-avatar{padding:0;border:0;background:none}.account-summary>.quiet{font-size:17px;padding:0}.application-info{margin-top:16px}.application-info [data-application-info]{padding:12px 0}
+
+#notice.visible { pointer-events: auto; }
+
+.read-marker{display:block;height:1px;width:1px;pointer-events:none}.unread-badge{color:var(--muted);font-size:11px;margin-left:6px}
