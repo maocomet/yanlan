@@ -29,6 +29,16 @@ function stubValidConfig(): string {
 }
 
 describe('CC worker secure config', () => {
+  it('keeps pinned quota authorization separate from the chat child environment',()=>{
+    const root=stubValidConfig();
+    vi.stubEnv('CC_QUOTA_AUTH_FILE',join(root,'quota','.credentials.json'));
+    vi.stubEnv('CC_QUOTA_EXPECTED_ACCOUNT_ID','fictional-verified-account');
+    const config=loadWorkerConfig();
+    expect(config.quotaExpectedAccountId).toBe('fictional-verified-account');
+    expect(config.cliEnv.CC_QUOTA_AUTH_FILE).toBeUndefined();
+    expect(config.cliEnv.CC_QUOTA_EXPECTED_ACCOUNT_ID).toBeUndefined();
+    expect(config.cliEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('fake-oauth-token-never-print');
+  });
   it('recognizes a symlinked executable path after canonicalization', () => {
     const releaseEntry = join('opt', 'yanlan', 'releases', 'gate75', 'dist', 'cc-worker', 'main.js');
     const symlinkEntry = join('opt', 'yanlan', 'staging-current', 'dist', 'cc-worker', 'main.js');

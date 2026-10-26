@@ -24,6 +24,7 @@ export interface WorkerConfig {
   quotaEndpoint?: string;
   quotaAuthorization?: string;
   quotaAuthFile?: string;
+  quotaExpectedAccountId?: string;
 }
 
 function required(name: string): string {
@@ -76,6 +77,7 @@ export function loadWorkerConfig(): WorkerConfig {
     workerVersion: process.env.CC_WORKER_VERSION ?? '0.2-gate7',
     cliEnv,
     ...(process.env.CC_QUOTA_AUTH_FILE ? {quotaAuthFile:process.env.CC_QUOTA_AUTH_FILE} : {}),
+    ...(process.env.CC_QUOTA_EXPECTED_ACCOUNT_ID ? {quotaExpectedAccountId:process.env.CC_QUOTA_EXPECTED_ACCOUNT_ID} : {}),
     quotaEndpointEnabled: process.env.CC_QUOTA_ENDPOINT_ENABLED === '1',
     quotaEndpoint: process.env.CC_QUOTA_ENDPOINT ?? 'https://api.anthropic.com/api/oauth/usage',
     ...(process.env.CC_QUOTA_ENDPOINT_ENABLED === '1' ? { quotaAuthorization: oauthToken } : {}),
@@ -144,7 +146,7 @@ export async function startCcWorker(): Promise<CcWorkerServer> {
     fetchImpl: (input, init) => fetch(input, { ...init, dispatcher: quotaDispatcher } as unknown as RequestInit),
     enabled: config.quotaEndpointEnabled,
     ...(config.quotaEndpoint === undefined ? {} : { endpoint: config.quotaEndpoint }),
-    ...(config.quotaAuthFile ? {authorizationProvider:(now:Date)=>readQuotaAuthorization(config.quotaAuthFile!,now)} : config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),
+    ...(config.quotaAuthFile ? {authorizationProvider:(now:Date)=>readQuotaAuthorization(config.quotaAuthFile!,now,config.quotaExpectedAccountId)} : config.quotaAuthorization === undefined ? {} : { authorization: config.quotaAuthorization }),
   });
   const quota = new QuotaRefreshCoordinator((now) => quotaClient.load(now), { ttlMs: 600_000, maxStaleMs: 24 * 60 * 60 * 1_000 });
   const server = new CcWorkerServer({

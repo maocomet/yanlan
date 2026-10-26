@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseQuota, QuotaEndpointClient, QuotaLastGoodCache, QuotaRefreshCoordinator } from '../src/cc-worker/index.js';
+it.each([[429,'usage_rate_limited'],[503,'usage_upstream_error']])('preserves safe quota failure category for HTTP %s without upstream secrets',async(status,reason)=>{
+ const fetchImpl=vi.fn(async()=>new Response('private upstream credentials must not escape',{status,headers:{'Retry-After':'60'}}));
+ const client=new QuotaEndpointClient({enabled:true,endpoint:'https://fixture.invalid/usage',authorization:'private-fiction-only',fetchImpl});
+ const coordinator=new QuotaRefreshCoordinator(()=>client.load(),{ttlMs:600000,maxStaleMs:86400000});
+ const now=new Date();const snapshot=await coordinator.refresh(now);
+ expect(snapshot).toMatchObject({supported:false,reason,windows:[]});
+ expect(JSON.stringify(snapshot)).not.toContain('private');
+ await coordinator.refresh(new Date(now.getTime()+100));expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
 describe('CC quota windows', () => {
   it('parses generic windows without assuming 5h/7d buckets', () => {
     const snapshot = parseQuota({

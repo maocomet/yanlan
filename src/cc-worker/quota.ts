@@ -98,6 +98,10 @@ export class QuotaLastGoodCache {
 }
 
 export interface QuotaRefreshError extends Error { retryAfterMs?: number }
+/** Only codes from this class may cross the quota diagnostic boundary. */
+export class QuotaRequestError extends Error {
+  constructor(readonly code:'usage_rate_limited'|'usage_upstream_error', message:string, readonly retryAfterMs?:number){super(message);}
+}
 
 /** Low-frequency, single-flight refresh with bounded stale fallback and retry/backoff gate. */
 export class QuotaRefreshCoordinator {
@@ -167,7 +171,7 @@ export class QuotaRefreshCoordinator {
         ? Math.max(0, (error as QuotaRefreshError).retryAfterMs!)
         : Math.min(this.options.backoffCapMs ?? 600_000, (this.options.backoffBaseMs ?? 1_000) * 2 ** (this.failures - 1));
       this.nextAllowedAt = time + retryAfterMs;
-      this.visible = this.cache.fallback(now, 'request_failed');
+      this.visible = this.cache.fallback(now, error instanceof QuotaRequestError ? error.code : 'request_failed');
       return structuredClone(this.visible);
     }).finally(() => { if (this.inFlight === pending) this.inFlight = undefined; });
     this.inFlight = pending;
@@ -208,11 +212,9 @@ export class QuotaEndpointClient {
         return { supported: false, available: false, stale: false, observedAt: now.toISOString(), windows: [], reason: 'usage_unauthorized' };
       }
       if (response.status === 429) {
-        const error = new Error('quota rate limited') as QuotaRefreshError;
-        error.retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), now);
-        throw error;
+        throw new QuotaRequestError('usage_rate_limited','quota rate limited',parseRetryAfter(response.headers.get('retry-after'), now));
       }
-      if (!response.ok) throw new Error('quota endpoint failed');
+      if (!response.ok) throw new QuotaRequestError('usage_upstream_error','quota endpoint failed');
       const bytes = await readBoundedBody(response, this.options.maxResponseBytes ?? 256 * 1024, controller);
       return parseQuota(JSON.parse(new TextDecoder().decode(bytes)) as unknown, now);
     } catch (error) {
