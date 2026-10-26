@@ -8,7 +8,7 @@ android {
         applicationId "im.maomao.yanlan"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "2")
+        versionCode Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "3")
         versionName "0.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -19,8 +19,8 @@ android {
     }
     flavorDimensions += "channel"
     productFlavors {
-        development { dimension "channel"; versionNameSuffix "-debug.2"; applicationIdSuffix ".debug"; resValue "string", "app_name", "檐岚 Debug" }
-        preview { dimension "channel"; versionNameSuffix "-preview."+(project.findProperty("yanlanVersionCode") ?: "2"); applicationIdSuffix ".preview"; resValue "string", "app_name", "檐岚 内测" }
+        development { dimension "channel"; versionNameSuffix "-debug.3"; applicationIdSuffix ".debug"; resValue "string", "app_name", "檐岚 Debug" }
+        preview { dimension "channel"; versionNameSuffix "-preview."+(project.findProperty("yanlanVersionCode") ?: "3"); applicationIdSuffix ".preview"; resValue "string", "app_name", "檐岚 内测" }
         production { dimension "channel"; resValue "string", "app_name", "檐岚" }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_21; targetCompatibility JavaVersion.VERSION_21 }
@@ -43,7 +43,7 @@ android {
             ["YANLAN_TEST_KEYSTORE","YANLAN_TEST_STORE_PASSWORD","YANLAN_TEST_KEY_ALIAS","YANLAN_TEST_KEY_PASSWORD","YANLAN_TEST_CERT_SHA256"].each {
                 if (!System.getenv(it)) throw new GradleException("Fixed preview signing is not provisioned; refusing an ephemeral identity")
             }
-            if (Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "2") <= 1)
+            if (Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "3") <= 1)
                 throw new GradleException("Preview versionCode must exceed the initial debug candidate")
         }
     }

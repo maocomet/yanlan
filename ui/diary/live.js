@@ -760,12 +760,13 @@
         }
       }
       if (state.last && !chatChecked && state.conversations.some(c => c.id === state.last)) {
-        const recovery = await api("/conversations/" + enc(state.last) + "/generation-state");
-        if (recovery.active_generation) await loadChat(state.last);
+        // A reply may have completed while the process was dead; no active flag remains.
+        await loadChat(state.last);
       }
       await window.YanlanNative.commitSync(state,delta);
       ui?.render();
       window.YanlanNative.persist(state);
+      window.YanlanNative.afterSync?.();
     } catch (error) {window.YanlanNative.status(false);report(error);}
   }
   async function bootstrap() {
