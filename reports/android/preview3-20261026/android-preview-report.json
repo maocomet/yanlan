@@ -1,0 +1,12 @@
+{
+  "commit": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+  "apk": "app-preview-release.apk",
+  "sha256": "70b7210431e903cd57ebf1f490f1ebfcc0da5e804e654faab070d562c0185b60",
+  "certificate_sha256": "0a6ffd7163653d92ec3546f2761ae105e992f6944bbdadd761b6b59342387852",
+  "package": "package: name='im.maomao.yanlan.preview' versionCode='3' versionName='0.4.0-preview.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+  "application_id": "im.maomao.yanlan.preview",
+  "version_code": 3,
+  "version_name": "0.4.0-preview.3",
+  "channel": "fixed-preview",
+  "firebase_client_configured": true
+}

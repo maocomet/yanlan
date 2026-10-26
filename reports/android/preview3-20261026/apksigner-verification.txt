@@ -1,0 +1,17 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=Yanlan Preview
+Signer #1 certificate SHA-256 digest: 0a6ffd7163653d92ec3546f2761ae105e992f6944bbdadd761b6b59342387852
+Signer #1 certificate SHA-1 digest: 7d1225d3c3e5f69f3b57d8ca9659c940b76e650a
+Signer #1 certificate MD5 digest: 5935068fbfd771265fa39b098403ee7e
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 3072
+Signer #1 public key SHA-256 digest: 3d6391642456fcab75c89343e6d0a30aa329f359d084a30690c49961bf1d08d7
+Signer #1 public key SHA-1 digest: 17eee84e6c6b41dde082c52a3e13ac3c9790978f
+Signer #1 public key MD5 digest: d401546c8977c3781bd3f20bf1c6960d
