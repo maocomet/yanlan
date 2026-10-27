@@ -63,9 +63,11 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
   const binding=await new CcSessionBindingRepository(db).findByConversation(task.conversation_id);
   const normalTools=await deps.resolveTools(task.agent_id);
   const expected=computeCcConfigHash({model:frozen.config.model,systemPrompt:persona,tools:normalTools,capabilities:frozen.config.capabilities,params:Object.fromEntries(Object.entries(frozen.config.params??{}).filter(([k])=>k!=='cc_session'))});
-  const safe=(original as unknown as Record<string,unknown>)?.native_context_visibility!=='compacted-unverified'&&binding?.ccSessionId&&binding.status==='idle'&&!binding.activeGenerationId&&binding.configHash===original?.cc?.configHash&&binding.configHash===expected&&(binding.contextEpochId??null)===(task.snapshot.created_epoch??null);
+  // An explicitly requeued historical task must not fork a parent that may contain later chat.
+  const frozenReplay=task.snapshot.recovery_frozen_replay===true;
+  const safe=!frozenReplay&&(original as unknown as Record<string,unknown>)?.native_context_visibility!=='compacted-unverified'&&binding?.ccSessionId&&binding.status==='idle'&&!binding.activeGenerationId&&binding.configHash===original?.cc?.configHash&&binding.configHash===expected&&(binding.contextEpochId??null)===(task.snapshot.created_epoch??null);
   plan=safe?{mode:'fork',requestedSessionId:binding.ccSessionId!,forkedFromSessionId:binding.ccSessionId!,configHash:'auto-'+task.id}:{mode:'new',configHash:'auto-'+task.id};
-  execution=safe?'claude-fork':'claude-rebuild';fallback=safe?null:'parent_session_configuration_epoch_or_state_unavailable';
+  execution=safe?'claude-fork':'claude-rebuild';fallback=safe?null:frozenReplay?'authorized_recovery_frozen_range':'parent_session_configuration_epoch_or_state_unavailable';
  }
  const id=ulid(),convId=ulid(),partId=ulid(),now=new Date();
  const snapshot:RuntimeSnapshot={...frozen.snapshot,maintenance_task_id:task.id,maintenance_part_id:partId,conversation_id:convId,context_messages:messages,params:{...frozen.snapshot.params,auto_rotation_v1:true,generation_timeout_ms:frozen.snapshot.runtime_type==='external'?600000:300000},context_policy:{budget:frozen.budget,truncatedMessageCount:0,runtimeContextMode:plan?.mode==='fork'?'cli-managed-existing-session':'server-history-replay'},...(plan?{cc:plan}:{})};

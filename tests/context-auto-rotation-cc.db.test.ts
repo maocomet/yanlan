@@ -10,7 +10,8 @@ import{it,expect,vi}from'vitest';import{mkdtemp,rm}from'node:fs/promises';
 import{createTestDb,resolveTestDatabaseUrl}from'./helpers/test-db.js';import{buildApp}from'../src/server/app.js';import{loadConfig}from'../src/config/load.js';import{RuntimeRegistry}from'../src/runtime/registry.js';import{ExternalRuntimeChatRuntime}from'../src/runtime/external-adapter-runtime.js';
 import{UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ConversationRepository,ExternalRuntimeConfigRepository,RuntimeConfigRepository,CcSessionBindingRepository,GenerationRepository}from'../src/repository/index.js';
 import{DeviceSessionService}from'../src/auth/device-session.js';import{ManagedMemoryService}from'../src/managed-memory/service.js';import{CcSessionCoordinator}from'../src/cc-worker/session-coordinator.js';import{TransactionManager}from'../src/db/db.js';import{selectCcPromptMessages}from'../src/cc-worker/server.js';
-it.each([false,true])('automatic Claude maintenance isolates parent and records safe fork or explicit rebuild (unsafe=%s)',async(unsafe)=>{
+it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance isolates parent and records safe fork or explicit rebuild (mode=%s)',async(mode)=>{
+ const unsafe=mode==='unsafe',rebuild=mode!=='fork';
  const t=await createTestDb(resolveTestDatabaseUrl()!);await t.truncateAll();const dir=await mkdtemp('/tmp/yanlan-cc-upgrade-');
  const user=await new UserAccountRepository(t.db).create({username:'fictional-cc-upgrade',passwordHash:'unused'});const cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{})).token;
  const actor=await new ActorRepository(t.db).create({slug:'fictional-cc-upgrade',name:'虚构升级伙伴'});await new AgentProfileRepository(t.db).upsert({agentId:actor.id,systemPrompt:'fictional stable persona',userManaged:{configuration_state:'ready'}});
@@ -39,17 +40,19 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
   await generate('猫'.repeat(101000));
   await vi.waitFor(async()=>expect((await t.pool.query("SELECT id FROM rotation_task_v1 WHERE mode='auto'")).rows.length).toBe(1));
   if(unsafe)await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fictional-changed-config',conv.id]);
+  if(mode==='recovery'){await generate('fictional-later-chat-outside-frozen-range');await t.pool.query("UPDATE rotation_task_v1 SET snapshot=snapshot||'{\"recovery_frozen_replay\":true}'::jsonb WHERE mode='auto'");}
   const before=await new CcSessionBindingRepository(t.db).findByConversation(conv.id);
   const originalSkill=await skills.resource(user.id,skill.id,'SKILL.md');
   await getRotationRunner(app)!.tick();
   const task=(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE mode='auto'")).rows[0];expect(task.status,JSON.stringify(task.events)).toBe('completed');
-  const maintenance=wires.find(w=>w.system_prompt.includes('[后台上下文轮换权限]'))!;expect(maintenance).toBeTruthy();expect(maintenance.params.cc_session.mode).toBe(unsafe?'new':'fork');
-  expect(task.snapshot.execution_mode).toBe(unsafe?'claude-rebuild':'claude-fork');expect(!!task.snapshot.fallback_reason).toBe(unsafe);
+  const maintenance=wires.find(w=>w.system_prompt.includes('[后台上下文轮换权限]'))!;expect(maintenance).toBeTruthy();expect(maintenance.params.cc_session.mode).toBe(rebuild?'new':'fork');
+  expect(task.snapshot.execution_mode).toBe(rebuild?'claude-rebuild':'claude-fork');expect(!!task.snapshot.fallback_reason).toBe(rebuild);
   const child=(await t.pool.query('SELECT captured_session_id,requested_session_id FROM cc_generation_run WHERE generation_id=$1',[maintenance.generation_id])).rows[0];
-  expect(child.captured_session_id).not.toBe(before!.ccSessionId);if(!unsafe)expect(child.requested_session_id).toBe(before!.ccSessionId);
+  expect(child.captured_session_id).not.toBe(before!.ccSessionId);if(!rebuild)expect(child.requested_session_id).toBe(before!.ccSessionId);
   expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toEqual(before);
-  const prompt=selectCcPromptMessages(maintenance.messages,unsafe?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
-  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(unsafe);
+  const prompt=selectCcPromptMessages(maintenance.messages,rebuild?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
+  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(rebuild);
+  expect(prompt.some(m=>String(m.content).includes('fictional-later-chat-outside-frozen-range'))).toBe(false);
   expect(prompt.at(-1)?.content).toContain('无需再次询问猫猫是否开始');expect(prompt.at(-1)?.content).toContain('可以零提案正常结束');expect(prompt.at(-1)?.content).toContain('fictional skill core');
   expect(await skills.resource(user.id,skill.id,'SKILL.md')).toBe(originalSkill);
   const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(1);expect(reviews[0].status).toBe('pending');
