@@ -5,6 +5,8 @@
  * GET :id/quota（supported / unsupported 均非失败）/ 写操作 AuditLog（无 Secret）。
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import http from 'node:http';
+import {mkdtemp,rm} from 'node:fs/promises';
 import type { AppConfig } from '../src/config/types.js';
 import { AuditLogRepository, ExternalRuntimeConfigRepository } from '../src/repository/index.js';
 import { InMemorySecretStore } from '../src/secret/index.js';
@@ -242,6 +244,33 @@ runIfDb('7.3 · External Runtime 配置管理 API（chat_backend_test）', () =>
     } finally {
       await app.close();
     }
+  });
+
+  it('real Unix Socket status/quota routes reach an authenticated Worker and never disclose its token', async () => {
+    const dir=await mkdtemp('/tmp/yanlan-quota-route-');
+    const socket=dir+'/worker.sock';const requests:string[]=[];
+    const server=http.createServer((req,res)=>{
+      requests.push(req.url??'');
+      if(req.headers.authorization!==`Bearer ${EXTERNAL_TOKEN}`){res.writeHead(401);res.end('{}');return;}
+      res.setHeader('content-type','application/json');
+      res.end(JSON.stringify(req.url==='/v1/status'?{status:'ok',service:'fictional-cc-worker',version:'fictional'}:{supported:true,available:true,stale:false,observedAt:'2026-10-27T00:00:00Z',windows:[{kind:'five_hour',usedPercentage:17,resetsAt:'2026-10-27T05:00:00Z'},{kind:'seven_day',usedPercentage:29,resetsAt:'2026-11-01T00:00:00Z'}]}));
+    });
+    await new Promise<void>(resolve=>server.listen(socket,resolve));
+    const app=await makeApp();
+    try{
+      const created=await app.inject({method:'POST',url:'/api/v1/external-runtimes',headers:AUTH,payload:{name:'fictional-unix-worker',base_url:'http+unix://'+encodeURIComponent(socket),auth_token:EXTERNAL_TOKEN}});
+      expect(created.statusCode,created.body).toBe(201);const id=created.json().external_runtime.id;
+      for(const path of ['status','quota']){
+        const denied=await app.inject({url:`/api/v1/external-runtimes/${id}/${path}`});expect(denied.statusCode).toBe(401);
+        const result=await app.inject({url:`/api/v1/external-runtimes/${id}/${path}`,headers:AUTH});
+        expect(result.statusCode,result.body).toBe(200);expect(result.headers['cache-control']).toBe('no-store');expect(result.body).not.toContain(EXTERNAL_TOKEN);
+        if(path==='quota'){expect(result.json().quota.available).toBe(true);expect(result.json().quota.windows[0].usedPercentage).toBe(17);}
+        else expect(result.json().status.service).toBe('fictional-cc-worker');
+      }
+      expect(requests).toEqual(['/v1/status','/v1/quota']);
+      await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
+      const lost=await app.inject({url:`/api/v1/external-runtimes/${id}/quota`,headers:AUTH});expect(lost.statusCode).toBe(502);expect(lost.body).not.toContain(EXTERNAL_TOKEN);
+    }finally{await app.close();if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true,force:true});}
   });
 
   it('GET :id/quota：unsupported 也非失败（§16 §13 ⑦）', async () => {

@@ -3,6 +3,7 @@ import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository } from '../repository/index.js';
 import type { GlobalEventBus } from '../sse/global-bus.js';
 import { ExternalRuntimeAdapter } from '../external/index.js';
+import { unixSocketFetch } from '../external/unix-fetch.js';
 import type { ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import { toExternalRuntimeConfigDto } from './dto.js';
 
@@ -190,6 +191,7 @@ export function registerExternalRuntimeConfigRoutes(
     const adapter = new ExternalRuntimeAdapter({
       baseUrl: row.baseUrl,
       serviceToken: token,
+      ...(row.baseUrl.startsWith('http+unix://') ? { fetchImpl: unixSocketFetch } : {}),
       requestTimeoutMs: deps.statusTimeoutMs,
     });
     const s = await adapter.status();
@@ -211,6 +213,7 @@ export function registerExternalRuntimeConfigRoutes(
     const adapter = new ExternalRuntimeAdapter({
       baseUrl: row.baseUrl,
       serviceToken: token,
+      ...(row.baseUrl.startsWith('http+unix://') ? { fetchImpl: unixSocketFetch } : {}),
       requestTimeoutMs: deps.statusTimeoutMs,
     });
     const quota = await adapter.quota();
