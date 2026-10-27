@@ -1,46 +1,227 @@
 [
   {
     "path": ".github/workflows/agent-diagnostics.yml",
+    "name": "Partner deletion and error-only diagnostics",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-agent-delete-error-diagnostics"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "83bedca462fad0954d65cf96f861ac609577b9fc3315eeff2c93289a7dcd04fc"
   },
   {
     "path": ".github/workflows/android-baseline.yml",
-    "sha256": "d4e99ecfb46710911f6d73c24feb5cb972c8a4cf47428ea2e4fec50db05ccecc"
+    "name": "Android baseline verification",
+    "triggers": {
+      "push": {
+        "branches": [
+          "dev"
+        ],
+        "paths": [
+          "apps/android-client/**",
+          "ui/**",
+          "prototypes/diary-v1/**",
+          ".github/workflows/android-baseline.yml"
+        ]
+      },
+      "pull_request": {
+        "branches": [
+          "dev"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "sha256": "173aee35058c7ae4aebc2c46cceee618484d9fdbd2cc20ac8c6628ad1a6f7885"
   },
   {
     "path": ".github/workflows/android-preview.yml",
+    "name": "Android fixed-signature private preview",
+    "triggers": {
+      "workflow_dispatch": {
+        "inputs": {
+          "version_code": {
+            "description": "Monotonically increasing preview versionCode (greater than previous accepted APK)",
+            "required": true,
+            "type": "number"
+          }
+        }
+      }
+    },
+    "permissions": {
+      "contents": "write",
+      "actions": "read"
+    },
     "sha256": "b728c954326007dd6216e008771b69e9968c7c67d79fda144bdb7160968e14f0"
   },
   {
     "path": ".github/workflows/android.yml",
+    "name": "Android private candidate",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-android-*"
+        ],
+        "paths": [
+          "apps/android-client/**",
+          "ui/**",
+          "prototypes/diary-v1/**",
+          ".github/workflows/android.yml"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "fee94753a6f1bf6b9cc64156000c621950e9c29fb5ec84416805d8efb313868a"
   },
   {
     "path": ".github/workflows/context-integrity.yml",
+    "name": "Conversation context integrity regression",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-conversation-context-integrity",
+          "codex/yanlan-controlled-memory-release",
+          "codex/yanlan-api-history-reliability"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "376637f367641eb0268f464bc903c4809ee38dfb1b33051b400c7a296cd608aa"
   },
   {
     "path": ".github/workflows/context-rotation.yml",
-    "sha256": "37bb3f0bb283fbd0146be9c847a29b8f2946eebf40dd7e042269c8be023db087"
+    "name": "Context rotation and memory review v1",
+    "triggers": {
+      "pull_request": {
+        "branches": [
+          "dev"
+        ]
+      },
+      "push": {
+        "branches": [
+          "dev",
+          "codex/yanlan-quota-fcm-integration",
+          "codex/yanlan-preview3-joint-update",
+          "codex/yanlan-android-preview-phase2",
+          "codex/yanlan-wakeup-isolation-subscription-quota",
+          "codex/yanlan-paper-settings-splash-ui",
+          "codex/yanlan-wakeup-mode-first-ui",
+          "codex/yanlan-scheduled-wakeup-v1",
+          "codex/yanlan-context-rotation-review-v1",
+          "codex/yanlan-maintenance-output-budget-fix",
+          "codex/yanlan-maintenance-skill-read-guard",
+          "codex/yanlan-maintenance-budget-headroom-audit",
+          "codex/yanlan-api-stability-rotation-binding-v1",
+          "codex/yanlan-cc-worker-timeout-cleanup",
+          "codex/yanlan-context-auto-rotation-v1",
+          "codex/yanlan-rotation-context-measurement-fix",
+          "codex/yanlan-rotation-prompt-simplify",
+          "codex/yanlan-rotation-100k-opus55",
+          "codex/yanlan-diagnostic-details-v1",
+          "codex/yanlan-claude-thinking-summary-fix"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "sha256": "2b2b8957fca45c017a7d353e709f492cbea6f82805babf798e75fa63febafd29"
   },
   {
     "path": ".github/workflows/diagnostics.yml",
+    "name": "Diagnostics and web regression",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-diagnostics-*"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "3f56f6c9414312684dfd49e5ed03568d3d53a417f94798cfe81778d46e9246e7"
   },
   {
     "path": ".github/workflows/diary-splash.yml",
+    "name": "Paper splash frontend regression",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-paper-splash"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "10fb4f378c35e80a7e3931eaad1af0548ad9ab0abd2a19b1806035e2d8e70812"
   },
   {
     "path": ".github/workflows/memory-integrity.yml",
+    "name": "Memory integrity and frozen recall regression",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-memory-integrity-recall"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "80e53705777c96a08b68ab38919758c562909bc1be53eb58b15f223d49ef758a"
   },
   {
     "path": ".github/workflows/unified-skills.yml",
+    "name": "Unified Skill library v1",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-unified-skills-v1"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "64805adf04fb64123e7ebcfb3d19b9559256037406d61fe036c6c6869a957c34"
   },
   {
     "path": ".github/workflows/upload-mcp-chat.yml",
+    "name": "Upload MCP and chat regression",
+    "triggers": {
+      "push": {
+        "branches": [
+          "codex/yanlan-upload-mcp-chat-*",
+          "codex/yanlan-mcp-oauth-discovery",
+          "codex/yanlan-chat-upload-acceptance"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "permissions": {
+      "contents": "read"
+    },
     "sha256": "cdb46ad459c383368f7128f7d31c1468921f6e0106775ee47c13e7abe8b6cfe0"
   }
 ]

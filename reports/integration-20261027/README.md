@@ -10,9 +10,9 @@
 - 从 `dev@848b2b2efb30b0786555d022e932aa986b668285` 创建独立分支，以 merge `1f852b8318b8db7b221d99da1bb12fa6f4187d4d` 保留双亲历史。没有 reset、force push、cherry-pick 重排旧历史或机械合并所有分支。
 - 唯一 add/add 冲突是 Preview 工作流登记壳；采用最新完整实现，原登记提交仍是祖先。开屏 handoff 内容相同。
 - 业务、迁移、Android 原生代码、依赖锁、测试及脚本保持最新功能基线原样；仅更新 README、维护说明、环境示例注释与验证 CI。
-- 综合回归增加 dev / 整合分支 push 与 dev PR 入口；新增无 Secrets、无 Environment、无 Release 权限的 Android Debug CI。固定 Preview 工作流内容与签名分支权限不变。
+- 综合回归增加 dev push 与 dev PR 入口（整合分支由 PR 触发，避免重复跑相同提交）；新增无 Secrets、无 Environment、无 Release 权限的 Android Debug CI。固定 Preview 工作流内容与签名分支权限不变。
 
-详见 [完整分支表与候选归档范围](branches.md)、[机器可读快照](branches-before.json)、[保留检查](preservation-check.json)、[迁移哈希](migration-inventory.json)、[工作流清单](workflow-inventory.json)、[原 Release 清单](releases-before.json)。
+详见 [完整分支表与候选归档范围](branches.md)、[机器可读快照](branches-before.json)、[保留检查](preservation-check.json)、[迁移哈希](migration-inventory.json)、[工作流清单](workflow-inventory.json)、[原 Release 清单](releases-before.json)、[CI/Tag 说明](ci-and-releases.md)、[明确归档候选名单](archive-candidates.md)。
 
 ## 功能保留与状态
 
@@ -34,9 +34,9 @@
 
 ## 本轮验证
 
-验证正在执行，最终结果与 CI 链接在后续提交补齐；本段不是全部通过声明。
+第一轮综合 CI **40471987866 success**：TypeScript、Lint、后端/脚本构建、安全扫描、168 文件 / 1666 用例、迁移升级/重入、虚构 pg_dump/pg_restore、应用角色、额度续期、浏览器和桥接全部通过。
 
-已完成：TypeScript、Lint、后端/脚本构建、安全扫描门禁、33 项迁移旧库升级与重入、虚构资料 pg_dump/pg_restore、禁用功能回退后重新升级、实际应用角色读写权限、12 项独立额度续期安全测试。全量业务、浏览器与 Android Gradle 仍在运行。
+Android CI **40471987977** 编译/JVM/Lint/官方签名验证通过，但产物上传因存储配额失败，没有可下载的 CI Debug 产物；本机亦构建成功（16 JVM 用例、0 Lint Error、21 现有 Warning）。证据补充后将再次跑相同 CI，以最终 PR Checks 为准。详见 [逐项验证与限制](validation.md)。
 
 测试仅使用隔离 PostgreSQL、虚构数据和模拟 Provider。没有付费模型调用、真实记忆或生产迁移。Android 真机/FCM 投递不由本轮构建重新证明。
 

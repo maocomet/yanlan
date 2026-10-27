@@ -1,0 +1,107 @@
+[
+  {
+    "id": "AndroidGradlePluginVersion",
+    "severity": "Warning",
+    "message": "A newer version of Gradle than 8.14.3 is available: 8.14.6"
+  },
+  {
+    "id": "DataExtractionRules",
+    "severity": "Warning",
+    "message": "The attribute `android:allowBackup` is deprecated from Android 12 and higher and may be removed in future versions. Consider adding the attribute `android:dataExtractionRules` specifying an `@xml` resource which configures cloud backups and device transfers on Android 12 and higher."
+  },
+  {
+    "id": "ObsoleteSdkInt",
+    "severity": "Warning",
+    "message": "This folder configuration (`v24`) is unnecessary; `minSdkVersion` is 26. Merge all the resources in this folder into `drawable`."
+  },
+  {
+    "id": "ObsoleteSdkInt",
+    "severity": "Warning",
+    "message": "This folder configuration (`v26`) is unnecessary; `minSdkVersion` is 26. Merge all the resources in this folder into `mipmap-anydpi`."
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.layout.activity_main` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.xml.config` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.mipmap.ic_launcher` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.drawable.ic_launcher_background` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.color.ic_launcher_background` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.mipmap.ic_launcher_foreground` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.drawable.ic_launcher_foreground` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.mipmap.ic_launcher_round` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.string.package_name` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.string.custom_url_scheme` appears to be unused"
+  },
+  {
+    "id": "UnusedResources",
+    "severity": "Warning",
+    "message": "The resource `R.style.AppTheme_NoActionBar` appears to be unused"
+  },
+  {
+    "id": "IconDipSize",
+    "severity": "Warning",
+    "message": "The image `splash.png` varies significantly in its density-independent (dip) size across the various density versions: drawable-land-hdpi/splash.png: 533x320 dp (800x480 px), drawable-land-mdpi/splash.png: 480x320 dp (480x320 px), drawable-land-xhdpi/splash.png: 640x360 dp (1280x720 px), drawable-land-xxhdpi/splash.png: 533x320 dp (1600x960 px), drawable-land-xxxhdpi/splash.png: 480x320 dp (1920x1280 px)"
+  },
+  {
+    "id": "IconDuplicatesConfig",
+    "severity": "Warning",
+    "message": "The `splash.png` icon has identical contents in the following configuration folders: drawable-land-mdpi, drawable"
+  },
+  {
+    "id": "IconLocation",
+    "severity": "Warning",
+    "message": "Found bitmap drawable `res/drawable/splash.png` in densityless folder"
+  },
+  {
+    "id": "UseKtx",
+    "severity": "Warning",
+    "message": "Use the KTX extension function `SQLiteDatabase.transaction` instead?"
+  },
+  {
+    "id": "UseKtx",
+    "severity": "Warning",
+    "message": "Use the KTX extension function `SharedPreferences.edit` instead?"
+  },
+  {
+    "id": "UseKtx",
+    "severity": "Warning",
+    "message": "Use the KTX extension function `SharedPreferences.edit` instead?"
+  }
+]

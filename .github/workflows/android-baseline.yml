@@ -1,13 +1,13 @@
 name: Android baseline verification
 on:
   push:
-    branches: ['dev', 'codex/yanlan-dev-baseline-integration']
+    branches: ['dev']
     paths: ['apps/android-client/**', 'ui/**', 'prototypes/diary-v1/**', '.github/workflows/android-baseline.yml']
   pull_request:
     branches: [dev]
   workflow_dispatch:
 concurrency:
-  group: yanlan-android-baseline-${{ github.ref }}
+  group: yanlan-android-baseline-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -52,4 +52,11 @@ jobs:
         if: always()
         env:
           ARTIFACT_OUTCOME: ${{ steps.artifact.outcome }}
-        run: echo "Debug artifact upload outcome = $ARTIFACT_OUTCOME. This workflow never signs Preview or creates a Release." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Debug artifact upload outcome = $ARTIFACT_OUTCOME. This workflow never signs Preview or creates a Release." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ARTIFACT_OUTCOME" = failure ]; then
+            echo "::warning::Debug artifact delivery failed; build/test results are separate. No Release fallback was attempted."
+          fi
+          if [ -f android-build-report.json ]; then
+            cat android-build-report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
