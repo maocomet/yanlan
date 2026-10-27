@@ -1,0 +1,26 @@
+[
+  {
+    "layer": "backend",
+    "action": "quota",
+    "http": 200,
+    "no_store": true,
+    "available": true,
+    "windows": [
+      "five_hour",
+      "seven_day",
+      "session",
+      "weekly_all"
+    ]
+  },
+  {
+    "layer": "backend",
+    "action": "status",
+    "http": 200,
+    "no_store": true
+  },
+  {
+    "layer": "frontend_proxy",
+    "internal_bearer_rejected": true,
+    "browser_cookie_acceptance": "requires_user_phone_test"
+  }
+]

@@ -1,3 +1,5 @@
+> 后续额度设置页Unix传输热修复已更新后端至60a4b0b，前端/Worker仍101ca5d；详见 [quota-unix-hotfix-20261027.md](quota-unix-hotfix-20261027.md)。
+
 # Claude P 额度与 Android FCM 受控发布报告
 
 北京时间 2026-10-27。用户已明确批准上一份上线准备清单；只修改 Yanlan 自有服务，未改网络入口或独立 Claude 服务。私人证据保存在 CC root 私有运维目录，Git 仅包含脱敏收据。

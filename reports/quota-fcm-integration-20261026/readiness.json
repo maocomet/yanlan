@@ -1,6 +1,5 @@
 {
   "production_changed": true,
-  "backend_and_frontend_sha": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
   "own_worker_sha": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
   "migration_count": 33,
   "pending_migrations": [],
@@ -18,7 +17,9 @@
     "automatic_oauth_renewal": true,
     "independent_access_token_expired_at_latest_check": false,
     "automatic_renewal_mechanism": "bounded pinned official CLI in independent profile; timer not_due verified; first future due firing not yet observed",
-    "production_quota_available": true
+    "production_quota_available": true,
+    "real_backend_settings_route_available": true,
+    "browser_cookie_phone_acceptance_pending": true
   },
   "push": {
     "production_enabled": true,
@@ -59,7 +60,7 @@
     "remaining_conditions": []
   },
   "preparation_update": "final-release-preparation.md",
-  "deployment_update": "production-release-20261027.md",
+  "deployment_update": "quota-unix-hotfix-20261027.md",
   "manual_acceptance_pending": [
     "preview3_device_registration",
     "real_fcm_accepted",
@@ -72,5 +73,13 @@
     "conclusion": "success",
     "python_safety_tests": 12,
     "apk_built": false
+  },
+  "backend_sha": "60a4b0bfff0b8ba8ada1d51d2a2444545f4df1a2",
+  "frontend_sha": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
+  "previous_release_update": "production-release-20261027.md",
+  "quota_unix_ci": {
+    "run": 40449219566,
+    "conclusion": "success",
+    "sha": "60a4b0bfff0b8ba8ada1d51d2a2444545f4df1a2"
   }
 }
