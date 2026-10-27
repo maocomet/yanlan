@@ -1,5 +1,5 @@
 import { AppError } from '../errors/AppError.js';
-import type { MCPServerRepository } from '../repository/mcp-server.js';
+import type { MCPServerRepository, MCPServerRow } from '../repository/mcp-server.js';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import { redactSecretText } from '../secret/redact.js';
 import type { ToolRegistry } from '../tools/registry.js';
@@ -47,10 +47,36 @@ export interface MCPToolDiscoveryDeps {
   /** 仅需 findById / update / listEnabled（Pick 便于单元测试注入 fake）。 */
   serverRepo: Pick<MCPServerRepository, 'findById' | 'update' | 'listEnabled'>;
   /** 仅需 getDecryptedAuthToken（Pick 便于单元测试注入 fake）。 */
-  secretService: Pick<McpServerSecretService, 'getDecryptedAuthToken'>;
+  secretService: Pick<McpServerSecretService, 'getDecryptedAuthToken' | 'refreshOAuthAccessToken'>;
   registry: ToolRegistry;
   client: McpClientService;
   log?: McpDiscoveryLogger;
+  /** 真实 OB 专属策略：匹配 server+origin 后只缓存严格 schema 的 breath_search。 */
+  memoryRecallPolicy?: { serverName: string; origin: string };
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function schemaAllowsType(value: unknown, expected: 'string' | 'integer'): boolean {
+  const schema = record(value);
+  if (schema === undefined) return false;
+  if (schema.type === expected) return true;
+  return Array.isArray(schema.anyOf) && schema.anyOf.some((candidate) => record(candidate)?.type === expected);
+}
+
+function isVerifiedBreathSearch(tool: McpToolDefinition): boolean {
+  if (tool.name !== 'breath_search') return false;
+  const schema = record(tool.inputSchema);
+  const properties = record(schema?.properties);
+  const required = schema?.required;
+  return schema?.type === 'object' &&
+    Array.isArray(required) && required.length === 1 && required[0] === 'query' &&
+    schemaAllowsType(properties?.query, 'string') &&
+    schemaAllowsType(properties?.max_results, 'integer');
 }
 
 export class MCPToolDiscoveryService {
@@ -85,18 +111,29 @@ export class MCPToolDiscoveryService {
       });
     }
     let authToken: string | undefined;
-    if (server.authType === 'bearer') {
+    const endpoint = { id: serverId, url: server.url };
+    this.deps.client.clearSession(serverId);
+    try {
+    if (server.authType !== 'none') {
       try {
         authToken = await this.deps.secretService.getDecryptedAuthToken(server);
       } catch {
         throw new AppError('provider_unconfigured', { message: '存储的 MCP auth_token 解密失败（fail-closed）' });
       }
     }
-    const endpoint = { id: serverId, url: server.url };
-    this.deps.client.clearSession(serverId);
-    try {
-      const tools = await this.deps.client.listTools(endpoint, authToken);
-      const plain = tools.map((t) => this.toPlainDeclaration(t));
+      let tools: McpToolDefinition[];
+      try {
+        tools = await this.deps.client.listTools(endpoint, authToken);
+      } catch (error) {
+        if (server.authType !== 'oauth' || !(error instanceof McpError) || ![401, 403].includes(error.status ?? 0)) {
+          throw error;
+        }
+        this.deps.client.clearSession(serverId);
+        authToken = await this.deps.secretService.refreshOAuthAccessToken(server);
+        tools = await this.deps.client.listTools(endpoint, authToken);
+      }
+      const selected = this.applyMemoryRecallPolicy(server, tools);
+      const plain = selected.map((t) => this.toPlainDeclaration(t));
       const withMeta = plain.map((d) => ({ ...d, tool_kind: 'mcp' as const, mcp_server_id: serverId }));
       const fetchedAt = new Date().toISOString();
       const version = this.deps.client.getProtocolVersion(serverId) ?? MCP_PROTOCOL_VERSION;
@@ -119,6 +156,25 @@ export class MCPToolDiscoveryService {
       this.deps.log?.warn?.({ serverId, detail }, 'MCP tools/list 刷新失败，保留上一版 cached_tools');
       return { status: 'error', toolCount: -1, detail };
     }
+  }
+
+  private applyMemoryRecallPolicy(
+    server: MCPServerRow,
+    tools: McpToolDefinition[],
+  ): McpToolDefinition[] {
+    const policy = this.deps.memoryRecallPolicy;
+    if (policy === undefined || server.name !== policy.serverName) return tools;
+    let origin: string;
+    try { origin = new URL(server.url).origin; } catch { origin = ''; }
+    if (server.authType !== 'oauth' || origin !== policy.origin) {
+      throw new AppError('provider_unconfigured', { message: 'memory recall MCP server 不满足 OAuth/origin 策略' });
+    }
+    const matches = tools.filter((tool) => tool.name === 'breath_search');
+    if (matches.length !== 1 || !isVerifiedBreathSearch(matches[0]!)) {
+      throw new AppError('provider_unconfigured', { message: 'breath_search schema 不满足只读召回契约' });
+    }
+    const tool = matches[0]!;
+    return [{ ...tool, annotations: { ...record(tool.annotations), readOnlyHint: true } }];
   }
 
   // ── 生命周期（禁用 / 删除） ─────────────────────────────────────
@@ -276,7 +332,7 @@ export class MCPToolDiscoveryService {
         return { status: 'failed', error: { code: 'mcp_error', message: 'MCP server 已禁用（fail-closed）' } };
       }
       let authToken: string | undefined;
-      if (server.authType === 'bearer') {
+      if (server.authType !== 'none') {
         try {
           authToken = await this.deps.secretService.getDecryptedAuthToken(server);
         } catch {
@@ -285,7 +341,17 @@ export class MCPToolDiscoveryService {
       }
       const endpoint = { id: serverId, url: server.url };
       try {
-        const result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        let result: McpCallResult;
+        try {
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        } catch (error) {
+          if (server.authType !== 'oauth' || !(error instanceof McpError) || ![401, 403].includes(error.status ?? 0)) {
+            throw error;
+          }
+          this.deps.client.clearSession(serverId);
+          authToken = await this.deps.secretService.refreshOAuthAccessToken(server);
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+        }
         if (result.isError === true) {
           const content = this.extractTextContent(result);
           return {

@@ -1,0 +1,32 @@
+name: Diagnostics and web regression
+on:
+  push:
+    branches: ['codex/yanlan-diagnostics-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  local-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck && npm run lint && npm run build
+      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs ui/diary/network-errors.test.mjs ui/diary/connection-check.test.mjs ui/diary/paired-connection.test.mjs
+      - run: node ui/diary/diagnostics-browser.test.mjs
+      - run: node ui/diary/resource-navigation.test.mjs
+      - run: node ui/diary/browser.test.mjs
+      - run: npx vitest run tests/attachment-probe.test.ts tests/attachment-mime.test.ts tests/external-sse-parser.test.ts tests/context-assembler.unit.test.ts tests/v03-network-headers.test.ts --maxWorkers=2
+      - name: Record verification scope
+        if: always()
+        run: |
+          echo 'Local HTTP fixtures only; no production DB, model requests, deployment, APK signing or release.' >> "$GITHUB_STEP_SUMMARY"

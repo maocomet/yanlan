@@ -70,6 +70,20 @@ export class AvatarAssetRepository extends BaseRepository {
     return row;
   }
 
+  /**
+   * 头像引用写入与软删除的唯一串行点。锁顺序固定为 avatar_asset → 引用方行；
+   * 必须仅在事务内调用，避免资源状态检查与引用写入之间出现竞态。
+   */
+  async lockById(id: string): Promise<AvatarAssetRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(avatarAsset)
+      .where(eq(avatarAsset.id, id))
+      .limit(1)
+      .for('update');
+    return row;
+  }
+
   async findByStorageKey(storageKey: string): Promise<AvatarAssetRow | undefined> {
     const [row] = await this.db.select().from(avatarAsset).where(eq(avatarAsset.storageKey, storageKey)).limit(1);
     return row;

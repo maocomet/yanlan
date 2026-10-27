@@ -1,0 +1,9 @@
+{
+  "previous_source": "reports/android/delivery-20261019.md (published CI Debug candidate)",
+  "previous_certificate_sha256": "cdb6ab83c2f3f3335834685a5d05b5667bbfe51e98f1714d16850ce19ad4b938",
+  "current_certificate_sha256": "78e5038c3361abcab3abcece6041da7a8711386ff9e1c46eab878f9d5facbf6b",
+  "static_upgrade_compatible": false,
+  "reason": "Different signing identity: refuse uninstall/reinstall workaround",
+  "installed_upgrade_test_performed": false,
+  "action": "Keep existing installation and data. Do not uninstall. Provision independent stable Preview channel before long-term use."
+}

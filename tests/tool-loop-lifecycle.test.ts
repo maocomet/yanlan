@@ -1,3 +1,4 @@
+import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.2 工具接线 DB 闭环（chat_backend_test）：证明 lifecycle 组装 `request.tools`（来自
  * snapshot.tools 冻结声明）+ 装配统一 ToolExecutor → Mock External tool-loop 主链路端到端。
@@ -88,7 +89,7 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -189,13 +190,16 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     const gen = await new GenerationRepository(t.db).findById(genId);
     expect(gen?.status).toBe('completed');
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' })]);
+    expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' }),
+      WAKEUP_DECIDE,
+    ]);
 
     // lifecycle 组装 request.tools → external wire tools[]（adapter 透传 RuntimeToolDeclaration，非 OpenAI wire 包装）
     const tools = mock.lastGenerateRequest?.tools as Array<{ name: string; description?: string }> | undefined;
     expect(tools).toEqual([
       ...AVATAR_DECLS,
       expect.objectContaining({ name: 'mem_read', description: '读记忆' }),
+      WAKEUP_DECIDE,
     ]);
 
     // 工具执行闭环：tool.call → 统一 ToolExecutor(fake web_search) → tool_call 行 completed
@@ -225,10 +229,10 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     const genId = (res.json() as { generation: { generation_id: string } }).generation.generation_id;
     await waitGenerationTerminal(genId, 10_000);
 
-    // 快照仍冻结 tools（声明冻结与能力门禁解耦），但执行时不注入 request.tools
+    // 当前能力门禁在冻结阶段就移除声明；wire也必须不包含工具。
     const gen = await new GenerationRepository(t.db).findById(genId);
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
-    expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' })]);
+    expect(snap.tools).toEqual([]);
     expect(mock.lastGenerateRequest?.tools).toBeUndefined();
   });
 });

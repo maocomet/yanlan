@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { constantTimeEqual, extractBearerToken, authenticate } from '../src/auth/authenticator.js';
 import { buildApp } from '../src/server/app.js';
 import type { AppConfig } from '../src/config/types.js';
+import { currentUserId, optionalSession, requireSession } from '../src/routes/session-guard.js';
 
 function config(partial: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -95,6 +96,23 @@ describe('4.2 Auth 插件（HTTP）', () => {
       headers: { authorization: 'Bearer tok-old' },
     });
     expect(res.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('真实 buildApp auth：legacy Bearer 不会伪装 device session，null 稳定映射 session_invalid', async () => {
+    const app = appWithProtected();
+    app.get('/api/v1/session-only', async (req) => {
+      expect(optionalSession(req)).toBeUndefined();
+      expect(currentUserId(req)).toBeUndefined();
+      return { session_id: requireSession(req).id };
+    });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/session-only',
+      headers: { authorization: 'Bearer tok-new' },
+    });
+    expect(res.statusCode).toBe(401);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('session_invalid');
     await app.close();
   });
 

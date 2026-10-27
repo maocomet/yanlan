@@ -1,0 +1,46 @@
+[Unit]
+Description=Yanlan Gate 7 staging backend and private Tool Runtime
+After=network-online.target postgresql.service systemd-tmpfiles-setup.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=yanlan
+Group=yanlan
+WorkingDirectory=/opt/yanlan/staging-current
+ExecStart=/opt/yanlan/runtime/node/bin/node /opt/yanlan/staging-current/dist/server/index.js
+Restart=on-failure
+RestartSec=3
+UMask=0007
+
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=4400
+Environment=LOG_REDACT=true
+Environment=DATABASE_URL=postgresql:///yanlan_gate7_staging_test?host=/var/run/postgresql
+Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock
+Environment=YANLAN_ATTACHMENT_DIR=/var/lib/yanlan-gate7/attachments
+Environment=AVATAR_DATA_DIR=/var/lib/yanlan-gate7/avatars
+Environment=COOKIE_SECURE=true
+Environment=MCP_OAUTH_REDIRECT_URI=https://yanlan-staging.maomao.im/api/v1/mcp-oauth/callback
+Environment=MCP_OAUTH_ALLOWED_ORIGINS=https://brain.maomao.im
+Environment=MEMORY_RECALL_MCP_SERVER_NAME=ombre-brain
+Environment=MEMORY_RECALL_MCP_ORIGIN=https://brain.maomao.im
+Environment=PATH=/opt/yanlan/runtime/node/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/yanlan/gate7-staging.secret.env
+StateDirectory=yanlan-gate7
+StateDirectoryMode=0700
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/yanlan-gate7 /var/lib/yanlan-gate7
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=512
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

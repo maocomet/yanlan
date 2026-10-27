@@ -104,7 +104,7 @@ runIfDb('5.5 · Generation abort · 幂等 / 竞态 / 终态唯一（chat_backen
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

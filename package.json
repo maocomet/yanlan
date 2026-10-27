@@ -1,38 +1,55 @@
 {
   "name": "yanlan-backend",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "檐岚 Yanlan — 多 AI 聊天前端 · Backend v0.1",
+  "description": "檐岚 Yanlan — 星空多助手 AI 聊天系统 · Backend v0.3",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:scripts": "tsc -p tsconfig.scripts.json",
+    "build:scripts": "tsc -p tsconfig.scripts.json && node dist/scripts/verify-script-entrypoints.js && node dist/scripts/verify-v01-fixture-provenance.js && node dist/scripts/verify-release-layout.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "start": "node dist/server/index.js",
+    "start:cc-worker": "node dist/cc-worker/main.js",
+    "start:mcp-bridge": "node dist/mcp-bridge/main.js",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "npm run build:scripts && node dist/scripts/migrate.js",
-    "verify:migrations": "npm run build:scripts && node dist/scripts/verify-migrations.js"
+    "db:migrate": "node dist/scripts/migrate.js",
+    "verify:migrations": "node dist/scripts/verify-migrations.js",
+    "audit:release": "node scripts/audit-release.mjs"
   },
   "dependencies": {
+    "@fastify/multipart": "^9.4.0",
+    "@js-temporal/polyfill": "0.5.1",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.45.2",
-    "fastify": "^5.0.0",
+    "fastify": "^5.12.7",
+    "firebase-admin": "14.5.0",
+    "ipaddr.js": "^2.5.0",
     "pg": "^8.23.0",
-    "pino": "^10.3.1"
+    "pino": "^10.3.1",
+    "undici": "^7.30.1",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.64.1",
     "@types/node": "^24.13.3",
     "@types/pg": "^8.21.0",
+    "@types/yauzl": "^3.4.0",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9.0.0",
     "typescript": "^5.6.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.0.0"
+  },
+  "overrides": {
+    "fast-uri@^3.0.0": "3.1.9",
+    "fast-uri@^4.0.0": "4.2.3",
+    "tinypool": "2.1.2"
   }
 }

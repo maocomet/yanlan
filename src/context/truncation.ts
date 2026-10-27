@@ -1,4 +1,4 @@
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 import { ContextBudgetExceededError } from './errors.js';
 
 /**
@@ -13,7 +13,7 @@ import { ContextBudgetExceededError } from './errors.js';
  */
 
 /** 默认 Context token 预算（第三关 §12.8"实现期定"，顺序书 §12.1 建议候选；可配，待人工/Codex 定）。 */
-export const DEFAULT_CONTEXT_TOKEN_BUDGET = 8192;
+export const DEFAULT_CONTEXT_TOKEN_BUDGET = 32768;
 
 /** CJK 字符范围（中文主集 + 扩展A + 兼容 + 假名 + 谚文）。 */
 const CJK_RE = /[㐀-䶿一-鿿豈-﫿぀-ヿ가-힯]/g;
@@ -29,6 +29,28 @@ export function estimateTokens(text: string): number {
   return Math.ceil(cjk + other / 4);
 }
 
+/**
+ * Gate 4a：content part 的确定性 token 估算。derived_text 的提取文本计入预算
+ * （PDF 提取文本进入现有裁剪策略，**不绕过 ContextAssembler 窗口限制**，任务书 §5.3）；
+ * 原生附件使用保守的尺寸/字节估算；实际 token 数仍由 Provider 决定，并非本地精确分词。
+ */
+export function estimateContentPartTokens(part: NormalizedContentPart): number {
+  if(part.type==='derived_text')return estimateTokens(part.text);
+  if(part.type==='image')return 256+512*Math.ceil(Number(part.metadata?.width??1024)/512)*Math.ceil(Number(part.metadata?.height??1024)/512);
+  if(part.type==='file'||part.type==='audio')return Math.max(512,Math.ceil((part.sizeBytes??2048)/2));
+  return 0;
+}
+
+/** 消息级 token 估算：文字 content + 各 part 派生文本。 */
+export function estimateMessageTokens(m: NormalizedInputMessage): number {
+  let total = estimateTokens(m.content);
+  if(m.historyAfter)total+=estimateTokens(JSON.stringify(m.historyAfter));
+  if (m.parts !== undefined) {
+    for (const p of m.parts) total += estimateContentPartTokens(p);
+  }
+  return total;
+}
+
 export interface TruncateInput {
   /** System Prompt（必保留，不计入 history 截断预算）。 */
   systemPrompt: string;
@@ -36,6 +58,8 @@ export interface TruncateInput {
   historyRounds: NormalizedInputMessage[][];
   /** 本轮 Trigger（必保留）。 */
   triggers: NormalizedInputMessage[];
+  /** Gate 7：可选的不可信记忆 reference；不是 protected context，可截断/丢弃。 */
+  reference?: NormalizedInputMessage;
   tokenBudget: number;
 }
 
@@ -44,6 +68,9 @@ export interface TruncateOutput {
   messages: NormalizedInputMessage[];
   /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
   droppedHistoryCount: number;
+  /** 实际纳入 runtime context 的 reference（可能被进一步截断）；undefined = 无空间/未提供。 */
+  reference?: NormalizedInputMessage;
+  referenceTruncated: boolean;
 }
 
 function countAll(rounds: NormalizedInputMessage[][]): number {
@@ -51,7 +78,7 @@ function countAll(rounds: NormalizedInputMessage[][]): number {
 }
 
 function roundCost(round: NormalizedInputMessage[]): number {
-  return round.reduce((s, m) => s + estimateTokens(m.content), 0);
+  return round.reduce((s, m) => s + estimateMessageTokens(m), 0);
 }
 
 /**
@@ -60,13 +87,11 @@ function roundCost(round: NormalizedInputMessage[]): number {
  *    `ContextBudgetExceededError`（fail-closed，不返回超预算的成功 Context）。
  * 2. 否则在剩余预算内，从**最近一轮往前整轮保留**（优先最近有效因果历史，保持轮内因果配对）。
  * 3. 第一个放不下的轮及其更早轮全部丢弃（不再尝试跨轮拆半，保轮内因果完整）。
- * 4. 特例：最新一轮单独就超预算（极端短预算 / 超长消息）→ 取该轮**最近后缀**兜底，
- *    仍保必保留项，尽量留最近历史。
+ * 4. 最新一轮也放不下时，不拆出孤立回复或工具结果；省略历史整轮并保留受保护输入。
  */
 export function truncateContext(input: TruncateInput): TruncateOutput {
   const spCost = estimateTokens(input.systemPrompt);
-  const triggerCost = input.triggers.reduce((s, m) => s + estimateTokens(m.content), 0);
-  const totalHistory = countAll(input.historyRounds);
+  const triggerCost = input.triggers.reduce((s, m) => s + estimateMessageTokens(m), 0);
 
   // 5.2 Review：protected context 超预算 → fail-closed（不截断必保留项、不返回部分 Context）。
   if (spCost + triggerCost > input.tokenBudget) {
@@ -78,6 +103,8 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
   }
 
   const budget = input.tokenBudget - spCost - triggerCost;
+  let reference: NormalizedInputMessage | undefined;
+  let referenceTruncated = false;
 
   // 从最新轮往前，整轮保留。
   const keptRounds: NormalizedInputMessage[][] = [];
@@ -95,29 +122,44 @@ export function truncateContext(input: TruncateInput): TruncateOutput {
 
   let dropped = 0;
   if (i >= 0) {
-    if (keptRounds.length === 0) {
-      // 最新一轮（i === length-1）放不下 → 取该轮最近后缀兜底。
-      const round = input.historyRounds[i]!;
-      const suffix: NormalizedInputMessage[] = [];
-      let s = 0;
-      for (let j = round.length - 1; j >= 0; j -= 1) {
-        const c = estimateTokens(round[j]!.content);
-        if (s + c <= budget) {
-          suffix.unshift(round[j]!);
-          s += c;
-        }
-      }
-      dropped = totalHistory - suffix.length;
-      keptRounds.push(suffix);
-    } else {
-      // 第 i 轮（放不下）及更早轮全部丢弃。
-      dropped = countAll(input.historyRounds.slice(0, i + 1));
-    }
+    // Drop entire causal units. Never keep an answer after omitting its user/file/tool cause.
+    dropped = countAll(input.historyRounds.slice(0, i + 1));
   }
 
   keptRounds.reverse(); // 回到旧 → 新
+  // Gate 7 R1: real conversation history wins over untrusted memory. Reference receives only
+  // the budget left after the newest causal history has been selected.
+  const referenceBudget = Math.max(0, budget - used);
+  if (input.reference !== undefined && referenceBudget > 0) {
+    const cost = estimateMessageTokens(input.reference);
+    if (cost <= referenceBudget) {
+      reference = input.reference;
+    } else {
+      const content = truncateTextToTokenBudget(input.reference.content, referenceBudget);
+      if (content !== '') reference = { ...input.reference, content };
+      referenceTruncated = true;
+    }
+  } else if (input.reference !== undefined) {
+    referenceTruncated = true;
+  }
   return {
-    messages: [...keptRounds.flat(), ...input.triggers],
+    messages: [...keptRounds.flat(), ...(reference === undefined ? [] : [reference]), ...input.triggers],
     droppedHistoryCount: dropped,
+    reference,
+    referenceTruncated,
   };
+}
+
+/** Unicode code-point safe deterministic truncation under the same heuristic token budget. */
+export function truncateTextToTokenBudget(text: string, tokenBudget: number): string {
+  if (tokenBudget <= 0 || text === '') return '';
+  const points = Array.from(text);
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokens(points.slice(0, mid).join('')) <= tokenBudget) low = mid;
+    else high = mid - 1;
+  }
+  return points.slice(0, low).join('');
 }

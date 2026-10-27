@@ -1,5 +1,18 @@
-import type { GenerationMessageLinkRepository, GenerationRepository } from '../repository/index.js';
+import{wakeupMessage}from'../wakeup/trigger.js';
+import type {
+  GenerationAttachmentLinkRepository,
+  GenerationMessageLinkRepository,
+  GenerationRepository,ToolCallRepository,GenerationEventRepository,
+} from '../repository/index.js';
+import type { NormalizedContentPart } from '../runtime/types.js';
+import {withMemoryReference} from './memory-reference.js';
+import{buildToolTranscript,modelToolResult,type ToolTranscript}from'./tool-transcript.js';
+import type {RuntimeSnapshot} from '../chat/types.js';
+import { buildPartsFromFrozenLinks } from './attachment-parts.js';
 import type { HistoryRound } from './types.js';
+
+/** generation_attachment_link.snapshot 冻结结构（`content_part` 原样冻结；见 attachment-parts.ts）。 */
+export type { FrozenAttachmentSnapshot } from './attachment-parts.js';
 
 /**
  * HistoryBuilder：按 completed Generation **轮次**恢复 Historical Context 因果顺序
@@ -17,8 +30,15 @@ import type { HistoryRound } from './types.js';
 
 /** HistoryBuilder 依赖的仓储窄接口（可注入真实仓储或测试 fake）。 */
 export interface HistoryBuilderDeps {
+  toolCalls?:Pick<ToolCallRepository,'listByGeneration'>;
+  events?:Pick<GenerationEventRepository,'listAfter'>;
   generations: Pick<GenerationRepository, 'listCompletedByConversation'>;
   links: Pick<GenerationMessageLinkRepository, 'listContextLinksByGeneration'>;
+  /**
+   * Gate 4a：`generation_attachment_link`（每 Generation 的附件快照）。提供时按冻结
+   * `snapshot.content_part` 重建消息附件 parts（历史不被当前附件状态悄悄改写）；未提供 → 纯文本历史。
+   */
+  attachmentLinks?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
 }
 
 export class HistoryBuilder {
@@ -28,23 +48,59 @@ export class HistoryBuilder {
    * 恢复该会话过去 **completed** Generation 的因果历史（旧轮在前）。
    * `excludeGenerationId` 防御排除指定 Generation（其 link 不计入历史）。
    */
-  async build(conversationId: string, excludeGenerationId?: string): Promise<HistoryRound[]> {
-    const gens = await this.deps.generations.listCompletedByConversation(conversationId);
+  async build(conversationId: string, excludeGenerationId?: string,triggerIds?:string[]): Promise<HistoryRound[]> {
+    const gens = await this.deps.generations.listCompletedByConversation(conversationId,triggerIds);
     const rounds: HistoryRound[] = [];
     for (const g of gens) {
       if (excludeGenerationId !== undefined && g.id === excludeGenerationId) continue;
-      const links = await this.deps.links.listContextLinksByGeneration(g.id);
-      const messages = links
-        .filter((l) => l.messageDeletedAt === null)
-        .map((l) => ({
-          messageId: l.messageId,
-          role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
-          content: l.contentSnapshot,
-          isTrigger: l.isTrigger,
-          seqInGeneration: l.seqInGeneration,
-        }));
-      rounds.push({ generationId: g.id, messages });
+      const links = (await this.deps.links.listContextLinksByGeneration(g.id)).sort((a,b)=>Number(!a.isTrigger)-Number(!b.isTrigger)||a.seqInGeneration-b.seqInGeneration);
+      // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
+      const partsByMessage = await this.loadPartsByMessage(g.id);
+      const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
+      const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
+      const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));
+      const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
+      const messages:import('./types.js').HistoryMessage[] = links
+        .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
+        .map((l) => {
+          const parts = partsByMessage.get(l.messageId);
+          const base={
+            sourceContent:l.contentSnapshot,
+            messageId: l.messageId,
+            role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
+            content: l.contentSnapshot,
+            ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+            isTrigger: l.isTrigger,
+            seqInGeneration: l.seqInGeneration,
+          };
+          return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
+        });
+      if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',sourceContent:content,isTrigger:true,seqInGeneration:0});}
+      const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
+      let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
+      if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}
+      if(!transcript&&this.deps.toolCalls){
+        const calls=storedCalls??[];
+        if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];
+          transcript=buildToolTranscript(calls.map(c=>({id:c.id,tool_name:c.toolName,arguments:c.arguments,status:c.status,result:c.result,error_detail:c.errorDetail,model_result:c.modelResult})),events.map(e=>({event_type:e.eventType,payload:e.payload,seq:e.seq})),g.status);
+          if(!events.some(e=>e.eventType==='message.completed'||e.eventType==='text.delta'||e.eventType==='message.delta'))for(const m of messages.filter(m=>m.role==='assistant'))transcript.pieces.push({role:'assistant',content:m.content,toolCalls:[]});
+        }
+      }
+      // Silent/failed/cancelled execution must not turn hidden assistant prose into delivered history.
+      // Keep actual tool calls/results, including failures, without re-executing them.
+      if(hiddenWake&&transcript)transcript.pieces=transcript.pieces.filter(p=>p.role==='tool'||p.toolCalls.length>0).map(p=>p.role==='assistant'?{...p,content:''}:p);
+      if(transcript?.schemaVersion===1&&transcript.pieces.length){
+        const trigger=messages.findLast(m=>m.isTrigger);
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId), status:g.status,generationId: g.id, messages });
     }
     return rounds;
+  }
+
+  /** 读取该 Generation 的附件快照 → `Map<message_id, parts[]>`（共享 helper，按 snapshot.ordinal 升序）。 */
+  private async loadPartsByMessage(generationId: string): Promise<Map<string, NormalizedContentPart[]>> {
+    if (this.deps.attachmentLinks === undefined) return new Map();
+    const links = await this.deps.attachmentLinks.listByGeneration(generationId);
+    const parts=buildPartsFromFrozenLinks(links);for(const list of parts.values())for(const p of list)if(p.type==='derived_text')p.metadata={...p.metadata,source_generation_id:p.metadata?.source_generation_id??generationId};return parts;
   }
 }

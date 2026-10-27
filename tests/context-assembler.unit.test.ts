@@ -348,7 +348,7 @@ describe('truncateContext · 确定性截断', () => {
     expect(out.droppedHistoryCount).toBe(1);
   });
 
-  it('最新一轮单独超预算 → 取该轮最近后缀兜底', () => {
+  it('最新一轮单独超预算 → 整轮省略，禁止孤立回复', () => {
     // sp('sp')=1，无 trigger → 预算 3 → 剩余 2；r2 cost 3 放不下 → 取 r2 最近后缀
     const out = truncateContext({
       systemPrompt: 'sp',
@@ -356,8 +356,8 @@ describe('truncateContext · 确定性截断', () => {
       triggers: [],
       tokenBudget: 3,
     });
-    expect(out.messages.map((m) => m.content)).toEqual(['cccccccc']);
-    expect(out.droppedHistoryCount).toBe(2); // r1(1) + r2 前缀(1)
+    expect(out.messages).toEqual([]);
+    expect(out.droppedHistoryCount).toBe(3); // both complete causal rounds omitted
   });
 
   it('estimateTokens 确定性：CJK ≈ 1/字，其他 ≈ 4 字/token', () => {
@@ -457,5 +457,39 @@ describe('ContextAssembler · protected context 超预算 propagate（5.2 Review
     await expect(
       makeAssembler(db).assemble({ agentId: 'ag1', conversationId: 'c1', tokenBudget: 5 }), // 10 > 5
     ).rejects.toBeInstanceOf(ContextBudgetExceededError);
+  });
+});
+
+describe('ContextAssembler · Gate 7 untrusted memory reference', () => {
+  it('keeps recent real history before fitting/truncating the lower-priority memory reference', () => {
+    const db: FakeDb = { profiles: new Map(), messages: [], generations: [], links: [] };
+    const assembler = makeAssembler(db);
+    const assembled = {
+      systemPrompt: 'system',
+      messages: [
+        { messageId: 'old', role: 'user' as const, content: 'old history', isTrigger: false },
+        { messageId: 'trigger', role: 'user' as const, content: '用户问题', isTrigger: true },
+      ],
+      triggerMessageIds: ['trigger'], truncatedCount: 0,
+    };
+    const out = assembler.includeMemoryReference(assembled, 'untrusted memory data'.repeat(20), 18);
+    expect(out.messages.map((message) => message.messageId)).toEqual(['old', 'trigger']);
+    expect(out.memoryReference).toBeDefined();
+    expect(estimateTokens(out.systemPrompt) + out.messages.reduce((sum, message) => sum + estimateTokens(message.content), 0) + estimateTokens(out.memoryReference!)).toBeLessThanOrEqual(18);
+    expect(out.memoryContextTruncated).toBe(true);
+  });
+
+  it('drops memory entirely when protected context consumes the budget', () => {
+    const db: FakeDb = { profiles: new Map(), messages: [], generations: [], links: [] };
+    const assembler = makeAssembler(db);
+    const assembled = {
+      systemPrompt: 'sp',
+      messages: [{ messageId: 'trigger', role: 'user' as const, content: '你好', isTrigger: true }],
+      triggerMessageIds: ['trigger'], truncatedCount: 0,
+    };
+    const out = assembler.includeMemoryReference(assembled, 'memory', 3);
+    expect(out.memoryReference).toBeUndefined();
+    expect(out.memoryContextTruncated).toBe(true);
+    expect(out.messages).toEqual(assembled.messages);
   });
 });

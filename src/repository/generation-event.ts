@@ -92,12 +92,13 @@ export class GenerationEventRepository extends BaseRepository {
   }
 
   /** 某 Generation 中 `seq > n` 的事件，按 seq 升序（重放源）。 */
-  async listAfter(generationId: string, seq: number): Promise<GenerationEventRow[]> {
+  async listAfter(generationId: string, seq: number, limit?: number): Promise<GenerationEventRow[]> {
     return this.db
       .select()
       .from(generationEvent)
       .where(and(eq(generationEvent.generationId, generationId), gt(generationEvent.seq, seq)))
-      .orderBy(asc(generationEvent.seq));
+      .orderBy(asc(generationEvent.seq))
+      .limit(limit ?? 2147483647);
   }
 
   /** 某 Generation 的当前最大 seq（`next seq` 分配辅助；无事件返回 0）。 */

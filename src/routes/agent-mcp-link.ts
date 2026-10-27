@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   ActorRepository,
   AgentMCPLinkRepository,
@@ -13,6 +14,8 @@ export interface AgentMcpLinkRouteDeps {
   mcpServerRepo: Pick<MCPServerRepository, 'findById'>;
   linkRepo: AgentMCPLinkRepository;
   auditRepo: AuditLogRepository;
+  /** v0.2 Gate 6 §8.4 P1-3：Agent–MCP 绑定变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -70,6 +73,7 @@ export function registerAgentMcpLinkRoutes(app: FastifyInstance, deps: AgentMcpL
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { mcp_link: toAgentMcpLinkDto(row!) };
     },

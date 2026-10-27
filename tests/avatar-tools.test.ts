@@ -90,6 +90,7 @@ function makeAsset(overrides: Partial<AvatarAssetRow> = {}): AvatarAssetRow {
 describe('7.2 · avatar 工具声明（纯单测）', () => {
   it('list_avatar_gallery：name + 无参数 parameters（空 properties，无 required）', () => {
     expect(LIST_AVATAR_GALLERY_DECLARATION.name).toBe('list_avatar_gallery');
+    expect(LIST_AVATAR_GALLERY_DECLARATION.read_only_hint).toBe(true);
     const params = LIST_AVATAR_GALLERY_DECLARATION.parameters as {
       type: string;
       properties: Record<string, unknown>;
@@ -102,6 +103,7 @@ describe('7.2 · avatar 工具声明（纯单测）', () => {
 
   it('set_my_avatar：name + 只收 avatar_asset_id（required），**无 agent_id 属性**（7-2）', () => {
     expect(SET_MY_AVATAR_DECLARATION.name).toBe('set_my_avatar');
+    expect(SET_MY_AVATAR_DECLARATION.read_only_hint).toBe(false);
     const params = SET_MY_AVATAR_DECLARATION.parameters as {
       type: string;
       properties: Record<string, unknown>;
@@ -299,13 +301,14 @@ runIfDb('7.2 · avatar 工具 DB 集成（chat_backend_test）', () => {
     }
   });
   afterEach(async () => {
+    if (tempDir === undefined) return;
     for (const f of fs.readdirSync(tempDir)) {
       fs.rmSync(path.join(tempDir, f), { force: true });
     }
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
+    await t?.pool.end();
   });
 
   function makeService(): AvatarService {
@@ -440,7 +443,10 @@ runIfDb('7.2 · avatar 工具 DB 集成（chat_backend_test）', () => {
     const registry = new ToolRegistry();
     registry.registerBuiltin('list_avatar_gallery', createListAvatarGalleryHandler(service));
     registry.registerBuiltin('set_my_avatar', createSetMyAvatarHandler(service));
-    const executor = new UnifiedToolExecutor({ registry, defaultTimeoutMs: 1000 });
+    // Real isolated PostgreSQL may sit behind an SSH Unix-socket proxy; keep the
+    // tool timeout above transport latency so this verifies lifecycle semantics,
+    // not an unrelated 1s fixture race.
+    const executor = new UnifiedToolExecutor({ registry, defaultTimeoutMs: 30_000 });
 
     const calls = [
       {

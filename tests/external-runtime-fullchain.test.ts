@@ -86,7 +86,7 @@ runIfDb('7.3 · Mock External 全链路验收（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

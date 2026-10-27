@@ -42,7 +42,7 @@ runIfDb('6.3 · SearchProviderConfig 管理 API（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {

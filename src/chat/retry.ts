@@ -1,8 +1,14 @@
+import{assertNoLaterWakeup}from'../wakeup/trigger.js';
+import{assertCurrentEpoch}from'../rotation/epoch.js';
+import{freezeRetryTools}from'../context/retry-tools.js';
+import {sql} from 'drizzle-orm';
+import {selectTurn} from './turn-selection.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import {
   ACTIVE_GENERATION_STATUSES,
   ConversationRepository,
+  GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
@@ -47,12 +53,19 @@ export interface GenerationRetryInput {
 }
 
 export interface GenerationRetryDeps {
+  /** Validate versioned read capabilities without modifying the parent snapshot. */
+  validateSnapshot?: (agentId:string,snapshot:RuntimeSnapshot,client:DbClient)=>Promise<void>;
   tx: TransactionManager;
   generationRepo: Pick<GenerationRepository, 'findById' | 'findActiveByConversation'>;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
   messageRepo: Pick<MessageRepository, 'listByIds'>;
   /** 父 input links 读取（快照复制源；用事务外实例读即可）。 */
   linkRepo: Pick<GenerationMessageLinkRepository, 'listInputsByGeneration'>;
+  /**
+   * Gate 4a：父 `generation_attachment_link` 读取（附件快照复制源）。
+   * 缺省未提供 → retry 不复制附件快照（纯文本快照向后兼容；生产注入）。
+   */
+  attachmentLinkRepo?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
   /** 5.4 编排入口；缺省 stub（同创建，commit 后调度）。 */
   executor?: GenerationExecutor;
   /**
@@ -60,6 +73,10 @@ export interface GenerationRetryDeps {
    * 必须用事务 client 构造仓储，保证子 Generation + links 原子回滚。
    */
   linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
+  /**
+   * Gate 4a：事务内 `generation_attachment_link` 仓储构造（同 linkRepoFactory；缺省按 tx client 构造）。
+   */
+  attachmentLinkRepoFactory?: (client: DbClient) => Pick<GenerationAttachmentLinkRepository, 'create'>;
   log?: GenerationCreateLogger;
 }
 
@@ -71,6 +88,15 @@ export class GenerationRetryService {
     const parent = await this.deps.generationRepo.findById(input.generationId);
     if (parent === undefined) {
       throw new AppError('not_found', { message: `Generation ${input.generationId} 不存在` });
+    }
+    // Gate 7：同 conversation 的普通 retry 不能把同一用户轮再次 append 到原 CC session，
+    // 也不能伪装成历史分支。第一版明确要求用户通过 conversation fork 创建新分支。
+    const parentSnapshot = parent.runtimeSnapshot as RuntimeSnapshot;
+    if (parentSnapshot.cc !== undefined) {
+      throw new AppError('invalid_state', {
+        message: 'Claude Code generation retry requires an explicit conversation fork',
+        userMessage: 'Claude Code 回复请从历史会话分叉后重试，避免重复写入原会话',
+      });
     }
 
     // 源状态集合：active 源不可 retry（子 Generation 同为 active，违反 single-active）。
@@ -90,6 +116,7 @@ export class GenerationRetryService {
     }
 
     // 会话已删除 → 历史只读，不创建子 Generation（与创建一致）。
+    if((parent.runtimeSnapshot as RuntimeSnapshot).wakeup)throw new AppError('invalid_state',{message:'wakeup retry requires explicit test',userMessage:'主动唤醒不自动重试；请在对应计划中明确测试，以避免重复扣费。'});
     const conv = await this.deps.conversationRepo.findById(parent.conversationId);
     if (conv === undefined) {
       throw new AppError('not_found', { message: `conversation not found: ${parent.conversationId}` });
@@ -120,19 +147,49 @@ export class GenerationRetryService {
       });
     }
 
-    // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links。
+    // Gate 4a：父附件快照（`generation_attachment_link.snapshot.content_part` 原样复制；
+    // 缺失字节的完整性校验归生命周期执行期——`attachment_integrity_error`）。
+    const parentAttachmentLinks =
+      this.deps.attachmentLinkRepo === undefined
+        ? []
+        : await this.deps.attachmentLinkRepo.listByGeneration(parent.id);
+
+    // 单事务：insert 子 Generation（复制快照 + parent_generation_id）+ 原样复制 input links +
+    // Gate 4a 原样复制附件快照（同 `generation_message_link` 同级快照语义）。
+    const childSnapshot=structuredClone(parent.runtimeSnapshot as RuntimeSnapshot);
+    delete childSnapshot.native_context_usage;
+    delete childSnapshot.last_turn_rebuild;
     const childId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
+    const attachmentLinkRepoFactory =
+      this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
     try {
       await this.deps.tx.tx(async (client) => {
+        const conv=await new ConversationRepository(client).lockById(parent.conversationId);
+        if(!conv || conv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
+        await assertCurrentEpoch(client,parent.conversationId,parentSnapshot);
+        for(const link of inputLinks.filter(l=>l.isTrigger))await assertNoLaterWakeup(client,parent.conversationId,link.messageId);
+        if(parentSnapshot.runtime_type!=='external') {
+        const latest=await client.execute(sql`SELECT id FROM message WHERE conversation_id=${parent.conversationId} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`);
+        const triggers=inputLinks.filter(l=>l.isTrigger);
+        if(!triggers.some(l=>l.messageId===latest.rows[0]?.id))throw new AppError('invalid_state',{message:'only the last turn can be retried in place'});
+        for(const link of triggers) {
+          const current=await new MessageRepository(client).findById(link.messageId);
+          const selection=await client.execute(sql`SELECT generation_id FROM chat_turn_selection WHERE message_id=${link.messageId}`);
+          if(!current || current.content!==link.contentSnapshot || (selection.rows[0] && selection.rows[0].generation_id!==parent.id))throw new AppError('version_conflict',{message:'retry snapshot is no longer the selected message version; rebuild context'});
+        }
+        }
+        await this.deps.validateSnapshot?.(parent.agentId??'',childSnapshot,client);
+        const retryTools=await freezeRetryTools(client,parent.id);
+        if(retryTools.length)childSnapshot.retry_tool_context=retryTools;else delete childSnapshot.retry_tool_context;
         const genRepo = new GenerationRepository(client);
         await genRepo.create({
           id: childId,
           conversationId: parent.conversationId,
           agentId: parent.agentId,
           runtimeConfigId: parent.runtimeConfigId,
-          runtimeSnapshot: structuredClone(parent.runtimeSnapshot),
+          runtimeSnapshot: childSnapshot,
           systemPromptSnapshot: parent.systemPromptSnapshot,
           status: 'pending',
           parentGenerationId: parent.id,
@@ -150,6 +207,21 @@ export class GenerationRetryService {
             isTrigger: l.isTrigger,
             roleSnapshot: l.roleSnapshot,
             contentSnapshot: l.contentSnapshot,
+          });
+        }
+
+        await assertCurrentEpoch(client,parent.conversationId,parentSnapshot);
+        for(const link of inputLinks.filter(l=>l.isTrigger))await assertNoLaterWakeup(client,parent.conversationId,link.messageId);
+        if(parentSnapshot.runtime_type!=='external')for(const link of inputLinks.filter(l=>l.isTrigger))await selectTurn(client,link.messageId,childId);
+        const attachmentLinkRepo = attachmentLinkRepoFactory(client);
+        for (const al of parentAttachmentLinks) {
+          await attachmentLinkRepo.create({
+            id: ulid(),
+            generationId: childId,
+            attachmentId: al.attachmentId,
+            direction: al.direction,
+            snapshot: structuredClone(al.snapshot),
+            createdAt: now,
           });
         }
       });

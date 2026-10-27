@@ -1,4 +1,4 @@
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 
 /**
  * ContextAssembler 共享类型（第三关 §6.8 / 顺序书 5.2）。
@@ -12,6 +12,10 @@ import type { NormalizedInputMessage } from '../runtime/types.js';
 
 /** ContextAssembler 输入。 */
 export interface ContextAssembleInput {
+  internalTrigger?:NormalizedInputMessage;
+  unsupportedAttachments?: "placeholder";
+  excludeTriggerRounds?: boolean;
+  retainInterruptedTriggerHistory?:boolean;
   /** 目标 Agent（读取 `agent_profile.system_prompt`）。 */
   agentId: string;
   /** 目标会话。 */
@@ -28,6 +32,17 @@ export interface ContextAssembleInput {
   generationId?: string;
   /** Context token 预算（覆盖默认候选值；缺省用 DEFAULT_CONTEXT_TOKEN_BUDGET）。 */
   tokenBudget?: number;
+  /**
+   * Gate 4a：所选模型的附件输入能力（首选 provider_model.input_modalities，adapter 保守覆盖）。
+   * 缺省 = 全不支持（保守：附件一律本地 422 unsupported_attachment，不向上游发请求）。
+   */
+  attachmentCapabilities?: AttachmentCapabilities;
+  /**
+   * Gate 4a：模型标识（unsupported_attachment 等错误 technical_details 与 user_message 用）。
+   * 缺省 'unknown'（纯单元测试 / 未接模型场景）。
+   */
+  model?: string;
+  sourceGenerationId?:string;
 }
 
 /** ContextAssembler 输出（= NormalizedInputMessage[]，可直接喂 runtime）。 */
@@ -40,14 +55,23 @@ export interface ContextAssembled {
   triggerMessageIds: string[];
   /** 因确定性截断丢弃的历史消息数（0 = 未截断）。 */
   truncatedCount: number;
+  historyRounds?:NormalizedInputMessage[][];
+  contextMetadata?:{droppedRounds:number;retainedRounds:number;compressedAttachments:number};
 }
 
 /** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */
 export interface HistoryMessage {
+  sourceContent?:string;
+  historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'system';
   /** link 的 content_snapshot（"模型真正看过"的内容；已快照后不随当前编辑篡改）。 */
   content: string;
+  /**
+   * Gate 4a：该消息的附件 content parts（从 `generation_attachment_link.snapshot.content_part` 冻结重建，
+   * 按 ordinal 序；纯文本历史缺省）。历史快照不被当前消息编辑/附件软删悄悄改写。
+   */
+  parts?: NormalizedContentPart[];
   isTrigger: boolean;
   /** 轮内提交顺序。 */
   seqInGeneration: number;
@@ -55,6 +79,9 @@ export interface HistoryMessage {
 
 /** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
 export interface HistoryRound {
+  wakeup?:boolean;contextEpochId?:string;wakeupAt?:string;
+  visibleMessageIds?:string[];
+  status?:string;
   generationId: string;
   messages: HistoryMessage[];
 }

@@ -29,7 +29,7 @@ runIfDb('7.3 · ExternalRuntimeConfig Secret persistence adapter（chat_backend_
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(store: SecretStore = secretStore): ExternalRuntimeSecretService {

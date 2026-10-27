@@ -4,8 +4,8 @@
     "lib": ["ES2023"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "scripts",
-    "outDir": "dist/scripts",
+    "rootDir": ".",
+    "outDir": "dist",
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "forceConsistentCasingInFileNames": true,
@@ -16,6 +16,8 @@
     "declaration": true,
     "noEmitOnError": true
   },
-  "include": ["scripts/**/*.ts"],
+  // 含 src（v0.2 Gate 6 `scripts/account.ts` 复用仓储 / 密码服务）；仓库根固定为公共源码根，
+  // 输出稳定为 dist/scripts + dist/src，不把 checkout/worktree 目录名带入产物路径。
+  "include": ["scripts/**/*.ts", "src/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

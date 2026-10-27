@@ -19,6 +19,7 @@ import type {
   ExternalUsage,
 } from './protocol.js';
 import { SseStreamParser, type ParsedSseFrame } from './sse-parser.js';
+import { messageTextContent } from './types.js';
 import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
@@ -59,7 +60,16 @@ export interface ExternalRuntimeAdapterOptions {
   now?: () => Date;
   /** 五态变化回调（status 测试）。 */
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  /** Service-internal lifecycle metadata hook. Never forwarded to the browser event sink. */
+  onControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
 }
+
+export type ExternalRuntimeControlEvent =
+  | {type:'context.usage-unavailable';generationId:string}
+  | {type:'context.usage';generationId:string;inputTokens:number;outputTokens:number}
+  | {type:'context.compacted';generationId:string}
+  | { type: 'session.captured'; generationId: string; sessionId: string; processId?: string }
+  | { type: 'terminal'; generationId: string; status: 'completed' | 'failed' | 'aborted'; errorCode?: string; internalErrorCode?: string };
 
 /** 流上下文（一次 stream() 调用的可变状态；abort() 经 activeCtx 标记）。 */
 interface StreamContext {
@@ -71,9 +81,11 @@ interface StreamContext {
   messageMap: Map<string, string>;
   /** external_tool_call_id → 本地 canonical tool_call_id。 */
   toolCallMap: Map<string, string>;
+  observedCompleted:Set<string>;
   messageIds: string[];
   usage: NormalizedUsage | null;
   error: { code: string; message: string } | null;
+  internalErrorCode?: string;
   terminal: 'completed' | 'aborted' | 'error' | null;
   startedEmitted: boolean;
   abortRequested: boolean;
@@ -104,6 +116,7 @@ function normalizeUsage(u: ExternalUsage | undefined): NormalizedUsage {
   return {
     inputTokens: u.input_tokens ?? null,
     outputTokens: u.output_tokens ?? null,
+    cacheReadTokens: typeof u.cache_read_tokens === "number" && Number.isSafeInteger(u.cache_read_tokens) && u.cache_read_tokens >= 0 ? u.cache_read_tokens : null,
     totalTokens: u.total_tokens ?? null,
     accuracy,
     derivedFields: u.derived_fields ?? [],
@@ -115,9 +128,22 @@ function normalizeUsage(u: ExternalUsage | undefined): NormalizedUsage {
 
 function normalizeQuota(q: ExternalQuota): NormalizedQuota {
   if (q.supported === true) {
-    return { supported: true, available: q.available, remaining: q.remaining ?? null, limit: q.limit ?? null, resetAt: q.reset_at ?? null };
+    return {
+      supported: true,
+      ...(q.available === undefined ? {} : { available: q.available }),
+      ...(q.remaining === undefined ? {} : { remaining: q.remaining ?? null }),
+      ...(q.limit === undefined ? {} : { limit: q.limit ?? null }),
+      ...(q.reset_at === undefined ? {} : { resetAt: q.reset_at ?? null }),
+      ...(q.windows === undefined ? {} : { windows: q.windows }),
+      stale: q.stale ?? false,
+      observedAt: q.observedAt ?? q.observed_at,
+      source: q.source,
+    };
   }
-  return { supported: false, reason: q.reason };
+  return {
+    supported: false, reason: q.reason, stale: q.stale ?? false,
+    observedAt: q.observedAt ?? q.observed_at, source: q.source,
+  };
 }
 
 function normalizeRunStatus(s: string): RuntimeRunStatus {
@@ -125,12 +151,18 @@ function normalizeRunStatus(s: string): RuntimeRunStatus {
 }
 
 function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): ExternalGenerateRequest {
-  const messages: ExternalInputMessage[] = req.messages.map((m) => ({
+  const messages: ExternalInputMessage[] = req.messages.flatMap((m) => [{
     role: m.role,
-    content: m.content,
+    // Gate 4b 防御：External 协议无多模态 content parts——附件消息经文本化兜底（derived_text 进
+    // 文本；image/file/audio → 稳定占位标记），**不静默丢弃附件**（能力校验层已按外部声明门禁）。
+    content: messageTextContent(m),
     message_id: m.messageId,
     is_trigger: m.isTrigger,
-  }));
+  } as ExternalInputMessage,...(m.historyAfter??[]).map((piece,index)=>({
+    role:piece.role,content:piece.role==='tool'?JSON.stringify({historical:true,tool_call_id:piece.toolCallId,result:piece.content}):JSON.stringify({historical:true,content:piece.content??'',tool_calls:piece.toolCalls}),
+    message_id:m.messageId+':history:'+index,is_trigger:false,
+  } as ExternalInputMessage))]);
+  for(const [index,piece] of (req.toolContext??[]).entries())messages.push({role:piece.role,content:JSON.stringify(piece),message_id:'retry-tool:'+index,is_trigger:false});
   return {
     request_id: req.requestId ?? ulid(),
     generation_id: req.generationId,
@@ -139,7 +171,7 @@ function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): Ext
     model: req.model,
     system_prompt: req.systemPrompt,
     messages,
-    tools: req.tools,
+    tools: req.tools?.map(tool=>{const wire={...tool};delete wire.skill_catalog;return wire;}),
     params: req.params,
     stream,
   };
@@ -157,6 +189,7 @@ export class ExternalRuntimeAdapter {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
   private readonly onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  private readonly onControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
 
   /** 当前活动流的 abort 控制器（abort() 可中断流式读取）。 */
   private abortController: AbortController | null = null;
@@ -172,6 +205,7 @@ export class ExternalRuntimeAdapter {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => new Date());
     this.onRunStatusChange = options.onRunStatusChange;
+    this.onControl = options.onControl;
   }
 
   private headers(requestId?: string, extra: Record<string, string> = {}): Record<string, string> {
@@ -269,7 +303,8 @@ export class ExternalRuntimeAdapter {
     }
     const code = normalizeRuntimeCode(parsed?.error?.code);
     const message = this.sanitize(parsed?.error?.message ?? `external runtime ${endpoint} failed with HTTP ${res.status}`);
-    const kind: RuntimeErrorKind = res.status === 504 || code === 'timeout' ? 'runtime_timeout' : 'runtime_error';
+    const kind: RuntimeErrorKind = code === 'provider_overloaded' ? 'runtime_overloaded'
+      : res.status === 504 || code === 'timeout' ? 'runtime_timeout' : 'runtime_error';
     return new ExternalRuntimeError(kind, message, {
       technicalDetails: { http_status: res.status, endpoint },
     });
@@ -437,6 +472,7 @@ export class ExternalRuntimeAdapter {
       toolExecutor: deps.toolExecutor,
       messageMap: new Map(),
       toolCallMap: new Map(),
+      observedCompleted:new Set(),
       messageIds: [],
       usage: null,
       error: null,
@@ -453,6 +489,7 @@ export class ExternalRuntimeAdapter {
     const onSignalAbort = (): void => this.cancelLocal();
     if (deps.signal !== undefined) {
       if (deps.signal.aborted) {
+        await this.onControl?.({ type: 'terminal', generationId, status: 'aborted' });
         return { status: 'aborted', messageIds: [], usage: null, error: null };
       }
       deps.signal.addEventListener('abort', onSignalAbort, { once: true });
@@ -464,6 +501,10 @@ export class ExternalRuntimeAdapter {
       res = await this.openStream('/v1/generate', toExternalRequest(req, true));
     } catch (err) {
       ctx.mark('error');
+      await this.onControl?.({
+        type: 'terminal', generationId, status: 'failed',
+        errorCode: err instanceof ExternalRuntimeError ? err.code : 'runtime_unavailable',
+      });
       if (deps.signal !== undefined) deps.signal.removeEventListener('abort', onSignalAbort);
       this.activeCtx = null;
       throw err; // 流未建立（runtime_unavailable / runtime_timeout）→ 抛规范化错误
@@ -516,6 +557,12 @@ export class ExternalRuntimeAdapter {
 
     const terminalStatus: 'completed' | 'aborted' | 'error' = ctx.terminal ?? 'error';
     ctx.mark(terminalStatus);
+    await this.onControl?.({
+      type: 'terminal', generationId,
+      status: terminalStatus === 'error' ? 'failed' : terminalStatus,
+      ...(terminalStatus === 'error' && ctx.error?.code !== undefined ? { errorCode: ctx.error.code } : {}),
+      ...(terminalStatus === 'error' && ctx.internalErrorCode !== undefined ? { internalErrorCode: ctx.internalErrorCode } : {}),
+    });
     return { status: terminalStatus, messageIds: [...ctx.messageIds], usage: ctx.usage, error: ctx.error };
   }
 
@@ -559,6 +606,12 @@ export class ExternalRuntimeAdapter {
         if (ctx.startedEmitted) break;
         ctx.startedEmitted = true;
         const d = data as Partial<ExternalStartedEvent>;
+        if (typeof d.cc_session_id === 'string' && this.onControl !== undefined) {
+          await this.onControl({
+            type: 'session.captured', generationId: g, sessionId: d.cc_session_id,
+            ...(typeof d.process_id === 'string' ? { processId: d.process_id } : {}),
+          });
+        }
         ctx.mark('running');
         await ctx.sink('generation.started', {
           generation_id: g,
@@ -582,6 +635,13 @@ export class ExternalRuntimeAdapter {
           message_id: local,
           seq_in_generation: d.seq_in_generation ?? ctx.messageIds.length + 1,
         });
+        break;
+      }
+      case 'reasoning.delta': {
+        const d = data as { external_message_id?: unknown; delta?: unknown };
+        if (typeof d.external_message_id !== 'string' || typeof d.delta !== 'string') throw new ExternalRuntimeError('invalid_runtime_response', 'invalid public reasoning event');
+        const local = this.mapMessage(d.external_message_id, ctx);
+        await ctx.sink('reasoning.delta', { generation_id: g, message_id: local, delta: d.delta.slice(0, 32768) });
         break;
       }
       case 'text.delta': {
@@ -608,6 +668,27 @@ export class ExternalRuntimeAdapter {
           seq: d.seq ?? ctx.messageIds.length,
         });
         break;
+      }
+      case 'context.compacted': {
+        await this.onControl?.({type:'context.compacted',generationId:g});break;
+      }
+      case 'context.usage': {
+        const d=data as Record<string,unknown>;
+        if(d.source==='unavailable')await this.onControl?.({type:'context.usage-unavailable',generationId:g});
+        if(d.source==='claude-message-usage'&&Number.isSafeInteger(d.input_tokens)&&Number(d.input_tokens)>0&&Number.isSafeInteger(d.output_tokens)&&Number(d.output_tokens)>=0&&Number.isSafeInteger(Number(d.input_tokens)+Number(d.output_tokens)))await this.onControl?.({type:'context.usage',generationId:g,inputTokens:Number(d.input_tokens),outputTokens:Number(d.output_tokens)});
+        break;
+      }
+      case 'tool.observed': {
+        // Native CLI has ALREADY executed these. Persist observations, never call the executor.
+        const d=data as Record<string,unknown>,externalId=d.external_tool_call_id;
+        if(typeof externalId!=='string')break;
+        if(d.phase==='started'&&typeof d.tool_name==='string'&&!ctx.toolCallMap.has(externalId)){
+          const id=ulid();ctx.toolCallMap.set(externalId,id);
+          await ctx.sink('tool.started',{generation_id:g,tool_call_id:id,tool_name:d.tool_name,tool_kind:'external',arguments:d.arguments,idempotency_key:'cli-observed:'+externalId});
+        }else if(d.phase==='completed'&&ctx.toolCallMap.has(externalId)&&!ctx.observedCompleted.has(externalId)){
+          ctx.observedCompleted.add(externalId);
+          await ctx.sink('tool.completed',{generation_id:g,tool_call_id:ctx.toolCallMap.get(externalId)!,tool_name:typeof d.tool_name==='string'?d.tool_name:'native_cli_tool',status:d.is_error===true?'failed':'completed',...(d.is_error===true?{error:d.result}:{result:d.result})});
+        }break;
       }
       case 'tool.call': {
         const d = data as Partial<ExternalToolCallEvent>;
@@ -638,6 +719,7 @@ export class ExternalRuntimeAdapter {
         const d = data as Partial<ExternalErrorEvent>;
         const code = normalizeRuntimeCode(d.error?.code);
         const message = this.sanitize(d.error?.message ?? 'external runtime error');
+        ctx.internalErrorCode = normalizeInternalFailureCode(d.diagnostic?.failure_code);
         await this.emitGenerationError(ctx, code, message);
         break;
       }
@@ -653,12 +735,15 @@ export class ExternalRuntimeAdapter {
     const g = ctx.generationId;
     const localToolCallId = ulid();
     ctx.toolCallMap.set(call.externalToolCallId, localToolCallId);
+    const declaration = ctx.req.tools?.find(tool => tool.name === call.toolName);
 
     await ctx.sink('tool.started', {
       generation_id: g,
       tool_call_id: localToolCallId,
       tool_name: call.toolName,
       arguments: call.args,
+      ...(declaration?.tool_kind ? { tool_kind: declaration.tool_kind } : {}),
+      ...(declaration?.mcp_server_id ? { mcp_server_id: declaration.mcp_server_id } : {}),
     });
 
     let result: NormalizedToolResult;
@@ -669,7 +754,9 @@ export class ExternalRuntimeAdapter {
           externalToolCallId: call.externalToolCallId,
           toolName: call.toolName,
           arguments: call.args,
-        });
+          toolKind: declaration?.tool_kind,
+          mcpServerId: declaration?.mcp_server_id,
+        }, { agentId: ctx.req.agentId });
       } catch {
         result = { status: 'failed', error: { code: 'tool_error', message: 'tool executor threw' } };
       }
@@ -727,4 +814,15 @@ export class ExternalRuntimeAdapter {
       .join('\n');
     return out;
   }
+}
+
+const INTERNAL_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'result_error', 'process_exit_nonzero', 'spawn_error', 'protocol_parse_error',
+  'invalid_completed_session', 'first_byte_timeout', 'idle_timeout', 'run_timeout',
+  'aborted', 'authentication', 'rate_limit', 'upstream_unavailable',
+  'mcp_initialization', 'cli_configuration', 'unknown',
+]);
+
+function normalizeInternalFailureCode(code: string | undefined): string | undefined {
+  return code !== undefined && INTERNAL_FAILURE_CODES.has(code) ? code : undefined;
 }

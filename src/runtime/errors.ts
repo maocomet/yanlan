@@ -105,6 +105,7 @@ export function mapHttpStatusToProviderCode(status: number): RuntimeStableCode {
 const EXTERNAL_KIND_TO_CODE: Record<string, RuntimeStableCode> = {
   runtime_unavailable: 'external_runtime_error',
   runtime_timeout: 'timeout',
+  runtime_overloaded: 'provider_overloaded',
   runtime_error: 'external_runtime_error',
   runtime_aborted: 'external_runtime_error',
   invalid_runtime_response: 'external_runtime_error',

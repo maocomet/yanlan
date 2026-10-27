@@ -1,0 +1,56 @@
+import{BridgeGenerationRegistry}from'../src/mcp-bridge/generation-registry.js';
+import{PrivateToolRuntimeService}from'../src/mcp-bridge/service.js';
+import{SkillService}from'../src/skills/service.js';
+import{packageFiles}from'../src/skills/package.js';
+import{getRotationRunner}from'../src/server/app.js';
+import{InMemorySecretStore}from'../src/secret/SecretStore.js';
+import type{ExternalGenerateRequest}from'../src/external/protocol.js';
+import type{FrozenCcSessionPlan}from'../src/cc-worker/session-coordinator.js';
+import{it,expect,vi}from'vitest';import{mkdtemp,rm}from'node:fs/promises';
+import{createTestDb,resolveTestDatabaseUrl}from'./helpers/test-db.js';import{buildApp}from'../src/server/app.js';import{loadConfig}from'../src/config/load.js';import{RuntimeRegistry}from'../src/runtime/registry.js';import{ExternalRuntimeChatRuntime}from'../src/runtime/external-adapter-runtime.js';
+import{UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ConversationRepository,ExternalRuntimeConfigRepository,RuntimeConfigRepository,CcSessionBindingRepository,GenerationRepository}from'../src/repository/index.js';
+import{DeviceSessionService}from'../src/auth/device-session.js';import{ManagedMemoryService}from'../src/managed-memory/service.js';import{CcSessionCoordinator}from'../src/cc-worker/session-coordinator.js';import{TransactionManager}from'../src/db/db.js';import{selectCcPromptMessages}from'../src/cc-worker/server.js';
+it.each([false,true])('automatic Claude maintenance isolates parent and records safe fork or explicit rebuild (unsafe=%s)',async(unsafe)=>{
+ const t=await createTestDb(resolveTestDatabaseUrl()!);await t.truncateAll();const dir=await mkdtemp('/tmp/yanlan-cc-upgrade-');
+ const user=await new UserAccountRepository(t.db).create({username:'fictional-cc-upgrade',passwordHash:'unused'});const cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{})).token;
+ const actor=await new ActorRepository(t.db).create({slug:'fictional-cc-upgrade',name:'虚构升级伙伴'});await new AgentProfileRepository(t.db).upsert({agentId:actor.id,systemPrompt:'fictional stable persona',userManaged:{configuration_state:'ready'}});
+ const external=await new ExternalRuntimeConfigRepository(t.db).create({name:'virtual-worker',baseUrl:'http://127.0.0.1:9',authTokenRef:'fictional-only'});
+ await new RuntimeConfigRepository(t.db).create({agentId:actor.id,runtimeType:'external',externalRuntimeConfigId:external.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true}});
+ const memory=new ManagedMemoryService(t.db);await memory.saveSettings(actor.id,{memory:'managed',tools:{}});const anchor=(await memory.anchors(actor.id))[0]!;await memory.mutate(actor.id,'update',{id:anchor.id,expected_version:anchor.version,content:'frozen-always-upgrade'+'虚构'.repeat(4000)},'user:fictional');await memory.mutate(actor.id,'create',{section:'DAILY',title:'fictional old recall',content:'frozen-recall-upgrade',read_policy:'RECALL',keywords:['pebble']},'user:fictional');
+ const bridge=new BridgeGenerationRegistry(),privateTools=new PrivateToolRuntimeService({registry:bridge});
+ const conv=await new ConversationRepository(t.db).create({agentId:actor.id});const coordinator=new CcSessionCoordinator(new TransactionManager(t.db));
+ const wires:Array<ExternalGenerateRequest&{params:{cc_session:FrozenCcSessionPlan}}>=[];let session='fictional-session-1',round=0;
+ const registry=new RuntimeRegistry().register('external',()=>new ExternalRuntimeChatRuntime({baseUrl:'http://fixture.invalid',serviceToken:'fictional',onControl:async e=>{if(e.type==='session.captured')await coordinator.capture(e.generationId,e.sessionId);else if(e.type==='terminal')await coordinator.finish(e.generationId,e.status);},fetchImpl:async(url,init)=>{
+  if(String(url).endsWith('/tool-results'))return Response.json({ok:true});const wire=JSON.parse(String(init?.body));wires.push(wire);round++;if(['new','fork'].includes(wire.params.cc_session.mode))session='fictional-session-'+round;else session=wire.params.cc_session.requestedSessionId??session;
+  const frame=(type:string,data:unknown)=>`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;let events=frame('started',{cc_session_id:session});
+  if(wire.system_prompt.includes('[后台上下文轮换权限]')){
+   const result=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-review-write',toolName:'memory_create',arguments:{section:'DAILY',title:'fictional native fork memory',content:'fictional only',read_policy:'MANUAL'}});expect(result.status).toBe('completed');
+  }
+  if(round===1)events+=frame('tool.call',{external_tool_call_id:'virtual-get',tool_name:'memory_get',arguments:{id:anchor.id}});
+  events+=frame('message.started',{external_message_id:'answer-'+round,seq_in_generation:1})+frame('text.delta',{external_message_id:'answer-'+round,delta:'fictional reply '+round})+frame('message.completed',{external_message_id:'answer-'+round,content:'fictional reply '+round,role:'assistant',seq:1})+frame('done',{external_message_ids:['answer-'+round],usage:{}});
+  return new Response(events,{headers:{'content-type':'text/event-stream'}});
+ }}));
+ const app=buildApp({db:t.db,logger:false,bridgeRegistry:bridge,secretStore:new InMemorySecretStore(Buffer.alloc(32,7).toString('base64')),config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'}),runtimeRegistry:registry});
+ const call=async(method:'GET'|'POST',path:string,payload?:unknown)=>{const r=await app.inject({method,url:'/api/v1'+path,headers:{cookie},payload:payload as never});expect(r.statusCode,r.body).toBeLessThan(400);return r.json();};
+ try{
+  const generate=async(text:string)=>{const msg=(await call('POST',`/conversations/${conv.id}/messages`,{content:text})).message;const created=(await call('POST',`/conversations/${conv.id}/generations`,{message_ids:[msg.id]})).generation;await expect.poll(async()=>(await new GenerationRepository(t.db).findById(created.generation_id))?.status,{timeout:10000}).toBe('completed');return created;};
+  const skills=new SkillService(t.db),skill=(await skills.install(user.id,packageFiles([{path:'SKILL.md',data:Buffer.from('---\nname: auto-cc-fictional\ndescription: fictional\n---\nfictional skill core')}]),{},'fixture','127.0.0.1')).skill;
+  await skills.grant(user.id,actor.id,skill.id,true,'fixture','127.0.0.1');const service=new (await import('../src/rotation/service.js')).RotationService(t.db,skills,memory);await service.save(actor.id,{conversation_id:conv.id,skill_id:skill.id,auto_enabled:true});
+  await generate('猫'.repeat(101000));
+  await vi.waitFor(async()=>expect((await t.pool.query("SELECT id FROM rotation_task_v1 WHERE mode='auto'")).rows.length).toBe(1));
+  if(unsafe)await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fictional-changed-config',conv.id]);
+  const before=await new CcSessionBindingRepository(t.db).findByConversation(conv.id);
+  await getRotationRunner(app)!.tick();
+  const task=(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE mode='auto'")).rows[0];expect(task.status,JSON.stringify(task.events)).toBe('completed');
+  const maintenance=wires.find(w=>w.system_prompt.includes('[后台上下文轮换权限]'))!;expect(maintenance).toBeTruthy();expect(maintenance.params.cc_session.mode).toBe(unsafe?'new':'fork');
+  expect(task.snapshot.execution_mode).toBe(unsafe?'claude-rebuild':'claude-fork');expect(!!task.snapshot.fallback_reason).toBe(unsafe);
+  const child=(await t.pool.query('SELECT captured_session_id,requested_session_id FROM cc_generation_run WHERE generation_id=$1',[maintenance.generation_id])).rows[0];
+  expect(child.captured_session_id).not.toBe(before!.ccSessionId);if(!unsafe)expect(child.requested_session_id).toBe(before!.ccSessionId);
+  expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toEqual(before);
+  const prompt=selectCcPromptMessages(maintenance.messages,unsafe?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
+  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(unsafe);
+  const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(1);expect(reviews[0].status).toBe('pending');
+  await generate('next normal message in same conversation');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');
+  await generate('stable epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('resume');
+ }finally{await app.close();await t.pool.end();await rm(dir,{recursive:true,force:true});}
+});

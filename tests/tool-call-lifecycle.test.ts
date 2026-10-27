@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { GenerationLifecycleSink } from '../src/chat/index.js';
 import { TransactionManager } from '../src/db/db.js';
-import type { ToolStartedPayload } from '../src/events/types.js';
+import type { ToolApprovalRequiredPayload, ToolStartedPayload } from '../src/events/types.js';
 import {
   ConversationRepository,
   GenerationEventRepository,
@@ -47,7 +47,7 @@ runIfDb('6.1 · Tool call 生命周期与持久化（chat_backend_test）', () =
     convId = (await new ConversationRepository(t.db).create({ agentId: actor.id, title: '会话' })).id;
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 造一个 active（running）Generation + 装配好的 sink。 */
@@ -124,6 +124,23 @@ runIfDb('6.1 · Tool call 生命周期与持久化（chat_backend_test）', () =
     const payload = completedEvt!.payload as { result?: unknown };
     expect(JSON.stringify(payload.result)).not.toContain('sk-abcdef'); // 事件 payload 脱敏
     expect(payload.result).toEqual(rowAfter!.result); // 小结果摘要透传 = 完整（脱敏后）
+  });
+
+  it('tool.approval_required is durable before SSE publication and contains only safe target metadata', async () => {
+    const { gen, sink } = await makeSink();
+    const payload: ToolApprovalRequiredPayload = {
+      generation_id: gen.id,
+      agent_id: '01K00000000000000000000302',
+      approval_id: 'approval-safe-id',
+      tool_name: 'set_my_avatar',
+      expires_at: '2026-09-11T00:01:00.000Z',
+      avatar: { avatar_asset_id: 'asset_1', original_name: 'cat.png', content_url: '/api/v1/avatar-assets/asset_1/content' },
+    };
+    await sink.handle('tool.approval_required', payload);
+    const events = await new GenerationEventRepository(t.db).listByGeneration(gen.id);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ eventType: 'tool.approval_required', payload });
+    expect(JSON.stringify(events[0]!.payload)).not.toMatch(/prompt|secret|token|arguments_hash/iu);
   });
 
   it('call_seq 递增；failed 终态写入 error_code / error_detail', async () => {

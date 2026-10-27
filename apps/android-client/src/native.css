@@ -1,0 +1,6 @@
+html{color-scheme:light}body{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+body[data-native-locked="true"] #app,body[data-native-locked="true"] #floatingSpark{visibility:hidden}
+.native-storage{padding:16px}.native-storage button{border:0;background:#e9eee7;padding:8px;margin:5px;border-radius:16px}
+
+.native-file-row{padding:14px 0;border-bottom:1px dashed #aaa8a166}.native-file-row small{display:block}.native-file-row button{font-size:13px}body[data-native-locked="true"] dialog{visibility:hidden}
+.native-file-choice{background:#f5f5f2;border:0;border-radius:12px;max-width:88vw;padding:20px}.native-file-choice button{display:block;width:100%;text-align:left}.native-file-choice::backdrop{background:#3a3a3822}

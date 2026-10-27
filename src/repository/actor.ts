@@ -1,4 +1,4 @@
-import { asc, eq, gt, or } from 'drizzle-orm';
+import { and, asc, eq, gt, or, sql } from 'drizzle-orm';
 import { aiActor } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -7,6 +7,10 @@ import type { Page, PageOptions } from './types.js';
 /** ai_actor 行（第二关 §5.1）。 */
 export type ActorRow = typeof aiActor.$inferSelect;
 export type ActorNew = typeof aiActor.$inferInsert;
+
+/** Agent tombstones are permanent: memories/audit remain protected, business access ends. */
+export const visibleActor = sql`NOT EXISTS (SELECT 1 FROM sync_tombstone st
+  WHERE st.entity_type='agent' AND st.entity_id=${aiActor.id})`;
 
 function now(): Date {
   return new Date();
@@ -42,12 +46,12 @@ export class ActorRepository extends BaseRepository {
   }
 
   async findById(id: string): Promise<ActorRow | undefined> {
-    const [row] = await this.db.select().from(aiActor).where(eq(aiActor.id, id)).limit(1);
+    const [row] = await this.db.select().from(aiActor).where(and(eq(aiActor.id, id), visibleActor)).limit(1);
     return row;
   }
 
   async findBySlug(slug: string): Promise<ActorRow | undefined> {
-    const [row] = await this.db.select().from(aiActor).where(eq(aiActor.slug, slug)).limit(1);
+    const [row] = await this.db.select().from(aiActor).where(and(eq(aiActor.slug, slug), visibleActor)).limit(1);
     return row;
   }
 
@@ -55,7 +59,7 @@ export class ActorRepository extends BaseRepository {
     const [row] = await this.db
       .select()
       .from(aiActor)
-      .where(eq(aiActor.fuxiaActorId, fuxiaActorId))
+      .where(and(eq(aiActor.fuxiaActorId, fuxiaActorId), visibleActor))
       .limit(1);
     return row;
   }
@@ -67,7 +71,7 @@ export class ActorRepository extends BaseRepository {
     const rows = await this.db
       .select()
       .from(aiActor)
-      .where(cursor !== undefined && cursor !== '' ? gt(aiActor.id, cursor) : undefined)
+      .where(and(visibleActor, cursor !== undefined && cursor !== '' ? gt(aiActor.id, cursor) : undefined))
       .orderBy(asc(aiActor.id))
       .limit(limit + 1);
     const hasMore = rows.length > limit;
@@ -82,14 +86,14 @@ export class ActorRepository extends BaseRepository {
     const [row] = await this.db
       .update(aiActor)
       .set({ ...patch, updatedAt: now() })
-      .where(eq(aiActor.id, id))
+      .where(and(eq(aiActor.id, id), visibleActor))
       .returning();
     return row;
   }
 
   /** 硬删除（测试/运维用；业务删除语义由上层决定）。 */
   async delete(id: string): Promise<boolean> {
-    const [row] = await this.db.delete(aiActor).where(eq(aiActor.id, id)).returning({ id: aiActor.id });
+    const [row] = await this.db.delete(aiActor).where(and(eq(aiActor.id, id), visibleActor)).returning({ id: aiActor.id });
     return row !== undefined;
   }
 

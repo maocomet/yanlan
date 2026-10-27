@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { setAgentConfigurationState } from '../src/agent/configuration-state.js';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
+  AgentProfileRepository,
   ConversationRepository,
   GenerationRepository,
   MessageRepository,
@@ -54,8 +56,8 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
-  });
+    await t?.pool.end();
+  }, 120_000);
 
   async function makeApp() {
     return buildApp({ config: testConfig(), db: t.db, logger: false });
@@ -64,6 +66,10 @@ runIfDb('5.1 · Conversation / Message API 基础（chat_backend_test）', () =>
   async function seedAgent(): Promise<string> {
     const repo = new ActorRepository(t.db);
     const row = await repo.create({ slug: 'test-agent', name: '测试 Agent' });
+    await new AgentProfileRepository(t.db).upsert({
+      agentId: row.id,
+      userManaged: setAgentConfigurationState({}, 'ready'),
+    });
     return row.id;
   }
 

@@ -33,6 +33,8 @@ import { createMockOpenRouterServer, type MockOpenRouterServer } from './helpers
  * - generation.error 统一信封（401 → provider_unconfigured 等）。
  */
 
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
+
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
@@ -84,7 +86,7 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -101,7 +103,7 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
     // 5.7 Secret persistence adapter：真实 encrypt → api_key_ciphertext(BYTEA) 落库 → key_ref 唯一
     const secretStore = new InMemorySecretStore(KEY_B64);
     const connRepo = new ProviderConnectionRepository(t.db);
-    const svc = new ProviderConnectionSecretService(connRepo, secretStore);
+    const svc = new ProviderConnectionSecretService(connRepo, secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({
       provider: 'openrouter',
       name: 'openrouter-test',
@@ -135,6 +137,7 @@ runIfDb('5.8 · OpenRouter 主链路端到端（fake 端点，chat_backend_test�
 
   async function makeApp() {
     return buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(),
       db: t.db,
       logger: false,

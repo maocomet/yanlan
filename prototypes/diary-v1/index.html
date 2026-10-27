@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f5f5f2" />
+    <link rel="icon" href="room.svg" />
+    <title>檐岚 · 纸上的小屋</title>
+    <link rel="stylesheet" href="/fonts/400.css" />
+    <link rel="stylesheet" href="/shared/vendor/katex/katex.min.css" />
+    <link rel="stylesheet" href="/shared/vendor/highlight/github.min.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="prototype-note">檐岚日记本 · 独立交互原型 · 全部为示例数据</div>
+    <div id="app"></div>
+    <button
+      id="floatingSpark"
+      class="spark floating-spark"
+      aria-label="与 Spark 互动"
+      aria-describedby="sparkHelp"
+      title="点击互动，拖动移动；方向键也可以移动"
+    ></button>
+    <span id="sparkHelp" class="sr-only"
+      >点击播放动画，拖动改变位置；使用方向键移动。</span
+    >
+    <dialog id="sheet" aria-labelledby="sheet-title">
+      <div class="sheet-surface">
+        <div class="sheet-head">
+          <h2 id="sheet-title"></h2>
+          <button class="icon" data-close aria-label="关闭">×</button>
+        </div>
+        <div id="sheet-body"></div>
+      </div>
+    </dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <script src="vendor/rough-notation.js"></script>
+    <script src="/spark-pet.js"></script>
+    <script src="/shared/vendor/markdown-it/markdown-it.min.js"></script>
+    <script src="/shared/vendor/markdown-it/markdown-it-task-lists.min.js"></script>
+    <script src="/shared/vendor/dompurify/purify.min.js"></script>
+    <script src="/shared/vendor/highlight/highlight.min.js"></script>
+    <script src="/shared/vendor/katex/katex.min.js"></script>
+    <script src="/shared/vendor/katex/contrib/mhchem.min.js"></script>
+    <script src="/shared/vendor/katex/contrib/auto-render.min.js"></script>
+    <script src="/shared/richtext.js"></script>
+    <script src="pencil-switch.js"></script>
+    <script src="/shared/paper-stream.js"></script>
+    <script src="/shared/reply-usage.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

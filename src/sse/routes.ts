@@ -210,6 +210,52 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
   const pingIntervalMs = deps.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
   const channelIdleMs = deps.channelIdleMs ?? DEFAULT_CHANNEL_IDLE_MS;
 
+  // Bounded, authenticated replay for transports that cannot carry SSE (e.g. Quick Tunnels).
+  // Same persisted events and sequence numbers; this endpoint never starts generation.
+  app.get(
+    "/api/v1/generations/:generation_id/events",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            after_seq: { type: "integer", minimum: 0 },
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { generation_id } = req.params as { generation_id: string };
+      const gen = await deps.generationRepo.findById(generation_id);
+      if (!gen)
+        throw new AppError("not_found", { message: "generation unavailable" });
+      const { after_seq = 0, limit = 100 } = req.query as {
+        after_seq?: number;
+        limit?: number;
+      };
+      const rows = await deps.eventRepo.listAfter(
+        generation_id,
+        after_seq,
+        limit + 1,
+      );
+      const events = rows.slice(0, limit);
+      reply.header("Cache-Control", "no-store, no-transform");
+      return {
+        generation_id,
+        status: gen.status,
+        events: events.map((e) => ({
+          seq: e.seq,
+          type: e.eventType,
+          payload: e.payload,
+        })),
+        last_seq: events.at(-1)?.seq ?? after_seq,
+        has_more: rows.length > limit,
+      };
+    },
+  );
+
   app.get('/api/v1/generations/:generation_id/stream', async (req: FastifyRequest, reply: FastifyReply) => {
     const { generation_id } = req.params as { generation_id: string };
 
@@ -234,6 +280,7 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
+    socket.flushHeaders();
     const transport = new SseEventTransport(socket);
 
     // 无 bus（未启用 5.4 编排）→ 退化为 4.8 行为（重放 + ping；终态关闭）

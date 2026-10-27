@@ -53,6 +53,7 @@ export class ConversationRepository extends BaseRepository {
     const [row] = await this.db
       .insert(conversation)
       .values({
+        internalTaskId:input.internalTaskId,
         id: input.id ?? ulid(),
         agentId: input.agentId,
         title: input.title,
@@ -90,7 +91,7 @@ export class ConversationRepository extends BaseRepository {
     const rows = await this.db
       .select()
       .from(conversation)
-      .where(and(eq(conversation.agentId, agentId), cursor !== undefined ? cursorCond(cursor) : undefined))
+      .where(and(eq(conversation.agentId, agentId),sql`${conversation.internalTaskId} IS NULL`, cursor !== undefined ? cursorCond(cursor) : undefined))
       .orderBy(sql`${lastMessageSortKey()} desc` , desc(conversation.id))
       .limit(limit + 1);
 
@@ -115,6 +116,15 @@ export class ConversationRepository extends BaseRepository {
       .set({ ...patch, updatedAt: now() })
       .where(eq(conversation.id, id))
       .returning();
+    return row;
+  }
+
+  /**
+   * 仅推进 `updated_at`（同步 watermark 触达）：消息编辑/删除、assistant 消息落库等不改变
+   * `title/status/pinned/last_message_at` 但必须让跨设备同步感知该会话变化的场景。
+   */
+  async touch(id: string, at: Date = now()): Promise<ConversationRow | undefined> {
+    const [row] = await this.db.update(conversation).set({ updatedAt: at }).where(eq(conversation.id, id)).returning();
     return row;
   }
 

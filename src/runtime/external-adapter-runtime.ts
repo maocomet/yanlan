@@ -1,6 +1,7 @@
 import { ExternalRuntimeAdapter } from '../external/adapter.js';
 import type { ExternalRuntimeStatus } from '../external/protocol.js';
 import type { SecretStore } from '../secret/SecretStore.js';
+import { unixSocketFetch } from '../external/unix-fetch.js';
 import { ChatRuntimeError, chatRuntimeErrorFromEnvelope, mapProviderError } from './errors.js';
 import type { ChatRuntime } from './interface.js';
 import type { RuntimeStreamDeps } from './interface.js';
@@ -45,6 +46,7 @@ export interface ExternalRuntimeChatRuntimeOptions {
   fetchImpl?: typeof fetch;
   /** 五态变化回调（status 测试）。 */
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  onControl?: import('../external/adapter.js').ExternalRuntimeAdapterOptions['onControl'];
 }
 
 export class ExternalRuntimeChatRuntime implements ChatRuntime {
@@ -105,7 +107,7 @@ export class ExternalRuntimeChatRuntime implements ChatRuntime {
 export async function createExternalRuntimeChatRuntimeFromConfig(
   config: { baseUrl?: string | null; authTokenRef?: string | null; name?: string },
   secretStore: SecretStore,
-  opts: Partial<Pick<ExternalRuntimeChatRuntimeOptions, 'serviceId' | 'requestTimeoutMs' | 'fetchImpl' | 'onRunStatusChange'>> = {},
+  opts: Partial<Pick<ExternalRuntimeChatRuntimeOptions, 'serviceId' | 'requestTimeoutMs' | 'fetchImpl' | 'onRunStatusChange' | 'onControl'>> = {},
   resolveTokenByRef?: (ref: string) => Promise<string | undefined>,
 ): Promise<ExternalRuntimeChatRuntime> {
   const name = config.name ?? '(unnamed)';
@@ -135,5 +137,10 @@ export async function createExternalRuntimeChatRuntimeFromConfig(
   if (serviceToken === undefined) {
     throw new ChatRuntimeError('runtime_unavailable', `secret "${authTokenRef}" not resolvable`);
   }
-  return new ExternalRuntimeChatRuntime({ baseUrl, serviceToken, ...opts });
+  return new ExternalRuntimeChatRuntime({
+    baseUrl,
+    serviceToken,
+    ...(baseUrl.startsWith('http+unix://') ? { fetchImpl: unixSocketFetch } : {}),
+    ...opts,
+  });
 }

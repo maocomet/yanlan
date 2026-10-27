@@ -14,7 +14,7 @@
  * `X-Service-Id`；透传 `X-Request-Id`；前缀 `<base_url>/v1/`；时间 ISO 8601。
  */
 
-export type ExternalMessageRole = 'user' | 'assistant' | 'system';
+export type ExternalMessageRole = 'user' | 'assistant' | 'system' | 'tool';
 
 /** 输入消息（ContextAssembler 产出，因果顺序）。`message_id` 为本地 canonical ID（Backend 所有）。 */
 export interface ExternalInputMessage {
@@ -52,6 +52,7 @@ export interface ExternalGenerateRequest {
 export interface ExternalUsage {
   input_tokens?: number | null;
   output_tokens?: number | null;
+  cache_read_tokens?: number | null;
   total_tokens?: number | null;
   accuracy?: 'official' | 'estimated' | 'unavailable' | string;
   derived_fields?: string[];
@@ -102,8 +103,14 @@ export interface ExternalRuntimeStatus {
 
 /** `GET /v1/quota`（预留）：supported 或明确 unsupported（unsupported 不得判 Runtime 失败）。 */
 export type ExternalQuota =
-  | { supported: true; available: boolean; remaining?: number | null; limit?: number | null; reset_at?: string | null }
-  | { supported: false; reason?: string };
+  | {
+      supported: true;
+      /** Legacy aggregate fields remain additive for existing External Runtimes. */
+      available?: boolean; remaining?: number | null; limit?: number | null; reset_at?: string | null;
+      /** Gate 7 canonical shape: vendor-defined windows; never assumes fixed 5h/7d buckets. */
+      windows?: Array<Record<string, unknown>>; stale?: boolean; observedAt?: string; observed_at?: string; source?: string;
+    }
+  | { supported: false; reason?: string; stale?: boolean; observedAt?: string; observed_at?: string; source?: string };
 
 // ── streaming 事件（第三关 §8.3 + abort 补充） ──────────────────────────
 
@@ -111,6 +118,10 @@ export type ExternalSseEventType =
   | 'started'
   | 'message.started'
   | 'text.delta'
+  | 'reasoning.delta'
+  | 'tool.observed'
+  | 'context.compacted'
+  | 'context.usage'
   | 'tool.call'
   | 'message.completed'
   | 'done'
@@ -123,6 +134,9 @@ export interface ExternalStartedEvent {
   provider?: string;
   model?: string;
   started_at?: string;
+  /** Gate 7 service-internal control metadata; adapter consumes it and never forwards to public SSE. */
+  cc_session_id?: string;
+  process_id?: string;
 }
 
 export interface ExternalMessageStartedEvent {
@@ -164,6 +178,8 @@ export interface ExternalErrorEvent {
   generation_id: string;
   status: 'failed';
   error: { code?: string; message?: string };
+  /** Service-internal allowlisted diagnostics; never forwarded to browser events. */
+  diagnostic?: { failure_code?: string; exit_code?: number | null; signal?: string; result_subtype?: string };
 }
 
 export interface ExternalAbortedEvent {

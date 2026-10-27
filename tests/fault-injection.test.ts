@@ -399,7 +399,7 @@ runIfDb('8.1 · generation_id 结构化日志（child logger 绑定）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -502,7 +502,7 @@ runIfDb('8.1 · 故障注入演练（全模拟，chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -1064,7 +1064,7 @@ runIfDb('8.1 · 客户端断开 / 重复请求 / abort 幂等（固化，chat_ba
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;

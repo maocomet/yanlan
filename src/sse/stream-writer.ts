@@ -59,6 +59,8 @@ export class DeltaCoalescer {
   private readonly schedule: (fn: () => void, ms: number) => NodeJS.Timeout;
   private readonly buffers = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
+  private inFlight:Promise<void>=Promise.resolve();
+  private failure:unknown;
 
   constructor(deps: DeltaCoalescerDeps) {
     this.write = deps.write;
@@ -73,7 +75,7 @@ export class DeltaCoalescer {
     if (this.timer === null) {
       this.timer = this.schedule(() => {
         this.timer = null;
-        void this.flush();
+        void this.flush().catch(error=>{this.failure=error;});
       }, this.windowMs);
     }
   }
@@ -85,10 +87,11 @@ export class DeltaCoalescer {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    for (const [messageId, text] of this.buffers) {
-      if (text === '') continue;
-      await this.write({ message_id: messageId, delta: text } as ChatEventPayloadMap['text.delta']);
-    }
-    this.buffers.clear();
+    if(this.failure)throw this.failure;
+    // Detach synchronously: tokens appended while storage awaits belong to the next batch.
+    const batch=[...this.buffers];this.buffers.clear();
+    const task=this.inFlight.then(async()=>{for(const [messageId,text]of batch)if(text)await this.write({message_id:messageId,delta:text} as ChatEventPayloadMap['text.delta']);});
+    this.inFlight=task;
+    await task;
   }
 }

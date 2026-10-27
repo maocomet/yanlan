@@ -1,0 +1,70 @@
+name: Context rotation and memory review v1
+on:
+  push:
+    branches: ['codex/yanlan-quota-fcm-integration', 'codex/yanlan-preview3-joint-update', 'codex/yanlan-android-preview-phase2', 'codex/yanlan-wakeup-isolation-subscription-quota', 'codex/yanlan-paper-settings-splash-ui', 'codex/yanlan-wakeup-mode-first-ui', 'codex/yanlan-scheduled-wakeup-v1', 'codex/yanlan-context-rotation-review-v1', 'codex/yanlan-maintenance-output-budget-fix', 'codex/yanlan-maintenance-skill-read-guard', 'codex/yanlan-maintenance-budget-headroom-audit', 'codex/yanlan-api-stability-rotation-binding-v1', 'codex/yanlan-cc-worker-timeout-cleanup', 'codex/yanlan-context-auto-rotation-v1', 'codex/yanlan-rotation-context-measurement-fix', 'codex/yanlan-rotation-prompt-simplify', 'codex/yanlan-rotation-100k-opus55', 'codex/yanlan-diagnostic-details-v1', 'codex/yanlan-claude-thinking-summary-fix']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: context-rotation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_rotation_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_rotation_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_rotation_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_rotation_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Auditable production and tooling dependency gate
+        run: npm run audit:release
+      - run: npm run lint && npm run typecheck && npm run build && npm run build:scripts
+      - name: Verify isolated migration and reapplication
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const url=new URL(process.env.TEST_DATABASE_URL);
+          if(url.hostname!=='127.0.0.1'||url.pathname!=='/yanlan_rotation_test')throw Error('Unsafe test database');
+          const p=new pg.Pool({connectionString:url.href});
+          try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      - name: Full isolated empty and legacy upgrade verification
+        run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - name: Notification upgrade, private fixture restore and disabled-feature rollback
+        run: node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs && node reports/android/preview3-20261026/application-role-check.mjs
+      - name: Independent quota authorization renewal safety fixtures
+        run: python3 scripts/ops/quota-renew.test.py
+      - run: npm test
+      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
+      - run: npx playwright install chromium
+      - name: Real backend rotation and review browser acceptance
+        run: node tests/browser/rotation-local.browser.mjs && node tests/browser/rotation.browser.mjs
+      - name: Real backend Skill management browser acceptance
+        run: node tests/browser/skills.browser.mjs && node tests/browser/wakeup.browser.mjs && node tests/wakeup-permissions.mjs
+      - name: Existing chat, diagnostics and splash regression
+        run: node tests/browser/preview3-status.browser.mjs && node tests/browser/subscription-quota.browser.mjs && node ui/diary/browser.test.mjs && node ui/diary/diagnostics-browser.test.mjs && node ui/diary/splash-browser.test.mjs
+      - name: Check Android bundled resources and JS bridge policy without building or publishing an APK
+        run: npm ci --ignore-scripts && npm run assets && npm test
+        working-directory: apps/android-client
+
+      - name: Android local UI and native notification bridge browser mocks
+        run: node apps/android-client/test/offline-browser.mjs && node apps/android-client/test/notifications-browser.mjs

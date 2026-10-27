@@ -1,0 +1,36 @@
+{
+  "backend_build": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
+  "worker_build": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
+  "frontend_same_build": true,
+  "all_three_active": true,
+  "private_endpoints_require_authentication": true,
+  "migration_and_push_counts": {
+    "migrations": 33,
+    "registered_devices": 0,
+    "outbox_accepted": 0,
+    "outbox_failed": 0
+  },
+  "push_enabled": true,
+  "quota_enabled": true,
+  "quota_account_pin_configured": true,
+  "independent_quota_path_configured": true,
+  "chat_credential_present": true,
+  "same_fixed_cli": true,
+  "live_quota_available": true,
+  "live_quota_stale": false,
+  "real_backup_restored_tables_and_sequences_match": true,
+  "backup_files_verified": 866,
+  "restored_constraints_valid": true,
+  "restored_upgrade_and_fallback": {
+    "restored_real_backup_upgraded": true,
+    "old_data_preserved": true,
+    "app_role_permissions": true,
+    "patched_readonly_fallback": true,
+    "re_upgrade_idempotent": true,
+    "schema": 33
+  },
+  "protected_services_unchanged": true,
+  "original_shared_current_unchanged": true,
+  "systemd_credential_verified": true,
+  "phone_delivery_verified": false
+}

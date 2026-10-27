@@ -1,0 +1,875 @@
+{
+  "GHSA-w2qp-rph6-63g4": {
+    "ghsa_id": "GHSA-w2qp-rph6-63g4",
+    "cve_id": "CVE-2026-18504",
+    "summary": "fastify vulnerable to schema validation bypass via root primitive coercion mismatch",
+    "severity": "medium",
+    "published_at": "2026-09-02T15:13:23Z",
+    "updated_at": "2026-09-02T15:13:24Z",
+    "html_url": "https://github.com/advisories/GHSA-w2qp-rph6-63g4",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": "< 5.12.1",
+        "first_patched_version": "5.12.1",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-w2qp-rph6-63g4",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-18504",
+      "https://github.com/fastify/fastify/commit/1ef8a60c87e94f42f666aa15ad68957772a83655",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.1",
+      "https://github.com/advisories/GHSA-w2qp-rph6-63g4"
+    ]
+  },
+  "GHSA-3m5p-2c4r-xxw2": {
+    "ghsa_id": "GHSA-3m5p-2c4r-xxw2",
+    "cve_id": "CVE-2026-16732",
+    "summary": "fastify vulnerable to X-Forwarded-* spoofing under trustProxy hop-count",
+    "severity": "medium",
+    "published_at": "2026-09-02T15:14:06Z",
+    "updated_at": "2026-09-02T15:14:08Z",
+    "html_url": "https://github.com/advisories/GHSA-3m5p-2c4r-xxw2",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": ">= 5.8.3, < 5.12.1",
+        "first_patched_version": "5.12.1",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-3m5p-2c4r-xxw2",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-16732",
+      "https://github.com/fastify/fastify/commit/8acfea7eada05383a7357e3eb21c2628416df280",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.1",
+      "https://github.com/advisories/GHSA-3m5p-2c4r-xxw2"
+    ]
+  },
+  "GHSA-4mh8-r7rc-xpvc": {
+    "ghsa_id": "GHSA-4mh8-r7rc-xpvc",
+    "cve_id": "CVE-2026-92081",
+    "summary": "fastify vulnerable to Denial of Service via unhandled exception on HTTP/2 trailer responses",
+    "severity": "medium",
+    "published_at": "2026-09-30T23:53:44Z",
+    "updated_at": "2026-09-30T23:53:45Z",
+    "html_url": "https://github.com/advisories/GHSA-4mh8-r7rc-xpvc",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": "< 5.12.5",
+        "first_patched_version": "5.12.5",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-4mh8-r7rc-xpvc",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-92081",
+      "https://github.com/fastify/fastify/issues/6574",
+      "https://github.com/fastify/fastify/commit/ad06a4c3fe8a944a904f38068249b18b8f552e90",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.5",
+      "https://github.com/advisories/GHSA-4mh8-r7rc-xpvc"
+    ]
+  },
+  "GHSA-667r-xxjv-c9mm": {
+    "ghsa_id": "GHSA-667r-xxjv-c9mm",
+    "cve_id": "CVE-2026-84504",
+    "summary": "fastify vulnerable to request body replacement via an async validation result collision",
+    "severity": "high",
+    "published_at": "2026-09-30T23:45:45Z",
+    "updated_at": "2026-09-30T23:45:46Z",
+    "html_url": "https://github.com/advisories/GHSA-667r-xxjv-c9mm",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": "< 5.12.2",
+        "first_patched_version": "5.12.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-667r-xxjv-c9mm",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-84504",
+      "https://github.com/fastify/fastify/commit/f02d8d4ab1ab208f10819c4dc213595b06497833",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.2",
+      "https://github.com/advisories/GHSA-667r-xxjv-c9mm"
+    ]
+  },
+  "GHSA-p68q-wchp-6fh7": {
+    "ghsa_id": "GHSA-p68q-wchp-6fh7",
+    "cve_id": "CVE-2026-76169",
+    "summary": "fastify vulnerable to authentication bypass via malformed URLs reaching encapsulated not-found handlers",
+    "severity": "high",
+    "published_at": "2026-09-30T23:45:34Z",
+    "updated_at": "2026-09-30T23:45:35Z",
+    "html_url": "https://github.com/advisories/GHSA-p68q-wchp-6fh7",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 5.12.2",
+        "first_patched_version": "5.12.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-p68q-wchp-6fh7",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-76169",
+      "https://github.com/fastify/fastify/commit/93c239a380f3f2778bb7565fcdf777e91cfe1fbc",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.2",
+      "https://github.com/advisories/GHSA-p68q-wchp-6fh7"
+    ]
+  },
+  "GHSA-hwr6-493r-vm6h": {
+    "ghsa_id": "GHSA-hwr6-493r-vm6h",
+    "cve_id": "CVE-2026-84469",
+    "summary": "fastify vulnerable to request validation bypass via skipped boolean false schemas",
+    "severity": "high",
+    "published_at": "2026-09-30T23:44:58Z",
+    "updated_at": "2026-09-30T23:44:59Z",
+    "html_url": "https://github.com/advisories/GHSA-hwr6-493r-vm6h",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": "< 5.12.2",
+        "first_patched_version": "5.12.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-hwr6-493r-vm6h",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-84469",
+      "https://github.com/fastify/fastify/commit/7de6e81697778f9f41bd327a3b1c5c9a0d9637b4",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.2",
+      "https://github.com/advisories/GHSA-hwr6-493r-vm6h"
+    ]
+  },
+  "GHSA-9q9j-q6p8-xq58": {
+    "ghsa_id": "GHSA-9q9j-q6p8-xq58",
+    "cve_id": "CVE-2026-84428",
+    "summary": "fastify vulnerable to header validation bypass via incomplete schema case normalization",
+    "severity": "high",
+    "published_at": "2026-09-30T23:44:27Z",
+    "updated_at": "2026-09-30T23:44:29Z",
+    "html_url": "https://github.com/advisories/GHSA-9q9j-q6p8-xq58",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fastify"
+        },
+        "vulnerable_version_range": "< 5.12.2",
+        "first_patched_version": "5.12.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fastify/security/advisories/GHSA-9q9j-q6p8-xq58",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-84428",
+      "https://github.com/fastify/fastify/commit/179619c8e99d54924309b9933402151ef9af37e0",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fastify/releases/tag/v5.12.2",
+      "https://github.com/advisories/GHSA-9q9j-q6p8-xq58"
+    ]
+  },
+  "GHSA-5jgf-p345-68v8": {
+    "ghsa_id": "GHSA-5jgf-p345-68v8",
+    "cve_id": "CVE-2026-75931",
+    "summary": "fast-uri vulnerable to host confusion via skipped IDN canonicalization on scheme-relative references",
+    "severity": "high",
+    "published_at": "2026-09-02T15:44:30Z",
+    "updated_at": "2026-09-02T15:44:32Z",
+    "html_url": "https://github.com/advisories/GHSA-5jgf-p345-68v8",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 2.4.2, < 2.4.5",
+        "first_patched_version": "2.4.5",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.1.3, < 3.1.6",
+        "first_patched_version": "3.1.6",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.1, < 4.1.3",
+        "first_patched_version": "4.1.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-5jgf-p345-68v8",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-75931",
+      "https://github.com/fastify/fast-uri/commit/0256bc8d1f28b5d0ac657faf67e2411a189dfcb5",
+      "https://github.com/fastify/fast-uri/commit/444ecdad447db2cc23c4d422acc6f0daa6fa8eef",
+      "https://github.com/fastify/fast-uri/commit/4e4ebd8b245f6ca16e448203559eea3e545453a3",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.5",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.6",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.3",
+      "https://github.com/advisories/GHSA-5jgf-p345-68v8"
+    ]
+  },
+  "GHSA-f65p-4m7j-42xc": {
+    "ghsa_id": "GHSA-f65p-4m7j-42xc",
+    "cve_id": "CVE-2026-75975",
+    "summary": "fast-uri vulnerable to server-side request forgery via malformed IPv6 normalization",
+    "severity": "high",
+    "published_at": "2026-09-02T15:43:30Z",
+    "updated_at": "2026-09-02T15:43:32Z",
+    "html_url": "https://github.com/advisories/GHSA-f65p-4m7j-42xc",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 2.3.1, < 2.4.5",
+        "first_patched_version": "2.4.5",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.6",
+        "first_patched_version": "3.1.6",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.1.3",
+        "first_patched_version": "4.1.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-f65p-4m7j-42xc",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-75975",
+      "https://github.com/fastify/fast-uri/commit/3728465caacef4b16bc84b7d14760f1c8fe41595",
+      "https://github.com/fastify/fast-uri/commit/607bfbe953f28a14c2e06ae64aff38c81ca2937f",
+      "https://github.com/fastify/fast-uri/commit/9161eded1ff55fad9d9714c6ad6c0f0283547799",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.5",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.6",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.3",
+      "https://github.com/advisories/GHSA-f65p-4m7j-42xc"
+    ]
+  },
+  "GHSA-fph4-wmhf-6fwf": {
+    "ghsa_id": "GHSA-fph4-wmhf-6fwf",
+    "cve_id": "CVE-2026-75899",
+    "summary": "fast-uri vulnerable to server-side request forgery via repeated hostname percent-decoding",
+    "severity": "high",
+    "published_at": "2026-09-02T15:42:39Z",
+    "updated_at": "2026-09-02T15:42:41Z",
+    "html_url": "https://github.com/advisories/GHSA-fph4-wmhf-6fwf",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 2.4.1, < 2.4.5",
+        "first_patched_version": "2.4.5",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.1.2, < 3.1.6",
+        "first_patched_version": "3.1.6",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.1.3",
+        "first_patched_version": "4.1.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-fph4-wmhf-6fwf",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-75899",
+      "https://github.com/fastify/fast-uri/commit/2642290672e7211c990aaed3749c2ce667d0af4f",
+      "https://github.com/fastify/fast-uri/commit/8c15dbe94ec50bb8e595791ebb42c35cef0fd304",
+      "https://github.com/fastify/fast-uri/commit/ae92a4c5d8c4b6c9e447f048d5fcbde7eebd5514",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.5",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.6",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.3",
+      "https://github.com/advisories/GHSA-fph4-wmhf-6fwf"
+    ]
+  },
+  "GHSA-jqff-g426-hqxp": {
+    "ghsa_id": "GHSA-jqff-g426-hqxp",
+    "cve_id": "CVE-2026-76172",
+    "summary": "fast-uri vulnerable to host confusion via percent-encoded scheme normalization",
+    "severity": "high",
+    "published_at": "2026-09-02T15:41:53Z",
+    "updated_at": "2026-09-02T15:41:56Z",
+    "html_url": "https://github.com/advisories/GHSA-jqff-g426-hqxp",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 2.3.1, < 2.4.5",
+        "first_patched_version": "2.4.5",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.6",
+        "first_patched_version": "3.1.6",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.1.3",
+        "first_patched_version": "4.1.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-jqff-g426-hqxp",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-76172",
+      "https://github.com/fastify/fast-uri/commit/37f3417c82994279656854f83ce938acd81c3862",
+      "https://github.com/fastify/fast-uri/commit/a941e626411f576f8d90883231e57b6c9d0ff98b",
+      "https://github.com/fastify/fast-uri/commit/c6a74bfd9d8c6b0df5362b3c7ae88d8021cb1e39",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.5",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.6",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.3",
+      "https://github.com/advisories/GHSA-jqff-g426-hqxp"
+    ]
+  },
+  "GHSA-qw65-cvwx-89v3": {
+    "ghsa_id": "GHSA-qw65-cvwx-89v3",
+    "cve_id": "CVE-2026-84292",
+    "summary": "fast-uri vulnerable to authority injection via an unvalidated port in serialize",
+    "severity": "high",
+    "published_at": "2026-09-28T21:24:39Z",
+    "updated_at": "2026-09-28T21:24:40Z",
+    "html_url": "https://github.com/advisories/GHSA-qw65-cvwx-89v3",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": "< 2.4.6",
+        "first_patched_version": "2.4.6",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.7",
+        "first_patched_version": "3.1.7",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.1.4",
+        "first_patched_version": "4.1.4",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-qw65-cvwx-89v3",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-84292",
+      "https://github.com/fastify/fast-uri/commit/820e8478dd7da3d09f187bfaf35d50b71f67b8b4",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.6",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.7",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.4",
+      "https://github.com/advisories/GHSA-qw65-cvwx-89v3"
+    ]
+  },
+  "GHSA-hrr3-gc8f-f4qj": {
+    "ghsa_id": "GHSA-hrr3-gc8f-f4qj",
+    "cve_id": "CVE-2026-86472",
+    "summary": "fast-uri vulnerable to inconsistent host case normalization via percent-encoded octets",
+    "severity": "medium",
+    "published_at": "2026-09-29T23:54:25Z",
+    "updated_at": "2026-09-29T23:54:26Z",
+    "html_url": "https://github.com/advisories/GHSA-hrr3-gc8f-f4qj",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": "< 2.4.7",
+        "first_patched_version": "2.4.7",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.8",
+        "first_patched_version": "3.1.8",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.1.5",
+        "first_patched_version": "4.1.5",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-hrr3-gc8f-f4qj",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-86472",
+      "https://github.com/fastify/fast-uri/commit/5dabb86732aa2a7655e258719970e61e12b6b4d1",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.7",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.8",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.1.5",
+      "https://github.com/advisories/GHSA-hrr3-gc8f-f4qj"
+    ]
+  },
+  "GHSA-w74x-v6f9-j3xg": {
+    "ghsa_id": "GHSA-w74x-v6f9-j3xg",
+    "cve_id": "CVE-2026-110306",
+    "summary": "fast-uri vulnerable to URI scheme spoofing via percent-encoded scheme decoding",
+    "severity": "medium",
+    "published_at": "2026-10-23T21:41:36Z",
+    "updated_at": "2026-10-23T21:41:38Z",
+    "html_url": "https://github.com/advisories/GHSA-w74x-v6f9-j3xg",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": "< 2.4.8",
+        "first_patched_version": "2.4.8",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.9",
+        "first_patched_version": "3.1.9",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.2.3",
+        "first_patched_version": "4.2.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-w74x-v6f9-j3xg",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-110306",
+      "https://github.com/fastify/fast-uri/commit/39933a1f1422986f14e2d844f552238feb40f5d4",
+      "https://github.com/fastify/fast-uri/commit/597f254c86d151568511eeb9a1df761fd12520b3",
+      "https://github.com/fastify/fast-uri/commit/e60e716f41d1d73717e2d803d20b68d2c6d20a0f",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.8",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.9",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.2.3",
+      "https://github.com/advisories/GHSA-w74x-v6f9-j3xg"
+    ]
+  },
+  "GHSA-xhq7-xmqj-769h": {
+    "ghsa_id": "GHSA-xhq7-xmqj-769h",
+    "cve_id": "CVE-2026-110095",
+    "summary": "fast-uri vulnerable to improper path equivalence in relative reference normalization",
+    "severity": "low",
+    "published_at": "2026-10-23T21:39:34Z",
+    "updated_at": "2026-10-23T21:39:38Z",
+    "html_url": "https://github.com/advisories/GHSA-xhq7-xmqj-769h",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": "< 2.4.8",
+        "first_patched_version": "2.4.8",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.9",
+        "first_patched_version": "3.1.9",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.2.3",
+        "first_patched_version": "4.2.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-xhq7-xmqj-769h",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-110095",
+      "https://github.com/fastify/fast-uri/commit/048bbd0a252971be86d6579f0dfc87f8de5b9c47",
+      "https://github.com/fastify/fast-uri/commit/52774a5c35df36b0bbe439cd4c12c3dc0e50e3b9",
+      "https://github.com/fastify/fast-uri/commit/7c19f8b97ec51f1f20b4e3d9d5820cb8d5176058",
+      "https://github.com/fastify/fast-uri/commit/9eb8759a9825c046f57f7f695f1944bc39b88abd",
+      "https://github.com/fastify/fast-uri/commit/acc5c5d60c4209571789496e1732468911c7e12a",
+      "https://github.com/fastify/fast-uri/commit/b110a3571c37dfcf9d1c72ce2e2e178c78d1a424",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.8",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.9",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.2.3",
+      "https://github.com/advisories/GHSA-xhq7-xmqj-769h"
+    ]
+  },
+  "GHSA-wjr9-j795-jxcr": {
+    "ghsa_id": "GHSA-wjr9-j795-jxcr",
+    "cve_id": "CVE-2026-110180",
+    "summary": "fast-uri vulnerable to host confusion via unchecked WHATWG host canonicalization",
+    "severity": "medium",
+    "published_at": "2026-10-23T21:37:59Z",
+    "updated_at": "2026-10-23T21:38:02Z",
+    "html_url": "https://github.com/advisories/GHSA-wjr9-j795-jxcr",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 2.4.2, < 2.4.8",
+        "first_patched_version": "2.4.8",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.1.3, < 3.1.9",
+        "first_patched_version": "3.1.9",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.1, < 4.2.3",
+        "first_patched_version": "4.2.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-wjr9-j795-jxcr",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-110180",
+      "https://github.com/fastify/fast-uri/commit/58c183d0b168ad87f98773266444ce1f6375803a",
+      "https://github.com/fastify/fast-uri/commit/ddfc6a51122dfce0365655f04479fc3adb7f6b3c",
+      "https://github.com/fastify/fast-uri/commit/f6d46dfeab025d0c440485f4ae29fa4f14707646",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.8",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.9",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.2.3",
+      "https://github.com/advisories/GHSA-wjr9-j795-jxcr"
+    ]
+  },
+  "GHSA-333x-w4r6-6crp": {
+    "ghsa_id": "GHSA-333x-w4r6-6crp",
+    "cve_id": "CVE-2026-110725",
+    "summary": "fast-uri vulnerable to scheme injection via an unescaped first-segment colon in suffix references",
+    "severity": "low",
+    "published_at": "2026-10-23T21:36:40Z",
+    "updated_at": "2026-10-23T21:36:41Z",
+    "html_url": "https://github.com/advisories/GHSA-333x-w4r6-6crp",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": "< 2.4.8",
+        "first_patched_version": "2.4.8",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 3.0.0, < 3.1.9",
+        "first_patched_version": "3.1.9",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "fast-uri"
+        },
+        "vulnerable_version_range": ">= 4.0.0, < 4.2.3",
+        "first_patched_version": "4.2.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/fastify/fast-uri/security/advisories/GHSA-333x-w4r6-6crp",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-110725",
+      "https://github.com/fastify/fast-uri/commit/39e6493c1356f30a0084171627eb266786e1620e",
+      "https://github.com/fastify/fast-uri/commit/a9b8d67353630aab053cd727cf629023dd018d2b",
+      "https://cna.openjsf.org/security-advisories.html",
+      "https://github.com/fastify/fast-uri/releases/tag/v2.4.8",
+      "https://github.com/fastify/fast-uri/releases/tag/v3.1.9",
+      "https://github.com/fastify/fast-uri/releases/tag/v4.2.3",
+      "https://github.com/advisories/GHSA-333x-w4r6-6crp"
+    ]
+  },
+  "GHSA-5gmw-xhrv-c9v3": {
+    "ghsa_id": "GHSA-5gmw-xhrv-c9v3",
+    "cve_id": "CVE-2026-104848",
+    "summary": "Tinypool: Prototype Pollution gadget in worker options leads to Remote Code Execution",
+    "severity": "critical",
+    "published_at": "2026-10-05T22:50:01Z",
+    "updated_at": "2026-10-05T22:50:02Z",
+    "html_url": "https://github.com/advisories/GHSA-5gmw-xhrv-c9v3",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "tinypool"
+        },
+        "vulnerable_version_range": "<= 2.1.0",
+        "first_patched_version": "2.1.1",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/tinylibs/tinypool/security/advisories/GHSA-5gmw-xhrv-c9v3",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-104848",
+      "https://github.com/tinylibs/tinypool/pull/134",
+      "https://github.com/tinylibs/tinypool/commit/24df4e730e7d0857a6d226c9b58f8924227404fd",
+      "https://github.com/tinylibs/tinypool/releases/tag/v2.1.1",
+      "https://github.com/advisories/GHSA-5gmw-xhrv-c9v3"
+    ]
+  },
+  "GHSA-85c8-ppgw-ccpr": {
+    "ghsa_id": "GHSA-85c8-ppgw-ccpr",
+    "cve_id": "CVE-2026-104849",
+    "summary": "Tinypool: Prototype Pollution Gadget to RCE in run() options",
+    "severity": "critical",
+    "published_at": "2026-10-05T22:49:52Z",
+    "updated_at": "2026-10-05T22:49:53Z",
+    "html_url": "https://github.com/advisories/GHSA-85c8-ppgw-ccpr",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "tinypool"
+        },
+        "vulnerable_version_range": "< 2.1.2",
+        "first_patched_version": "2.1.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/tinylibs/tinypool/security/advisories/GHSA-85c8-ppgw-ccpr",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-104849",
+      "https://github.com/tinylibs/tinypool/pull/135",
+      "https://github.com/tinylibs/tinypool/commit/f41411a3e23324c674f35a19a3240f7a7c40ffbf",
+      "https://github.com/tinylibs/tinypool/releases/tag/v2.1.2",
+      "https://github.com/advisories/GHSA-85c8-ppgw-ccpr"
+    ]
+  },
+  "GHSA-82fw-gwwq-j7x9": {
+    "ghsa_id": "GHSA-82fw-gwwq-j7x9",
+    "cve_id": "CVE-2026-84373",
+    "summary": "Vitest: Path Traversal / Arbitrary File Read via @vitest/mocker Redirect Mock",
+    "severity": "medium",
+    "published_at": "2026-09-08T20:46:45Z",
+    "updated_at": "2026-09-08T20:46:47Z",
+    "html_url": "https://github.com/advisories/GHSA-82fw-gwwq-j7x9",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "@vitest/mocker"
+        },
+        "vulnerable_version_range": ">= 2.1.0, < 4.1.11",
+        "first_patched_version": "4.1.11",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "vitest"
+        },
+        "vulnerable_version_range": ">= 2.1.0, < 4.1.11",
+        "first_patched_version": "4.1.11",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "vitest"
+        },
+        "vulnerable_version_range": ">= 5.0.0-beta.1, < 5.0.0-rc.2",
+        "first_patched_version": "5.0.0-rc.2",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "@vitest/mocker"
+        },
+        "vulnerable_version_range": ">= 5.0.0-beta.1, < 5.0.0-rc.2",
+        "first_patched_version": "5.0.0-rc.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/vitest-dev/vitest/security/advisories/GHSA-82fw-gwwq-j7x9",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-84373",
+      "https://github.com/vitest-dev/vitest/pull/10972",
+      "https://github.com/vitest-dev/vitest/pull/10974",
+      "https://github.com/vitest-dev/vitest/commit/51edf2b072902aec6d30c90ebaafd8f121c6f9d8",
+      "https://github.com/vitest-dev/vitest/commit/8ff9b9a9efca7c6cfd5243569440de8d7a33aec4",
+      "https://github.com/vitest-dev/vitest/commit/fe5a11d3ceac5ec10d6d7d21a46d4caca132c48f",
+      "https://github.com/vitest-dev/vitest/releases/tag/v4.1.11",
+      "https://github.com/vitest-dev/vitest/releases/tag/v5.0.0-rc.2",
+      "https://github.com/advisories/GHSA-82fw-gwwq-j7x9"
+    ]
+  },
+  "GHSA-qxg6-89mg-rqv8": {
+    "ghsa_id": "GHSA-qxg6-89mg-rqv8",
+    "cve_id": "CVE-2026-112949",
+    "summary": "Vitest: Code injection via unauthenticated manual mock registration",
+    "severity": "medium",
+    "published_at": "2026-10-21T19:54:26Z",
+    "updated_at": "2026-10-21T19:54:27Z",
+    "html_url": "https://github.com/advisories/GHSA-qxg6-89mg-rqv8",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "@vitest/mocker"
+        },
+        "vulnerable_version_range": ">= 2.1.0-beta.7, < 4.1.12",
+        "first_patched_version": "4.1.12",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "@vitest/mocker"
+        },
+        "vulnerable_version_range": ">= 5.0.0-beta.1, < 5.0.3",
+        "first_patched_version": "5.0.3",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/vitest-dev/vitest/security/advisories/GHSA-qxg6-89mg-rqv8",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-112949",
+      "https://github.com/vitest-dev/vitest/commit/15cc006aa9f8683dc5f7e895d011fa7dc751ce35",
+      "https://github.com/vitest-dev/vitest/commit/b825313243dc55757e8d7c0f9e7a792135e13473",
+      "https://github.com/vitest-dev/vitest/releases/tag/v4.1.12",
+      "https://github.com/vitest-dev/vitest/releases/tag/v5.0.3",
+      "https://github.com/advisories/GHSA-qxg6-89mg-rqv8"
+    ]
+  },
+  "GHSA-67mh-4wv8-2f99": {
+    "ghsa_id": "GHSA-67mh-4wv8-2f99",
+    "cve_id": null,
+    "summary": "esbuild enables any website to send any requests to the development server and read the response",
+    "severity": "medium",
+    "published_at": "2025-02-10T17:48:07Z",
+    "updated_at": "2025-02-10T17:48:08Z",
+    "html_url": "https://github.com/advisories/GHSA-67mh-4wv8-2f99",
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "esbuild"
+        },
+        "vulnerable_version_range": "<= 0.24.2",
+        "first_patched_version": "0.25.0",
+        "vulnerable_functions": []
+      }
+    ],
+    "references": [
+      "https://github.com/evanw/esbuild/security/advisories/GHSA-67mh-4wv8-2f99",
+      "https://github.com/evanw/esbuild/commit/de85afd65edec9ebc44a11e245fd9e9a2e99760d",
+      "https://github.com/advisories/GHSA-67mh-4wv8-2f99"
+    ]
+  }
+}

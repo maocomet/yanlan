@@ -1,13 +1,13 @@
-# 檐岚 Yanlan Backend v0.1 · API 文档
+# 檐岚 Yanlan Backend v0.2 · API 文档
 
-本文档以 `src/routes/*` + `src/routes/dto.ts` + `src/health/routes.ts` + `src/sse/routes.ts` 为源，描述 v0.1 对外 HTTP API 契约。配套文档：[事件协议](events.md)、[故障排查](troubleshooting.md)、[部署运维 / 备份恢复](../ops/README.md)。
+本文档以 `src/routes/*` + `src/routes/dto.ts` + `src/health/routes.ts` + `src/sse/routes.ts` 为源，描述 v0.2 对外 HTTP API 契约。配套文档：[事件协议](events.md)、[故障排查](troubleshooting.md)、[部署运维 / 备份恢复](../ops/README.md)。
 
 > 版本说明：本后端为单用户自用；对外只提供 API（无正式 UI）。**本仓库不含真实 Key / 口令 / 连接串**，所有 Secret 经 SecretStore 加密落库，响应 DTO / 日志 / 事件只含 `*_ref` 引用。
 
 ## 通用约定
 
 - **Base path**：`/api/v1`（健康检查除外）。
-- **认证**：单用户 Bearer Token。请求头 `Authorization: Bearer <AUTH_TOKEN>`。缺失 / 非法 → `401 authentication_error`。
+- **认证**：浏览器账号使用 HttpOnly device-session cookie，并对写请求执行同源/CSRF 门禁；legacy 管理 API 仍兼容 `Authorization: Bearer <AUTH_TOKEN>`。明确要求 device session 的 sync、preferences、tool approval 等接口，Bearer-only 稳定返回 `401 session_invalid`，不会降级为全局身份。
 - **错误信封**：所有错误响应统一为
   ```json
   { "error": { "code": "not_found", "message": "...", "user_message": "（可选，本地化提示）",
@@ -15,6 +15,7 @@
   ```
   `request_id` 恒有。错误码 → HTTP 状态映射见下方表格。
 - **Idempotency-Key**：带 `Idempotency-Key` 头的**幂等 POST** 路由（conversation 创建 / 消息写入 / generation 创建 / retry）判重：同资源 + 同 key + 同 body → 重放原 status + 原响应；同资源 + 同 key + 不同 body → `409 conflict`。不带该头 → 正常执行（幂等可选）。`scope` 按实际请求路径（去 query）隔离。PATCH（消息编辑）**不扩展**幂等协议。
+- **幂等 replay 短路**：命中 replay 后 Fastify `preHandler` 必须直接返回原响应，不再执行业务 handler；响应重放和业务副作用都只能发生一次。
 - **时间**：一律 ISO 8601；可空时间字段为 `null`（不做空串兜底）。
 - **Rate limit**（8.0，默认关闭，生产开启）：超限 → `429 rate_limit` + `retry_after_seconds`。
 
@@ -31,6 +32,9 @@
 | `invalid_state` | 409 | 已软删会话只读（消息写入 / 编辑 / 删除） |
 | `edit_window_expired` | 409 | 消息超过限时编辑窗口 |
 | `avatar_in_use` | 409 | 删除被 `agent_avatar_state` 引用的头像资源 |
+| `attachment_not_found` | 404 | 附件不存在、未就绪、已删除或不属于当前账号（统一 fail-closed） |
+| `attachment_in_use` | 409 | 附件已被消息或 Generation 引用，不能删除 |
+| `attachment_processing` | 409 | 附件或所需派生物尚未就绪 |
 | `generation_in_progress` | 409 | 同会话已有 active Generation |
 | `context_budget_exceeded` | 422 | 上下文超出 token 预算 |
 | `rate_limit` | 429 | 滑动窗口限流 |
@@ -143,6 +147,29 @@ Agent 详情（含 profile / runtime_config）。
 只读修订历史。
 - 200：`{ "revisions":[ { "id","message_id","revision_seq","content_before","edited_at","edited_by" } ] }`
 - 404
+
+---
+
+## Attachment
+
+附件端点只接受有效 device-session cookie；legacy Bearer-only 不获得附件身份。`attachment_asset.owner_user_id` 是读取、关联、删除和配额的共同权限边界。服务端只向客户端公开 `ready` 资源；`pending_publish`、`delete_pending` 与 `failed` 是内部可恢复状态，旧客户端按不可读处理。
+
+### `POST /api/v1/attachments`
+单文件 `multipart/form-data` 上传，字段名固定为 `file`；额外字段/文件、空文件、超限、声明长度或 MIME 欺骗均 fail-closed。
+- 可选 `Idempotency-Key`。指纹绑定用户、路由作用域、规范化文件名、服务端 sniff 后 MIME、实际字节数与流式 SHA-256；同 key 同字节重放原 201，不重复资产/派生/审计/配额/通知；任一绑定字段变化 → `409 conflict`。
+- 文件先写随机、有界的内部 staging 路径。资产、派生、幂等记录和 AuditLog 同一 DB 事务提交后，才以同文件系统原子 rename 发布；发布失败保留 `pending_publish` 供 reconciler 幂等恢复，正式读取路径不可见。
+- 201：`{ "attachment":AttachmentDto }`，其中 `content_url` 仅在 `ready` 时存在；DTO 不含磁盘路径、`storage_key` 或正文。
+
+### `GET /api/v1/attachments/:id` / `GET|HEAD /api/v1/attachments/:id/content`
+仅当前用户的 `ready` 附件可读；正文响应为 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`，支持合法单 Range。不存在、越权、未发布或删除中统一为 `404 attachment_not_found`。
+
+### `GET /api/v1/attachments/:id/thumbnail`
+缩略图已就绪时返回私有字节；尚未生成 → `404 thumbnail_not_available`。正文与缩略图均不得进入 Service Worker / Cache Storage / localStorage。
+
+### `DELETE /api/v1/attachments/:id`
+锁序固定为 `attachment_asset(id 升序) → 引用主体`。有消息或 Generation 引用 → `409 attachment_in_use`；未引用资源事务内进入 `delete_pending` 并审计，commit 后隔离/删除文件。完成 → 204；文件清理失败 → 202 + 不可读状态，由 reconciler 重试；重复删除幂等。审计失败必须回滚，且不删除文件、不发布 `sync.updated`。
+
+消息 `attachment_ids` 在同一事务内按上述 asset 锁序验证 owner + `ready`，再锁 conversation 并写 message/link；attach-vs-delete 不存在事务外 TOCTOU。成功 commit 后才恰好一次通知，冲突、重放、回滚或无变化不通知。
 
 ---
 
@@ -343,8 +370,8 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 
 ### `PUT /api/v1/agents/:id/runtime`
 绑定 / 更新 Agent 的 Runtime（upsert，每 Agent 至多一条）。**不影响 AI 身份 / 聊天记录 / Profile / System Prompt**。绑定的 provider_connection 必须存在且 `provider === runtime_type`（错配 → 409）。
-- Body：`{ "runtime_type":"openrouter|glm|external",
-  "provider_connection_id"?: "（openrouter/glm 必填）", "external_runtime_config_id"?: "（external 必填）",
+- Body：`{ "runtime_type":"openrouter|glm|deepseek|external",
+  "provider_connection_id"?: "（openrouter/glm/deepseek 必填）", "external_runtime_config_id"?: "（external 必填）",
   "model":"string", "params"?: object, "capabilities"?: object }`
 - 200：`{ "runtime_config": { "id","agent_id","runtime_type","provider_connection_id","external_runtime_config_id","model","params","capabilities","created_at","updated_at" } }`
 - 400（缺绑定 / runtime_type 非法 / model 空）；404（agent / connection / external 不存在）；409 `conflict`（provider 不匹配）
@@ -354,9 +381,26 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 ## Provider Connection
 
 ### `POST /api/v1/provider-connections`
-创建 Provider 连接（OpenRouter / GLM；`api_key` **仅写不返**，加密落 `api_key_ciphertext` BYTEA）。
-- Body：`{ "provider":"openrouter|glm", "name", "base_url"?:, "api_key" }`
+创建 Provider 连接（OpenRouter / GLM / DeepSeek；`api_key` **仅写不返**，加密落 `api_key_ciphertext` BYTEA）。
+- Body：`{ "provider":"openrouter|glm|deepseek", "name", "base_url"?:, "api_key" }`
 - 201：`{ "provider_connection": { "id","provider","name","base_url","key_ref","status","enabled","created_at","updated_at" } }`
+
+v0.2 的 `base_url` 不是任意 OpenAI-compatible 地址。省略时使用官方端点；显式填写只接受下表值（尾斜杠等价），新写入和公开 DTO 均返回 canonical 值：
+
+| Provider | canonical `base_url` | 兼容读取 |
+|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` | 无 |
+| DeepSeek | `https://api.deepseek.com` | 历史精确值 `https://api.deepseek.com/v1` 会在内存中归一化，不回写 DB |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | 无 |
+
+`http`、IP literal、userinfo、非默认端口、query、fragment、其他 hostname/path 均在 Secret 解密及网络请求前拒绝：新写入返回 `400 validation_error`，历史脏配置返回 `500 provider_unconfigured`；携带 Authorization 的 Provider 请求使用 `redirect: error`，不跨 Origin 转发凭证。此策略不适用于独立契约的 External Runtime。
+
+```http
+POST /api/v1/provider-connections
+Content-Type: application/json
+
+{"provider":"deepseek","name":"DeepSeek","api_key":"<write-only>"}
+```
 
 ### `GET /api/v1/provider-connections`
 - 200：`{ "provider_connections":[ProviderConnectionDto] }`
@@ -365,10 +409,12 @@ quota 只读（**预留形态**：supported / unsupported 均非失败）。
 - 200；404
 
 ### `PATCH /api/v1/provider-connections/:id`
-管理 `name / status / enabled`（软下 `enabled=0`）。
-- Body：`{ "name"?:,"status"?: "untested|ok|error","enabled"?: bool }`
+管理 `name / base_url / status / enabled`（软下 `enabled=0`）；`base_url` 使用与创建相同的官方端点策略。
+- Body：`{ "name"?:,"base_url"?:,"status"?: "untested|ok|error","enabled"?: bool }`
 - 200
 
 ### `POST /api/v1/provider-connections/:id/test`
 连接测试（只读、无生成成本）→ `status=ok|error`；GLM capability probe 未确认时带 `indeterminate:true`。失败统一映射，**不泄漏 Key**。
 - 200：`{ "provider_connection":..., "test": { "status","detail","indeterminate"?,"tested_at" } }`
+
+连接测试、模型发现和 Generation runtime 共用上述 endpoint policy；历史非法值会 fail-closed，不会先解密 Key 或发起 outbound。

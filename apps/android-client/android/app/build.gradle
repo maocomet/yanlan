@@ -1,0 +1,89 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace = "im.maomao.yanlan"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "im.maomao.yanlan"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "3")
+        versionName "0.4.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    flavorDimensions += "channel"
+    productFlavors {
+        development { dimension "channel"; versionNameSuffix "-debug.3"; applicationIdSuffix ".debug"; resValue "string", "app_name", "檐岚 Debug" }
+        preview { dimension "channel"; versionNameSuffix "-preview."+(project.findProperty("yanlanVersionCode") ?: "3"); applicationIdSuffix ".preview"; resValue "string", "app_name", "檐岚 内测" }
+        production { dimension "channel"; resValue "string", "app_name", "檐岚" }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_21; targetCompatibility JavaVersion.VERSION_21 }
+    kotlinOptions { jvmTarget = "21" }
+    signingConfigs {
+        fixedPreview {
+            if (System.getenv("YANLAN_TEST_KEYSTORE")) {
+                storeFile file(System.getenv("YANLAN_TEST_KEYSTORE"))
+                storePassword System.getenv("YANLAN_TEST_STORE_PASSWORD")
+                keyAlias System.getenv("YANLAN_TEST_KEY_ALIAS")
+                keyPassword System.getenv("YANLAN_TEST_KEY_PASSWORD")
+            }
+        }
+    }
+    productFlavors.preview.signingConfig = signingConfigs.fixedPreview
+    gradle.taskGraph.whenReady { graph ->
+        if(graph.allTasks.any { it.name.toLowerCase().contains("previewdebug") }) throw new GradleException("Preview requires fixed Release signing; use developmentDebug for ordinary debug")
+        if(graph.allTasks.any { it.name.toLowerCase().contains("production") }) throw new GradleException("Production signing/release needs separate authorization")
+        if (graph.allTasks.any { it.name.toLowerCase().contains("previewrelease") }) {
+            ["YANLAN_TEST_KEYSTORE","YANLAN_TEST_STORE_PASSWORD","YANLAN_TEST_KEY_ALIAS","YANLAN_TEST_KEY_PASSWORD","YANLAN_TEST_CERT_SHA256"].each {
+                if (!System.getenv(it)) throw new GradleException("Fixed preview signing is not provisioned; refusing an ephemeral identity")
+            }
+            if (Integer.parseInt(project.findProperty("yanlanVersionCode") ?: "3") <= 1)
+                throw new GradleException("Preview versionCode must exceed the initial debug candidate")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    implementation "com.google.firebase:firebase-messaging:26.0.1"
+    implementation "androidx.work:work-runtime-ktx:2.10.5"
+
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+// Configuration belongs to the user-provisioned flavor, not the repository.
+if (file('google-services.json').exists() || file('src/preview/google-services.json').exists() || file('src/development/google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+    tasks.configureEach { task ->
+        if (task.name.contains('Development') && task.name.endsWith('GoogleServices') && !file('google-services.json').exists() && !file('src/development/google-services.json').exists()) task.enabled=false
+    }
+}

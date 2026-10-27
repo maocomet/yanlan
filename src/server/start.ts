@@ -1,9 +1,12 @@
+import{sql}from'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { loadConfig, type AppConfig } from '../config/index.js';
 import { createDb, type Database } from '../db/db.js';
 import { createSecretStore, type SecretStore } from '../secret/index.js';
-import { buildApp, getHydrateMcpTools, getRecoverOrphans } from './app.js';
+import { getAndroidPush, getWakeupRunner, getRotationRunner, buildApp, getAvatarToolApprovals, getHydrateMcpTools, getRecoverOrphans } from './app.js';
+import { AuditLogRepository } from '../repository/audit-log.js';
+import { BridgeGenerationRegistry, PrivateToolRuntimeServer, PrivateToolRuntimeService } from '../mcp-bridge/index.js';
 
 export interface StartAppOptions {
   config?: AppConfig;
@@ -45,19 +48,48 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
   const secretStore =
     opts.secretStore ?? (config.secretMasterKey !== undefined ? createSecretStore(config.secretMasterKey) : undefined);
 
+  const bridgeRegistry = new BridgeGenerationRegistry();
   const app = buildApp({
     config,
     logger: opts.logger ?? true,
     db,
     secretStore,
+    bridgeRegistry,
   });
   if (pool !== null) {
     app.addHook('onClose', async () => {
       await pool!.end();
     });
   }
+  if ((config.toolRuntimeSocket === undefined) !== (config.toolRuntimeToken === undefined)) {
+    throw new Error('YANLAN_TOOL_RUNTIME_SOCKET and YANLAN_TOOL_RUNTIME_TOKEN must be configured together');
+  }
+  let privateServer: PrivateToolRuntimeServer | undefined;
+  if (config.toolRuntimeSocket !== undefined && config.toolRuntimeToken !== undefined) {
+    if (db === undefined) throw new Error('private Tool Runtime requires the application database');
+    const auditRepo = new AuditLogRepository(db);
+    privateServer = new PrivateToolRuntimeServer({
+      serviceToken: config.toolRuntimeToken,
+      service: new PrivateToolRuntimeService({
+        registry: bridgeRegistry,
+        approvals: getAvatarToolApprovals(app),
+        audit: async (record) => {
+          await auditRepo.create({
+            actor: 'ai', actorAgentId: record.agentId, action: 'cc_bridge.tool_call',
+            targetType: 'tool_call', targetId: record.toolCallId,
+            after: { generation_id: record.generationId, tool_name: record.toolName, status: record.status, error_code: record.errorCode },
+          });
+        },
+      }),
+    });
+    const serverToClose = privateServer;
+    app.addHook('onClose', async () => { await serverToClose.close(); });
+  }
 
   await app.ready();
+  if (privateServer !== undefined && config.toolRuntimeSocket !== undefined) {
+    await privateServer.listen(config.toolRuntimeSocket);
+  }
 
   if (!(opts.skipRecovery ?? false)) {
     const recover = getRecoverOrphans(app);
@@ -75,5 +107,6 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
     app.log.info({ servers: h.servers, toolsSeen: h.toolsSeen }, 'startup MCP tool registry hydration complete');
   }
 
+  if(!config.readOnlyMode&&db){await db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status='cancelled',stage='legacy_schedule_retired',finished_at=now(),updated_at=now(),events=events||jsonb_build_array(jsonb_build_object('stage','legacy_schedule_retired','at',now())) WHERE mode IN ('midnight','manual') AND status IN ('queued','waiting','retry_wait','running')`);getRotationRunner(app)?.start();getWakeupRunner(app)?.start();getAndroidPush(app)?.loop.start();}
   return app;
 }

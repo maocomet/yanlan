@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
+import './diagnostics.js';
+test('actual stream observer distinguishes MCP/local tools and never logs stream payloads or duplicate seq',async()=>{
+ const source=await fs.readFile(new URL('./live.js',import.meta.url),'utf8');
+ const start=source.indexOf('  function processEvent('),end=source.indexOf('  async function pollEvents(',start);
+ assert.ok(start>0 && end>start);
+ const d=globalThis.YanlanDiagnosticsCore.create();const f={cid:'fiction',id:'11111111-1111-4111-8111-111111111111',lastSeq:0};
+ const sandbox={diag:d,flows:new Map([['fiction',f]]),state:{conversations:[{id:'fiction',messages:[]}]},ui:{route:()=>({cid:'fiction'}),setGeneration:()=>{},paint:()=>{},notice:()=>{},showSheet:()=>{}},pendingStatus:()=>{},esc:()=>''};
+ vm.runInNewContext(source.slice(start,end)+'\n globalThis.observe=processEvent;',sandbox);
+ sandbox.observe(f,'tool.started',{tool_call_id:'private-tool-call',tool_kind:'mcp',tool_name:'PRIVATE',arguments:'SECRET'},'1');
+ sandbox.observe(f,'tool.completed',{tool_call_id:'private-tool-call',status:'failed',error:{token:'SECRET'}},'2');
+ sandbox.observe(f,'tool.completed',{tool_call_id:'private-tool-call',status:'failed'},'2');
+ sandbox.observe(f,'tool.completed',{tool_call_id:'local-call',status:'failed',error:'PRIVATE'},'3');
+ sandbox.observe(f,'reasoning.delta',{message_id:'fiction-m',delta:'PRIVATE_THOUGHT'},'4');
+ sandbox.observe(f,'text.delta',{message_id:'fiction-m',delta:'PRIVATE_REPLY'},'5');
+ const events=d.snapshot().events;assert.equal(events.filter(e=>e.kind==='mcp.failed').length,1);assert.equal(events.filter(e=>e.kind==='tool.failed').length,1);assert.doesNotMatch(JSON.stringify(d.report('day')),/SECRET|PRIVATE|private-tool-call|local-call/);assert.equal(f.lastSeq,5);await d.flush();
+});

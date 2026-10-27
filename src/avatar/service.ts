@@ -3,13 +3,17 @@ import type { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
 import {
+  ActorRepository,
   AgentAvatarHistoryRepository,
   AgentAvatarStateRepository,
+  AuditLogRepository,
   AvatarAssetRepository,
   type AvatarAssetRow,
   type Page,
   type PageOptions,
+  UserAccountRepository,
 } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { ulid } from '../types/ulid.js';
 import { detectImageType, isAllowedImageType, parseImageDimensions } from './mime.js';
 import { AvatarStorage } from './storage.js';
@@ -24,14 +28,50 @@ const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=
 /** avatar_asset.checksum_sha256 唯一约束名（4.5 schema）。 */
 const CHECKSUM_UQ = 'avatar_asset_checksum_sha256_uq';
 
+function avatarAuditSnapshot(asset: AvatarAssetRow, status = asset.status): Record<string, unknown> {
+  return {
+    id: asset.id,
+    original_name: asset.originalName,
+    mime_type: asset.mimeType,
+    size_bytes: asset.sizeBytes,
+    width: asset.width,
+    height: asset.height,
+    checksum_sha256: asset.checksumSha256,
+    status,
+    created_at: asset.createdAt.toISOString(),
+  };
+}
+
 export interface AvatarServiceDeps {
   tx: TransactionManager;
   assetRepo: AvatarAssetRepository;
   stateRepo: AgentAvatarStateRepository;
   historyRepo: AgentAvatarHistoryRepository;
+  userAccountRepo?: Pick<UserAccountRepository, 'countByAvatarAsset' | 'getPrimary'>;
   storage: AvatarStorage;
+  syncNotifier?: Pick<GlobalEventBus, 'bump'>;
+  /** Production composition enables an audit row inside the same avatar mutation transaction. */
+  auditAgentChanges?: boolean;
+  /** 只供真实 PostgreSQL 竞态测试使用；生产组合根不注入。 */
+  testHooks?: AvatarMutationTestHooks;
   /** 上传解码后字节上限；缺省 AVATAR_MAX_UPLOAD_BYTES（2MB）。测试可注入小值。 */
   maxBytes?: number;
+}
+
+export type AvatarMutationOperation = 'soft_delete' | 'user_set' | 'user_clear' | 'agent_set' | 'agent_clear';
+
+export interface AvatarMutationTestHooks {
+  /** 即将请求 avatar_asset FOR UPDATE 时触发；与 afterAssetLock 配对证明阻塞点。 */
+  beforeAssetLock?: (operation: AvatarMutationOperation, avatarAssetId: string) => Promise<void>;
+  /** avatar_asset FOR UPDATE 已取得、引用方行尚未写入时触发，用 barrier 精确控制交错。 */
+  afterAssetLock?: (operation: AvatarMutationOperation, avatarAssetId: string) => Promise<void>;
+  /** 数据和审计均已写入、事务尚未 commit 时触发。 */
+  beforeCommit?: (operation: AvatarMutationOperation) => Promise<void>;
+}
+
+export interface AvatarAuditContext {
+  requestId?: string;
+  ip?: string;
 }
 
 export interface AvatarUploadInput {
@@ -51,7 +91,7 @@ export interface AvatarUploadResult {
  *   魔数与声明一致 → 尺寸解析成功 → 填充 width/height → checksum 去重 → 先写盘 → 插行 → 失败删文件；
  *   base64 JSON 上传 / checksum 去重 / 软删未使用 / 内容读取语义全部不变（7.1 已验收不破坏）；
  * - 列表：active 资源游标分页（元数据，不含文件字节）；
- * - 软删：仅 active 且未被 `agent_avatar_state` 引用（7-5；FK restrict 仅挡硬删，引用显式检查）；
+ * - 软删：仅 active 且未被 `agent_avatar_state` / `user_account` 引用（FK restrict 仅挡硬删）；
  * - 当前头像读取 / 内容读取 / setCurrentAvatar（7.2 用，同事务 state+history）。
  */
 export class AvatarService {
@@ -60,6 +100,8 @@ export class AvatarService {
   constructor(private readonly deps: AvatarServiceDeps) {
     this.maxBytes = deps.maxBytes ?? AVATAR_MAX_UPLOAD_BYTES;
   }
+
+  get maxUploadBytes(): number { return this.maxBytes; }
 
   async upload(input: AvatarUploadInput): Promise<AvatarUploadResult> {
     const dataBase64 = input.dataBase64.trim();
@@ -145,18 +187,97 @@ export class AvatarService {
   }
 
   /**
-   * 7-5 软删：仅 active 且未被 agent_avatar_state 引用（引用 → in_use → 409 avatar_in_use）。
+   * 7-5 软删：仅 active 且未被 agent_avatar_state / user_account 引用（→ 409 avatar_in_use）。
    * 已 deleted → already_deleted（幂等 204，历史保留）；不存在 → not_found。
    */
-  async softDelete(id: string): Promise<SoftDeleteResult> {
-    const asset = await this.deps.assetRepo.findById(id);
-    if (asset === undefined) return { status: 'not_found' };
-    if (asset.status === 'deleted') return { status: 'already_deleted' };
-    const refs = await this.deps.stateRepo.countByAsset(id);
-    if (refs > 0) return { status: 'in_use' };
-    const updated = await this.deps.assetRepo.softDelete(id);
-    if (updated === undefined) return { status: 'already_deleted' }; // 并发已删
-    return { status: 'deleted', asset: updated };
+  async softDelete(id: string, auditContext?: AvatarAuditContext): Promise<SoftDeleteResult> {
+    const result = await this.deps.tx.tx(async (client) => {
+      const assets = new AvatarAssetRepository(client);
+      const states = new AgentAvatarStateRepository(client);
+      const accounts = new UserAccountRepository(client);
+      await this.deps.testHooks?.beforeAssetLock?.('soft_delete', id);
+      const asset = await assets.lockById(id);
+      if (asset === undefined) return { status: 'not_found' } as const;
+      if (asset.status === 'deleted') return { status: 'already_deleted' } as const;
+      await this.deps.testHooks?.afterAssetLock?.('soft_delete', id);
+      const [refs, userRefs] = await Promise.all([states.countByAsset(id), accounts.countByAvatarAsset(id)]);
+      if (refs > 0 || userRefs > 0) return { status: 'in_use' } as const;
+      const updated = await assets.softDelete(id);
+      if (updated === undefined) return { status: 'already_deleted' } as const;
+      if (auditContext !== undefined) {
+        await new AuditLogRepository(client).create({
+          actor: 'user',
+          action: 'avatar_asset.delete',
+          targetType: 'avatar_asset',
+          targetId: id,
+          before: avatarAuditSnapshot(asset),
+          after: avatarAuditSnapshot(asset, 'deleted'),
+          requestId: auditContext.requestId,
+          ip: auditContext.ip,
+        });
+      }
+      await this.deps.testHooks?.beforeCommit?.('soft_delete');
+      return { status: 'deleted', asset: updated } as const;
+    });
+    if (result.status === 'deleted') this.deps.syncNotifier?.bump();
+    return result;
+  }
+
+  async setUserAvatar(avatarAssetId: string, auditContext: AvatarAuditContext): Promise<boolean> {
+    const changed = await this.deps.tx.tx(async (client) => {
+      const assets = new AvatarAssetRepository(client);
+      const accounts = new UserAccountRepository(client);
+      await this.deps.testHooks?.beforeAssetLock?.('user_set', avatarAssetId);
+      const asset = await assets.lockById(avatarAssetId);
+      if (asset === undefined || asset.status !== 'active') {
+        throw new AppError('not_found', { message: 'avatar asset unavailable', userMessage: '所选头像不存在或已停用' });
+      }
+      await this.deps.testHooks?.afterAssetLock?.('user_set', avatarAssetId);
+      const account = await accounts.getPrimaryForUpdate();
+      if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
+      if (account.avatarAssetId === avatarAssetId) return false;
+      await accounts.setAvatar(account.id, avatarAssetId);
+      await new AuditLogRepository(client).create({
+        actor: 'user', action: 'user.avatar_set', targetType: 'user_account', targetId: account.id,
+        before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: avatarAssetId },
+        requestId: auditContext.requestId, ip: auditContext.ip,
+      });
+      await this.deps.testHooks?.beforeCommit?.('user_set');
+      return true;
+    });
+    if (changed) this.deps.syncNotifier?.bump();
+    return changed;
+  }
+
+  async clearUserAvatar(auditContext: AvatarAuditContext): Promise<boolean> {
+    const accountRepo = this.deps.userAccountRepo;
+    if (accountRepo === undefined) throw new AppError('internal_error', { message: 'user account repository unavailable' });
+    for (;;) {
+      const current = await accountRepo.getPrimary();
+      if (current === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
+      if (current.avatarAssetId === null) return false;
+      const outcome = await this.deps.tx.tx(async (client) => {
+        const assets = new AvatarAssetRepository(client);
+        const accounts = new UserAccountRepository(client);
+        await this.deps.testHooks?.beforeAssetLock?.('user_clear', current.avatarAssetId!);
+        await assets.lockById(current.avatarAssetId!);
+        await this.deps.testHooks?.afterAssetLock?.('user_clear', current.avatarAssetId!);
+        const account = await accounts.getPrimaryForUpdate();
+        if (account === undefined) throw new AppError('account_setup_required', { message: 'account not initialized' });
+        if (account.avatarAssetId !== current.avatarAssetId) return 'retry' as const;
+        await accounts.setAvatar(account.id, null);
+        await new AuditLogRepository(client).create({
+          actor: 'user', action: 'user.avatar_remove', targetType: 'user_account', targetId: account.id,
+          before: { avatar_asset_id: account.avatarAssetId }, after: { avatar_asset_id: null },
+          requestId: auditContext.requestId, ip: auditContext.ip,
+        });
+        await this.deps.testHooks?.beforeCommit?.('user_clear');
+        return 'changed' as const;
+      });
+      if (outcome === 'retry') continue;
+      this.deps.syncNotifier?.bump();
+      return true;
+    }
   }
 
   /** 当前头像读取（agent_avatar_state + 关联资源元数据）；无状态 → undefined（路由返回 null，§16 §12 ⑦）。 */
@@ -197,11 +318,22 @@ export class AvatarService {
     agentId: string;
     avatarAssetId: string;
     changedBy: 'ai' | 'system';
+    initiatedByUser?: boolean;
     reason?: string;
   }): Promise<void> {
     await this.deps.tx.tx(async (client) => {
+      if (await new ActorRepository(client).findById(input.agentId) === undefined) {
+        throw new AppError('not_found', {message:'assistant not found'});
+      }
+      const assetRepo = new AvatarAssetRepository(client);
       const stateRepo = new AgentAvatarStateRepository(client);
       const historyRepo = new AgentAvatarHistoryRepository(client);
+      await this.deps.testHooks?.beforeAssetLock?.('agent_set', input.avatarAssetId);
+      const asset = await assetRepo.lockById(input.avatarAssetId);
+      if (asset === undefined || asset.status !== 'active') {
+        throw new AppError('not_found', { message: 'avatar asset unavailable' });
+      }
+      await this.deps.testHooks?.afterAssetLock?.('agent_set', input.avatarAssetId);
       const ts = new Date();
       await stateRepo.upsertByAgent({
         agentId: input.agentId,
@@ -216,6 +348,49 @@ export class AvatarService {
         reason: input.reason,
         changedAt: ts,
       });
+      if (this.deps.auditAgentChanges === true) {
+        await new AuditLogRepository(client).create({
+          actor: input.initiatedByUser ? 'user' : input.changedBy,
+          actorAgentId: input.changedBy === 'ai' ? input.agentId : undefined,
+          action: 'agent.avatar_set',
+          targetType: 'agent_avatar_state',
+          targetId: input.agentId,
+          after: {
+            agent_id: input.agentId,
+            avatar_asset_id: input.avatarAssetId,
+            changed_by: input.changedBy,
+            reason: input.reason,
+          },
+        });
+      }
+      await this.deps.testHooks?.beforeCommit?.('agent_set');
     });
+    this.deps.syncNotifier?.bump();
+  }
+
+  /**
+   * system 清空助手当前头像。先读当前引用以确定资源，再按 avatar_asset → agent_avatar_state
+   * 固定锁序串行；若并发设置已换成别的资源，事务无写入并从新状态重试。
+   */
+  async clearCurrentAvatar(agentId: string): Promise<boolean> {
+    for (;;) {
+      const current = await this.deps.stateRepo.getByAgent(agentId);
+      if (current === undefined || current.avatarAssetId === null) return false;
+      const outcome = await this.deps.tx.tx(async (client) => {
+        const assets = new AvatarAssetRepository(client);
+        const states = new AgentAvatarStateRepository(client);
+        await this.deps.testHooks?.beforeAssetLock?.('agent_clear', current.avatarAssetId!);
+        await assets.lockById(current.avatarAssetId!);
+        await this.deps.testHooks?.afterAssetLock?.('agent_clear', current.avatarAssetId!);
+        const lockedState = await states.getByAgentForUpdate(agentId);
+        if (lockedState?.avatarAssetId !== current.avatarAssetId) return 'retry' as const;
+        await states.upsertByAgent({ agentId, avatarAssetId: null, changedBy: 'system', changedAt: new Date() });
+        await this.deps.testHooks?.beforeCommit?.('agent_clear');
+        return 'changed' as const;
+      });
+      if (outcome === 'retry') continue;
+      this.deps.syncNotifier?.bump();
+      return true;
+    }
   }
 }

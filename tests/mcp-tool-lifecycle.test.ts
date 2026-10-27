@@ -1,3 +1,4 @@
+import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.5 MCP 工具 DB 全链路（chat_backend_test，fake OpenRouter + fake MCP 端点）：
  *
@@ -44,12 +45,15 @@ import { buildApp, getHydrateMcpTools } from '../src/server/app.js';
 import { GenerationEventBus } from '../src/sse/index.js';
 import {
   LIST_AVATAR_GALLERY_DECLARATION,
+  resolveAgentTools,
   SET_MY_AVATAR_DECLARATION,
 } from '../src/tools/index.js';
 import { ulid } from '../src/types/ulid.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 import { createMockMcpServer, type MockMcpServer } from './helpers/mcp-mock.js';
 import { createMockOpenRouterServer, type MockOpenRouterServer } from './helpers/openrouter-mock.js';
+
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
 
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
@@ -176,7 +180,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -198,7 +202,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
 
   async function seedOpenRouter(agent: ActorRow, baseUrl: string): Promise<void> {
     const secretStore = new InMemorySecretStore(KEY_B64);
-    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore);
+    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({ provider: 'openrouter', name: fakeSlug('or'), baseUrl, apiKey: OPENROUTER_KEY });
     await new RuntimeConfigRepository(t.db).create({
       agentId: agent.id,
@@ -236,6 +240,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
 
   function makeApp() {
     return buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(),
       db: t.db,
       logger: false,
@@ -293,6 +298,7 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
       expect(snap.tools).toEqual([
         ...AVATAR_DECLS,
         expect.objectContaining({ name: 'mem_read', tool_kind: 'mcp', mcp_server_id: mcpServerId }),
+        WAKEUP_DECIDE,
       ]);
 
       // tool_call 行：tool_kind='mcp' + mcp_server_id 正确（缺口 A 修复验证）
@@ -335,6 +341,109 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('A2. 正式 repository/service 快照：同 Agent enabled echo 冻结；错误 Agent、disabled link/server 与未提交状态 fail-closed', async () => {
+    const echoDecl = {
+      name: 'yanlan_test_echo',
+      description: 'read-only echo',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['text'],
+        properties: { text: { const: 'MCP_PROBE' } },
+      },
+      read_only_hint: true,
+    };
+    const agent = await seedAgent();
+    const otherAgent = await seedAgent();
+    await seedOpenRouter(agent, 'http://127.0.0.1:9');
+    await seedOpenRouter(otherAgent, 'http://127.0.0.1:9');
+    const serverRepo = new MCPServerRepository(t.db);
+    const linkRepo = new AgentMCPLinkRepository(t.db);
+
+    const makeCachedServer = (enabled: 0 | 1) => serverRepo.create({
+      name: fakeSlug('echo'),
+      url: 'http://127.0.0.1:9',
+      transport: 'streamable-http',
+      authType: 'none',
+      status: 'connected',
+      enabled,
+      cachedTools: { tools: [echoDecl], fetched_at: new Date().toISOString(), version: '2025-06-18' },
+    });
+    const resolver = (agentId: string) => resolveAgentTools(agentId, {
+      mcpLinkRepo: linkRepo,
+      mcpServerRepo: serverRepo,
+    });
+
+    const enabledServer = await makeCachedServer(1);
+    await linkRepo.create({ agentId: agent.id, mcpServerId: enabledServer.id, enabled: 1 });
+    expect(await resolver(agent.id)).toEqual([
+      ...AVATAR_DECLS,
+      expect.objectContaining({
+        ...echoDecl,
+        tool_kind: 'mcp',
+        mcp_server_id: enabledServer.id,
+      }),
+    ]);
+    const conv = await seedConversation(agent.id);
+    const snapshotApp = buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
+      config: testConfig(),
+      db: t.db,
+      logger: false,
+      bus: new GenerationEventBus(),
+      secretStore: new InMemorySecretStore(KEY_B64),
+      generationExecutor: async () => undefined,
+    });
+    try {
+      const created = await snapshotApp.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/generations`,
+        headers: AUTH,
+      });
+      expect(created.statusCode).toBe(202);
+      const snapshot = (created.json() as { generation: { runtime_snapshot: { tools?: RuntimeToolDeclaration[] } } })
+        .generation.runtime_snapshot;
+      expect(snapshot.tools).toEqual([
+        ...AVATAR_DECLS,
+        expect.objectContaining({ name: 'yanlan_test_echo', tool_kind: 'mcp', mcp_server_id: enabledServer.id }),
+        WAKEUP_DECIDE,
+      ]);
+    } finally {
+      await snapshotApp.close();
+    }
+    expect(await resolver(otherAgent.id)).toEqual(AVATAR_DECLS); // 错误 Agent 不继承 link
+
+    await linkRepo.setEnabled(agent.id, enabledServer.id, 0);
+    expect(await resolver(agent.id)).toEqual(AVATAR_DECLS);
+    await linkRepo.setEnabled(agent.id, enabledServer.id, 1);
+    await serverRepo.update(enabledServer.id, { enabled: 0 });
+    expect(await resolver(agent.id)).toEqual(AVATAR_DECLS);
+
+    // 未提交 server/link 只存在于事务连接；生产 resolver 使用普通 repository 连接，不得看见半成品。
+    let markStaged!: () => void;
+    let release!: () => void;
+    const stagedReady = new Promise<void>((resolve) => { markStaged = resolve; });
+    const holdTransaction = new Promise<void>((resolve) => { release = resolve; });
+    const txWork = t.db.transaction(async (tx) => {
+      const txServer = await new MCPServerRepository(tx).create({
+        name: fakeSlug('uncommitted-echo'),
+        url: 'http://127.0.0.1:9',
+        transport: 'streamable-http',
+        authType: 'none',
+        status: 'connected',
+        enabled: 1,
+        cachedTools: { tools: [echoDecl] },
+      });
+      await new AgentMCPLinkRepository(tx).create({ agentId: agent.id, mcpServerId: txServer.id, enabled: 1 });
+      markStaged();
+      await holdTransaction;
+    });
+    await stagedReady;
+    expect(await resolver(agent.id)).toEqual(AVATAR_DECLS);
+    release();
+    await txWork;
   });
 
   it('B. restart/hydration（点 8）：app1 发现写缓存 → 关闭 → app2 水合（无真实出站）→ MCP 工具仍可执行', async () => {

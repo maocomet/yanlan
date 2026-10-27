@@ -163,7 +163,7 @@ describe('6.2 · runToolRound（纯单测）', () => {
     expect(sink.events).toHaveLength(0);
   });
 
-  it('大结果只带摘要回灌（≤8KB），完整结果不入消息', async () => {
+  it('预算允许时完整结果直接回放，不恢复历史8KB摘要限制', async () => {
     const sink = new CaptureSink();
     const big: string[] = Array.from({ length: 5000 }, (_, i) => `item-${i}`);
     const executor: ToolExecutor = { execute: async () => ({ status: 'completed', result: big }) };
@@ -172,8 +172,8 @@ describe('6.2 · runToolRound（纯单测）', () => {
       { generationId: 'gen_1', agentId: 'agent_1', sink: sink.sink, toolExecutor: executor },
     );
     const content = String(outcome.messages[1].content);
-    expect(Buffer.byteLength(content, 'utf8')).toBeLessThanOrEqual(8 * 1024);
-    expect(content).not.toContain('item-4999'); // 截断后不含尾部元素
+    expect(JSON.parse(content)).toEqual(big);
+    expect(content).toContain('item-4999');
   });
 });
 
@@ -203,8 +203,8 @@ describe('6.2 · toolContextToWireMessages（retry 通道转 wire）', () => {
 });
 
 describe('6.2 · MAX_TOOL_ROUNDS 常量', () => {
-  it('循环上限为人工确认值 5', () => {
-    expect(MAX_TOOL_ROUNDS).toBe(5);
+  it('普通 API 上限12次模型响应，维护仍独立24次', () => {
+    expect(MAX_TOOL_ROUNDS).toBe(12);
   });
 });
 
@@ -259,4 +259,17 @@ describe('6.5 · runToolRound（工具元数据传播）', () => {
     expect(started.tool_kind).toBeUndefined();
     expect(started.mcp_server_id).toBeUndefined();
   });
+});
+
+describe('internal maintenance terminal tool',()=>{
+ it.each([
+  {maintenanceTask:true,kind:'builtin',status:'completed',saved:true,finished:true},
+  {maintenanceTask:false,kind:'builtin',status:'completed',saved:true,finished:false},
+  {maintenanceTask:true,kind:'mcp',status:'completed',saved:true,finished:false},
+  {maintenanceTask:true,kind:'builtin',status:'failed',saved:true,finished:false},
+  {maintenanceTask:true,kind:'builtin',status:'completed',saved:false,finished:false},
+ ])('only actual successful built-in finish can terminate: %j',async c=>{
+  const sink=new CaptureSink();const outcome=await runToolRound([{index:0,id:'upstream',name:'maintenance_finish',rawArguments:'{}',arguments:{}}],{generationId:'fictional',agentId:'fictional',sink:sink.sink,maintenanceTask:c.maintenanceTask,tools:[{name:'maintenance_finish',description:'fixture',parameters:{},tool_kind:c.kind as 'builtin'|'mcp'}],toolExecutor:{execute:async()=>c.status==='completed'?{status:'completed',result:{saved:c.saved}}:{status:'failed',error:{code:'tool_error',message:'fixture'}}}});
+  expect(outcome.maintenanceFinished===true).toBe(c.finished);expect(sink.types()).toEqual(['tool.started','tool.completed']);expect(outcome.messages).toHaveLength(2);
+ });
 });

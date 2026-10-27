@@ -1,0 +1,239 @@
+{
+  "base_commit": "effcf85",
+  "production_findings": [
+    {
+      "package": "@fastify/ajv-compiler",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/@fastify/ajv-compiler",
+          "before": "4.0.6",
+          "after": "4.0.6",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "ajv",
+        "ajv-formats",
+        "fast-uri"
+      ],
+      "own_advisories": []
+    },
+    {
+      "package": "@fastify/fast-json-stringify-compiler",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/@fastify/fast-json-stringify-compiler",
+          "before": "5.1.0",
+          "after": "5.1.0",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "fast-json-stringify"
+      ],
+      "own_advisories": []
+    },
+    {
+      "package": "ajv",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/@fastify/ajv-compiler/node_modules/ajv",
+          "before": "8.20.0",
+          "after": "8.20.0",
+          "production": true
+        },
+        {
+          "path": "node_modules/ajv-formats/node_modules/ajv",
+          "before": "8.20.0",
+          "after": "8.20.0",
+          "production": true
+        },
+        {
+          "path": "node_modules/fast-json-stringify/node_modules/ajv",
+          "before": "8.20.0",
+          "after": "8.20.0",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "fast-uri"
+      ],
+      "own_advisories": []
+    },
+    {
+      "package": "ajv-formats",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/ajv-formats",
+          "before": "3.0.1",
+          "after": "3.0.1",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "ajv"
+      ],
+      "own_advisories": []
+    },
+    {
+      "package": "fast-json-stringify",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/fast-json-stringify",
+          "before": "7.0.1",
+          "after": "7.0.1",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "ajv",
+        "ajv-formats",
+        "fast-uri"
+      ],
+      "own_advisories": []
+    },
+    {
+      "package": "fast-uri",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/@fastify/ajv-compiler/node_modules/ajv/node_modules/fast-uri",
+          "before": "3.1.5",
+          "after": "3.1.9",
+          "production": true
+        },
+        {
+          "path": "node_modules/ajv-formats/node_modules/fast-uri",
+          "before": "3.1.5",
+          "after": "3.1.9",
+          "production": true
+        },
+        {
+          "path": "node_modules/fast-json-stringify/node_modules/ajv/node_modules/fast-uri",
+          "before": "3.1.5",
+          "after": "3.1.9",
+          "production": true
+        },
+        {
+          "path": "node_modules/fast-uri",
+          "before": "4.1.2",
+          "after": "4.2.3",
+          "production": true
+        }
+      ],
+      "inherited_from": [],
+      "own_advisories": [
+        "GHSA-333x-w4r6-6crp",
+        "GHSA-5jgf-p345-68v8",
+        "GHSA-f65p-4m7j-42xc",
+        "GHSA-fph4-wmhf-6fwf",
+        "GHSA-hrr3-gc8f-f4qj",
+        "GHSA-jqff-g426-hqxp",
+        "GHSA-qw65-cvwx-89v3",
+        "GHSA-w74x-v6f9-j3xg",
+        "GHSA-wjr9-j795-jxcr",
+        "GHSA-xhq7-xmqj-769h"
+      ]
+    },
+    {
+      "package": "fastify",
+      "before_severity": "high",
+      "instances": [
+        {
+          "path": "node_modules/fastify",
+          "before": "5.12.0",
+          "after": "5.12.7",
+          "production": true
+        }
+      ],
+      "inherited_from": [
+        "@fastify/ajv-compiler",
+        "@fastify/fast-json-stringify-compiler",
+        "fast-json-stringify"
+      ],
+      "own_advisories": [
+        "GHSA-3m5p-2c4r-xxw2",
+        "GHSA-4mh8-r7rc-xpvc",
+        "GHSA-667r-xxjv-c9mm",
+        "GHSA-9q9j-q6p8-xq58",
+        "GHSA-hwr6-493r-vm6h",
+        "GHSA-p68q-wchp-6fh7",
+        "GHSA-w2qp-rph6-63g4"
+      ]
+    }
+  ],
+  "changed_packages": [
+    {
+      "path": "node_modules/@fastify/ajv-compiler/node_modules/ajv/node_modules/fast-uri",
+      "before": "3.1.5",
+      "after": "3.1.9",
+      "dev_only": false
+    },
+    {
+      "path": "node_modules/@typescript-eslint/typescript-estree/node_modules/brace-expansion",
+      "before": "5.0.9",
+      "after": "5.0.12",
+      "dev_only": true
+    },
+    {
+      "path": "node_modules/ajv-formats/node_modules/fast-uri",
+      "before": "3.1.5",
+      "after": "3.1.9",
+      "dev_only": false
+    },
+    {
+      "path": "node_modules/brace-expansion",
+      "before": "1.1.18",
+      "after": "1.1.21",
+      "dev_only": true
+    },
+    {
+      "path": "node_modules/fast-json-stringify/node_modules/ajv/node_modules/fast-uri",
+      "before": "3.1.5",
+      "after": "3.1.9",
+      "dev_only": false
+    },
+    {
+      "path": "node_modules/fast-uri",
+      "before": "4.1.2",
+      "after": "4.2.3",
+      "dev_only": false
+    },
+    {
+      "path": "node_modules/fastify",
+      "before": "5.12.0",
+      "after": "5.12.7",
+      "dev_only": false
+    },
+    {
+      "path": "node_modules/js-yaml",
+      "before": "4.3.1",
+      "after": "4.3.2",
+      "dev_only": true
+    },
+    {
+      "path": "node_modules/source-map-js",
+      "before": "1.2.1",
+      "after": "1.2.2",
+      "dev_only": true
+    },
+    {
+      "path": "node_modules/tinypool",
+      "before": "1.1.1",
+      "after": "2.1.2",
+      "dev_only": true
+    },
+    {
+      "path": "node_modules/vite",
+      "before": "7.3.6",
+      "after": "7.3.7",
+      "dev_only": true
+    }
+  ],
+  "previous_summary_correction": "Original root ajv=6.15.0 was ESLint dev-only; actual affected production AJV instances are 8.20.0 at the listed nested paths."
+}

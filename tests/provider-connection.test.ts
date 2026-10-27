@@ -3,12 +3,14 @@ import type { AppConfig } from '../src/config/types.js';
 import { AuditLogRepository, ProviderConnectionRepository } from '../src/repository/index.js';
 import {
   createSecretStore,
+  PROVIDER_CONNECTION_PROVIDERS,
   ProviderConnectionSecretService,
   SECRET_VERSION_PREFIX,
   testProviderConnection,
   type SecretStore,
 } from '../src/secret/index.js';
-import { toRuntimeSnapshot } from '../src/chat/types.js';
+import { toRuntimeSnapshot, type RuntimeSnapshot } from '../src/chat/types.js';
+import { RUNTIME_TYPES } from '../src/runtime/registry.js';
 import { buildApp } from '../src/server/app.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 
@@ -45,6 +47,40 @@ function fakeFetch(statusOrThrow: number | (() => never)): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
+/** 返回真实 Response（带 JSON body）——DeepSeek `/models` 真实结构 mock，作 Gate 2b Discovery 解析参考。 */
+function jsonFetch(status: number, body: unknown): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+}
+
+/** DeepSeek 官方 `GET /models` 响应结构（api-docs.deepseek.com/api/list-models）：`data[]` 仅 id/object/owned_by。 */
+function deepSeekModelsPayload(): unknown {
+  return {
+    object: 'list',
+    data: [
+      { id: 'deepseek-chat', object: 'model', owned_by: 'deepseek' },
+      { id: 'deepseek-reasoner', object: 'model', owned_by: 'deepseek' },
+    ],
+  };
+}
+
+/** 尊重 AbortSignal：abort 前永不 resolve（连接测试超时场景）。 */
+function hangingFetch(): typeof fetch {
+  return (async (_input, init) => {
+    const signal = init?.signal as AbortSignal | undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        const e = new Error('The operation was aborted') as Error & { name: string };
+        e.name = 'AbortError';
+        reject(e);
+      });
+    });
+  }) as unknown as typeof fetch;
+}
+
 runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backend_test）', () => {
   let t: TestDb;
   let secretStore: SecretStore;
@@ -57,7 +93,7 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(fetchImpl?: typeof fetch): ProviderConnectionSecretService {
@@ -83,6 +119,47 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       const svc = makeService();
       const row = await svc.create({ provider: 'openrouter', name: 'OR', apiKey: FAKE_KEY });
       expect(await svc.getDecryptedApiKey(row)).toBe(FAKE_KEY);
+    });
+
+    it('create/update 只持久化官方 canonical URL；DeepSeek /v1 legacy alias 仅在内存归一', async () => {
+      const svc = makeService();
+      const deepseek = await svc.create({
+        provider: 'deepseek',
+        name: 'DS',
+        apiKey: FAKE_KEY,
+        baseUrl: 'https://api.deepseek.com/v1/',
+      });
+      expect(deepseek.baseUrl).toBe('https://api.deepseek.com');
+      expect((await new ProviderConnectionRepository(t.db).findById(deepseek.id))!.baseUrl)
+        .toBe('https://api.deepseek.com');
+
+      const updated = await svc.update(deepseek.id, { baseUrl: 'https://api.deepseek.com/' });
+      expect(updated!.baseUrl).toBe('https://api.deepseek.com');
+      await expect(svc.update(deepseek.id, { baseUrl: 'https://127.0.0.1' }))
+        .rejects.toMatchObject({ code: 'validation_error' });
+      expect((await new ProviderConnectionRepository(t.db).findById(deepseek.id))!.baseUrl)
+        .toBe('https://api.deepseek.com');
+    });
+
+    it('历史非法 endpoint 在解密与 outbound 前 fail-closed', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const dirty = await repo.create({
+        provider: 'openrouter',
+        name: 'dirty',
+        baseUrl: 'http://127.0.0.1',
+        apiKeyCiphertext: Buffer.from('not-decrypted'),
+        keyRef: 'openrouter:sk_dirty_endpoint',
+        status: 'untested',
+        enabled: 1,
+      });
+      const decrypt = vi.spyOn(secretStore, 'decrypt');
+      const outbound = vi.fn(async () => new Response('{}', { status: 200 }));
+      const svc = makeService(outbound as typeof fetch);
+
+      await expect(svc.testConnection(dirty.id)).rejects.toMatchObject({ code: 'provider_unconfigured' });
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(outbound).not.toHaveBeenCalled();
+      decrypt.mockRestore();
     });
 
     it('密文落库不透明文：api_key_ciphertext 为 BYTEA(Buffer)，key_ref 唯一指向本行', async () => {
@@ -258,6 +335,123 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
 
       const nf = await app.inject({ method: 'GET', url: '/api/v1/provider-connections/no-such', headers: AUTH });
       expect(nf.statusCode).toBe(404);
+      await app.close();
+    });
+
+    it('历史非法 endpoint 的管理读取脱敏且可修复；严格出站在解密和网络前拒绝', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const svc = makeService();
+      const legal = await svc.create({ provider: 'openrouter', name: 'legal', apiKey: FAKE_KEY });
+      const dirty = await svc.create({ provider: 'deepseek', name: 'dirty', apiKey: FAKE_KEY });
+      const rawIllegalUrl = 'http://127.0.0.1:9999/private';
+      await repo.update(dirty.id, { baseUrl: rawIllegalUrl });
+
+      const decrypt = vi.spyOn(secretStore, 'decrypt');
+      const outbound = vi.fn(async () => new Response('{}', { status: 200 }));
+      const app = await makeApp(outbound as typeof fetch);
+
+      const list = await app.inject({ method: 'GET', url: '/api/v1/provider-connections', headers: AUTH });
+      expect(list.statusCode).toBe(200);
+      const listed = (list.json() as {
+        provider_connections: Array<{ id: string; base_url: string | null; endpoint_valid: boolean }>;
+      }).provider_connections;
+      expect(listed.find((row) => row.id === legal.id)).toMatchObject({
+        base_url: 'https://openrouter.ai/api/v1',
+        endpoint_valid: true,
+      });
+      expect(listed.find((row) => row.id === dirty.id)).toMatchObject({ base_url: null, endpoint_valid: false });
+      expect(JSON.stringify(list.json())).not.toContain(rawIllegalUrl);
+
+      const detail = await app.inject({
+        method: 'GET',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+      });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json()).toMatchObject({ provider_connection: { base_url: null, endpoint_valid: false } });
+      expect(JSON.stringify(detail.json())).not.toContain(rawIllegalUrl);
+
+      const blockedTest = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${dirty.id}/test`,
+        headers: AUTH,
+      });
+      expect(blockedTest.statusCode).toBe(500);
+      expect((blockedTest.json() as { error: { code: string } }).error.code).toBe('provider_unconfigured');
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(outbound).not.toHaveBeenCalled();
+
+      const nameOnly = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { name: 'still dirty' },
+      });
+      expect(nameOnly.statusCode).toBe(400);
+
+      const repaired = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { base_url: 'https://api.deepseek.com/v1/', name: 'repaired', enabled: true },
+      });
+      expect(repaired.statusCode).toBe(200);
+      expect(repaired.json()).toMatchObject({
+        provider_connection: {
+          name: 'repaired',
+          base_url: 'https://api.deepseek.com',
+          endpoint_valid: true,
+          enabled: 1,
+        },
+      });
+      expect((await repo.findById(dirty.id))!.baseUrl).toBe('https://api.deepseek.com');
+
+      const repairedTest = await app.inject({
+        method: 'POST',
+        url: `/api/v1/provider-connections/${dirty.id}/test`,
+        headers: AUTH,
+      });
+      expect(repairedTest.statusCode).toBe(200);
+      expect(decrypt).toHaveBeenCalledTimes(1);
+      expect(outbound).toHaveBeenCalledTimes(1);
+
+      const auditRows = await new AuditLogRepository(t.db).listByTarget('provider_connection', dirty.id);
+      expect(auditRows.some((row) => row.action === 'provider_connection.update')).toBe(true);
+      expect(JSON.stringify(auditRows)).not.toContain(rawIllegalUrl);
+      decrypt.mockRestore();
+      await app.close();
+    });
+
+    it('历史非法 endpoint 可安全禁用，但不得仅改字段或无修复地重新启用', async () => {
+      const repo = new ProviderConnectionRepository(t.db);
+      const svc = makeService();
+      const dirty = await svc.create({ provider: 'glm', name: 'dirty', apiKey: FAKE_KEY });
+      const rawIllegalUrl = 'https://example.invalid/provider';
+      await repo.update(dirty.id, { baseUrl: rawIllegalUrl });
+      const app = await makeApp();
+
+      const disabled = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { enabled: false, name: 'disabled dirty' },
+      });
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json()).toMatchObject({
+        provider_connection: { name: 'disabled dirty', enabled: 0, base_url: null, endpoint_valid: false },
+      });
+
+      const reenable = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/provider-connections/${dirty.id}`,
+        headers: AUTH,
+        payload: { enabled: true },
+      });
+      expect(reenable.statusCode).toBe(400);
+      expect(JSON.stringify(reenable.json())).not.toContain(rawIllegalUrl);
+
+      const auditRows = await new AuditLogRepository(t.db).listByTarget('provider_connection', dirty.id);
+      expect(JSON.stringify(auditRows)).not.toContain(rawIllegalUrl);
       await app.close();
     });
 
@@ -462,6 +656,105 @@ runIfDb('5.7 · ProviderConnection Secret persistence adapter + API（chat_backe
       const svc = makeService();
       expect(await svc.resolveApiKeyByRef('bad-ref')).toBeUndefined();
       expect(await svc.resolveApiKeyByRef('openrouter:sk_no-such-connection')).toBeUndefined();
+    });
+  });
+
+  describe('Gate 2a · provider=deepseek 连接创建 / 校验 / 连接测试 / 枚举同步', () => {
+    /** 测试用假 DeepSeek Key（占位明文，断言只验证"不透出"）。 */
+    const DS_KEY = 'sk-deepseek-test-1234567890abcdef';
+
+    it('create deepseek → encrypt→decrypt 往返；key_ref = deepseek:sk_<id>；密文不透明文', async () => {
+      const svc = makeService();
+      const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+      expect(await svc.getDecryptedApiKey(row)).toBe(DS_KEY);
+      expect(row.keyRef).toMatch(new RegExp(`^deepseek:${SECRET_VERSION_PREFIX}${row.id}$`));
+      expect(row.apiKeyCiphertext.toString('utf8')).not.toContain(DS_KEY);
+    });
+
+    it('create deepseek 校验：空 api_key / 非法 base_url → validation_error', async () => {
+      const svc = makeService();
+      await expect(svc.create({ provider: 'deepseek', name: 'x', apiKey: '  ' })).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(
+        svc.create({ provider: 'deepseek', name: 'x', apiKey: 'k', baseUrl: 'ftp://bad' }),
+      ).rejects.toMatchObject({ code: 'validation_error' });
+    });
+
+    it('HTTP POST /provider-connections provider=deepseek → 201；DTO 无 Key；key_ref 前缀 deepseek', async () => {
+      const app = await makeApp();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/provider-connections',
+        headers: AUTH,
+        payload: { provider: 'deepseek', name: 'DS 主连接', api_key: DS_KEY },
+      });
+      expect(res.statusCode).toBe(201);
+      const pc = (res.json() as { provider_connection: Record<string, unknown> }).provider_connection;
+      expect(pc.provider).toBe('deepseek');
+      expect(pc.key_ref).toMatch(new RegExp(`^deepseek:${SECRET_VERSION_PREFIX}`));
+      expect(JSON.stringify(res.json())).not.toContain(DS_KEY);
+      expect(JSON.stringify(res.json())).not.toContain('api_key_ciphertext');
+      await app.close();
+    });
+
+    it('连接测试 fake 200（DeepSeek /models 真实结构 mock）→ ok；DB status=ok', async () => {
+      const svc = makeService(jsonFetch(200, deepSeekModelsPayload()));
+      const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+      const { result } = await svc.testConnection(row.id);
+      expect(result.status).toBe('ok');
+      expect((await svc.findById(row.id))!.status).toBe('ok');
+    });
+
+    it('连接测试 401/403 → 明确凭据错误；429/5xx → error 可稍后重试；不泄漏 Key', async () => {
+      for (const [fetchImpl, expectDetail] of [
+        [fakeFetch(401), '认证失败'],
+        [fakeFetch(403), '无权限'],
+        [fakeFetch(429), '限流'],
+        [fakeFetch(500), '服务错误'],
+        [fakeFetch(503), '服务错误'],
+      ] as const) {
+        const svc = makeService(fetchImpl);
+        const row = await svc.create({ provider: 'deepseek', name: 'DS', apiKey: DS_KEY });
+        const { result } = await svc.testConnection(row.id);
+        expect(result.status).toBe('error');
+        expect(result.detail).toContain(expectDetail);
+        expect(result.detail).not.toContain(DS_KEY);
+        expect(JSON.stringify(result)).not.toContain(DS_KEY);
+        // 429/5xx 保留可重试语义（detail 提示"可稍后重试"，不误判为凭据失效）
+        if (expectDetail === '限流' || expectDetail === '服务错误') {
+          expect(result.detail).toContain('可稍后重试');
+        }
+      }
+    });
+
+    it('testProviderConnection 独立：deepseek 超时 → 连接超时可稍后重试；网络 → 连接失败可稍后重试', async () => {
+      const timeout = await testProviderConnection({ provider: 'deepseek', baseUrl: null }, 'k', {
+        fetchImpl: hangingFetch(),
+        timeoutMs: 50,
+      });
+      expect(timeout.status).toBe('error');
+      expect(timeout.detail).toContain('连接超时');
+      expect(timeout.detail).toContain('可稍后重试');
+      expect(timeout.detail).not.toContain('k');
+
+      const network = await testProviderConnection({ provider: 'deepseek', baseUrl: null }, 'k', {
+        fetchImpl: fakeFetch(() => {
+          throw new Error('network down');
+        }),
+      });
+      expect(network.status).toBe('error');
+      expect(network.detail).toContain('连接失败');
+      expect(network.detail).toContain('可稍后重试');
+      expect(network.detail).not.toContain('k');
+    });
+
+    it('枚举同步：PROVIDER_CONNECTION_PROVIDERS / RUNTIME_TYPES 含 deepseek；RuntimeSnapshot 接受 deepseek', () => {
+      expect(PROVIDER_CONNECTION_PROVIDERS).toContain('deepseek');
+      expect(RUNTIME_TYPES).toContain('deepseek');
+      // 类型级校验（编译期）：runtime_type union 接受 deepseek（构造合法快照）
+      const snap: RuntimeSnapshot = { runtime_type: 'deepseek', model: 'deepseek-chat', params: {}, capabilities: {} };
+      expect(snap.runtime_type).toBe('deepseek');
     });
   });
 });

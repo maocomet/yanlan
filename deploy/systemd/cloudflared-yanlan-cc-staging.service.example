@@ -1,0 +1,36 @@
+[Unit]
+Description=Cloudflare Tunnel for Yanlan CC staging only
+After=network-online.target yanlan-gate7-staging.service
+Wants=network-online.target
+Requires=yanlan-gate7-staging.service
+
+[Service]
+Type=notify
+User=cloudflared-yanlan
+Group=cloudflared-yanlan
+ExecCondition=/usr/bin/test -s /etc/cloudflared-yanlan/yanlan-cc-staging.token
+ExecStartPre=/usr/bin/curl --silent --show-error --fail --output /dev/null --max-time 2 http://127.0.0.1:4400/readyz
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --loglevel info --metrics 127.0.0.1:20242 run --token-file /etc/cloudflared-yanlan/yanlan-cc-staging.token
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0027
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

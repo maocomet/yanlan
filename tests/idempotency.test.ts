@@ -25,7 +25,7 @@ function testConfig(partial: Partial<AppConfig> = {}): AppConfig {
 }
 
 interface BodyLike {
-  resource?: { id?: string; name?: string };
+  resource?: { id?: string; name?: string; handler_execution_count?: number };
 }
 
 runIfDb('4.7 · Idempotency 基础设施（fixture route，chat_backend_test）', () => {
@@ -38,7 +38,7 @@ runIfDb('4.7 · Idempotency 基础设施（fixture route，chat_backend_test）'
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp(nodeEnv: 'test' | 'production' = 'test', db = t.db) {
@@ -81,6 +81,15 @@ runIfDb('4.7 · Idempotency 基础设施（fixture route，chat_backend_test）'
     expect(replay.statusCode).toBe(201);
     expect(replay.json()).toEqual(firstBody); // 原 201 + 原 snapshot
     expect((replay.json() as BodyLike).resource?.name).toBe('same');
+
+    const next = await app.inject({
+      method: 'POST',
+      url: '/__test/idempotency-resource',
+      headers: { ...AUTH, 'idempotency-key': 'idem-test-key-next' },
+      payload: { name: 'next' },
+    });
+    expect(next.statusCode).toBe(201);
+    expect((next.json() as BodyLike).resource?.handler_execution_count).toBe(2);
     await app.close();
   });
 

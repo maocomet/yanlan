@@ -10,6 +10,22 @@ export const DEFAULT_RATE_LIMIT_GLOBAL_PER_MIN = 300;
 export const DEFAULT_RATE_LIMIT_MESSAGES_PER_MIN = 60;
 export const DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN = 10;
 export const DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR = 10;
+/** Gate 0 D5 / 任务书 §2.1：模型列表缓存 TTL 缺省 6 小时（21600s），配置化不写死。 */
+export const DEFAULT_MODEL_DISCOVERY_TTL_SECONDS = 21600;
+/** Gate 0 D6 / 任务书 §4.2：附件目录与限额缺省值（配置化不写死）。 */
+export const DEFAULT_ATTACHMENT_DIR = './data/attachments';
+export const DEFAULT_ATTACHMENT_MAX_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB; below common ingress request ceilings
+export const DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST = 5;
+export const DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS = 120 * 1000 * 1000; // 120 MP; modern high-resolution phone images
+export const DEFAULT_ATTACHMENT_MAX_PDF_PAGES = 200;
+export const DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS = 600; // 10 分钟
+export const DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+/** Gate 6 §8.3：设备会话 TTL 缺省 30 天；refresh 滚动续期。 */
+export const DEFAULT_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** Gate 6 §8.4：sync/changes 游标保留窗口缺省 7 天；早于窗口 → reset=true 全量重拉。 */
+export const DEFAULT_SYNC_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+/** Gate 6 §8.3：登录/配对限流缺省每分钟 10 次（每来源 IP + 账号桶）。 */
+export const DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE = 10;
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -81,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   return {
+    androidPushEnabled:parseBoolean(env.ANDROID_PUSH_ENABLED,false),
+    firebaseProjectId:nonEmpty(env.FIREBASE_PROJECT_ID),
     host: env.HOST ?? DEFAULT_HOST,
     port: parsePort(env.PORT),
     nodeEnv,
@@ -106,5 +124,49 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       DEFAULT_RATE_LIMIT_GENERATIONS_PER_MIN,
     ),
     rateLimitUploadPerHour: parseNonNegativeInt(env.RATE_LIMIT_UPLOAD_PER_HOUR, DEFAULT_RATE_LIMIT_UPLOAD_PER_HOUR),
+    // Gate 0 D5 / 任务书 §2.1：模型列表缓存 TTL（秒），缺省 6h。
+    modelDiscoveryTtlSeconds: parseNonNegativeInt(
+      env.MODEL_DISCOVERY_TTL_SECONDS,
+      DEFAULT_MODEL_DISCOVERY_TTL_SECONDS,
+    ),
+    // Gate 1 §2.2：管理员显式使用未知自定义模型开关（缺省关——保存 runtime_config 时校验模型存在且可用）。
+    allowCustomModels: parseBoolean(env.ALLOW_CUSTOM_MODELS, false),
+    // Gate 0 D6 / 任务书 §4.2：附件目录与限额（全部配置化；超限 → 413）。
+    attachmentDir: nonEmpty(env.YANLAN_ATTACHMENT_DIR) ?? DEFAULT_ATTACHMENT_DIR,
+    attachmentMaxFileBytes: parseNonNegativeInt(env.ATTACHMENT_MAX_FILE_BYTES, DEFAULT_ATTACHMENT_MAX_FILE_BYTES),
+    attachmentMaxFilesPerRequest: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_FILES_PER_REQUEST,
+      DEFAULT_ATTACHMENT_MAX_FILES_PER_REQUEST,
+    ),
+    attachmentMaxImagePixels: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_IMAGE_PIXELS,
+      DEFAULT_ATTACHMENT_MAX_IMAGE_PIXELS,
+    ),
+    attachmentMaxPdfPages: parseNonNegativeInt(env.ATTACHMENT_MAX_PDF_PAGES, DEFAULT_ATTACHMENT_MAX_PDF_PAGES),
+    attachmentMaxAudioSeconds: parseNonNegativeInt(
+      env.ATTACHMENT_MAX_AUDIO_SECONDS,
+      DEFAULT_ATTACHMENT_MAX_AUDIO_SECONDS,
+    ),
+    attachmentTotalStorageBytes: parseNonNegativeInt(
+      env.ATTACHMENT_TOTAL_STORAGE_BYTES,
+      DEFAULT_ATTACHMENT_TOTAL_STORAGE_BYTES,
+    ),
+    // Gate 6 §8.3/§8.4：设备会话 TTL / cookie Secure / sync 游标保留 / 登录限流。
+    sessionTtlSeconds: parseNonNegativeInt(env.SESSION_TTL_SECONDS, DEFAULT_SESSION_TTL_SECONDS),
+    // production 默认 Secure=true；显式 COOKIE_SECURE 覆盖（本地 http 调试设 false）。
+    cookieSecure: parseBoolean(env.COOKIE_SECURE, nodeEnv === 'production'),
+    syncRetentionSeconds: parseNonNegativeInt(env.SYNC_RETENTION_SECONDS, DEFAULT_SYNC_RETENTION_SECONDS),
+    authRateLimitPerMinute: parseNonNegativeInt(env.AUTH_RATE_LIMIT_PER_MINUTE, DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE),
+    // Gate 6 §8.3 P0-1：首次 setup 的独立 bootstrap 凭证（缺省 undefined → 仅 AUTH_TOKEN 可 bootstrap）。
+    bootstrapSecret: nonEmpty(env.BOOTSTRAP_SECRET),
+    toolRuntimeSocket: nonEmpty(env.YANLAN_TOOL_RUNTIME_SOCKET),
+    toolRuntimeToken: nonEmpty(env.YANLAN_TOOL_RUNTIME_TOKEN),
+    mcpOauthRedirectUri: nonEmpty(env.MCP_OAUTH_REDIRECT_URI),
+    mcpOauthAllowedOrigins: (env.MCP_OAUTH_ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value !== ''),
+    memoryRecallMcpServerName: nonEmpty(env.MEMORY_RECALL_MCP_SERVER_NAME),
+    memoryRecallMcpOrigin: nonEmpty(env.MEMORY_RECALL_MCP_ORIGIN),
   };
 }

@@ -97,6 +97,7 @@ class FakeChatRuntime implements ChatRuntime {
   streamFinished = 0;
   abortCalls = 0;
   outboundRuns = 0;
+  midStreamReached = 0;
   private readonly activeRuns = new Map<string, { controller: AbortController }>();
   private readonly beforeOutboundHold?: Deferred;
   private readonly midStreamHold?: Deferred;
@@ -126,7 +127,12 @@ class FakeChatRuntime implements ChatRuntime {
           started_at: new Date().toISOString(),
         });
         await deps.sink('message.started', { generation_id: req.generationId, message_id: 'race-msg-1', seq_in_generation: 1 });
-        if (this.midStreamHold !== undefined) await this.midStreamHold.promise;
+        if (this.midStreamHold !== undefined) {
+          // 只有 message.started 的异步 DB sink 已完成后才算真正到达 mid-stream barrier。
+          // `outboundRuns` 在 sink 之前递增，不能作为事件已持久化的同步信号。
+          this.midStreamReached += 1;
+          await this.midStreamHold.promise;
+        }
         if (controller.signal.aborted) {
           await deps.sink('generation.aborted', {
             generation_id: req.generationId,
@@ -201,7 +207,7 @@ runIfDb('5.5 Review · Runtime cancellation（非 External fake / barrier race /
     // 无 mock server；app 各自 close。
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -332,7 +338,8 @@ runIfDb('5.5 Review · Runtime cancellation（非 External fake / barrier race /
     const genId = (res.json() as { generation: { generation_id: string } }).generation.generation_id;
 
     // fake 已创建 outbound run 并卡在 mid-stream（started + message.started 已发）
-    await waitFor(() => fake.outboundRuns === 1);
+    await waitFor(() => fake.midStreamReached === 1);
+    expect(fake.outboundRuns).toBe(1);
     expect(fake.activeRuns.size).toBe(1);
 
     // abort CAS 赢 → cancel run control + 对**同一实例** fake.abort() → 该 run 的 controller 被取消

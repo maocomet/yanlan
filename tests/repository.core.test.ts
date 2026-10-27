@@ -61,7 +61,7 @@ runIfDb('4.6-A · Core Repositories（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   describe('ActorRepository', () => {

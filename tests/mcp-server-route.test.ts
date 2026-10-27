@@ -60,7 +60,7 @@ runIfDb('6.4 · MCP Server 管理 API（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {
@@ -105,7 +105,8 @@ runIfDb('6.4 · MCP Server 管理 API（chat_backend_test）', () => {
       status: 'disconnected',
       enabled: 1,
     });
-    expect(body.mcp_server.auth_token_ref).toBe(`mcp:sk_${body.mcp_server.id}`);
+    expect(body.mcp_server.auth_token_ref).toBeUndefined();
+    expect(body.mcp_server.credential_available).toBe(true);
     expect(JSON.stringify(body)).not.toContain(FAKE_TOKEN);
     expect(body.mcp_server.auth_token).toBeUndefined();
 
@@ -195,7 +196,7 @@ runIfDb('6.4 · MCP Server 管理 API（chat_backend_test）', () => {
     expect((await new MCPServerRepository(t.db).findById(id))?.status).toBe('connected');
   });
 
-  it('白名单：transport=sse/stdio、auth_type=oauth → 400', async () => {
+  it('白名单：transport=sse/stdio → 400；oauth 可创建但不接受调用方 token', async () => {
     const app = await makeApp();
     for (const transport of ['sse', 'stdio']) {
       const res = await app.inject({
@@ -212,7 +213,15 @@ runIfDb('6.4 · MCP Server 管理 API（chat_backend_test）', () => {
       headers: AUTH,
       payload: { name: 'm-oauth', url: 'http://x', auth_type: 'oauth' },
     });
-    expect(oauth.statusCode).toBe(400);
+    expect(oauth.statusCode).toBe(201);
+    expect(oauth.json().mcp_server).toMatchObject({ auth_type: 'oauth', needs_authorization: true, credential_available: false });
+    const oauthWithToken = await app.inject({
+      method: 'POST',
+      url: '/api/v1/mcp-servers',
+      headers: AUTH,
+      payload: { name: 'm-oauth-token', url: 'http://x', auth_type: 'oauth', auth_token: FAKE_TOKEN },
+    });
+    expect(oauthWithToken.statusCode).toBe(400);
   });
 
   it('name 冲突 → 409；不存在 → 404', async () => {

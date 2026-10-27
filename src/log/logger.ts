@@ -8,6 +8,10 @@ import { SERVICE_NAME, SERVICE_VERSION } from '../types/build.js';
  */
 export const REDACT_PATHS = [
   'req.headers.authorization',
+  // v0.2 Gate 6 §8.3：会话 cookie 是敏感凭证，日志不得出现明文（HttpOnly 只挡浏览器 JS，不挡日志）。
+  'req.headers.cookie',
+  'set-cookie',
+  '*.set-cookie',
   'res.headers',
   'secret',
   '*.secret',
@@ -30,6 +34,12 @@ export function loggerOptions(config: Pick<AppConfig, 'logLevel' | 'logRedact'>)
   const opts: LoggerOptions = {
     level: config.logLevel,
     base: { service: SERVICE_NAME, version: SERVICE_VERSION },
+    serializers: {
+      req: (req: { method?: string; url?: string; headers?: Record<string, unknown> }) => ({
+        method: req.method, url: req.url?.split('?')[0],
+        // OAuth callback codes/state and custom-header values never enter request logs.
+      }),
+    },
   };
   if (config.logRedact) {
     opts.redact = { paths: REDACT_PATHS, censor: '***' };

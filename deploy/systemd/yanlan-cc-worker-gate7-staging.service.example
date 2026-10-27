@@ -1,0 +1,52 @@
+[Unit]
+Description=Yanlan Claude Code Worker (Gate 7 staging)
+After=network-online.target yanlan-gate7-staging.service systemd-tmpfiles-setup.service
+BindsTo=yanlan-gate7-staging.service
+PartOf=yanlan-gate7-staging.service
+
+[Service]
+Type=simple
+User=claude
+Group=yanlan
+WorkingDirectory=/opt/yanlan/staging-current
+ExecStartPre=/usr/bin/curl --silent --show-error --output /dev/null --max-time 2 --unix-socket /run/yanlan-gate7/tool-runtime.sock http://localhost/healthz
+ExecStartPre=/usr/bin/install -d -o claude -g yanlan -m 0700 /var/lib/yanlan-cc/workspace /var/lib/yanlan-cc/private /var/lib/yanlan-cc/.claude
+ExecStart=/opt/yanlan/runtime/node/bin/node /opt/yanlan/staging-current/dist/cc-worker/main.js
+Restart=on-failure
+RestartSec=3
+UMask=0007
+
+Environment=CC_WORKER_SOCKET=/run/yanlan-gate7/cc-worker.sock
+Environment=YANLAN_TOOL_RUNTIME_SOCKET=/run/yanlan-gate7/tool-runtime.sock
+Environment=CLAUDE_BINARY=/opt/yanlan/runtime/claude/2.1.236/claude
+Environment=CC_WORKDIR=/var/lib/yanlan-cc/workspace
+Environment=YANLAN_MCP_CONFIG=/etc/yanlan/claude-mcp.gate7-staging.json
+Environment=CC_PRIVATE_TEMP_DIR=/var/lib/yanlan-cc/private
+Environment=CLAUDE_CODE_VERSION=2.1.236
+Environment=CC_WORKER_VERSION=0.2-gate7-r3-staging
+Environment=CC_QUOTA_ENDPOINT_ENABLED=0
+Environment=DISABLE_AUTOUPDATER=1
+Environment=DISABLE_UPDATES=1
+Environment=PATH=/opt/yanlan/runtime/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/yanlan-cc
+Environment=CLAUDE_CONFIG_DIR=/var/lib/yanlan-cc/.claude
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=localhost,127.0.0.1
+EnvironmentFile=/etc/yanlan/cc-worker-gate7-staging.secret.env
+StateDirectory=yanlan-cc
+StateDirectoryMode=0700
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/yanlan-gate7 /var/lib/yanlan-cc
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=256
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

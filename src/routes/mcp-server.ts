@@ -1,10 +1,19 @@
+import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository } from '../repository/index.js';
+import {
+  AuditLogRepository,
+  MCPServerRepository,
+  SyncTombstoneRepository,
+} from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { MCP_AUTH_TYPES, MCP_TRANSPORTS, type McpServerSecretService, type MCPToolDiscoveryService } from '../mcp/index.js';
 import { toMcpServerDto } from './dto.js';
+import type { McpOAuthService } from '../mcp/oauth.js';
 
 export interface McpServerRouteDeps {
+  tx: TransactionManager;
   service: McpServerSecretService;
   auditRepo: AuditLogRepository;
   /**
@@ -13,6 +22,14 @@ export interface McpServerRouteDeps {
    * 缺省未提供（测试未覆盖 discovery 的场景）→ 不注册 refresh 端点、PATCH 不触发刷新。
    */
   discovery?: MCPToolDiscoveryService;
+  /** v0.2 Gate 6 §8.4：MCP Server 变更/测试 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
+  /**
+   * v0.2 Gate 6 R3-1：DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
+   * 生产不提供。
+   */
+  testHooks?: { beforeCommit?: () => Promise<void> };
+  oauth?: McpOAuthService;
 }
 
 const STATUSES = ['disconnected', 'connected', 'error'] as const;
@@ -30,6 +47,84 @@ const STATUSES = ['disconnected', 'connected', 'error'] as const;
  * 写操作记 AuditLog（DTO 无 Secret）。
  */
 export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRouteDeps): void {
+  app.post('/api/v1/mcp-servers/:id/oauth/discover', async req => {
+    if (!deps.oauth) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const { id } = req.params as { id: string };
+    const server = await deps.service.findById(id);
+    if (!server) throw new AppError('not_found', { message: 'mcp_server not found' });
+    const rows = await deps.tx.tx(client => client.execute(sql`SELECT names FROM mcp_headers_v03 WHERE server_id=${id}`));
+    if (JSON.stringify(rows.rows[0]?.names ?? []).toLowerCase().includes('authorization')) return { discovery: { state: 'manual', can_authorize: false, message: '保留现有 Authorization 请求头认证' } };
+    return { discovery: await deps.oauth.discover(server) };
+  });
+  app.post('/api/v1/mcp-servers/:id/oauth/configure', async req => {
+    const { id } = req.params as { id: string };
+    await deps.tx.tx(async client => {
+      await client.execute(sql`SELECT id FROM mcp_server WHERE id=${id} FOR UPDATE`);
+      const repo = new MCPServerRepository(client), server = await repo.findById(id);
+      if (!server) throw new AppError('not_found', { message: 'mcp_server not found' });
+      if (!deps.oauth) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+      deps.oauth.validateConfiguration(server);
+      if (server.authType === 'oauth') return;
+      if (server.authType !== 'none' || server.authTokenRef !== null)
+        throw new AppError('invalid_state', { message: 'existing credential cannot be replaced', userMessage: '已有独立认证凭据，请新建 OAuth 连接' });
+      const rows = await client.execute(sql`SELECT names FROM mcp_headers_v03 WHERE server_id=${id}`);
+      if (JSON.stringify(rows.rows[0]?.names ?? []).toLowerCase().includes('authorization'))
+        throw new AppError('validation_error', { message: 'Authorization header conflicts with OAuth', userMessage: '请先移除自定义 Authorization 请求头，再使用 OAuth' });
+      await repo.update(id, { authType: 'oauth', status: 'disconnected' });
+      await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.configure', targetType: 'mcp_server', targetId: id, after: { auth_type: 'oauth' }, requestId: req.id, ip: req.ip });
+    });
+    deps.discovery?.unregisterServer(id);
+    deps.syncNotifier?.bump();return { authorization: { needs_authorization: true } };
+  });
+  app.post('/api/v1/mcp-servers/:id/oauth/start', async (req) => {
+    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const { id } = req.params as { id: string };
+    const userKey = (req as unknown as { deviceSession?: { userId?: string } }).deviceSession?.userId ?? 'single-user-admin';
+    const result = await deps.oauth.start(id, userKey);
+    await deps.auditRepo.create({
+      actor: 'user',
+      action: 'mcp_oauth.start',
+      targetType: 'mcp_server',
+      targetId: id,
+      after: { status: 'authorization_pending' },
+      requestId: req.id,
+      ip: req.ip,
+    });
+    return { authorization: { url: result.authorizationUrl, expires_at: result.expiresAt.toISOString() } };
+  });
+  app.get('/api/v1/mcp-oauth/callback', async (req, reply) => {
+    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const query = req.query as { state?: string; code?: string; error?: string };
+    if (typeof query.state !== 'string' || query.state === '') throw new AppError('forbidden', { message: 'OAuth state 缺失' });
+    await deps.oauth.callback({ state: query.state, code: query.code, error: query.error }, { requestId: req.id, ip: req.ip });
+    reply.header('cache-control', 'no-store');
+    reply.header('referrer-policy', 'no-referrer');
+    if (!req.headers.accept?.includes('text/html')) return { authorization: { status: 'connected' } };
+    reply.type('text/html; charset=utf-8');
+    return '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><title>认证完成</title><p>OAuth 认证已完成。请关闭此页，返回檐岚继续。</p></html>';
+  });
+  app.get('/api/v1/mcp-servers/:id/oauth/status', async (req) => {
+    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const { id } = req.params as { id: string };
+    const server = await deps.service.findById(id);
+    if (server === undefined) throw new AppError('not_found', { message: 'mcp_server not found' });
+    const status = await deps.oauth.status(server);
+    return {
+      authorization: {
+        needs_authorization: status.needsAuthorization,
+        can_authorize: deps.oauth.configurationReady(server),
+        connected: status.connected,
+        expiry_available: status.expiryAvailable,
+        error_category: status.errorCategory ?? null,
+      },
+    };
+  });
+  app.post('/api/v1/mcp-servers/:id/oauth/revoke', async (req) => {
+    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const { id } = req.params as { id: string };
+    await deps.oauth.revoke(id, { requestId: req.id, ip: req.ip });
+    return { authorization: { status: 'needs_authorization' } };
+  });
   app.post(
     '/api/v1/mcp-servers',
     {
@@ -78,6 +173,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { mcp_server: toMcpServerDto(row) };
     },
@@ -137,6 +233,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       }
       const enabled =
         typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1;
+      if (enabled === false) deps.oauth?.invalidateServer(id);
       const row = await deps.service.update(id, {
         name: body.name,
         description: body.description,
@@ -170,32 +267,45 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { mcp_server: toMcpServerDto(row!), ...(refresh !== undefined ? { refresh } : {}) };
     },
   );
 
+  // R3-1：删除 + tombstone + audit 同一事务原子完成（findById → delete → record → audit），
+  // 任一失败整体回滚（不留下「实体已删除但无 tombstone」的永久不同步）；commit 后才
+  // discovery.unregister + syncNotifier.bump + 204。tombstone 用 tx client 构造（必写，非可选）。
   app.delete('/api/v1/mcp-servers/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const existing = await deps.service.findById(id);
-    if (existing === undefined) {
-      throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
-    }
-    await deps.service.delete(id);
-    // 6.5 B2：硬删除后从 Registry 可调用集合移除其 handler / 会话（冻结 snapshot 的执行经 executor
+    deps.oauth?.invalidateServer(id);
+    await deps.tx.tx(async (client) => {
+      const mcpRepo = new MCPServerRepository(client);
+      const existing = await mcpRepo.findById(id);
+      if (existing === undefined) {
+        throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
+      }
+      await mcpRepo.delete(id);
+      await new SyncTombstoneRepository(client).record('mcp_server', id);
+      await new AuditLogRepository(client).create({
+        actor: 'user',
+        action: 'mcp_server.delete',
+        targetType: 'mcp_server',
+        targetId: id,
+        before: toMcpServerDto(existing),
+        requestId: req.id,
+        ip: req.ip,
+      });
+      // 失败注入钩子：抛错 → 整体回滚（delete + tombstone + audit 都不落库）。
+      await deps.testHooks?.beforeCommit?.();
+      return existing;
+    });
+    // commit 后：6.5 B2 Registry 移除 handler / 会话（冻结 snapshot 的执行经 executor
     // kind-aware not-found + lifecycle FK guard 归一化为 mcp_error，不崩溃）。
     if (deps.discovery !== undefined) {
       deps.discovery.unregisterServer(id);
     }
-    await deps.auditRepo.create({
-      actor: 'user',
-      action: 'mcp_server.delete',
-      targetType: 'mcp_server',
-      targetId: id,
-      before: toMcpServerDto(existing),
-      requestId: req.id,
-      ip: req.ip,
-    });
+    deps.syncNotifier?.bump();
     reply.code(204);
     return reply.send();
   });
@@ -212,6 +322,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       mcp_server: toMcpServerDto(server),
@@ -237,6 +348,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       requestId: req.id,
       ip: req.ip,
     });
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       mcp_server: server === undefined ? null : toMcpServerDto(server),

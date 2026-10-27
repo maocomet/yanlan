@@ -1,0 +1,59 @@
+name: Unified Skill library v1
+on:
+  push:
+    branches: ['codex/yanlan-unified-skills-v1']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: unified-skills-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_skills_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_skills_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_skills_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_skills_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint && npm run typecheck && npm run build && npm run build:scripts
+      - name: Verify isolated migration and reapplication
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const url=new URL(process.env.TEST_DATABASE_URL);
+          if(url.hostname!=='127.0.0.1'||url.pathname!=='/yanlan_skills_test')throw Error('Unsafe test database');
+          const p=new pg.Pool({connectionString:url.href});
+          try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      - name: Full isolated empty and legacy upgrade verification
+        run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - run: npx vitest run tests/verify-migrations.unit.test.ts tests/schema.test.ts tests/skills-package.test.ts tests/skills-github.test.ts tests/skills.db.test.ts tests/skills-cc.db.test.ts tests/release-upgrade-rollback.db.test.ts tests/cc-upgrade-context.db.test.ts tests/context-continuity.db.test.ts tests/generation-retry.test.ts tests/context-budget.test.ts tests/tool-set.test.ts tests/cc-worker-server.test.ts tests/cc-worker-protocol.test.ts tests/mcp-bridge-service.test.ts tests/mcp-bridge-stdio.test.ts tests/memory-integrity.db.test.ts tests/memory-snapshot.db.test.ts tests/conversation-purge.db.test.ts tests/agent-delete.db.test.ts tests/v03-integration.test.ts
+      - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
+      - run: npx playwright install chromium
+      - name: Real backend Skill management browser acceptance
+        run: node tests/browser/skills.browser.mjs
+      - name: Existing chat, diagnostics and splash regression
+        run: node ui/diary/browser.test.mjs && node ui/diary/diagnostics-browser.test.mjs && node ui/diary/splash-browser.test.mjs
+      - name: Check Android bundled resources and JS bridge policy without building or publishing an APK
+        run: npm ci --ignore-scripts && npm run assets && npm test
+        working-directory: apps/android-client

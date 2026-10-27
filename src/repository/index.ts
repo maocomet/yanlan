@@ -37,6 +37,12 @@ export { ToolCallRepository } from './tool-call.js';
 export type { ToolCallRow, ToolCallNew, ToolCallStatus } from './tool-call.js';
 export { ProviderConnectionRepository } from './provider-connection.js';
 export type { ProviderConnectionRow, ProviderConnectionNew } from './provider-connection.js';
+export { ProviderModelRepository } from './provider-model.js';
+export type {
+  ProviderModelRow,
+  ProviderModelNew,
+  ProviderModelUpsertInput,
+} from './provider-model.js';
 export { RuntimeConfigRepository } from './runtime-config.js';
 export type { RuntimeConfigRow, RuntimeConfigNew } from './runtime-config.js';
 export { MCPServerRepository } from './mcp-server.js';
@@ -53,3 +59,37 @@ export { AuditLogRepository } from './audit-log.js';
 export type { AuditLogRow, AuditLogCreateInput } from './audit-log.js';
 export { IdempotencyRecordRepository } from './idempotency-record.js';
 export type { IdempotencyRecordRow, IdempotencyRecordCreateInput } from './idempotency-record.js';
+
+// 4.6-C v0.2 Gate 3 附件
+export { AttachmentAssetRepository } from './attachment-asset.js';
+export type { AttachmentAssetRow, AttachmentAssetNew, AttachmentAssetCreate } from './attachment-asset.js';
+export { MessageAttachmentRepository } from './message-attachment.js';
+export type { MessageAttachmentRow, MessageAttachmentNew } from './message-attachment.js';
+export { AttachmentDerivativeRepository } from './attachment-derivative.js';
+export type {
+  AttachmentDerivativeRow,
+  AttachmentDerivativeNew,
+  AttachmentDerivativeCreate,
+} from './attachment-derivative.js';
+export { GenerationAttachmentLinkRepository } from './generation-attachment-link.js';
+export type {
+  GenerationAttachmentLinkRow,
+  GenerationAttachmentLinkNew,
+  AttachmentLinkDirection,
+} from './generation-attachment-link.js';
+
+// 4.6-D v0.2 Gate 6 账号 / 设备会话 / 共享偏好
+export { UserAccountRepository } from './user-account.js';
+export type { UserAccountRow, UserAccountNew } from './user-account.js';
+export { DeviceSessionRepository } from './device-session.js';
+export type { DeviceSessionRow, DeviceSessionNew } from './device-session.js';
+export { UserPreferencesRepository } from './user-preferences.js';
+export type { UserPreferencesRow, UserPreferencesNew } from './user-preferences.js';
+export { SyncTombstoneRepository } from './sync-tombstone.js';
+export type { SyncTombstoneRow, SyncTombstoneNew } from './sync-tombstone.js';
+
+// 4.6-E v0.2 Gate 7 Claude Code session / run audit
+export { CcSessionBindingRepository } from './cc-session-binding.js';
+export type { CcSessionBindingRow, CcSessionBindingNew } from './cc-session-binding.js';
+export { CcGenerationRunRepository } from './cc-generation-run.js';
+export type { CcGenerationRunRow, CcGenerationRunNew } from './cc-generation-run.js';

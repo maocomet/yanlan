@@ -1,0 +1,54 @@
+{
+  "baseline_commit": "effcf85",
+  "original_dependencies": true,
+  "test_scope": "same 8 files that failed in expanded CI",
+  "total": 39,
+  "passed": 28,
+  "failed": 11,
+  "failures": [
+    {
+      "file": "gate4b-provider-multimodal.e2e.test.ts",
+      "title": "DeepSeek 不支持图片 → 本地 422 unsupported_attachment，上游调用 0"
+    },
+    {
+      "file": "glm-lifecycle.test.ts",
+      "title": "GLM 特有敏感拦截：finish_reason=sensitive → generation.error(provider_error)；部分消息保留；无 usage"
+    },
+    {
+      "file": "glm-tool-call.test.ts",
+      "title": "B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、累积文本正常 completed"
+    },
+    {
+      "file": "mcp-generic-compat.test.ts",
+      "title": "A. 通用兼容矩阵全链路：任意名称/URL + bearer auth 经 SecretStore → 发现缓存 → ToolRegistry(mcp) → tools/call → 回灌 → 最终回复落库"
+    },
+    {
+      "file": "mcp-tool-lifecycle.test.ts",
+      "title": "A. 完整链路：刷新发现 → 声明冻结（含元数据）→ OpenRouter 工具循环 → MCP tools/call → tool_call 行 mcp 归属 → completed"
+    },
+    {
+      "file": "mcp-tool-lifecycle.test.ts",
+      "title": "A2. 正式 repository/service 快照：同 Agent enabled echo 冻结；错误 Agent、disabled link/server 与未提交状态 fail-closed"
+    },
+    {
+      "file": "openrouter-tool-call.test.ts",
+      "title": "B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、累积文本正常 completed（不静默丢弃）"
+    },
+    {
+      "file": "search-tool-lifecycle.test.ts",
+      "title": "全链路：enabled 搜索配置 → web_search 声明 → 执行 → 结构化结果落 tool_call → generation.completed"
+    },
+    {
+      "file": "search-tool-lifecycle.test.ts",
+      "title": "搜索配置 enabled=0 → web_search 不进工具集、无工具执行（fail-closed）"
+    },
+    {
+      "file": "tool-loop-lifecycle.test.ts",
+      "title": "工具集冻结 + 执行闭环：snapshot.tools → request.tools → Mock tool-loop → tool_call 行 completed → generation.completed"
+    },
+    {
+      "file": "tool-loop-lifecycle.test.ts",
+      "title": "能力门禁关闭（capabilities.tools=false）：不注入 request.tools（wire 无 tools 字段）"
+    }
+  ]
+}

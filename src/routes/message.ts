@@ -1,20 +1,65 @@
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
+  AttachmentAssetRepository,
   ConversationRepository,
+  MessageAttachmentRepository,
   MessageRepository,
   MessageRevisionRepository,
+  type AttachmentAssetRow,
   type MessageRow,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toMessageDto, toRevisionDto } from './dto.js';
+import { requireSession } from './session-guard.js';
 
 export interface MessageRouteDeps {
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   revisionRepo: MessageRevisionRepository;
   tx: TransactionManager;
+  /** v0.2 Gate 3b：消息附件关联（attachment_ids 事务写入 + 消息列表 attachments 装载）。 */
+  messageAttachmentRepo: MessageAttachmentRepository;
+  /** v0.2 Gate 3b：attachment_ids 存在性/状态校验 + 消息列表附件元数据。 */
+  assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：消息变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
+  /** Tests only: deterministic attach-vs-delete lock interleavings. */
+  attachmentMutationTestHooks?: {
+    beforeAssetLocks?: (attachmentIds: string[]) => Promise<void>;
+    afterAssetLocks?: (attachmentIds: string[]) => Promise<void>;
+  };
+}
+
+/** 消息写入入参：content 与 attachment_ids 至少其一（Gate 3b §4.3）。 */
+export interface AppendMessageInput {
+  content?: string;
+  attachmentIds?: string[];
+}
+
+/** 批量装载消息的附件元数据（一次性，避免 N+1）；无关联 → 空数组。 */
+export async function loadAttachmentsByMessages(
+  deps: Pick<MessageRouteDeps, 'messageAttachmentRepo' | 'assetRepo'>,
+  messages: MessageRow[],
+): Promise<Map<string, AttachmentAssetRow[]>> {
+  const map = new Map<string, AttachmentAssetRow[]>();
+  if (messages.length === 0) return map;
+  const links = await deps.messageAttachmentRepo.listByMessages(messages.map((m) => m.id));
+  if (links.length === 0) return map;
+  const assetIds = [...new Set(links.map((l) => l.attachmentId))];
+  const assets = await deps.assetRepo.listByIds(assetIds);
+  const assetMap = new Map(assets.map((a) => [a.id, a]));
+  for (const m of messages) {
+    const atts = links
+      .filter((l) => l.messageId === m.id)
+      .sort((a, b) => a.ordinal - b.ordinal)
+      .map((l) => assetMap.get(l.attachmentId))
+      .filter((a): a is AttachmentAssetRow => a !== undefined);
+    map.set(m.id, atts);
+  }
+  return map;
 }
 
 /**
@@ -22,21 +67,50 @@ export interface MessageRouteDeps {
  * - 事务内先锁 conversation 行（`SELECT ... FOR UPDATE`），再取 `MAX(seq)+1`，
  *   保证单条与 batch 并发时不会读到同一 next seq（第三关 §5.9）；
  * - `last_message_at` 与消息写入同事务更新（第三关 §5.6）；
+ * - Gate 3b：attachment_ids 存在性/权限域（status<>deleted）/ 状态校验与消息落库 +
+ *   message_attachment 关联**同一事务**原子完成（防并发软删竞态——校验与落库同连接）；
+ * - content 与 attachment_ids 不得同时为空；content 为空时（纯附件消息）落 `content=''`；
  * - 只落库，不触发生成（触发在 5.3）。
  */
 async function appendUserMessages(
-  deps: Pick<MessageRouteDeps, 'tx'>,
+  deps: Pick<MessageRouteDeps, 'tx' | 'attachmentMutationTestHooks'>,
   conversationId: string,
-  contents: string[],
+  inputs: AppendMessageInput[],
+  ownerUserId?: string,
 ): Promise<MessageRow[]> {
-  const nonEmpty = contents.filter((c) => c.trim() !== '');
-  if (nonEmpty.length === 0) {
-    throw new AppError('validation_error', { message: 'messages 至少包含一条非空 content' });
+  const normalized = inputs.map((inp) => ({
+    content: inp.content?.trim() ?? '',
+    attachmentIds: [...new Set(inp.attachmentIds ?? [])],
+  }));
+  if (normalized.some((n) => n.content === '' && n.attachmentIds.length === 0)) {
+    throw new AppError('validation_error', { message: 'content 与 attachment_ids 至少其一' });
   }
 
   return deps.tx.tx(async (client) => {
     const convRepo = new ConversationRepository(client);
     const msgRepo = new MessageRepository(client);
+    const assetRepo = new AttachmentAssetRepository(client);
+    const linkRepo = new MessageAttachmentRepository(client);
+
+    const flatIds = [...new Set(normalized.flatMap((n) => n.attachmentIds))].sort();
+    // 全局锁序：attachment_asset(id 升序) → conversation → message_attachment。
+    // delete 只持 attachment 锁后检查引用，因此 attach-vs-delete 不再有 TOCTOU。
+    if (flatIds.length > 0 && ownerUserId === undefined) {
+      throw new AppError('session_invalid', { message: 'attachment message requires device session' });
+    }
+    if (flatIds.length > 0) await deps.attachmentMutationTestHooks?.beforeAssetLocks?.(flatIds);
+    const assets = flatIds.length === 0 ? [] : await assetRepo.listByIdsForUpdate(flatIds);
+    if (flatIds.length > 0) await deps.attachmentMutationTestHooks?.afterAssetLocks?.(flatIds);
+    const assetMap = new Map(assets.map((a) => [a.id, a]));
+    for (const id of flatIds) {
+      const asset = assetMap.get(id);
+      if (asset === undefined || asset.ownerUserId !== ownerUserId || asset.status !== 'ready') {
+        throw new AppError('attachment_not_found', {
+          message: `attachment unavailable: ${id}`,
+          userMessage: '附件不存在、尚未就绪或不属于当前账号',
+        });
+      }
+    }
 
     const conv = await convRepo.lockById(conversationId);
     if (conv === undefined) {
@@ -51,10 +125,12 @@ async function appendUserMessages(
       });
     }
 
+    // 校验所有 attachment_ids：存在 + 未被软删（同一事务内，与落库同连接，防并发删除竞态）。
     const base = await msgRepo.nextConversationSeq(conversationId);
     const now = new Date();
     const created: MessageRow[] = [];
-    for (let i = 0; i < nonEmpty.length; i += 1) {
+    for (let i = 0; i < normalized.length; i += 1) {
+      const n = normalized[i]!;
       const row = await msgRepo.create({
         id: ulid(),
         conversationId,
@@ -62,10 +138,20 @@ async function appendUserMessages(
         authorKind: 'user',
         role: 'user',
         contentType: 'text',
-        content: nonEmpty[i]!,
+        content: n.content,
         status: 'complete',
         createdAt: now,
       });
+      for (let ordinal = 0; ordinal < n.attachmentIds.length; ordinal += 1) {
+        await linkRepo.create({
+          id: ulid(),
+          createdAt: now,
+          messageId: row.id,
+          attachmentId: n.attachmentIds[ordinal]!,
+          ordinal,
+          role: 'user',
+        });
+      }
       created.push(row);
     }
 
@@ -76,9 +162,12 @@ async function appendUserMessages(
 
 /**
  * 消息 API（第三关 §5.7 / 顺序书 5.1 · 输入侧）：
- * - POST 单条（幂等 201，`{ content }`，author_kind=user，seq 自动分配，只落库不触发生成）；
- * - POST `messages:batch`（幂等、原子写入、seq 连续递增，与单条共享同一锁语义）；
- * - GET 分页（API newest-first，游标按 conversation_seq；软删消息仍返回并携带 deleted_at）；
+ * - POST 单条（幂等 201，`{ content?, attachment_ids? }`，author_kind=user，seq 自动分配，
+ *   只落库不触发生成；content 与 attachment_ids 至少其一）；
+ * - POST `messages:batch`（幂等、原子写入、seq 连续递增，与单条共享同一锁语义；
+ *   逐条支持 content?/attachment_ids?）；
+ * - GET 分页（API newest-first，游标按 conversation_seq；软删消息仍返回并携带 deleted_at；
+ *   每条消息携带 attachments 元数据数组）；
  * - DELETE 软删（历史 API 仍返回该消息 + deleted_at；由 5.2 ContextAssembler 排除出未来上下文）；
  * - GET /api/v1/messages/:mid/revisions（只读修订历史）。
  */
@@ -90,19 +179,28 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       schema: {
         body: {
           type: 'object',
-          required: ['content'],
           additionalProperties: false,
-          properties: { content: { type: 'string', minLength: 1 } },
+          properties: {
+            content: { type: 'string' },
+            attachment_ids: {
+              type: 'array',
+              maxItems: 20,
+              items: { type: 'string', minLength: 1, maxLength: 64 },
+            },
+          },
         },
       },
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const body = req.body as { content: string };
-      const [message] = await appendUserMessages(deps, id, [body.content]);
+      const body = req.body as { content?: string; attachment_ids?: string[] };
+      const ownerUserId = (body.attachment_ids?.length ?? 0) > 0 ? requireSession(req).userId : undefined;
+      const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }], ownerUserId);
+      const attachments = await loadAttachmentsByMessages(deps, [message!]);
       req.idemResourceId = message!.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
-      return { message: toMessageDto(message!) };
+      return { message: toMessageDto(message!, attachments.get(message!.id) ?? []) };
     },
   );
 
@@ -124,9 +222,15 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
               maxItems: 100,
               items: {
                 type: 'object',
-                required: ['content'],
                 additionalProperties: false,
-                properties: { content: { type: 'string', minLength: 1 } },
+                properties: {
+                  content: { type: 'string' },
+                  attachment_ids: {
+                    type: 'array',
+                    maxItems: 20,
+                    items: { type: 'string', minLength: 1, maxLength: 64 },
+                  },
+                },
               },
             },
           },
@@ -135,15 +239,22 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const body = req.body as { messages: Array<{ content: string }> };
+      const body = req.body as { messages: Array<{ content?: string; attachment_ids?: string[] }> };
+      const ownerUserId = body.messages.some((m) => (m.attachment_ids?.length ?? 0) > 0) ? requireSession(req).userId : undefined;
       const created = await appendUserMessages(
         deps,
         id,
-        body.messages.map((m) => m.content),
+        body.messages.map((m) => ({ content: m.content, attachmentIds: m.attachment_ids })),
+        ownerUserId,
       );
+      const attachments = await loadAttachmentsByMessages(deps, created);
       req.idemResourceId = created[0]!.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
-      return { messages: created.map(toMessageDto), count: created.length };
+      return {
+        messages: created.map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
+        count: created.length,
+      };
     },
   );
 
@@ -161,7 +272,12 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       cursor: query.cursor,
       includeDeleted: true,
     });
-    return { messages: page.items.map(toMessageDto), next_cursor: page.next_cursor };
+    const attachments = await loadAttachmentsByMessages(deps, page.items);
+    const usage = await deps.messageRepo.usageForMessages(page.items.map(m=>m.id));
+    return {
+      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id)})),
+      next_cursor: page.next_cursor,
+    };
   });
 
   app.delete('/api/v1/conversations/:id/messages/:mid', async (req) => {
@@ -182,7 +298,11 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       return { message: toMessageDto(msg) }; // 幂等软删：已删返回当前状态
     }
     const deleted = await deps.messageRepo.softDelete(mid);
-    return { message: toMessageDto(deleted!) };
+    const attachments = await loadAttachmentsByMessages(deps, [deleted!]);
+    // 同步 watermark：消息软删推进会话 updated_at。
+    await deps.conversationRepo.touch(deleted!.conversationId);
+    deps.syncNotifier?.bump();
+    return { message: toMessageDto(deleted!, attachments.get(mid) ?? []) };
   });
 
   app.get('/api/v1/messages/:mid/revisions', async (req) => {

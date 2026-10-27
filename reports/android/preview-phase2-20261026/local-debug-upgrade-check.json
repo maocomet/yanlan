@@ -1,0 +1,8 @@
+{
+  "application_id": "im.maomao.yanlan.debug",
+  "previous_version_code": 2,
+  "version_code": 3,
+  "certificate_sha256": "78e5038c3361abcab3abcece6041da7a8711386ff9e1c46eab878f9d5facbf6b",
+  "static_upgrade_compatible": true,
+  "installed_data_retention_verified": false
+}
