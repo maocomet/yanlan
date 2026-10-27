@@ -1,3 +1,4 @@
+import { isCancelledSend } from '../chat/pending-send.js';
 import type { MessageRepository, MessageRow } from '../repository/index.js';
 
 /**
@@ -28,9 +29,9 @@ export class TriggerSelector {
     if (explicitMessageIds !== undefined && explicitMessageIds.length > 0) {
       const rows = await this.deps.messages.listByIds(explicitMessageIds);
       return rows
-        .filter((r) => r.conversationId === conversationId && r.authorKind === 'user' && r.deletedAt === null)
+        .filter((r) => r.conversationId === conversationId && r.authorKind === 'user' && r.deletedAt === null && !isCancelledSend(r.sourceEvent))
         .sort((a, b) => a.conversationSeq - b.conversationSeq);
     }
-    return this.deps.messages.listUnansweredUserMessages(conversationId);
+    return (await this.deps.messages.listUnansweredUserMessages(conversationId)).filter(r => !isCancelledSend(r.sourceEvent));
   }
 }

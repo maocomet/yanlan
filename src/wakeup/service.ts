@@ -1,3 +1,4 @@
+import { hasPendingUserSend } from '../chat/pending-send.js';
 import { sql } from "drizzle-orm";
 import type { Database, DbClient } from "../db/db.js";
 import { AppError } from "../errors/AppError.js";
@@ -417,14 +418,7 @@ export class WakeupService {
       (runtime.capabilities as Record<string, unknown>)?.tools === false
     )
       return "runtime_unavailable";
-    if (
-      (
-        await db.execute(
-          sql`SELECT m.id FROM message m WHERE m.conversation_id=${r.conversation_id} AND m.author_kind='user' AND m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM generation_message_link l WHERE l.message_id=m.id AND l.is_trigger) LIMIT 1`,
-        )
-      ).rows.length
-    )
-      return "chat_busy";
+    if (await hasPendingUserSend(db,r.conversation_id)) return "chat_busy";
     if (inQuiet(r.config, now)) return "quiet_hours";
     const [start, end] = dayBounds(r.config, now);
     const count = (

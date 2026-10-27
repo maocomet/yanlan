@@ -40,6 +40,7 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
   await vi.waitFor(async()=>expect((await t.pool.query("SELECT id FROM rotation_task_v1 WHERE mode='auto'")).rows.length).toBe(1));
   if(unsafe)await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fictional-changed-config',conv.id]);
   const before=await new CcSessionBindingRepository(t.db).findByConversation(conv.id);
+  const originalSkill=await skills.resource(user.id,skill.id,'SKILL.md');
   await getRotationRunner(app)!.tick();
   const task=(await t.pool.query("SELECT * FROM rotation_task_v1 WHERE mode='auto'")).rows[0];expect(task.status,JSON.stringify(task.events)).toBe('completed');
   const maintenance=wires.find(w=>w.system_prompt.includes('[后台上下文轮换权限]'))!;expect(maintenance).toBeTruthy();expect(maintenance.params.cc_session.mode).toBe(unsafe?'new':'fork');
@@ -49,6 +50,8 @@ it.each([false,true])('automatic Claude maintenance isolates parent and records 
   expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toEqual(before);
   const prompt=selectCcPromptMessages(maintenance.messages,unsafe?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
   expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(unsafe);
+  expect(prompt.at(-1)?.content).toContain('无需再次询问猫猫是否开始');expect(prompt.at(-1)?.content).toContain('可以零提案正常结束');expect(prompt.at(-1)?.content).toContain('fictional skill core');
+  expect(await skills.resource(user.id,skill.id,'SKILL.md')).toBe(originalSkill);
   const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(1);expect(reviews[0].status).toBe('pending');
   await generate('next normal message in same conversation');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');
   await generate('stable epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('resume');

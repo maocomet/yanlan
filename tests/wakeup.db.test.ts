@@ -874,3 +874,21 @@ it('normal chat cannot execute a background wake decision even when its declarat
  expect(rows).toEqual([{status:'failed',error_code:'tool_error'}]);
  expect((await t.pool.query('SELECT count(*)::int n FROM wakeup_run_v1')).rows[0].n).toBe(0);
 });
+
+it('saved cancellation and superseded network failures do not block wakeups, but a genuinely pending latest send does',async()=>{
+ const p=await plan();
+ const pending=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构取消前的消息'})).message;
+ const r=await test(p);
+ await getWakeupRunner(app)!.tick();expect((await s.run(agent,r.id)).reason).toBe('chat_busy');
+ await call('POST','/conversations/'+cid+'/messages/'+pending.id+'/cancel-send',{});
+ // The normal ten-second foreground cooldown remains valid; cancellation must
+ // remove the indefinite chat_busy guard, not bypass that separate protection.
+ expect(await s.eligibility(await s.run(agent,r.id),t.db)).toBe('foreground_priority');
+ await t.pool.query('UPDATE wakeup_conversation_v1 SET pause_until=NULL WHERE conversation_id=$1',[cid]);
+ await t.pool.query("UPDATE wakeup_run_v1 SET available_at=now()-interval '1 second' WHERE id=$1",[r.id]);
+ await getWakeupRunner(app)!.tick();const afterCancel=await s.run(agent,r.id);expect(afterCancel.status,JSON.stringify({reason:afterCancel.reason})).toBe('sent');
+ const orphan=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构网络失败的旧消息'})).message;
+ await chat('虚构已经继续的新消息');
+ const {hasPendingUserSend}=await import('../src/chat/pending-send.js');expect(await hasPendingUserSend(t.db,cid)).toBe(false);
+ expect((await new MessageRepository(t.db).findById(orphan.id))?.deletedAt).toBeNull();
+});

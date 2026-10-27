@@ -196,3 +196,50 @@ it('persists real Worker IPC request counters through the production adapter; un
   const refused=await app.inject({method:'POST',url:'/api/v1/generations/'+id+'/retry',headers:{cookie},payload:{}});expect(refused.statusCode).toBe(409);const next=await chat('fictional resumed session with compaction');await vi.waitFor(async()=>expect((await new GenerationRepository(t.db).findById(next))?.status).toBe('completed'),{timeout:10000});expect(((await new GenerationRepository(t.db).findById(next))?.runtimeSnapshot as RuntimeSnapshot).native_context_usage).toBeUndefined();expect((await measureContext(service,cid))?.source).toBe('server-estimate');expect(await task()).toBeUndefined();
  }finally{await worker.close();}
 });
+
+it('cancelled saved text stays visible but does not enter automatic triggers, rotation, or its epoch basis',async()=>{
+ const pending=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构取消发送保留原文'})).message;
+ const path='/conversations/'+cid+'/messages/'+pending.id+'/cancel-send';
+ expect((await call('POST',path,{})).cancelled).toBe(true);
+ expect((await call('POST',path,{})).cancelled).toBe(true);
+ const raw=await new MessageRepository(t.db).findById(pending.id);expect(raw?.content).toBe('虚构取消发送保留原文');expect(raw?.deletedAt).toBeNull();expect(raw?.hidden).toBe(false);
+ const reject=await app.inject({method:'POST',url:'/api/v1/conversations/'+cid+'/generations',headers:{cookie},payload:{message_ids:[pending.id]}});expect(reject.statusCode).toBe(409);
+ const gen=await seedRound(101000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();
+ const run=await task();expect(run.status).toBe('completed');expect(run.range_snapshot.source_ids).not.toContain(pending.id);
+ expect((await currentEpoch(t.db,cid))?.basis_message_ids).not.toContain(pending.id);
+ expect(run.range_snapshot.rounds.flatMap((r:{messages:{content:string}[]})=>r.messages).some((m:{content:string})=>m.content==='虚构取消发送保留原文')).toBe(false);
+});
+it('an old unsubmitted message cannot freeze rotation after a later successful retry with a new message',async()=>{
+ const abandoned=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构网络断开留下的旧消息'})).message;
+ const gen=await seedRound(101000);await observeCompleted(service,gen);await getRotationRunner(app)!.tick();
+ const run=await task();expect(run.status).toBe('completed');expect(run.range_snapshot.source_ids).not.toContain(abandoned.id);
+ expect((await new MessageRepository(t.db).findById(abandoned.id))?.deletedAt).toBeNull();expect((await currentEpoch(t.db,cid))?.basis_message_ids).not.toContain(abandoned.id);
+});
+it('the latest uncertain send still delays rotation, even after a long delay; explicit cancellation unblocks the same task',async()=>{
+ const gen=await seedRound(101000);await observeCompleted(service,gen);
+ const m=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构仍在提交的消息'})).message;
+ await t.pool.query("UPDATE message SET created_at=now()-interval '2 days' WHERE id=$1",[m.id]);
+ await getRotationRunner(app)!.tick();expect((await task()).status).toBe('waiting');expect((await task()).stage).toBe('waiting_chat_submission');expect(maintenanceCalls).toBe(0);expect(await currentEpoch(t.db,cid)).toBeUndefined();
+ await call('POST','/conversations/'+cid+'/messages/'+m.id+'/cancel-send',{});
+ await t.pool.query("UPDATE rotation_task_v1 SET retry_at=now()-interval '1 second' WHERE id=$1",[(await task()).id]);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+});
+it('cancellation cannot cross conversations or cancel an already linked generation, and requires device authentication',async()=>{
+ const pending=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构权限测试'})).message;
+ const path='/api/v1/conversations/'+cid+'/messages/'+pending.id+'/cancel-send';
+ expect((await app.inject({method:'POST',url:path,payload:{}})).statusCode).toBe(401);
+ expect((await app.inject({method:'POST',url:'/api/v1/conversations/'+otherCid+'/messages/'+pending.id+'/cancel-send',headers:{cookie},payload:{}})).statusCode).toBe(404);
+ const result=await call('POST','/conversations/'+cid+'/generations',{message_ids:[pending.id]});
+ const cancel=await call('POST',path.slice('/api/v1'.length),{});expect(cancel.cancelled).toBe(false);expect(cancel.generation_id).toBe(result.generation.generation_id);
+ expect((await new MessageRepository(t.db).findById(pending.id))?.sourceEvent).toBeNull();
+});
+it('cancellation and creation serialize: either a cancelled message or the original Generation, never both',async()=>{
+ const m=(await call('POST','/conversations/'+cid+'/messages',{content:'虚构取消并发生成'})).message;
+ const [cancel,generate]=await Promise.all([
+  app.inject({method:'POST',url:'/api/v1/conversations/'+cid+'/messages/'+m.id+'/cancel-send',headers:{cookie},payload:{}}),
+  app.inject({method:'POST',url:'/api/v1/conversations/'+cid+'/generations',headers:{cookie},payload:{message_ids:[m.id]}}),
+ ]);
+ expect(cancel.statusCode).toBe(200);
+ const links=(await t.pool.query('SELECT generation_id FROM generation_message_link WHERE message_id=$1 AND is_trigger',[m.id])).rows;
+ if(cancel.json().cancelled){expect(generate.statusCode).toBe(409);expect(links).toHaveLength(0);}
+ else {expect(generate.statusCode).toBe(202);expect(links).toHaveLength(1);expect(cancel.json().generation_id).toBe(links[0].generation_id);}
+});

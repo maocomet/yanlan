@@ -1,3 +1,4 @@
+import{hasPendingUserSend}from'../chat/pending-send.js';
 import{conversationTitles}from'../chat/conversation-title.js';
 import{MAINTENANCE_MESSAGES,AUTO_FAILURE_MESSAGES}from'./diagnostics.js';
 import{sql}from'drizzle-orm';
@@ -78,8 +79,10 @@ export class RotationService{
   return this.db.transaction(async db=>{
    const conv=await new ConversationRepository(db).lockById(t.conversation_id);if(!conv||conv.deletedAt||conv.internalTaskId)throw new AppError('invalid_state',{message:'绑定聊天已不可用'});
    await db.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${t.id} FOR UPDATE`);const owner=await this.task(t.id,db);if(t.lease_token&&owner.lease_token!==t.lease_token)throw new AppError('invalid_state',{message:'整理租约已变化'});
+   if(await hasPendingUserSend(db,conv.id))return null;
    const bounds=t.mode==='midnight'?dayBounds(t.target_day!):undefined;
-   const source=(await db.execute<{id:string;conversation_seq:number;content:string;created_at:Date}>(sql`SELECT id,conversation_seq,content,created_at FROM message WHERE conversation_id=${t.conversation_id} AND role='user' AND deleted_at IS NULL
+   const source=(await db.execute<{id:string;conversation_seq:number;content:string;created_at:Date}>(sql`SELECT m.id,m.conversation_seq,m.content,m.created_at FROM message m WHERE m.conversation_id=${t.conversation_id} AND m.role='user' AND m.deleted_at IS NULL AND NOT m.hidden
+    AND EXISTS(SELECT 1 FROM generation_message_link l WHERE l.message_id=m.id AND l.is_trigger)
     AND (${!bounds} OR (created_at>=${bounds?.start??new Date(0)} AND created_at<${bounds?.end??new Date(0)}))
     AND (${t.mode==='midnight'} OR (conversation_seq>${Number(t.snapshot.previous_boundary)} AND conversation_seq<=${Number(t.snapshot.upper_user_seq)})) ORDER BY conversation_seq`)).rows;
    const ids=source.map(m=>m.id);const inScope=ids.length?sql`m.id IN (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`:sql`false`;
@@ -88,9 +91,6 @@ export class RotationService{
    let scopeIds=ids;if(t.mode==='auto'){const epochIds=await epochTriggerIds(db,conv.id);const eligible=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${Number(t.snapshot.upper_user_seq)} ${epochIds?sql`AND id IN (${epochIds.length?sql.join(epochIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})`:sql``}`)).rows;scopeIds=eligible.map(r=>r.id);}
    const known=await history(db).build(conv.id,undefined,scopeIds);const scope=new Set(scopeIds);
    const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return first&&(scope.has(first.messageId)||r.wakeup&&!!r.wakeupAt&&new Date(r.wakeupAt)<=new Date(String(t.created_at)));}).map(r=>({...r,triggerCreatedAt:new Date(r.wakeupAt??source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)?.created_at??String(t.snapshot.requested_at??new Date().toISOString())).toISOString()}));
-   const linked=(await db.execute<{message_id:string}>(sql`SELECT DISTINCT l.message_id FROM generation_message_link l WHERE l.is_trigger AND l.message_id IN (${ids.length?sql.join(ids.map(id=>sql`${id}`),sql`,`):sql`NULL`})`)).rows;
-   const hasLink=new Set(linked.map(l=>l.message_id));
-   if(source.some(m=>!hasLink.has(m.id)))throw new AppError('invalid_state',{message:'范围内存在尚未提交生成的用户消息；原周期保留，请完成或删除未发送草稿后重试'});
    const sourceIds=[...new Set(rounds.flatMap(r=>r.visibleMessageIds??r.messages.map(m=>m.messageId)))];
    const range={rounds,source_ids:sourceIds,boundary_user_seq:Math.max(Number(t.snapshot.previous_boundary),...source.map(m=>m.conversation_seq)),frozen_at:new Date().toISOString(),...(bounds?{date_start:bounds.start.toISOString(),date_end:bounds.end.toISOString()}:{}),version:computeCcConfigHash(rounds)};
    if(Buffer.byteLength(JSON.stringify(range))>64*1024*1024)throw new AppError('validation_error',{message:'整理输入超过安全存储上限，未丢弃历史或轮换'});
