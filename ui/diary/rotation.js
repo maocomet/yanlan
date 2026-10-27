@@ -11,7 +11,7 @@
  const epochDescription=epoch=>epoch?'当前周期开始：'+beijing(epoch.created_at)+' · 固定历史 '+epoch.basis_message_count+' 条':'尚未轮换：仍使用现有聊天上下文';
  const beijing=value=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
  const labels={queued:'等待整理',waiting:'等待安全边界',running:'整理进行中',retry_wait:'稍后重试',completed:'整理完成',no_new_chat:'无新增聊天，正常完成',failed:'整理失败，原周期保留',cancelled:'已取消'};
- const stages={freezing:'冻结聊天范围',waiting_cross_midnight_round:'等待跨午夜回复结束',waiting_provider_capacity:'等待模型容量',summarizing_chunk:'分段整理',synthesizing_proposals:'综合记忆建议',persisting_proposals:'保存审核提案',rotated:'已建立新周期',covered_by_current_epoch:'范围已由当前周期覆盖',no_new_chat:'无新增聊天',queued:'排队中',range_frozen:'范围已冻结',cancelling:'正在取消',reviewing_context:'阶段性回顾',waiting_existing_maintenance:'等待原运行结束'};
+ const stages={freezing:'冻结聊天范围',waiting_cross_midnight_round:'等待跨午夜回复结束',waiting_chat_submission:'等待当前发送或回复结束',waiting_provider_capacity:'等待模型容量',summarizing_chunk:'分段整理',synthesizing_proposals:'综合记忆建议',persisting_proposals:'保存审核提案',rotated:'已建立新周期',covered_by_current_epoch:'范围已由当前周期覆盖',no_new_chat:'无新增聊天',queued:'排队中',range_frozen:'范围已冻结',cancelling:'正在取消',reviewing_context:'阶段性回顾',waiting_existing_maintenance:'等待原运行结束'};
  async function list(root,id,host){return detail(root,id,host);}
  async function local(root,id,host){
   const data=await host.api(path(id)+'/rotation');if(!root.isConnected)return;

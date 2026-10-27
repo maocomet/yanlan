@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
@@ -8,6 +9,7 @@ import {
   MessageAttachmentRepository,
   MessageRepository,
   MessageRevisionRepository,
+  UserAccountRepository,
   type AttachmentAssetRow,
   type MessageRow,
 } from '../repository/index.js';
@@ -172,6 +174,33 @@ async function appendUserMessages(
  * - GET /api/v1/messages/:mid/revisions（只读修订历史）。
  */
 export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDeps): void {
+  // Cancellation before Generation creation is explicit and durable. The same
+  // conversation lock serializes it against normal creation and background work.
+  app.post('/api/v1/conversations/:id/messages/:mid/cancel-send', {
+    schema: { body: { type: 'object', additionalProperties: false, properties: {} } },
+  }, async req => {
+    const session = requireSession(req);
+    const { id, mid } = req.params as { id: string; mid: string };
+    const result = await deps.tx.tx(async db => {
+      if ((await new UserAccountRepository(db).getPrimary())?.id !== session.userId)
+        throw new AppError('forbidden', { message: 'message owner mismatch' });
+      const conv = await new ConversationRepository(db).lockById(id);
+      const msg = await new MessageRepository(db).lockById(mid);
+      if (!conv || conv.deletedAt || conv.internalTaskId || !msg || msg.conversationId !== id || msg.deletedAt || msg.hidden || msg.authorKind !== 'user' || msg.role !== 'user')
+        throw new AppError('not_found', { message: 'pending message unavailable' });
+      const existing = (await db.execute<{generation_id:string}>(sql`SELECT l.generation_id FROM generation_message_link l JOIN generation g ON g.id=l.generation_id
+        WHERE l.message_id=${mid} AND l.is_trigger AND g.conversation_id=${id} ORDER BY g.created_at DESC,g.id DESC LIMIT 1`)).rows[0];
+      // If creation won the race, let the client use the original abort flow.
+      // Never mark an executing/answered message as an unsubmitted cancellation.
+      if (existing) return { cancelled: false, generation_id: existing.generation_id };
+      await db.execute(sql`UPDATE message SET source_event=jsonb_build_object('kind','user_send_cancelled','cancelled_at',now())
+        WHERE id=${mid} AND coalesce(source_event->>'kind','')<>'user_send_cancelled'`);
+      return { cancelled: true };
+    });
+    deps.syncNotifier?.bump();
+    return result;
+  });
+
   app.post(
     '/api/v1/conversations/:id/messages',
     {

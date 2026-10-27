@@ -488,6 +488,17 @@ const backend = http.createServer(async (req, res) => {
         .map((g) => g.output.id),
     });
   }
+  m = path.match(/^\/conversations\/([^/]+)\/messages\/([^/]+)\/cancel-send$/);
+  if (m && req.method === "POST") {
+    if (data.cancelSendFailures > 0) {
+      data.cancelSendFailures--;
+      return answer(res, 503, { error: { code: "provider_error", user_message: "虚构取消回执中断" } });
+    }
+    const message = data.messages[m[1]].find(v => v.id === m[2]);
+    if (!message) return answer(res, 404, {});
+    message.source_event = { kind: "user_send_cancelled" };
+    return answer(res, 200, { cancelled: true });
+  }
   m = path.match(/^\/conversations\/([^/]+)\/messages$/);
   if (m) {
     const cid = m[1];
@@ -1011,6 +1022,18 @@ try {
     "stop while sending prevents model generation",
     data.generations.size === before,
   );
+  check("pre-generation stop is durably cancelled without deleting its text", data.messages.c1.some(m => m.content === "cancel-before-generation" && m.source_event?.kind === "user_send_cancelled"));
+  data.cancelSendFailures = 1;
+  await p.getByLabel("消息", { exact: true }).fill("cancel-before-generation");
+  await click("send");
+  await p.getByLabel("停止生成", { exact: true }).click();
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  await p.reload();
+  await p.getByLabel("消息", { exact: true }).waitFor();
+  await p.getByLabel("消息", { exact: true }).fill("cancel-before-generation");
+  await click("send");
+  await p.getByLabel("发送消息", { exact: true }).waitFor();
+  check("lost cancellation receipt survives refresh and reconciles without a paid Generation", data.generations.size === before && data.messages.c1.filter(m => m.content === "cancel-before-generation").every(m => m.source_event?.kind === "user_send_cancelled"));
   await nav("partners");
   await p.locator("[data-action=partner][data-id=a1]").first().click();
   data.avatars.push({

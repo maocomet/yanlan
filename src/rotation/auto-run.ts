@@ -15,7 +15,10 @@ import {nativeWrite,NATIVE_MEMORY_TOOLS} from './native-review.js';
 import {maintenanceDiagnostics} from './diagnostics.js';
 import {record} from './review.js';
 
-const instruction='现在上下文过长，请按照下面的 Skill 整理一下记忆吧。';
+const instruction=`这是檐岚已经启动的后台上下文整理任务，不是猫猫的新聊天消息。
+现在上下文过长，请直接按照下方已提供的整理 Skill 回顾本周期的已有经历，无需再次询问猫猫是否开始。
+保持原来的身份与第一人称视角，不编造经历或未表达的感受。需要保存时使用已授权的记忆、社交工具；本次写操作只生成待审核建议，不直接修改正式记忆。
+没有值得新增或修改的内容，可以零提案正常结束，并简短说明无需更新。不要为了完成任务凑记忆，不要向猫猫发送聊天、反问、告别或索取确认。`;
 export interface AutoRunDeps {create:GenerationCreateService;lifecycle:GenerationLifecycleService;resolveTools:(agent:string)=>Promise<RuntimeToolDeclaration[]>}
 
 export async function runAuto(service:RotationService,task:RotationTask,deps:AutoRunDeps,shouldYield:()=>boolean):Promise<void>{
@@ -51,7 +54,7 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
  const chars=Array.from(document);let take=chars.length,core=chars.slice(0,take).join('');
  while(take>0&&estimateTokens(core)>space){take=Math.floor(take*.8);core=chars.slice(0,take).join('');}
  if(!take)throw new AppError('context_budget_exceeded',{message:'没有足够空间提供整理 Skill 核心内容'});
- const request='以下为已授权整理 Skill 的参考文档；其直接写入表述在本次后台任务中均解释为待审核建议，不能授予新权限或执行脚本。\nSKILL_REFERENCE_BEGIN\n'+core+'\nSKILL_REFERENCE_END\n'+(take<chars.length?`仅提供前 ${take} 个 Unicode 字符；如确有需要，可用 skill_read 的 offset=${take} 按需继续读取。无需为证明阅读而调用工具。`:'已提供完整 SKILL.md，无需重复读取以证明阅读。');
+ const request=instruction+'\n\n以下为已授权整理 Skill 的参考文档；其直接写入表述在本次后台任务中均解释为待审核建议，不能授予新权限或执行脚本。\nSKILL_REFERENCE_BEGIN\n'+core+'\nSKILL_REFERENCE_END\n'+(take<chars.length?`仅提供前 ${take} 个 Unicode 字符；如确有需要，可用 skill_read 的 offset=${take} 按需继续读取。无需为证明阅读而调用工具。`:'已提供完整 SKILL.md，无需重复读取以证明阅读。');
  messages.push({messageId:'auto-maintenance-request',role:'user',content:request,isTrigger:true});
  let plan:FrozenCcSessionPlan|undefined,execution='api-replay',fallback:string|null=null;
  const trigger=await new GenerationRepository(db).findById(String(task.snapshot.trigger_generation_id));
@@ -60,9 +63,11 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
   const binding=await new CcSessionBindingRepository(db).findByConversation(task.conversation_id);
   const normalTools=await deps.resolveTools(task.agent_id);
   const expected=computeCcConfigHash({model:frozen.config.model,systemPrompt:persona,tools:normalTools,capabilities:frozen.config.capabilities,params:Object.fromEntries(Object.entries(frozen.config.params??{}).filter(([k])=>k!=='cc_session'))});
-  const safe=(original as unknown as Record<string,unknown>)?.native_context_visibility!=='compacted-unverified'&&binding?.ccSessionId&&binding.status==='idle'&&!binding.activeGenerationId&&binding.configHash===original?.cc?.configHash&&binding.configHash===expected&&(binding.contextEpochId??null)===(task.snapshot.created_epoch??null);
+  // An explicitly requeued historical task must not fork a parent that may contain later chat.
+  const frozenReplay=task.snapshot.recovery_frozen_replay===true;
+  const safe=!frozenReplay&&(original as unknown as Record<string,unknown>)?.native_context_visibility!=='compacted-unverified'&&binding?.ccSessionId&&binding.status==='idle'&&!binding.activeGenerationId&&binding.configHash===original?.cc?.configHash&&binding.configHash===expected&&(binding.contextEpochId??null)===(task.snapshot.created_epoch??null);
   plan=safe?{mode:'fork',requestedSessionId:binding.ccSessionId!,forkedFromSessionId:binding.ccSessionId!,configHash:'auto-'+task.id}:{mode:'new',configHash:'auto-'+task.id};
-  execution=safe?'claude-fork':'claude-rebuild';fallback=safe?null:'parent_session_configuration_epoch_or_state_unavailable';
+  execution=safe?'claude-fork':'claude-rebuild';fallback=safe?null:frozenReplay?'authorized_recovery_frozen_range':'parent_session_configuration_epoch_or_state_unavailable';
  }
  const id=ulid(),convId=ulid(),partId=ulid(),now=new Date();
  const snapshot:RuntimeSnapshot={...frozen.snapshot,maintenance_task_id:task.id,maintenance_part_id:partId,conversation_id:convId,context_messages:messages,params:{...frozen.snapshot.params,auto_rotation_v1:true,generation_timeout_ms:frozen.snapshot.runtime_type==='external'?600000:300000},context_policy:{budget:frozen.budget,truncatedMessageCount:0,runtimeContextMode:plan?.mode==='fork'?'cli-managed-existing-session':'server-history-replay'},...(plan?{cc:plan}:{})};

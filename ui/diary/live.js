@@ -1617,13 +1617,25 @@
       await loadChat(cid);
       state.drafts[cid] = "";
       if (ui.route().cid === cid) ui.render();
-      if (flow.cancel && !current.generationRequested) {
+      if (flow.cancel) {
+        const cancelled = await api("/conversations/" + enc(cid) + "/messages/" + enc(current.message.id) + "/cancel-send", { method: "POST", body: {} });
+        if (epoch !== sessionEpoch || !authenticated) return;
+        if (cancelled.generation_id) {
+          flow.id = cancelled.generation_id;
+          uploads.delete(cid);
+          attempts.delete(cid);
+          saveAttempt();
+          await stopFlow(flow);
+          return;
+        }
+        await loadChat(cid);
+        if (epoch !== sessionEpoch || !authenticated) return;
         uploads.delete(cid);
         flows.delete(cid);
         if (ui.route().cid === cid) {
           ui.setGeneration(null);
           ui.render();
-          ui.notice("消息已保存，未开始生成回复");
+          ui.notice(cancelled.cancelled ? "消息已保留，已取消回复" : "已核对已有回复状态");
         }
         attempts.delete(cid);
         saveAttempt();

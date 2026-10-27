@@ -85,7 +85,7 @@ export class RotationRunner{
    await s.assertValid(task);
    if(this.normalReservations+await this.foregroundCount()>=2){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage='waiting_provider_capacity',lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id} AND lease_token=${task.lease_token}`);return;}
    if(!task.range_snapshot){await this.event(task,'freezing');const range=await s.freeze(task);
-    if(!range){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage='waiting_cross_midnight_round',lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id}`);return;}task.range_snapshot=range;
+    if(!range){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage=CASE WHEN mode='auto' THEN 'waiting_chat_submission' ELSE 'waiting_cross_midnight_round' END,lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id}`);return;}task.range_snapshot=range;
    }
    if(task.mode==='auto'){await runAuto(s,task,this.deps,()=>this.foregroundRequested||this.normalReservations>0);return;}
    if(task.mode==='manual'&&!task.range_snapshot.source_ids.length){await s.complete(task);return;}
