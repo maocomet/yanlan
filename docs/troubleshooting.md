@@ -1,3 +1,5 @@
+> 当前维护说明（2026-10-27）：本页包含历史排查记录；当前版本、权限、诊断与发布边界见 [维护说明](maintenance.md)。不要未经核对执行历史生产操作。
+
 # 檐岚 Yanlan Backend v0.1 · 常见故障排查
 
 本文档覆盖启动 / 运行期常见故障：**症状 → 检查命令 → 处理**。部署模型与备份恢复见 [ops/README.md](../ops/README.md)；API 见 [api.md](api.md)；事件见 [events.md](events.md)。

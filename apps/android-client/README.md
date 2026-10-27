@@ -1,3 +1,5 @@
+> 当前维护说明（2026-10-27）：当前已有固定签名 Preview 3（versionCode=3），用户已确认覆盖升级、资料保留、截图及通知测试通过。下面的早期阶段说明保留为工程背景；Firebase/签名不再处于全部未配置状态。当前生产与测试边界见 [根 README](../../README.md) 和 [Preview 3 记录](../../reports/android/preview3-20261026/delivery.md)。本次只验证 Debug，不更换 Preview 证书。
+
 # Android 本地优先候选版
 
 本目录复用真实网页版渲染器和业务绑定，Capacitor加载APK内部资源，无远程server.url。不是Android全功能完成声明。架构与阶段边界见 ../../reports/android/architecture.md。

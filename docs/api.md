@@ -1,3 +1,5 @@
+> 当前维护说明（2026-10-27）：本页含早期基础 API 规范，并非当前全部路由清单。新增记忆、Skill、轮换、唤醒及 Android 通知接口以 `src/routes/`、对应测试和 [维护说明](maintenance.md) 为准。
+
 # 檐岚 Yanlan Backend v0.2 · API 文档
 
 本文档以 `src/routes/*` + `src/routes/dto.ts` + `src/health/routes.ts` + `src/sse/routes.ts` 为源，描述 v0.2 对外 HTTP API 契约。配套文档：[事件协议](events.md)、[故障排查](troubleshooting.md)、[部署运维 / 备份恢复](../ops/README.md)。

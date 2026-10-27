@@ -1,0 +1,46 @@
+[
+  {
+    "path": ".github/workflows/agent-diagnostics.yml",
+    "sha256": "83bedca462fad0954d65cf96f861ac609577b9fc3315eeff2c93289a7dcd04fc"
+  },
+  {
+    "path": ".github/workflows/android-baseline.yml",
+    "sha256": "d4e99ecfb46710911f6d73c24feb5cb972c8a4cf47428ea2e4fec50db05ccecc"
+  },
+  {
+    "path": ".github/workflows/android-preview.yml",
+    "sha256": "b728c954326007dd6216e008771b69e9968c7c67d79fda144bdb7160968e14f0"
+  },
+  {
+    "path": ".github/workflows/android.yml",
+    "sha256": "fee94753a6f1bf6b9cc64156000c621950e9c29fb5ec84416805d8efb313868a"
+  },
+  {
+    "path": ".github/workflows/context-integrity.yml",
+    "sha256": "376637f367641eb0268f464bc903c4809ee38dfb1b33051b400c7a296cd608aa"
+  },
+  {
+    "path": ".github/workflows/context-rotation.yml",
+    "sha256": "37bb3f0bb283fbd0146be9c847a29b8f2946eebf40dd7e042269c8be023db087"
+  },
+  {
+    "path": ".github/workflows/diagnostics.yml",
+    "sha256": "3f56f6c9414312684dfd49e5ed03568d3d53a417f94798cfe81778d46e9246e7"
+  },
+  {
+    "path": ".github/workflows/diary-splash.yml",
+    "sha256": "10fb4f378c35e80a7e3931eaad1af0548ad9ab0abd2a19b1806035e2d8e70812"
+  },
+  {
+    "path": ".github/workflows/memory-integrity.yml",
+    "sha256": "80e53705777c96a08b68ab38919758c562909bc1be53eb58b15f223d49ef758a"
+  },
+  {
+    "path": ".github/workflows/unified-skills.yml",
+    "sha256": "64805adf04fb64123e7ebcfb3d19b9559256037406d61fe036c6c6869a957c34"
+  },
+  {
+    "path": ".github/workflows/upload-mcp-chat.yml",
+    "sha256": "cdb46ad459c383368f7128f7d31c1468921f6e0106775ee47c13e7abe8b6cfe0"
+  }
+]

@@ -1,0 +1,134 @@
+[
+  {
+    "path": "drizzle/0000_steady_the_hunter.sql",
+    "sha256": "708678fa4303f5f102bf8048ab0aa39b41eceb6effd5714c2c42bb46d85eccd1"
+  },
+  {
+    "path": "drizzle/0001_closed_deadpool.sql",
+    "sha256": "dec8cf634a3add53524f475d21c107ae22a8fb75579151b37c3b769fea70564f"
+  },
+  {
+    "path": "drizzle/0002_smiling_captain_britain.sql",
+    "sha256": "891031236c245e8dd98db2cca7472791cbf11805649ddcd5de7b42179d79877c"
+  },
+  {
+    "path": "drizzle/0003_empty_sharon_carter.sql",
+    "sha256": "7e55f00e1a7a56ef62fbb8acda8ebf3fb0600a0ebb957d8ece6b424e13ba73f2"
+  },
+  {
+    "path": "drizzle/0004_fat_harry_osborn.sql",
+    "sha256": "e2f13c407d2f7fe6493f300721ee87480e35d1a0c163097ffad033505dbb155b"
+  },
+  {
+    "path": "drizzle/0005_sharp_terrax.sql",
+    "sha256": "116704ab06703a204c8e0a5cc894630d564b3dd47d41725536f7759d5102d45f"
+  },
+  {
+    "path": "drizzle/0006_tough_chamber.sql",
+    "sha256": "77c75af09236de95ff1c4e6862b6c925a9c4d61e3bbe08698add0b0092a5292b"
+  },
+  {
+    "path": "drizzle/0007_ancient_luckman.sql",
+    "sha256": "36cfeb7d6c2797bbf379f7047c9116059baaade902bcb782a436e3d14f78965a"
+  },
+  {
+    "path": "drizzle/0008_nice_giant_girl.sql",
+    "sha256": "fb40bdd424426cd0c3fc67094802830ff73731ca6d9ed0454e844b5ad9a82266"
+  },
+  {
+    "path": "drizzle/0009_unique_excalibur.sql",
+    "sha256": "67dd4993d9d1c9402209c32d245b79255c34b28cd809d03d24b4d0372b11dc85"
+  },
+  {
+    "path": "drizzle/0010_marvelous_gladiator.sql",
+    "sha256": "a3f5db175f968b157317d6836bd1fca6d02becf0cd5a4a4e7e03693d37a54638"
+  },
+  {
+    "path": "drizzle/0011_wild_slyde.sql",
+    "sha256": "a3663f8cb779aa619b6d34b706d67cf2037cc412ab7cc6ce77ccc02add98b166"
+  },
+  {
+    "path": "drizzle/0012_sharp_magus.sql",
+    "sha256": "4db37be2d37a9a120676757a8da98689bb087e9ffd168cb81ffd8adc0ea53afe"
+  },
+  {
+    "path": "drizzle/0013_cheerful_forgotten_one.sql",
+    "sha256": "0702d838430fb4e9b06ac3fba4c05a9fc261496754292cdcc0a313e10bfd38f4"
+  },
+  {
+    "path": "drizzle/0014_yanlan_v03_reasoning.sql",
+    "sha256": "539b1afb386a0c4107ac608bf08e0b29711bec9787f67d3b1489dabaa9ca854c"
+  },
+  {
+    "path": "drizzle/0015_managed_memory.sql",
+    "sha256": "eae8508b6ce9b97b3ce7039703b782c4224a9eaa0e5176ac3af70924fbb59f4a"
+  },
+  {
+    "path": "drizzle/0016_compatible_provider.sql",
+    "sha256": "1222caf1161466f2d8badab8cd887daa66fdf86d764ee99f3a19c920c42df5f7"
+  },
+  {
+    "path": "drizzle/0017_mcp_headers.sql",
+    "sha256": "2b09bbf03bfbe39a6b19b5797799ec6c07d0d1df87bae04a2887d1f24fea3c01"
+  },
+  {
+    "path": "drizzle/0018_usage_daily.sql",
+    "sha256": "2cdb72c187a932c37dcee0695fcae69b89da6d760bb955bddab0aac88cebeab6"
+  },
+  {
+    "path": "drizzle/0019_turn_selection.sql",
+    "sha256": "a1ceec4716d27f61469beae665b250b0ff74d5ec03472fb4ee8e85e445522775"
+  },
+  {
+    "path": "drizzle/0020_memory_append_epochs.sql",
+    "sha256": "50f4dcbec41b4f361ee87a4f3aa838d2a8cd61d20cd6f9ab62efc3a8cdc8e6b4"
+  },
+  {
+    "path": "drizzle/0021_memory_versions.sql",
+    "sha256": "7d9f20aaca0af55d6409fad06759593c68760cb3de40e5c20e089275cd578e22"
+  },
+  {
+    "path": "drizzle/0022_legacy_memory_clear_index.sql",
+    "sha256": "c5df5fb52e68ff8b76e2a34cb3e9474c973f8fce97b76a2e532627ec5f3b16eb"
+  },
+  {
+    "path": "drizzle/0023_social_versions.sql",
+    "sha256": "a517519c829e5c93f2a9fa84a2ae4862dc328b53d34ddf2e35670935e6420b21"
+  },
+  {
+    "path": "drizzle/0024_conversation_memory_initialization.sql",
+    "sha256": "052a6d51f0e9f732034d2392ee56df5a773f43fd21c14709edaed337474a9bbb"
+  },
+  {
+    "path": "drizzle/0025_context_tool_transcripts.sql",
+    "sha256": "d2b8b80de440e65a9ef7e8cde45393a376da7fa2b38996cf433095c099a81895"
+  },
+  {
+    "path": "drizzle/0026_unified_skills.sql",
+    "sha256": "9789e64b0000ee56cf6dff93df4cdf267909f47cc380f295261e1e1c1944bc18"
+  },
+  {
+    "path": "drizzle/0027_context_rotation_review.sql",
+    "sha256": "67f3571b8b8967652e278a460b7088a814fa914e72a02e8ecf7ef7bd18f6eb05"
+  },
+  {
+    "path": "drizzle/0028_context_auto_rotation.sql",
+    "sha256": "266bcacf2224ff0d0402e97b510e0578fb606f51fb656ffe8453904f7fc15a53"
+  },
+  {
+    "path": "drizzle/0029_diagnostic_errors.sql",
+    "sha256": "03ea2b0d6c9d8b9d0e129da92ffa12495073267fbd23c249601b158a515309bb"
+  },
+  {
+    "path": "drizzle/0030_scheduled_wakeup.sql",
+    "sha256": "d68c8e997d375f55e2f0e7aad401f1180c37c5bbe6afad3ff3d8ec569a5af3dc"
+  },
+  {
+    "path": "drizzle/0031_android_push.sql",
+    "sha256": "7174bbacecf064364965318f74a70899fddbbc6e02563de356f6eb192465cbf5"
+  },
+  {
+    "path": "drizzle/0032_message_read_state.sql",
+    "sha256": "55af733478ba8d17243b7fb055ed7b92eaae7236d4ec5599eb47e21812a7ae5c"
+  }
+]

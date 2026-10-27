@@ -1,3 +1,5 @@
+> 当前维护说明（2026-10-27）：本页保留基础事件协议；新工具、维护、通知及恢复行为应结合当前实现和 [维护说明](maintenance.md)，不要将旧示例当作全部现行事件。
+
 # 檐岚 Yanlan Backend v0.1 · Event Schema（SSE 事件协议）
 
 以 `src/events/types.ts` + `src/sse/routes.ts` + `src/sse/live-bus.ts` 为源。配套文档：[API 文档](api.md)、[故障排查](troubleshooting.md)。

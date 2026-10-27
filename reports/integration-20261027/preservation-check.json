@@ -1,0 +1,45 @@
+{
+  "src": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "ui": {
+    "unchanged_runtime": true,
+    "changed_paths": [
+      "ui/diary/README.md"
+    ]
+  },
+  "prototypes": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "apps": {
+    "unchanged_runtime": true,
+    "changed_paths": [
+      "apps/android-client/README.md"
+    ]
+  },
+  "drizzle": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "package.json": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "package-lock.json": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "tests": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "scripts": {
+    "unchanged_runtime": true,
+    "changed_paths": []
+  },
+  "preview_workflow_identical": true,
+  "splash_handoff_identical_to_dev": true,
+  "all_original_heads_reachable": true
+}

@@ -1,112 +1,147 @@
-# 檐岚 Yanlan · Backend v0.1
+# 檐岚 Yanlan
 
-多 AI 聊天前端后端。单用户自用，手机优先。v0.1 目标：**Chat Core 主链路可跑通、真实 Provider（OpenRouter + GLM）端到端、服务重启后记录完整**。
+个人 AI 小屋与陪伴式聊天应用。手机优先，纸张、细线与轻量手绘交互；网页版、PWA 和 Android 共用主要界面与聊天逻辑。
 
-## 快速开始
+本仓库同时保存前端、服务端、自有 Claude P Worker、MCP Bridge 和 Android 客户端。**默认分支名为 `dev`，版本是否已上线必须查发布记录，不能只看分支名。** 本次基线整合尚待 PR 审核，不代表生产已更新。
+
+## 当前状态
+
+截至 2026-10-27 的核对结果：
+
+| 项目 | 代码与验证状态 | 实际发布 / 验收状态 |
+| --- | --- | --- |
+| 统一代码基线 | `codex/yanlan-dev-baseline-integration` 保留 `dev` 独有历史，并整合 `dc9dd4b` 功能线 | 等待 PR 审核；没有合并 `dev` 或部署 |
+| 后端 | 普通 API、Claude P、记忆、Skill、轮换、唤醒、通知与诊断 | 只读核实生产构建 `60a4b0b` |
+| 纸页前端 / 自有 Worker | 同仓库独立构建、独立版本 | 只读核实生产构建均为 `101ca5d`；不代表三个组件 SHA 相同 |
+| Android Preview 3 | Capacitor + Kotlin；固定签名，包名 `im.maomao.yanlan.preview`，versionCode `3`，来源 `52fc6f7` | 用户确认覆盖安装、资料保留、截图及通知测试通过；本次不重签 Preview |
+| Claude P 额度 | 独立授权、账号绑定、Unix Socket 路由修复；真实后端查询已验证 | 手机最终额度显示仍需单独确认；不将接口成功等同于手机验收 |
+| FCM | 设备注册、通知 outbox、读状态、回执与重试 | 已上线记录见报告；用户反馈手机测试通过，不保证每次实时投递 |
+
+本次整合的测试结果、CI、分支清单和回退边界见 [基线整合报告](reports/integration-20261027/README.md)。历史报告是当时的记录，其中“待验收”不应被误认为当前全部功能状态。
+
+## 架构与目录
+
+```text
+Web / PWA ── 同源前端代理 ── Yanlan API ── PostgreSQL / 私有附件与 Skill 存储
+Android 本地静态资源 ── Kotlin 网络桥 ──┘        │
+                                              ├─ 普通 API Provider
+                                              ├─ 自有 Claude P Worker ── Claude Code
+                                              │                  └─ Yanlan MCP Bridge / Tool Runtime
+                                              └─ 后台唤醒、上下文轮换、通知 outbox
+```
+
+| 目录 | 职责 |
+| --- | --- |
+| `src/` | Node.js ≥22、TypeScript、Fastify 5、Drizzle/PostgreSQL 后端 |
+| `ui/diary/` | 真实连接版纸页前端、PWA、诊断、记忆与设置页面 |
+| `prototypes/diary-v1/` | 仍被真实前端复用的样式、图标、渲染与动画资源；不能整目录误删 |
+| `apps/android-client/` | Capacitor 8、Kotlin、SQLite、Android Keystore；打包本地 UI，非加载远程首页的套壳 |
+| `src/cc-worker/`、`src/mcp-bridge/` | 自有 Claude P 执行与工具桥；与独立 Claude Gateway 等其他服务区分 |
+| `drizzle/` | 版本化增量迁移；当前 SQL 序列 `0000`—`0032` |
+| `tests/`、`scripts/` | 单元、隔离数据库、模拟 Provider、浏览器、迁移及维护验证 |
+| `reports/`、`docs/`、`ops/` | 阶段证据、接口与架构说明、部署模板；旧模板不等于当前生产配置 |
+
+## 功能边界
+
+- **聊天**：普通 OpenAI 兼容 API、OpenRouter、GLM、DeepSeek 和 Claude P；真实 SSE、公开 reasoning、停止、幂等、断线恢复、最后一轮编辑与回复版本。历史工具调用和结果、附件快照按因果顺序重建，按模型窗口预算裁剪有效输入，数据库原始历史不随之删除。
+- **伙伴**：头像、名称、提示词、模型、记忆、工具、MCP 与 Skill 授权隔离；会话归档、恢复和删除，伙伴删除有后端关联处理。
+- **记忆**：17 个记忆与社交工具、版本/CAS、追加 epoch、完整历史与固定资料保护、用户观点确认。ALWAYS 与 RECALL 依照有效周期和实际版本处理；聊天“回忆”按需读取冻结元数据，只显示本轮新增名称，不把私人正文放进公开快照。
+- **Skill**：公开 GitHub / `SKILL.md` / ZIP 导入、伙伴授权、只读文本资源工具、内容哈希与历史保存；默认 6000、最大 12000 Unicode 字符分页。**不执行随附脚本**，不使用 Claude Code 原生 Skill 绕过工具桥。
+- **工具与 MCP**：自定义请求头、OAuth、全局连接与伙伴工具权限分离；普通聊天与后台任务沿用真实授权、取消及工具历史。
+- **上下文自动轮换**：默认 100000 Token，窗口较小时提前保护；同一聊天框保留原历史，通过 Context Epoch 改变有效输入。后台原生记忆写操作转成湖泊待审核提案，审核后才进入正式记忆。旧午夜/手动任务记录保留可读，当前不是午夜调度系统。
+- **定时唤醒**：服务端固定时间及随机空闲模式，绑定稳定 conversation_id，支持沉默、免打扰、并发保护与记录；默认空闲随机范围实际为 40—60 分钟。推送不触发模型、不重复生成。
+- **诊断与通知**：诊断只记录错误、脱敏导出；浏览器无法确定的 DNS/TLS 阶段标记未知。FCM 在真实回复持久化后经 outbox 提交，区分服务端接受、设备接收、展示和打开；PWA 本轮没有浏览器后台 Web Push。
+- **Android**：本地资源冷启动、加密缓存与草稿、原生网络/SSE/文件、系统解锁、通知权限及跳转。缓存不是第二个权威记忆库，网络不确定时不会擅自重复付费发送。
+
+## 本地开发
+
+需要 Node.js ≥22、npm、PostgreSQL 16。先阅读 `.env.example`，复制为本机 `.env` 并填入**仅用于开发**的数据库、认证与加密配置；不要提交 `.env`、私钥、Cookie 或 API Key。
 
 ```bash
-npm install
-npm run build
+npm ci
+npm run typecheck
 npm run lint
-npm run test
-npm run start        # 启动于 http://127.0.0.1:4000
+npm run build
+npm run build:scripts
+# DATABASE_URL 必须是自己的开发数据库；不是生产数据库
+npm run db:migrate
+npm start
 ```
 
-`npm test` 包含 PostgreSQL 集成测试，默认要求 `TEST_DATABASE_URL` 指向
-`chat_backend_test`；也可显式设置 `TEST_DB_SSH_HOST=<ssh-host-alias>` 使用远端测试库。
-缺少测试库会直接失败，避免把集成测试跳过后误报“全绿”。若本次明确只验证非数据库单元测试，
-可显式设置 `SKIP_DB_TESTS=1`，测试输出会标出 skipped，不能作为发布验收结果。
-
-**启动前数据库前置（首次 / 升级后）**：
+前端单独启动，代理到本地后端；例如后端开发端口为 4000 时：
 
 ```bash
-npm run db:migrate  # 应用 drizzle/ 版本化 migration（幂等；需 DATABASE_URL）
+node --input-type=module -e "import {makeConnectedServer} from './ui/diary/serve.mjs'; makeConnectedServer({backendPort:4000}).listen(5173,'127.0.0.1')"
 ```
 
-- migration 为空库可全量执行（0000~0003），重复执行自动跳过（不报重复对象错误）；
-- 发布前 Migration 验证（空库全量 + 旧库升级 + 数据保留断言）：`npm run verify:migrations`（需 DATABASE_URL，自动建/删临时库）。
+访问本机 `http://127.0.0.1:5173`。账号初始化、设备会话和 CSRF 仍受原认证流程保护，运行前端并不意味着允许匿名读取数据。`/healthz`、`/readyz` 只反映各自检查范围，不证明真实模型可用。
 
-## 冒烟验证
+Provider 密钥经受保护的配置接口管理；自定义 API URL、附件类型及模型能力仍需校验。不要为了本地联调关闭 TLS、认证或全局放开 CORS。生产环境采用独立的前端、后端及 Worker 发布目录，不能把这里的开发命令当成上线脚本。
+
+## 测试与 CI
+
+`npm test` 包含真实 PostgreSQL 集成测试，必须准备**隔离测试库**，例如 `yanlan_integration_test`，显式设置 `TEST_DATABASE_NAME` 与 `TEST_DATABASE_URL`。测试角色需要在独立集群中创建临时验证数据库的权限。禁止指向正式库；缺少环境或 skipped 不能报告为全部通过。
 
 ```bash
-curl http://127.0.0.1:4000/healthz   # -> 200 { "status": "ok", version, build, uptime_s }
-curl http://127.0.0.1:4000/meta      # -> { service, version, build, node, started_at }
-curl http://127.0.0.1:4000/readyz    # -> 200 { status:"ok", checks:{config,db} } | 503 not_ready
+npm run typecheck
+npm run lint
+npm run build
+npm run build:scripts
+npm run audit:release
+npm test
+DATABASE_URL="$TEST_DATABASE_URL" npm run verify:migrations
+node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs
+node reports/android/preview3-20261026/application-role-check.mjs
+python3 scripts/ops/quota-renew.test.py
+node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
+npx playwright install chromium
+node tests/browser/rotation.browser.mjs
+node tests/browser/skills.browser.mjs
+node tests/browser/wakeup.browser.mjs
+node tests/browser/preview3-status.browser.mjs
 ```
 
-`/readyz` 检查关键配置（`database_url` / `auth_token` / `secret_master_key`）+ DB `SELECT 1`；配置缺失或 DB 不可达 → 503（详见 [docs/troubleshooting.md](docs/troubleshooting.md)）。
+完整回归命令以 [综合工作流](.github/workflows/context-rotation.yml) 为准，含迁移重入、旧库升级、虚构资料备份恢复、应用数据库角色权限、聊天/诊断/开屏及 Android 桥接浏览器测试。安全扫描保留可审计的开发工具链告警，不以隐藏告警冒充零风险。
 
-## 环境变量
+### Android 构建与升级
 
-环境变量清单见 [.env.example](.env.example)（复制为 `.env` 用于本地开发）。**真实密钥只写服务器端 `/etc/yanlan.env`（0600），绝不进入 Git / 日志 / 报告 / 错误响应。**
+详见 [Android README](apps/android-client/README.md) 与 [Preview 3 交付记录](reports/android/preview3-20261026/delivery.md)。需要 Java 21、Android SDK 36 / build-tools 35。
 
-清单包含：`HOST` / `PORT` / `NODE_ENV` / `LOG_LEVEL` / `LOG_REDACT` / `MAX_REQUEST_BODY_BYTES` / `AUTH_TOKEN` / `AUTH_TOKEN_PREVIOUS` / `SECRET_MASTER_KEY` / `DATABASE_URL` / `AVATAR_DATA_DIR` / `RATE_LIMIT_ENABLED` / `RATE_LIMIT_GLOBAL_PER_MIN` / `RATE_LIMIT_MESSAGES_PER_MIN` / `RATE_LIMIT_GENERATIONS_PER_MIN` / `RATE_LIMIT_UPLOAD_PER_HOUR`。
-
-真实 Provider 凭证经 **SecretStore persistence adapter**（`provider_connection` 表 `api_key_ciphertext` BYTEA 加密落库）管理：`POST /api/v1/provider-connections`（`api_key` 仅写不返）→ 绑定 `PUT /api/v1/agents/:id/runtime`（`runtime_type` ∈ `openrouter` / `glm` / `deepseek` / `external` + `provider_connection_id` / `external_runtime_config_id`）。MCP / Search / External 的 token 同样加密落库（`auth_token_ciphertext` / `api_key_ciphertext`），DTO / 日志 / 事件只含 `*_ref`。
-
-## 目录结构
-
-```
-src/
-  config/      配置加载与校验（4.1）
-  log/         结构化 JSON 日志与脱敏（4.1）
-  server/      Fastify 服务、路由、中间件、装配（app.ts / start.ts）
-  errors/      领域异常与统一错误信封（4.1）
-  health/      /healthz /readyz /meta（4.1）
-  auth/        单用户 Bearer Auth（4.2）
-  audit/       AuditLog（4.2）
-  secret/      SecretStore（4.3）+ ProviderConnection Secret persistence adapter（5.7）+ 连接测试（5.7/5.9）
-  db/          PostgreSQL / Drizzle（4.4+）
-  repository/  数据访问层（4.6+）
-  idempotency/ 幂等基础设施（4.7+）
-  sse/         SSE 基础设施与实时总线（4.8 / 5.4）
-  runtime/     Chat Runtime 核心层：接口 / canonical types / Registry / error 映射（5.0）、
-               OpenRouter Runtime（5.8）、GLM Runtime（5.9）、共享 SSE 解析与重试策略（5.9）
-  external/    External Runtime 协议层（4.9）
-  chat/        Generation 创建 / 生命周期编排 / abort / retry / 快照（5.3–5.6）
-  context/     ContextAssembler / Trigger selector / 因果历史 / 确定性截断（5.2）
-  routes/      API 路由：conversation / message / message-edit / generation / agent / runtime-config /
-               provider-connection / search-provider-config / mcp-server / agent-mcp-link /
-               external-runtime-config / avatar / tool-call
-  avatar/      Avatar 图库服务 / 磁盘存储 / set_my_avatar 工具（7.1 / 7.2）
-  mcp/         MCP 工具发现 / 执行 / Secret 服务（6.4–6.6）
-  search/      Search Provider（Tavily）Secret 服务（6.3）
-  external-runtime/ External Runtime Secret 服务（7.3）
-  tools/       Tool Runtime：registry / executor / 摘要（6.0–6.2）
-  types/       共享类型
-drizzle/       Drizzle migration SQL（4.5+，0000~0003）
-scripts/       运维脚本（migrate / verify-migrations / seed / cleanup 等）
-ops/           systemd / 部署 / 备份恢复（4.10 / 4.11）
-docs/          长期文档：API（api.md）/ Event Schema（events.md）/ 故障排查（troubleshooting.md）
-tests/         Vitest 测试
-reports/       各阶段完成报告
+```bash
+cd apps/android-client
+npm ci --ignore-scripts
+npm run sync
+npm test
+cd android
+./gradlew :app:testDevelopmentDebugUnitTest :app:lintDevelopmentDebug :app:assembleDevelopmentDebug --no-daemon --max-workers=2
 ```
 
-## Chat Core 主链路
+- Debug：`im.maomao.yanlan.debug`，用于隔离验证；临时 Debug 证书不保证跨 CI 覆盖升级。
+- 长期 Preview：`im.maomao.yanlan.preview`，现有固定证书，版本号必须递增；从私有 Draft 取得可信 APK，**直接覆盖安装，不卸载清库**。
+- 正式身份：`im.maomao.yanlan` 独立保留，不代表已发布正式 Android 版。
+- [固定签名工作流](.github/workflows/android-preview.yml) 仅手动触发，受 `android-preview` Environment 的既有分支限制。本次不扩大权限、不创建或替换签名、不触发 Preview 发布。
+- [基线 Android CI](.github/workflows/android-baseline.yml) 只构建独立 Debug，不读取签名 Secrets、不创建 Release。产物配额失败应与编译失败分开报告。
 
-```
-用户连续发消息 → POST /conversations/:id/messages（可限时编辑 + revision）
-  → POST /conversations/:id/generations（自动/显式 Trigger，创建即快照，single-active，Idempotency 重放先于并发）
-  → ContextAssembler 组装因果正确 Model Context（System Prompt + 历史 + Trigger，确定性截断）
-  → RuntimeRegistry 解析 runtime_type（openrouter / glm / deepseek / external）→ 真实 Provider 流式生成
-  → SSE 实时输出（generation.started → message.started → text.delta* → message.completed → generation.completed）
-  → assistant 消息 + output link + usage 落库（同一 DB 事务）
-  → abort（DB terminal CAS 裁决，幂等） / retry（复用原快照，不重读新 Context）
-```
+## 维护与部署
 
-## 文档
+见 [基线与维护规则](docs/maintenance.md)。CI 不自动部署正式服务。上线需要确认当前运行 SHA、活跃任务、数据库/文件一致性备份、隔离恢复验证、迁移及应用角色权限、兼容新数据的回退产物，再按批准的维护窗口切换。回退不能用旧数据库覆盖上线后新增聊天、记忆、附件或 Skill。
 
-- **API 文档**：[docs/api.md](docs/api.md) —— 各端点方法 / 路径 / 请求体 / 响应 DTO / 错误码；认证（Bearer）与幂等（`Idempotency-Key`）约定。
-- **Event Schema**：[docs/events.md](docs/events.md) —— 9 业务事件 + ping 的 payload 字段、三终态语义、`seq` / `Last-Event-ID` / `after_seq` 重放。
-- **故障排查**：[docs/troubleshooting.md](docs/troubleshooting.md) —— 启动失败 / DB 不可达 / readyz 503 / Provider 401·429·5xx / MCP 不可达 / External 下线 / SSE 断连 / 头像上传失败 / 磁盘·DB 水位告警。
-- **部署运维 / 备份恢复 / 磁盘 DB 检查**：[ops/README.md](ops/README.md) —— systemd 部署 / 回滚（4.10）、数据库备份与恢复（4.11，`yanlan-backup` timer）、磁盘 / DB 大小只读检查（8.2，`yanlan-diskcheck` timer）。
+Claude P 额度使用同账号的独立授权与账号绑定，不替换聊天凭据；续期由受限的官方 CLI 授权流程处理。撤销、scope 变化或上游接口变化仍可能需要重新授权，不保证永不过期。FCM 服务端凭据只保存在服务端受控位置，不进入 APK 或 Android 构建 Secrets。
 
-## 状态与能力清单
+## 文档入口
 
-**第九关完成**（2026-08-20）：端到端集成测试（四路线组装 + 真实 Provider 短链 PASS）+ 发布前检查（Migration 空库 / 旧库升级 + Key 扫描 0 命中 + 文档齐备）。`v0.1-backend` tag / release 与连续运行 2~3 天为人工门禁项（9.2）。
+- [本轮分支继承、测试与 PR 报告](reports/integration-20261027/README.md)
+- [架构、基线和维护规则](docs/maintenance.md)
+- [额度/FCM 联调、安全评估与发布证据](reports/quota-fcm-integration-20261026/)
+- [Android 架构](reports/android/architecture.md)、[Android 开发说明](apps/android-client/README.md)
+- [纸页前端说明](ui/diary/README.md)
+- [基础 API](docs/api.md)、[事件协议](docs/events.md)、[故障排查](docs/troubleshooting.md)：包含早期设计，新增接口以当前 `src/routes/`、测试和各阶段报告为准。
+- [运维模板](ops/README.md)：包含历史环境模板，执行前必须核对当前服务关系。
 
-- **第五关 · Chat Core 主链路**（2026-08-18）：真实 OpenRouter / GLM 端到端；真实 Provider 最小成本门禁 PASS；全量测试 VPS 31 文件 / 363 条全绿。含会话 / 消息 / 限时编辑 + revision / Generation 创建（快照 + single-active）/ SSE 流式 / usage 落库 / 服务重启完整读取 / 单代 multi-bubble。
-- **第六关 · 工具路线**：Tavily web_search（6.3，Secret 加密落库）→ 结果写 tool_call → 同代回灌继续；MCP Server 读 / 写（6.4–6.6，fake / 测试 MCP）；工具失败工具级错误（6-5，search_error / mcp_error 不终结 Generation + Message 零丢失）。
-- **第七关 · 头像与 External**：头像图库上传 / 列表 / 软删 / 当前头像 / content 读取（7.1）；`list_avatar_gallery` / `set_my_avatar` 工具（7.2，身份边界）；用户普通设置 API 不可替 AI 直接换头像（7-3）；External Runtime Mock 全链路 + 下线 fail-closed 明确错误（7.3 / 7.4）。
-- **第八关 · 稳定性与运维**：正式 MIME / 尺寸校验（8-1）、内存滑动窗口 rate limit（8-2，`RATE_LIMIT_*`）、Agent 工具集权限边界 + `ctx.agentId`（8-3）、`database_error` 实际映射 + 信封完整性（8-4）、磁盘 / DB 只读检查（8-5，`[diskcheck]`）、客户端断开硬编码 continue（8-6）、故障注入全模拟（8-7）、零 Redis / 分布式（8-8）。
-- **第九关 · 端到端 + 发布前检查**（9.0 / 9.1）：四路线组装 E2E（聊天 2+ assistant / 工具 web_search + MCP 读 + 写 / 头像 / External）+ 真实 Provider 短链（OpenRouter + GLM，成本如实）+ Migration 空库 / 旧库升级验证 + 仓库 Key 扫描 0 命中 + 文档齐备。
+## 已知限制
+
+- Android 尚不是完整的多设备离线编辑/冲突合并系统，不能用旧本地缓存覆盖正式记忆；APK 在线更新服务仍待后续实现。
+- 文件上传成功不等于所有模型能理解图片、PDF 或其他附件；不支持的输入可降级文本/占位符，不能冒充已读取。普通上传不是完整断点续传。
+- Claude P 原生 Session 与 Provider Prompt Cache 是两回事；配置/Epoch/ALWAYS 变化可能需要新 Session。数据库保存完整历史不证明原生压缩后模型仍看到全部内容。
+- FCM 依赖 Google Play 服务、系统权限和网络，系统省电或断网可延迟通知；消息以数据库为准。PWA 不依靠常驻页面获得 Android 系统通知。
+- 真实模型、手机权限与覆盖升级无法仅靠模拟测试保证。所有“实现/自动化/生产/人工验收”状态应分别记录。

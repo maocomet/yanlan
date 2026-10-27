@@ -1,0 +1,330 @@
+{
+  "baseline": "dc9dd4b63db780fd1b740a5010dd48f1ddaabf12",
+  "branches": [
+    {
+      "ref": "origin/backup/yanlan-v0.2-local-20261004",
+      "sha": "5a2210962f590d15a030d3db49e4678196e7fbea",
+      "base_only": 303,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-agent-delete-error-diagnostics",
+      "sha": "7ae472099d11e06674fa1f44a1426853a1f56c24",
+      "base_only": 114,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-android-local-first",
+      "sha": "68ad30d2e9f34b02f3a42f3d635a3161cf19fb28",
+      "base_only": 197,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-android-preview-phase2",
+      "sha": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+      "base_only": 15,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-api-history-reliability",
+      "sha": "0e1d41caf7e423702979b4ddb5b5e6858d5fc7df",
+      "base_only": 126,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-api-stability-rotation-binding-v1",
+      "sha": "4023cf1ba683b4ddc5391c42783e845ade8671a1",
+      "base_only": 88,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-button-network-audit",
+      "sha": "6f6cad947df8ade72b9cde3f88121906fc00e888",
+      "base_only": 218,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-cc-worker-timeout-cleanup",
+      "sha": "3eb9d6f987829200b6e949676337c6e5b0ef5af3",
+      "base_only": 86,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-chat-memory-polish",
+      "sha": "cf0989898a415852a395f86d13823057c80b17da",
+      "base_only": 239,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-chat-upload-acceptance",
+      "sha": "354e950834a64e242a2c519f6c8f787aa12e066c",
+      "base_only": 162,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-claude-thinking-summary-fix",
+      "sha": "b968c139b1a95786574368c072f31194c547727f",
+      "base_only": 59,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-connection-diagnostics",
+      "sha": "3f1db7fb7cabda2192ddbc605733c459ebf16558",
+      "base_only": 227,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-context-auto-rotation-v1",
+      "sha": "788824107b5aec159c7a7fc4838581cdefa8c65d",
+      "base_only": 79,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-context-rotation-review-v1",
+      "sha": "b28e3a5ebcb09aac0e524d49c530eae0c7efa70f",
+      "base_only": 98,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-controlled-memory-release",
+      "sha": "7abae0035eea140d3c38ba49b28f7c5134326184",
+      "base_only": 136,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-conversation-context-integrity",
+      "sha": "a97e7ad7a80acc12eaf817e730f1e77230d8bd26",
+      "base_only": 141,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-deepseek-vision-attachments",
+      "sha": "0b212522362661abe14c644bc4d3e4ec9740b158",
+      "base_only": 236,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diagnostic-details-v1",
+      "sha": "b6e4c7717680e20fd49c3030e8162bab59926e2e",
+      "base_only": 62,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diagnostics-accordion",
+      "sha": "d5d286b6a4188f2dbb8102ba909f7286ae15a5df",
+      "base_only": 184,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diagnostics-center",
+      "sha": "cc69cbe8cb8b54be08f39210977a5d8779eaef8c",
+      "base_only": 186,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diagnostics-version-fix",
+      "sha": "e8389c3231a9592067ae1eb88aa08e864ee91e6b",
+      "base_only": 223,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diary-live-v1",
+      "sha": "b2048f9b0ef512f704b6789c38828d5ca7283300",
+      "base_only": 267,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-diary-prototype-v1",
+      "sha": "e296552860d146637f9fe4b2422a0ba42fe11cae",
+      "base_only": 272,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-edge-protocol-diagnostics",
+      "sha": "07af9cf956dd3569625a5e3198bac5cefbf7c361",
+      "base_only": 225,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-maintenance-budget-headroom-audit",
+      "sha": "2be3809503ac15386866e1f5ec5c0d17bd2a4cea",
+      "base_only": 92,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-maintenance-output-budget-fix",
+      "sha": "0981a4c512834aeee395123ea37445654ac63961",
+      "base_only": 96,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-maintenance-skill-read-guard",
+      "sha": "bf04a5d9ed7f997fc34dde780c5f79e893bb3118",
+      "base_only": 94,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-mcp-oauth-discovery",
+      "sha": "522346147a7d13ecb4c6f5623f27730aafbc2935",
+      "base_only": 169,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-memory-integrity-recall",
+      "sha": "bb40ee51b02b8de1552f09ba5f3829103999aca6",
+      "base_only": 150,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-memory-release-preflight",
+      "sha": "dd26bc48047f0fa948cd0be7eece9fd307f4dc7e",
+      "base_only": 140,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-navigation-performance",
+      "sha": "c542202d9c194edd05c4dc0d14155c292da38871",
+      "base_only": 232,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-network-recovery",
+      "sha": "082096744f957c05eb5ff3a1a15c90b8728c78f9",
+      "base_only": 244,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-paper-pwa",
+      "sha": "9fa9e7077e2a44d274fec96ce4ab5da293b06f75",
+      "base_only": 234,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-paper-settings-splash-ui",
+      "sha": "b301162b6a5f0168291b3f2df4eff7e6db4eba1b",
+      "base_only": 38,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-paper-splash",
+      "sha": "b4b19ea726a37ccee8629da69b656abccf883ebf",
+      "base_only": 119,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-paper-stream-memory-ui",
+      "sha": "83030ccad49cab5821b734c53580cd3f2b53e000",
+      "base_only": 250,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-preferences-navigation-fix",
+      "sha": "d4da513b82d6db23de0cb7842a3d8bf7890560a8",
+      "base_only": 230,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-preview3-joint-update",
+      "sha": "5f12ee24d40548805c6fb0ab47408b45633faceb",
+      "base_only": 14,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-quota-fcm-integration",
+      "sha": "dc9dd4b63db780fd1b740a5010dd48f1ddaabf12",
+      "base_only": 0,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-resource-navigation-fix",
+      "sha": "abe68084b52b967e68714719465b9ec037c97353",
+      "base_only": 220,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-rotation-100k-opus55",
+      "sha": "11d2b25183c6d323b8f5e57b2dea5240c212a370",
+      "base_only": 67,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-rotation-context-measurement-fix",
+      "sha": "4d7c45a0f78c96885d924f8d6e3e620b1bc30066",
+      "base_only": 76,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-rotation-prompt-simplify",
+      "sha": "d5ae8613ae2846770ba6e34097b314339eb4c24e",
+      "base_only": 71,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-scheduled-wakeup-v1",
+      "sha": "656b5f3ed564dfeb05410f556622f1099431d95a",
+      "base_only": 44,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-stream-usage-ocean-swipe",
+      "sha": "2c9a331015cb50943222c94492c9a77c35d41e4c",
+      "base_only": 246,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-unified-skills-v1",
+      "sha": "c2bc3f6ee5981bafc80ee98839c73d4cf8bd02d9",
+      "base_only": 105,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-upload-mcp-chat-delete-fix",
+      "sha": "519db14266ace63e7764065800c539d985c0a7af",
+      "base_only": 159,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-upload-mcp-chat-polish",
+      "sha": "8618db124f21d1431bc3597e0b64f767f1c395b3",
+      "base_only": 174,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-usage-avatar-last-turn-v1",
+      "sha": "f262b15a433bef547d3f2940b1d97490beb78d9c",
+      "base_only": 253,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-v0.3",
+      "sha": "8d818e8d0615d66e94d932b433150ca6a4628831",
+      "base_only": 278,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-wakeup-isolation-subscription-quota",
+      "sha": "8757329a590669a1694b0e61306bbe35faff8feb",
+      "base_only": 34,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/codex/yanlan-wakeup-mode-first-ui",
+      "sha": "bb0f9acd1238db2d02cd390d66413a4ec4508add",
+      "base_only": 42,
+      "branch_only": 0
+    },
+    {
+      "ref": "origin/dev",
+      "sha": "848b2b2efb30b0786555d022e932aa986b668285",
+      "base_only": 473,
+      "branch_only": 2,
+      "unique_log": "848b2b2 ci(android): register dispatch-only Preview entry without importing business code [skip ci]\n9481f13 docs: add Yanlan splash animation handoff for Codex"
+    },
+    {
+      "ref": "origin/release/yanlan-v0.3",
+      "sha": "241f611d544acd87cda0b25f1310f4e7a3113a17",
+      "base_only": 113,
+      "branch_only": 0
+    }
+  ]
+}
