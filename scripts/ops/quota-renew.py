@@ -145,9 +145,12 @@ def renew(profile, expected, worker_env, runner=run_cli, now=time.time):
 def main():
     # The pin remains server-only. Missing pin fails before starting any CLI.
     expected = os.environ.get('CC_QUOTA_EXPECTED_ACCOUNT_ID', '')
-    authorization(PROFILE, expected)
-    if hashlib.sha256(Path(CLI).read_bytes()).hexdigest() != CLI_SHA256:
-        raise ValueError('cli_identity_rejected')
+    auth = authorization(PROFILE, expected)
+    if auth['expiresAt'] > (time.time() + 300) * 1000:
+        return 'not_due'
+    with Path(CLI).open('rb') as binary:
+        if hashlib.file_digest(binary, 'sha256').hexdigest() != CLI_SHA256:
+            raise ValueError('cli_identity_rejected')
     pid = subprocess.check_output(['systemctl', 'show', WORKER, '-p', 'MainPID', '--value'], text=True, timeout=5).strip()
     if not pid.isdigit() or pid == '0':
         return 'worker_unavailable'
