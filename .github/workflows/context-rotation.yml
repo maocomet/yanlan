@@ -51,6 +51,8 @@ jobs:
         run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
       - name: Notification upgrade, private fixture restore and disabled-feature rollback
         run: node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs && node reports/android/preview3-20261026/application-role-check.mjs
+      - name: Independent quota authorization renewal safety fixtures
+        run: python3 scripts/ops/quota-renew.test.py
       - run: npm test
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
       - run: npx playwright install chromium
