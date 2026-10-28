@@ -61,6 +61,7 @@ export interface ContextAssembled {
 
 /** 历史单条消息（轮内一条 trigger-input 或 output 的 link 快照）。 */
 export interface HistoryMessage {
+  recallReferences?: import('./recall-dedup.js').RecallContextEntry[];
   sourceContent?:string;
   historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;

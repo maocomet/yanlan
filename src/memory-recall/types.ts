@@ -32,6 +32,8 @@ export interface FrozenMemoryItem {
 export type MemoryRecallStatus = 'disabled' | 'unsupported' | 'completed' | 'empty' | 'failed' | 'timeout';
 
 export interface MemoryRecallSnapshot {
+  /** Number omitted because an identical version remains in this request's effective history. */
+  deduplicatedCount?: number;
   schemaVersion: 1;
   initializationGenerationId?: string;
   initializedThisGeneration?: boolean;
