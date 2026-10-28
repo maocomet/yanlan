@@ -104,10 +104,10 @@ export async function loadTriggerAttachments(
   return { links, assets, derivatives, plainTexts };
 }
 
-/** Explicitly tell the text model that the attachment was not inspected. */
+/** Unsupported images contribute only their filename; retain private processing metadata. */
 export function placeholderPart(asset: {id:string;originalName:string;mimeType:string;sizeBytes?:number;sha256?:string}, model:string): NormalizedContentPart {
   return {type:'derived_text',attachmentId:asset.id,source:'placeholder',filename:asset.originalName,
-    text:`[附件占位：${asset.originalName}；当前模型 ${model} 无法读取此附件，未提供附件内容。请勿假装看过。]`,
+    text:asset.mimeType.startsWith('image/')?asset.originalName:`[附件占位：${asset.originalName}；当前模型 ${model} 无法读取此附件，未提供附件内容。请勿假装看过。]`,
     processing_mode:'derived_text',metadata:{processing_mode:'placeholder',reason:'unsupported_modality',original_mime_type:asset.mimeType},sizeBytes:asset.sizeBytes,sha256:asset.sha256};
 }
 export function downgradeUnsupportedParts(parts:NormalizedContentPart[],caps:AttachmentCapabilities,model:string):NormalizedContentPart[] {

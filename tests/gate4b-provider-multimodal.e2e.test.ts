@@ -383,8 +383,7 @@ runIfDb('v0.2 Gate 4b · Provider 多模态 wire 映射 + SSE（chat_backend_tes
       expect((await new GenerationRepository(t.db).findById(genId))?.status).toBe('completed');
       expect(server.requests).toHaveLength(1);
       const sent=JSON.stringify(server.requests[0]!.body);
-      expect(sent).toContain('photo.png');
-      expect(sent).toContain('无法读取此附件');
+      expect(sent).toContain('photo.png');expect(sent).not.toContain('无法读取此附件');expect(sent).not.toContain('data:image/');
       expect(sent).not.toContain('data:image');
       expect(sent).not.toContain(MIN_PNG.toString('base64'));
       const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(genId);

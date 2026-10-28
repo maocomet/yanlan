@@ -243,15 +243,16 @@ describe('API unsupported attachment placeholders',()=>{
  it.each(['openrouter','glm','deepseek','openai-compatible'])('keeps text generation possible for %s without pretending to read attachments',provider=>{
   const caps=resolveAttachmentCapabilities({provider});
   for(const kind of ['image','pdf','audio','document'] as const){
-   const p=buildPartForAttachment(asset({kind}),[],caps,'text-only',true);
+   const p=buildPartForAttachment(asset({kind,mimeType:{image:'image/png',pdf:'application/pdf',audio:'audio/wav',document:'application/octet-stream'}[kind]}),[],caps,'text-only',true);
    expect(p).toMatchObject({type:'derived_text',source:'placeholder',attachmentId:'att_1'});
-   expect('text' in p && p.text).toContain('无法读取');
+   if(kind==='image')expect(p).toMatchObject({text:'photo.png',metadata:{reason:'unsupported_modality'}});
+   else expect('text' in p && p.text).toContain('无法读取');
   }
  });
  it('retains supported native input and downgrades historical parts without mutating frozen data',()=>{
   const image=buildPartForAttachment(asset(),[],ALL_CAPS,'vision',true);expect(image.type).toBe('image');
   const original=JSON.stringify(image);const result=downgradeUnsupportedParts([image],NO_CAPS,'text');
-  expect(result[0]).toMatchObject({type:'derived_text',source:'placeholder'});expect(JSON.stringify(image)).toBe(original);
+  expect(result[0]).toMatchObject({type:'derived_text',source:'placeholder',text:'photo.png'});expect(JSON.stringify(image)).toBe(original);
  });
  it('does not bypass attachment ownership or readiness checks',()=>{
   expect(()=>buildPartForAttachment(asset({ownerUserId:null}),[],NO_CAPS,'text',true)).toThrow();

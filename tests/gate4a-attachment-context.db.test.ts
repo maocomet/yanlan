@@ -330,7 +330,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     await configs.update(config.id,{runtimeType:'openai-compatible',providerConnectionId:connection.id,externalRuntimeConfigId:null,model:'fixture-model',capabilities:{}});
     await new ProviderModelRepository(t.db).upsertMany(connection.id,[{modelId:'fixture-model',inputModalities:kind==='text-only'?['text']:[],rawMetadata:{id:kind==='wrong-model'?'other-model':'fixture-model',...(kind==='unknown'?{}:{architecture:{input_modalities:['text','image']}})}}],new Date());
     const gen=await makeCreateService().create({conversationId:conv.id});const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(gen.generationId);
-    expect(buildPartsFromFrozenLinks(links).get(message.id)).toMatchObject([{type:'derived_text',source:'placeholder'}]);
+    expect(buildPartsFromFrozenLinks(links).get(message.id)).toMatchObject([{type:'derived_text',source:'placeholder',text:'fixture.png'}]);
   });
 
   it.each(['deepseek-flash','deepseek-v4-pro'])('API %s: native images only where supported, text extraction and binary/PDF placeholders freeze correctly',async model=>{
