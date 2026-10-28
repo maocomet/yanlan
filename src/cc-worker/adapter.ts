@@ -1,3 +1,4 @@
+import type { CcInputBlock } from './input.js';
 import type { CcProtocolEvent } from './events.js';
 import type { CcSessionDirective } from './session.js';
 import type { WorkerTerminalState } from './state-machine.js';
@@ -6,6 +7,7 @@ export interface CcRunRequest {
   generationId: string;
   agentId: string;
   prompt: string;
+  inputBlocks?: CcInputBlock[];
   systemPrompt?: string;
   model?: string;
   session: CcSessionDirective;

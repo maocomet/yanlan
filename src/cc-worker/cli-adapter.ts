@@ -1,3 +1,4 @@
+import { CC_MAX_REQUEST_BYTES, validateCcImages } from './input.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -38,6 +39,12 @@ export class ClaudeCliAdapter implements CcRuntimeAdapter {
     const systemPrompt = request.systemPrompt ?? '';
     const promptBytes = Buffer.byteLength(request.prompt) + Buffer.byteLength(systemPrompt);
     if (promptBytes > (this.options.maxPromptBytes ?? 2 * 1024 * 1024)) throw new Error('CC prompt exceeds local byte limit');
+    if (request.inputBlocks) {
+      validateCcImages(request.inputBlocks.filter(block => block.type === 'image'));
+      if (Buffer.byteLength(JSON.stringify(request.inputBlocks)) + Buffer.byteLength(systemPrompt) > CC_MAX_REQUEST_BYTES) throw new Error('CC input exceeds transport byte limit');
+      const textBytes = request.inputBlocks.reduce((sum, block) => sum + (block.type === 'text' ? Buffer.byteLength(block.text) : 0), 0);
+      if (textBytes + Buffer.byteLength(systemPrompt) > (this.options.maxPromptBytes ?? 2 * 1024 * 1024)) throw new Error('CC prompt exceeds local byte limit');
+    }
     this.assertTempBudget(Buffer.byteLength(systemPrompt));
     const systemPromptPath = resolve(this.options.privateTempDir, `system-${randomUUID()}.txt`);
     const rel = relative(resolve(this.options.privateTempDir), systemPromptPath);
@@ -176,7 +183,7 @@ class ClaudeCliProcess implements CcProcessHandle {
     this.resetIdleTimeout();
     const input = {
       type: 'user',
-      message: { role: 'user', content: request.prompt },
+      message: { role: 'user', content: request.inputBlocks ?? request.prompt },
       parent_tool_use_id: null,
       session_id: request.session.mode === 'new' ? '' : request.session.sessionId,
     };

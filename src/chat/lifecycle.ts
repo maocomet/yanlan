@@ -1050,6 +1050,12 @@ export class GenerationLifecycleService {
           continue;
         }
         try {
+          // Native resume/fork already owns historical media; send bytes only for new triggers.
+          const ccSession = request.params?.cc_session as {mode?:string} | undefined;
+          if (request.params?.adapter === 'claude-code' && ['resume', 'fork'].includes(ccSession?.mode ?? '') && m.isTrigger !== true) {
+            parts.push(p);
+            continue;
+          }
           const dataUrl = await this.deps.loadAttachmentDataUrl!(p.attachmentId);
           parts.push({ ...p, dataUrl });
         } catch {

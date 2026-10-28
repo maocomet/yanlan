@@ -23,6 +23,13 @@ export interface ExternalInputMessage {
   /** 本地 canonical message_id（Backend 所有）；对 Runtime 而言是透明 key。 */
   message_id: string;
   is_trigger?: boolean;
+  /** Authenticated Claude P transport only; transient bytes, never public snapshots. */
+  images?: ExternalImageInput[];
+}
+
+export interface ExternalImageInput {
+  type: 'image';
+  source: { type: 'base64'; media_type: 'image/png' | 'image/jpeg' | 'image/webp'; data: string };
 }
 
 export interface ExternalToolDeclaration {

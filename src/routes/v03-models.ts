@@ -12,7 +12,7 @@ export const CLAUDE_MODELS = [
     display_name: "Claude Sonnet 4.5",
     availability: "unverified",
     reason: "未对当前账号发起真实模型请求",
-    input_modalities: ["text"],
+    input_modalities: ["text", "image"],
     visible_reasoning: "public_stream_only",
   },
   {
@@ -20,7 +20,7 @@ export const CLAUDE_MODELS = [
     display_name: "Claude Opus 5.5",
     availability: "unverified",
     reason: "官方型号；需 Claude Code 2.1.280 或更新版本，当前账号尚未真实请求验证",
-    input_modalities: ["text"],
+    input_modalities: ["text", "image"],
     visible_reasoning: "public_stream_only",
   },
 ] as const;

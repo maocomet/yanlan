@@ -1,3 +1,4 @@
+import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
 import{nativeRecallEntries}from'../context/native-recall.js';
 import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
@@ -393,6 +394,7 @@ export class GenerationCreateService {
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
+      ...(runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code' ? {unsupportedAttachments:'placeholder' as const} : {}),
       model: runtimeConfig.model,
       tokenBudget:contextBudget.inputTokens,sourceGenerationId:generationId,
     });
@@ -658,6 +660,9 @@ export class GenerationCreateService {
         const raw=pm.rawMetadata as Record<string,unknown>;
         if(raw.id===runtimeConfig.model)inputModalities=parseModelsByProvider(provider,{data:[raw]})[0]?.inputModalities??null;
       }
+    }
+    if (runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code') {
+      return { image: ccSupportsImages(runtimeConfig.model), file: false, audio: false };
     }
     return resolveAttachmentCapabilities({
       provider,

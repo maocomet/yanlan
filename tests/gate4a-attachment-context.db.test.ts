@@ -19,6 +19,7 @@ import { MIN_PNG } from './helpers/image-fixtures.js';
 import type { NormalizedGenerateRequest, StreamResult } from '../src/runtime/types.js';
 import { RuntimeRegistry, type ChatRuntime } from '../src/runtime/index.js';
 import {
+  CcSessionBindingRepository,
   ActorRepository,
   AgentProfileRepository,
   AttachmentAssetRepository,
@@ -210,9 +211,10 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
     });
   }
 
-  function makeCreateService(opts: { executor?: (id: string) => void | Promise<void>;loadPlainText?:(asset:AttachmentAssetRow)=>Promise<string|null> } = {}): GenerationCreateService {
+  function makeCreateService(opts: { cc?:boolean; executor?: (id: string) => void | Promise<void>;loadPlainText?:(asset:AttachmentAssetRow)=>Promise<string|null> } = {}): GenerationCreateService {
     return new GenerationCreateService({
       tx: new TransactionManager(t.db),
+      ...(opts.cc ? {ccSessionBindingRepo:new CcSessionBindingRepository(t.db)} : {}),
       conversationRepo: new ConversationRepository(t.db),
       generationRepo: new GenerationRepository(t.db),
       runtimeConfigRepo: new RuntimeConfigRepository(t.db),
@@ -298,6 +300,24 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
   }
 
   // ── 用例 ──────────────────────────────────────────────────────
+  it.each(['claude-opus-5-5','claude-sonnet-4-5-20250929'])('Claude P native images and frozen text reach lifecycle without saved capability edits: %s', async model => {
+    const {agent,conv,message,assets}=await seedChain({content:'fictional file request',assets:[{kind:'image',filename:'fictional.png',mimeType:'image/png'},{kind:'other',filename:'fictional.html',mimeType:'text/html'},{kind:'pdf',filename:'unparsed.pdf',mimeType:'application/pdf'}]});
+    const configs=new RuntimeConfigRepository(t.db), config=(await configs.findByAgent(agent.id))!;
+    await configs.update(config.id,{model,params:{adapter:'claude-code'},capabilities:{}});
+    const created=await makeCreateService({cc:true,loadPlainText:async asset=>asset.originalName.endsWith('.html')?'fictional immutable HTML <h1>cat</h1>':null}).create({conversationId:conv.id});
+    const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(created.generationId);
+    expect(buildPartsFromFrozenLinks(links).get(message.id)).toMatchObject([{type:'image',attachmentId:assets[0]!.id},{type:'derived_text',source:'text_file',text:'fictional immutable HTML <h1>cat</h1>'},{type:'derived_text',source:'placeholder',filename:'unparsed.pdf'}]);
+    const captured:NormalizedGenerateRequest[]=[];const registry=new RuntimeRegistry();registry.register('external',()=>makeCapturingRuntime(captured));
+    const loadIds:string[]=[];
+    await makeLifecycleService(registry,{loadAttachmentDataUrl:async id=>{loadIds.push(id);return 'data:image/png;base64,'+MIN_PNG.toString('base64');}}).run(created.generationId);
+    expect(loadIds).toEqual([assets[0]!.id]);expect(captured[0]!.params).toMatchObject({adapter:'claude-code',cc_session:{mode:'new'}});
+    expect(captured[0]!.messages.find(m=>m.isTrigger)?.parts?.[0]).toMatchObject({type:'image',dataUrl:expect.stringContaining('data:image/png;base64,')});
+    const stored=await new GenerationRepository(t.db).findById(created.generationId);
+    expect(stored?.status).toBe('completed');expect(JSON.stringify(stored)).not.toContain(MIN_PNG.toString('base64'));
+    expect(JSON.stringify(links)).not.toContain('data:image');
+    expect((await configs.findByAgent(agent.id))?.capabilities).toEqual({});
+  });
+
   it.each(['chat-stream','chat-json','responses-json'])('compatible cached vision metadata reaches actual image wire: %s',async mode=>{
     const {agent,conv,message,assets}=await seedChain({content:'fictional image question',assets:[{kind:'image',filename:'fictional.png',mimeType:'image/png'}]});
     const connection=await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'fictional-compatible',baseUrl:'https://fixture.example/v1',keyRef:'fixture-key',apiKeyCiphertext:Buffer.from('fictional-ciphertext'),enabled:1});

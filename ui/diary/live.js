@@ -1182,8 +1182,6 @@
       return handled(async () => {
         if (flows.has(ui.route().cid))
           throw new Error("当前回复结束后再添加附件");
-        if (p._runtime?.runtime_type === "external")
-          throw new Error("Claude P 原生图片和附件输入尚未进入本轮支持范围");
         if (window.YanlanNative) {await uploadAttachment(await window.YanlanNative.file());return;}
         const input = document.createElement("input");
         input.type = "file";
