@@ -347,6 +347,8 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
       expect((await executor.execute(call, { agentId: a })).status).toBe(
         "completed",
       );
+      const opinion=await executor.execute({...call,toolCallId:'api-user-opinion',arguments:{...call.arguments,section:'USER_OPINIONS'}},{agentId:a});
+      expect(opinion.status).toBe('completed');expect((await s.list(a)).some(m=>m.section==='USER_OPINIONS')).toBe(true);expect(await s.proposals(a)).toEqual([]);
       expect(await s.list(b)).toEqual([]);
     });
     it("Claude bridge allows only scoped managed builtin writes and respects live revocation", async () => {
@@ -377,6 +379,9 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
         },
       };
       expect((await bridge.call(request)).status).toBe("completed");
+      const opinion=await bridge.call({...request,externalToolCallId:'native-user-opinion',arguments:{...request.arguments,section:'USER_OPINIONS'}});
+      expect(opinion.status).toBe('completed');expect((await s.list(a)).some(m=>m.section==='USER_OPINIONS')).toBe(true);expect(await s.proposals(a)).toEqual([]);
+
       expect(await s.list(b)).toEqual([]);
       await s.saveSettings(a, {
         memory: "managed",

@@ -58,17 +58,15 @@ it('preserves append epochs across clear and restores complete preclear contents
  const restored=await s.get(a,m.id);expect(restored.content).toBe('body before clear');expect(JSON.stringify(restored.appends)).toContain('old appendix');expect(JSON.stringify(restored.appends)).not.toContain('new appendix');
  expect((await t.pool.query('select count(*)::int n from memory_append_v03 where memory_id=$1',[m.id])).rows[0].n).toBe(3);
 });
-it('USER_OPINIONS tool changes require an independently confirmed proposal; claimed consent cannot authorize them',async()=>{
- const made=await s.mutate(a,'create',{section:'USER_OPINIONS',title:'用户的虚构科学观点',content:'first',read_policy:'ALWAYS'},'user:fixture') as {id:string;version:number};
- const result=await s.mutate(a,'change_opinion',{id:made.id,expected_version:made.version,new_content:'second',reason:'模型声称用户同意',change_kind:'change'}) as {proposal_id:string};
- expect((await s.get(a,made.id)).content).toBe('first');
- expect((await s.proposals(a))).toHaveLength(1);
- await s.confirmProposal(a,result.proposal_id,'fixture-user');
- expect((await s.get(a,made.id)).content).toBe('second');
- await s.confirmProposal(a,result.proposal_id,'fixture-user');expect((await s.get(a,made.id)).version).toBe(2);
- const ai=await write(a,'create',{section:'AI_OPINIONS',title:'科学',content:'first',read_policy:'ALWAYS'}) as {id:string};
- await write(a,'change_opinion',{id:ai.id,new_content:'second',reason:'虚构新证据'});
- expect((await s.get(a,ai.id)).content).toBe('second');
+it('ordinary USER_OPINIONS writes apply directly, retain CAS/revisions and do not create confirmation proposals',async()=>{
+ const made=await s.mutate(a,'create',{section:'USER_OPINIONS',title:'用户的虚构科学观点',content:'first',read_policy:'ALWAYS'},'tool:fictional-create') as {id:string;version:number};
+ expect(made).toMatchObject({version:1,content:'first'});expect(made).not.toHaveProperty('requires_user_confirmation');
+ const changed=await s.mutate(a,'change_opinion',{id:made.id,expected_version:1,new_content:'second',reason:'虚构的新表达',change_kind:'change'},'tool:fictional-update') as {version:number;revisions:unknown[]};
+ expect(changed.version).toBe(2);expect(changed.revisions).toHaveLength(1);expect((await s.get(a,made.id)).content).toBe('second');
+ expect(await s.proposals(a)).toEqual([]);
+ await expect(s.mutate(a,'change_opinion',{id:made.id,expected_version:1,new_content:'stale',reason:'stale',change_kind:'change'})).rejects.toMatchObject({code:'conflict'});
+ await expect(s.mutate(a,'change_opinion',{id:made.id,expected_version:2,new_content:'missing reason',reason:'',change_kind:'change'})).rejects.toThrow();
+ expect((await s.history(a,made.id)).items[0]).toMatchObject({source:'tool:fictional-update',operation:'change_opinion'});
 });
 it('all four important cards preserve identity, reject deletion and duplicate creation, and allow whole-body editing and clear but reject append',async()=>{
  const cards=await s.anchors(a);expect(cards).toHaveLength(4);
@@ -81,9 +79,9 @@ it('all four important cards preserve identity, reject deletion and duplicate cr
  await expect(write(a,'create',{section:'INTIMACY',title:'duplicate',content:'x',read_policy:'ALWAYS',keywords:['__yanlan_intimacy_preferences']})).rejects.toThrow();
  await s.ensureFixed(a);expect(await s.anchors(a)).toHaveLength(4);
 });
-it('stale user opinion proposals cannot overwrite an explicit newer edit and can be rejected',async()=>{
+it('stale legacy user opinion proposals cannot overwrite a newer edit and can still be rejected',async()=>{
  const m=await s.mutate(a,'create',{section:'USER_OPINIONS',title:'虚构社会观点',content:'initial',read_policy:'ALWAYS'},'user:fixture')as{id:string};
- const p=await s.mutate(a,'change_opinion',{id:m.id,expected_version:1,new_content:'guess',reason:'claimed consent',change_kind:'change'})as{proposal_id:string};
+ const p={proposal_id:'fixture-legacy-opinion'};await t.pool.query("INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state) VALUES($1,$2,$3,'user_opinion_proposal',$4::jsonb)",[p.proposal_id,a,m.id,JSON.stringify({action:'change_opinion',request:{id:m.id,expected_version:1,new_content:'guess',reason:'old suggestion',change_kind:'change'},source:'tool:legacy',base_snapshot:await s.get(a,m.id)})]);
  await s.mutate(a,'change_opinion',{id:m.id,expected_version:1,new_content:'explicit user text',reason:'用户明确编辑',change_kind:'correction'},'user:fixture');
  await expect(s.confirmProposal(a,p.proposal_id,'fixture')).rejects.toThrow();expect((await s.get(a,m.id)).content).toBe('explicit user text');
  await s.rejectProposal(a,p.proposal_id,'fixture');expect(await s.proposals(a)).toEqual([]);

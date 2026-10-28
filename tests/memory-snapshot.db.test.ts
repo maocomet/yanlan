@@ -34,9 +34,9 @@ it('serves only frozen memory after current content changes, scoped to session, 
  expect(publicView.statusCode).toBe(200);expect(publicView.body).not.toContain('fictional frozen secret');
  expect(publicView.json().generation.runtime_snapshot.memory_recall.items[0].content).toBe('[redacted]');
 });
-it('requires authenticated independent user confirmation and refuses stale proposals',async()=>{
+it('retains authenticated owner controls for legacy pending opinion proposals',async()=>{
  const m=await s.mutate(a,'create',{section:'USER_OPINIONS',title:'虚构观点',content:'one',read_policy:'ALWAYS'},'user:fixture')as{id:string;version:number};
- const proposal=await s.mutate(a,'change_opinion',{id:m.id,expected_version:1,new_content:'two',reason:'模型声称确认',change_kind:'change'})as{proposal_id:string};
+ const proposal={proposal_id:'fixture-legacy-opinion'};await t.pool.query("INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state) VALUES($1,$2,$3,'user_opinion_proposal',$4::jsonb)",[proposal.proposal_id,a,m.id,JSON.stringify({action:'change_opinion',request:{id:m.id,expected_version:1,new_content:'two',reason:'旧提案',change_kind:'change'},source:'tool:legacy',base_snapshot:await s.get(a,m.id)})]);
  const url=`/api/v1/agents/${a}/memory-proposals/${proposal.proposal_id}/confirm`;
  expect((await app.inject({method:'POST',url,payload:{}})).statusCode).toBe(401);
  expect((await app.inject({method:'POST',url,headers:{cookie:otherCookie},payload:{}})).statusCode).toBe(401);

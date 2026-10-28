@@ -314,14 +314,6 @@ export class ManagedMemoryService {
       VALUES(${ulid()},${agentId},${id},${action},${JSON.stringify({format:2,before,after,source,reason,...details})}::jsonb)`);
   }
   private conflict():never {throw new AppError('conflict',{message:'记忆版本已变化，请重新读取后再修改',userMessage:'记忆已被更新，请重新读取后再保存'});}
-  private async proposal(db:DbClient,agentId:string,action:string,o:Record<string,unknown>,source:string) {
-    const count=(await db.execute(sql`SELECT count(*)::int AS n FROM memory_mutation_v03 p WHERE p.agent_id=${agentId} AND p.action='user_opinion_proposal' AND p.created_at>now()-interval '1 day'
-      AND NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.agent_id=p.agent_id AND c.action='user_opinion_confirmed' AND c.before_state->>'proposal_id'=p.id)`)).rows[0]?.n;
-    if(Number(count)>=50)throw new AppError('conflict',{message:'待确认观点过多，请用户先处理'});
-    const id=ulid();await db.execute(sql`INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state)
-      VALUES(${id},${agentId},${String(o.id??id)},'user_opinion_proposal',${JSON.stringify({action,request:o,source,base_snapshot:action==='create'?null:await this.checkpoint(agentId,String(o.id),db)})}::jsonb)`);
-    return {requires_user_confirmation:true,proposal_id:id,modified:false};
-  }
   async proposals(agentId:string) {
     await this.agent(agentId);
     return (await this.db.execute(sql`SELECT p.id,p.before_state,p.created_at FROM memory_mutation_v03 p WHERE p.agent_id=${agentId} AND p.action='user_opinion_proposal' AND p.created_at>now()-interval '1 day'
@@ -362,7 +354,6 @@ export class ManagedMemoryService {
       const policy=String(o.read_policy??'RECALL'),keys=keywords(o.keywords??[]),content=text(o.content),title=text(o.title,200);
       if(keys.some(k=>k.startsWith('__yanlan_')))fail('系统资料标记不能用于新建普通记忆');
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
-      if(section==='USER_OPINIONS'&&!source.startsWith('user:'))return this.proposal(db,agentId,action,o,source);
       const id=ulid();
       await db.execute(sql`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) VALUES(${id},${agentId},${space(section)},${section},${OPINIONS.includes(section)?'OPINION':'NORMAL'},${title},${content},${JSON.stringify(keys)}::jsonb,${policy})`);
       await this.recordChange(db,agentId,id,action,null,await this.checkpoint(agentId,id,db),source);
@@ -371,7 +362,6 @@ export class ManagedMemoryService {
     const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
     if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
-    if(old.section==='USER_OPINIONS'&&!source.startsWith('user:'))return this.proposal(db,agentId,action,o,source);
     let reason=typeof o.reason==='string'?o.reason:'';
     if(action==='append'){
       if(isImportantMemory(old))fail('固定资料不支持追加记录，请使用 memory_update 编辑完整原文');

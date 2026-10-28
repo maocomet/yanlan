@@ -22,7 +22,7 @@ const specs:Array<[string,string,Record<string,Schema>,string[]]>= [
  ['memory_append','向非固定记忆追加补充记录，时间由服务器提供。四张固定资料必须使用 memory_update 编辑完整原文。',{id,expected_version:version,content:string('补充正文')},['id','expected_version','content']],
  ['memory_delete','删除非固定记忆并保留审计；四张重要资料卡不可删除。',{id,expected_version:version},['id','expected_version']],
  ['memory_clear','清空重要资料当前正文和有效追加，保留卡片及完整历史。',{id,expected_version:version},['id','expected_version']],
- ['memory_change_opinion','修订AI_OPINIONS或USER_OPINIONS并长期保留历史。用户观点写入需独立的用户确认。',{id,expected_version:version,new_content:string('替换观点；撤回时可为空'),reason:string('具体变更原因',2000),change_kind:enumeration('事实更新、文字修正、观点改变或观点撤回',['fact_update','correction','change','withdrawal']),...metadata},['id','expected_version','new_content','reason','change_kind']],
+ ['memory_change_opinion','修订AI_OPINIONS或USER_OPINIONS并长期保留历史。普通聊天中可直接修订；仍需版本校验和改变原因。',{id,expected_version:version,new_content:string('替换观点；撤回时可为空'),reason:string('具体变更原因',2000),change_kind:enumeration('事实更新、文字修正、观点改变或观点撤回',['fact_update','correction','change','withdrawal']),...metadata},['id','expected_version','new_content','reason','change_kind']],
  ['social_person_search','按姓名或别名搜索当前助手认识的人，返回摘要。',{query:string('查询',200),owner,limit},[]],
  ['social_person_get','读取当前助手的人物详情及有界事件；event_id按需读取某个完整事件。',{id,event_id:id,limit,before:id},['id']],
  ['social_person_create','创建属于当前助手的人物，owner区分助手与用户的社交资料。',{owner,...person},['owner','name']],
