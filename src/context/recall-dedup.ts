@@ -14,7 +14,7 @@ export interface RecallContextEntry {
 }
 
 export function deliveredRecallEntries(snapshot: MemoryRecallSnapshot | undefined, source: { id: string; createdAt: Date; status: string }): RecallContextEntry[] {
-  if (source.status !== 'completed' || snapshot?.toolName !== 'managed_memory' || !snapshot.renderedReference) return [];
+  if (source.status !== 'completed' || snapshot?.toolName !== 'managed_memory' || snapshot.status !== 'completed' || snapshot.mode === 'off' || !snapshot.renderedReference) return [];
   return snapshot.items.filter(item => {
     if (item.policy !== 'RECALL' || !item.content || !item.contentHash) return false;
     // Match the complete canonical entry, including its ID and text. A truncated reference is not proof of full delivery.
@@ -34,9 +34,11 @@ export function fitDeduplicatedRecall(input: {
   generationId: string;
   fit: (reference?: string) => ContextAssembled & { memoryReference?: string; memoryContextTruncated: boolean };
   eligible?: (entry: RecallContextEntry) => boolean;
+  /** Verified entries still in a resumed native Session even when omitted from server replay. */
+  nativeReferences?: RecallContextEntry[];
 }) {
   const { snapshot, fit } = input;
-  const covered = (messages: NormalizedInputMessage[], item: FrozenMemoryItem) => messages.some(m => !m.isTrigger && (m.recallReferences ?? []).some(entry => (!input.eligible || input.eligible(entry)) && same(item, entry)));
+  const covered = (messages: NormalizedInputMessage[], item: FrozenMemoryItem) => (input.nativeReferences ?? []).some(entry => same(item, entry)) || messages.some(m => !m.isTrigger && (m.recallReferences ?? []).some(entry => (!input.eligible || input.eligible(entry)) && same(item, entry)));
   const initial = fit();
   let suppressed = snapshot.items.filter(item => item.policy === 'RECALL' && covered(initial.messages, item));
   for (;;) {

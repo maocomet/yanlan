@@ -1,4 +1,5 @@
-import{fitDeduplicatedRecall,type RecallContextEntry}from'../context/recall-dedup.js';
+import{nativeRecallEntries}from'../context/native-recall.js';
+import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
 import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
 import{resolveContextBudget,resolveMaintenanceBudget,maintenanceToolGrowthReserve}from'../context/budget.js';
@@ -462,19 +463,15 @@ export class GenerationCreateService {
       };
     }
     if(memoryRecall){
-      let afterCompaction:Date|undefined;
-      if(ccPlan&&ccPlan.mode!=='new'){
-        const session=ccPlan.requestedSessionId;
-        if(session){
-          const rows=await client.execute<{created_at:Date}>(sql`SELECT g.created_at FROM generation g JOIN cc_generation_run r ON r.generation_id=g.id
-            WHERE (r.captured_session_id=${session} OR (r.session_mode='resume' AND r.requested_session_id=${session}))
-              AND g.runtime_snapshot->>'native_context_visibility'='compacted-unverified' ORDER BY g.created_at DESC,g.id DESC LIMIT 1`);
-          if(rows.rows[0])afterCompaction=new Date(rows.rows[0].created_at);
-        }
-      }
+      const nativeContinuation=ccPlan&&ccPlan.mode!=='new';
+      const nativeSession=nativeContinuation?ccPlan?.requestedSessionId:undefined;
+      const nativeReferences=nativeSession&&memoryRecall.items.some(i=>i.policy==='RECALL')
+        ?await nativeRecallEntries(client,nativeSession,{agentId:conv.agentId,conversationId:ccPlan?.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId}):[];
       const base=assembled;
-      const eligible=(entry:RecallContextEntry)=>!afterCompaction||new Date(entry.createdAt)>afterCompaction;
-      const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,eligible,fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
+      const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,nativeReferences,
+        // Resume/fork does not replay server history. Suppress only from independently verified native evidence.
+        ...(nativeContinuation?{eligible:()=>false}:{}),
+        fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
       assembled=fitted.assembled;memoryRecall=fitted.snapshot;
     }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。

@@ -1,8 +1,9 @@
+import{ContextAssembler}from'../src/context/assembler.js';
 import{InMemorySecretStore}from'../src/secret/SecretStore.js';
 import type{ExternalGenerateRequest}from'../src/external/protocol.js';
 import type{FrozenCcSessionPlan}from'../src/cc-worker/session-coordinator.js';
 import type{RuntimeSnapshot}from'../src/chat/types.js';
-import{it,expect}from'vitest';import{mkdtemp,rm}from'node:fs/promises';
+import{it,expect,vi}from'vitest';import{mkdtemp,rm}from'node:fs/promises';
 import{createTestDb,resolveTestDatabaseUrl}from'./helpers/test-db.js';import{buildApp}from'../src/server/app.js';import{loadConfig}from'../src/config/load.js';import{RuntimeRegistry}from'../src/runtime/registry.js';import{ExternalRuntimeChatRuntime}from'../src/runtime/external-adapter-runtime.js';
 import{UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ConversationRepository,ExternalRuntimeConfigRepository,RuntimeConfigRepository,GenerationRepository}from'../src/repository/index.js';
 import{DeviceSessionService}from'../src/auth/device-session.js';import{ManagedMemoryService}from'../src/managed-memory/service.js';import{CcSessionCoordinator}from'../src/cc-worker/session-coordinator.js';import{TransactionManager}from'../src/db/db.js';import{selectCcPromptMessages}from'../src/cc-worker/server.js';
@@ -36,12 +37,16 @@ it('deduplicates Claude resume/rebuild and retained Epoch memory, restores refer
   await t.pool.query(`UPDATE generation SET runtime_snapshot=runtime_snapshot||'{"native_context_visibility":"compacted-unverified"}'::jsonb WHERE id=$1`,[second.generation_id]);
   const recovered=await generate('dedupKey after compact');expect((await snap(recovered.generation_id)).memory_recall!.items.some(i=>i.id===recall.id)).toBe(true);
   const stable=await generate('dedupKey after restored reference');expect((await snap(stable.generation_id)).memory_recall!.deduplicatedCount).toBe(1);
+  const originalAssemble=ContextAssembler.prototype.assemble;
+  const omit=vi.spyOn(ContextAssembler.prototype,'assemble').mockImplementationOnce(async function(this:ContextAssembler,input){const value=await originalAssemble.call(this,input);return {...value,messages:value.messages.filter(m=>m.isTrigger),historyRounds:[]};});
+  const nativeOnly=await generate('dedupKey native retained despite server omission');omit.mockRestore();expect((await snap(nativeOnly.generation_id)).memory_recall!.deduplicatedCount).toBe(1);
   await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fixture-force-config-rebuild',conv.id]);
   const rebuilt=await generate('dedupKey new session with replay');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');expect((await snap(rebuilt.generation_id)).memory_recall!.deduplicatedCount).toBe(1);
   expect(JSON.stringify(selectCcPromptMessages(wires.at(-1)!.messages,{mode:'new'}))).toContain('fictional-cc-dedup-payload');
+  const resumedReplay=await generate('dedupKey retained from new Session replay');expect(wires.at(-1)!.params.cc_session.mode).toBe('resume');expect((await snap(resumedReplay.generation_id)).memory_recall!.deduplicatedCount).toBe(1);
   const epoch=async(basis:string[])=>{const {ulid}=await import('../src/types/ulid.js');const id=ulid();const seq=(await t.pool.query("SELECT max(conversation_seq) n FROM message WHERE conversation_id=$1 AND role='user'",[conv.id])).rows[0].n;const ordinal=(await t.pool.query('SELECT count(*)::int+1 n FROM context_epoch_v1 WHERE conversation_id=$1',[conv.id])).rows[0].n;const task=ulid();await t.pool.query("INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot) VALUES($1,$2,$3,'auto','completed','rotated',$4,'{}')",[task,actor.id,conv.id,'fictional-'+ordinal]);await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,$3,$4,$5::jsonb,'[]'::jsonb,$6)",[id,conv.id,ordinal,seq,JSON.stringify(basis),task]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,conv.id]);};
   await epoch([recovered.generation_id]);const retained=await generate('dedupKey retained across epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');expect((await snap(retained.generation_id)).memory_recall!.deduplicatedCount).toBe(1);
   await epoch([]);const omitted=await generate('dedupKey omitted across epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');expect((await snap(omitted.generation_id)).memory_recall!.items.some(i=>i.id===recall.id)).toBe(true);
   expect((await snap(first.generation_id)).memory_recall!.renderedReference).toContain('fictional-cc-dedup-payload');
- }finally{await app.close();await t.pool.end();await rm(dir,{recursive:true,force:true});}
+ }finally{vi.restoreAllMocks();await app.close();await t.pool.end();await rm(dir,{recursive:true,force:true});}
 },60000);
