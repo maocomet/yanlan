@@ -48,6 +48,7 @@ export class MemoryReviewService{
     if(o.target_version!==version)throw new AppError('version_conflict',{message:'目标记忆已更新，请重新读取'});
     if(payload.clear_current&&!isImportantMemory(base as never))fail('只有固定资料可清空');
     if(kind==='delete'&&isImportantMemory(base as never))fail('固定资料不能提交删除建议');
+    if(kind==='append'&&!socialEntity(payload)&&isImportantMemory(base as never))fail('固定资料不支持追加记录，请提交修改完整原文的建议');
     delete base.revisions;
    }
    // Repeated day/manual coverage must not reproduce already formalized identical facts.

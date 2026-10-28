@@ -341,7 +341,7 @@
         : m.title,
       { plain: !!anchor },
     );
-    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor?'<button type="button" data-edit>编辑</button>':''}<button type="button" data-append>追加</button><button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button><button type="button" data-history>完整历史</button></details>`}<div data-revisions></div>`;
+    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor?'<button type="button" data-edit>编辑</button><button type="button" data-append>追加</button>':''}<button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button><button type="button" data-history>完整历史</button></details>`}<div data-revisions></div>`;
     body.querySelector("[data-history]").onclick=()=>void memoryHistory(m.id);
     const text = body.querySelector(".memory-text");
     text.textContent = m.content || "双击开始记录";
@@ -372,13 +372,14 @@
       const el = document.createElement("details");
       el.className = "memory-revision";
       const heading = document.createElement("summary");
-      heading.textContent = "观点修订：" + revision.reason;
+      const opinion = ["AI_OPINIONS", "USER_OPINIONS"].includes(m.section);
+      heading.textContent = (opinion ? "观点修订" : "正文修订") + (revision.reason ? "：" + revision.reason : "");
       const detail = document.createElement("div");
       detail.style.whiteSpace = "pre-wrap";
       detail.textContent =
-        "原观点：" +
+        (opinion ? "原观点：" : "原内容：") +
         revision.old_content +
-        "\n新观点：" +
+        (opinion ? "\n新观点：" : "\n新内容：") +
         revision.new_content +
         "\n时间：" +
         revision.created_at;

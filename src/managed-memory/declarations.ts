@@ -16,10 +16,10 @@ const event={title:string('事件标题',200),content:string('事件正文'),key
 const owner=enumeration('ASSISTANT是助手认识的人；USER是用户认识的人',['ASSISTANT','USER']);
 const specs:Array<[string,string,Record<string,Schema>,string[]]>= [
  ['memory_search','摘要搜索或浏览当前助手的记忆；完整内容通过 memory_get 读取。',{query:string('匹配标题、当前正文、关键词和有效追加内容',200),space:enumeration('记忆空间',['LINK','EXISTENCE','DAILY']),section:enumeration('分类',MEMORY_SECTIONS),limit},[]],
- ['memory_get','读取当前完整记忆、有效追加和最近三条修订；view=history 按需分页读取完整历史。',{id,view:enumeration('默认current；history读取版本；append_history读取保留的全部追加历史',['current','history','append_history']),before:id,history_id:id,limit},['id']],
+ ['memory_get','读取当前完整记忆及有效追加；仅AI_OPINIONS、USER_OPINIONS返回最近三次正文修订。非观点历史仅供用户查看。',{id,view:enumeration('默认current；仅观点支持history（最近3次正文修订）和append_history（追加历史）',['current','history','append_history']),before:id,history_id:id,limit},['id']],
  ['memory_create','创建非固定记忆；空间及类型由分类派生。固定资料应更新，RECALL需关键词。',{section:enumeration('非固定分类',ordinary),...metadata,content:string('正文')},['section','title','content']],
  ['memory_update','更新普通记忆；固定资料仅更新正文和保留稳定元数据。观点使用 memory_change_opinion。',{id,expected_version:version,...metadata,content:string('新正文'),section:enumeration('非固定分类',ordinary)},['id','expected_version']],
- ['memory_append','向现有记忆追加补充记录，时间由服务器提供。',{id,expected_version:version,content:string('补充正文')},['id','expected_version','content']],
+ ['memory_append','向非固定记忆追加补充记录，时间由服务器提供。四张固定资料必须使用 memory_update 编辑完整原文。',{id,expected_version:version,content:string('补充正文')},['id','expected_version','content']],
  ['memory_delete','删除非固定记忆并保留审计；四张重要资料卡不可删除。',{id,expected_version:version},['id','expected_version']],
  ['memory_clear','清空重要资料当前正文和有效追加，保留卡片及完整历史。',{id,expected_version:version},['id','expected_version']],
  ['memory_change_opinion','修订AI_OPINIONS或USER_OPINIONS并长期保留历史。用户观点写入需独立的用户确认。',{id,expected_version:version,new_content:string('替换观点；撤回时可为空'),reason:string('具体变更原因',2000),change_kind:enumeration('事实更新、文字修正、观点改变或观点撤回',['fact_update','correction','change','withdrawal']),...metadata},['id','expected_version','new_content','reason','change_kind']],

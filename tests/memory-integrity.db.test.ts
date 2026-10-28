@@ -9,18 +9,19 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
   const current=action==='create'?undefined:await s.get(agentId,String(raw.id));
   return s.mutate(agentId,action,{...raw,...(current?{expected_version:current.version}:{}),...(action==='change_opinion'?{change_kind:'change'}:{})});
 }
+async function legacyAppend(id:string,content:string){await t.pool.query('INSERT INTO memory_append_v03(id,memory_id,content,append_epoch) SELECT $1,id,$2,append_epoch FROM managed_memory WHERE id=$3',['fixture-append-'+Date.now()+'-'+Math.random(),content,id]);}
 const recall=()=>s.recall({agentId:a,conversationId:'fixture',triggerText:'fixture',modeConfig:{},toolDeclarations:[]});
 it('clear removes old append content from current reads and automatic recall without deleting history',async()=>{
  const m=(await s.anchors(a))[0]!;
  await write(a,'update',{id:m.id,content:'fictional old body'});
- await write(a,'append',{id:m.id,content:'fictional old append'});
+ await legacyAppend(m.id,'fictional old append');
  await write(a,'clear',{id:m.id});
  expect((await s.get(a,m.id)).appends).toEqual([]);
- expect(JSON.stringify(await s.get(a,m.id))).not.toContain('fictional old');
+ expect(JSON.stringify(await s.toolGet(a,{id:m.id}))).not.toContain('fictional old');
  expect(JSON.stringify(await recall())).not.toContain('fictional old');
  expect((await t.pool.query('select count(*)::int n from memory_append_v03 where memory_id=$1',[m.id])).rows[0].n).toBe(1);
  await write(a,'update',{id:m.id,content:'fictional new body'});
- await write(a,'append',{id:m.id,content:'fictional new append'});
+ await write(a,'update',{id:m.id,content:'fictional new body\nfictional new append'});
  expect(JSON.stringify(await recall())).toContain('fictional new append');
  expect(JSON.stringify(await recall())).not.toContain('fictional old append');
 });
@@ -50,9 +51,9 @@ it('rejects stale concurrent writes and retains more than three complete version
 });
 it('preserves append epochs across clear and restores complete preclear contents as a new history entry',async()=>{
  const m=(await s.anchors(a))[0]!;
- await write(a,'update',{id:m.id,content:'body before clear'});await write(a,'append',{id:m.id,content:'old appendix'});
+ await write(a,'update',{id:m.id,content:'body before clear'});await legacyAppend(m.id,'old appendix');
  await write(a,'clear',{id:m.id});const cleared=(await s.history(a,m.id)).items[0]!;
- await write(a,'append',{id:m.id,content:'new appendix'});
+ await legacyAppend(m.id,'new appendix');
  await s.mutate(a,'restore',{id:m.id,expected_version:(await s.get(a,m.id)).version,history_id:cleared.id,side:'before'},'user:fixture');
  const restored=await s.get(a,m.id);expect(restored.content).toBe('body before clear');expect(JSON.stringify(restored.appends)).toContain('old appendix');expect(JSON.stringify(restored.appends)).not.toContain('new appendix');
  expect((await t.pool.query('select count(*)::int n from memory_append_v03 where memory_id=$1',[m.id])).rows[0].n).toBe(3);
@@ -69,13 +70,13 @@ it('USER_OPINIONS tool changes require an independently confirmed proposal; clai
  await write(a,'change_opinion',{id:ai.id,new_content:'second',reason:'虚构新证据'});
  expect((await s.get(a,ai.id)).content).toBe('second');
 });
-it('all four important cards preserve identity, reject deletion and duplicate creation, and allow clear and append',async()=>{
+it('all four important cards preserve identity, reject deletion and duplicate creation, and allow whole-body editing and clear but reject append',async()=>{
  const cards=await s.anchors(a);expect(cards).toHaveLength(4);
  for(const m of cards){
   await expect(s.mutate(a,'delete',{id:m.id,expected_version:m.version})).rejects.toThrow();
   await write(a,'update',{id:m.id,content:'protected fixture',section:'DAILY',read_policy:'MANUAL',keywords:['other'],title:'wrong title'});
   const saved=await s.get(a,m.id);expect(saved.section).toBe(m.section);expect(saved.read_policy).toBe('ALWAYS');expect(saved.title).toBe(m.title);
-  await write(a,'append',{id:m.id,content:'extra fixture'});await write(a,'clear',{id:m.id});expect((await s.get(a,m.id)).appends).toEqual([]);
+  await expect(write(a,'append',{id:m.id,content:'extra fixture'})).rejects.toThrow('固定资料不支持追加');await write(a,'clear',{id:m.id});expect((await s.get(a,m.id)).appends).toEqual([]);
  }
  await expect(write(a,'create',{section:'INTIMACY',title:'duplicate',content:'x',read_policy:'ALWAYS',keywords:['__yanlan_intimacy_preferences']})).rejects.toThrow();
  await s.ensureFixed(a);expect(await s.anchors(a)).toHaveLength(4);
@@ -119,7 +120,7 @@ it('honors clears recorded before append epochs existed without erasing legacy a
  await t.pool.query("insert into memory_mutation_v03(id,agent_id,memory_id,action,before_state,created_at) values('legacy-clear',$1,$2,'clear',$3::jsonb,'2020-01-02')",[a,m.id,JSON.stringify({...m,content:'old legacy body'})]);
  expect((await s.get(a,m.id)).appends).toEqual([]);expect(JSON.stringify(await recall())).not.toContain('old legacy');expect(await s.search(a,{query:'old legacy supplement'})).toEqual([]);
  expect((await s.appendHistory(a,m.id)).items[0]).toMatchObject({content:'old legacy supplement',currently_active:false});
- await write(a,'append',{id:m.id,content:'new legacy supplement'});expect(JSON.stringify((await s.get(a,m.id)).appends)).toContain('new legacy supplement');
+ await legacyAppend(m.id,'new legacy supplement');expect(JSON.stringify((await s.get(a,m.id)).appends)).toContain('new legacy supplement');
  expect(JSON.stringify((await s.get(a,m.id)).appends)).not.toContain('old legacy supplement');
 });
 it('returns the stored before/after/reason of legacy opinion revisions without inventing a restorable append snapshot',async()=>{
@@ -147,4 +148,36 @@ it('restores ordinary memory classification and metadata with the selected full 
  await s.mutate(a,'restore',{id:m.id,expected_version:current.version,history_id:original.id},'user:fixture');
  expect(await s.get(a,m.id)).toMatchObject({section:'DAILY',space:'DAILY',type:'NORMAL',title:'original title',content:'original body',keywords:['original'],read_policy:'RECALL'});
  expect((await s.history(a,m.id)).items).toHaveLength(3);
+});
+
+it('counts only body changes for the three displayed revisions and keeps ordinary history out of all model tool results',async()=>{
+ const m=await write(a,'create',{section:'DAILY',title:'original title',content:'body 0',read_policy:'ALWAYS'})as{id:string};
+ for(let n=1;n<=4;n++)await write(a,'update',{id:m.id,content:'body '+n});
+ for(let n=0;n<4;n++)await write(a,'update',{id:m.id,title:'metadata '+n,keywords:['fixture '+n],read_policy:n%2?'RECALL':'MANUAL'});
+ await write(a,'append',{id:m.id,content:'an ordinary supplement'});
+ const user=await s.get(a,m.id);expect(user.revisions).toHaveLength(3);
+ expect((user.revisions as {new_content:string}[]).map(r=>r.new_content)).toEqual(['body 4','body 3','body 2']);
+ const model=await s.toolGet(a,{id:m.id}) as Record<string,unknown>;expect(model).not.toHaveProperty('revisions');expect(model.content).toBe('body 4');
+ const changed=await write(a,'update',{id:m.id,content:'body 5'}) as Record<string,unknown>;expect(changed).not.toHaveProperty('revisions');
+ for(const args of [{view:'history'},{view:'append_history'},{history_id:(user.revisions![0]as{id:string}).id}])await expect(s.toolGet(a,{id:m.id,...args})).rejects.toThrow('仅供用户');
+ expect((await s.history(a,m.id,undefined,50)).items.length).toBeGreaterThan(3);
+ expect(JSON.stringify(await recall())).not.toContain('body 0');
+});
+it.each(['AI_OPINIONS','USER_OPINIONS'])('only changed opinion text counts; %s gives the model its latest three changes',async section=>{
+ const made=await s.mutate(a,'create',{section,title:'fixture opinion',content:'opinion 0',read_policy:'ALWAYS'},'user:fixture')as{id:string};
+ for(let n=1;n<=4;n++)await s.mutate(a,'change_opinion',{id:made.id,expected_version:(await s.get(a,made.id)).version,new_content:'opinion '+n,reason:'fictional evidence',change_kind:'change'},'user:fixture');
+ for(let n=0;n<4;n++)await s.mutate(a,'change_opinion',{id:made.id,expected_version:(await s.get(a,made.id)).version,new_content:'opinion 4',title:'title '+n,keywords:['keyword '+n],read_policy:n%2?'RECALL':'MANUAL',reason:'metadata only',change_kind:'correction'},'user:fixture');
+ const model=await s.toolGet(a,{id:made.id})as{revisions:{id:string;new_content:string}[]};expect(model.revisions.map(r=>r.new_content)).toEqual(['opinion 4','opinion 3','opinion 2']);
+ expect((await t.pool.query('select count(*)::int n from memory_revision_v03 where memory_id=$1',[made.id])).rows[0].n).toBe(4);
+ expect(await s.toolGet(a,{id:made.id,view:'history',limit:50})).toMatchObject({items:model.revisions,next_cursor:null});
+ const history=await s.history(a,made.id,undefined,50);await expect(s.toolGet(a,{id:made.id,history_id:history.items.at(-1)!.id})).rejects.toThrow('最近三次');
+});
+it('fixed body supports inserting, removing and extending text while retaining CAS and historical appends',async()=>{
+ for(const m of await s.anchors(a)){
+  await write(a,'update',{id:m.id,content:'first\nlast'});await legacyAppend(m.id,'legacy supplement');
+  await write(a,'update',{id:m.id,content:'first\ninserted\nlast\nending'});
+  const current=await s.get(a,m.id);await write(a,'update',{id:m.id,content:'inserted\nlast\nending'});
+  expect((await s.get(a,m.id)).content).toBe('inserted\nlast\nending');expect((await s.get(a,m.id)).appends).toHaveLength(1);
+  await expect(s.mutate(a,'update',{id:m.id,expected_version:current.version,content:'stale'})).rejects.toMatchObject({code:'conflict'});
+ }
 });

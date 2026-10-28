@@ -25,6 +25,7 @@ export async function stageNativeWrite(service:RotationService,call:NormalizedTo
     const action=call.toolName.slice(7);kind=action==='create'?'create':action==='append'?'append':action==='delete'?'delete':'modify';
     const base=action==='create'?null:record(await memory.get(agent,String(args.id)));
     if(base&&(args.expected_version!==base.version||!Number.isSafeInteger(args.expected_version)))throw new AppError('version_conflict',{message:'目标记忆已更新，请重新读取'});
+    if(action==='append'&&isImportantMemory(base as never))throw new AppError('validation_error',{message:'固定资料不支持追加记录，请使用 memory_update 编辑完整原文'});
     if(action==='delete'&&isImportantMemory(base as never))throw new AppError('validation_error',{message:'固定资料不可删除'});
     if(action==='update'&&['AI_OPINIONS','USER_OPINIONS'].includes(String(base?.section)))throw new AppError('validation_error',{message:'观点修订请使用 memory_change_opinion'});
     if(action==='change_opinion'&&!['AI_OPINIONS','USER_OPINIONS'].includes(String(base?.section)))throw new AppError('validation_error',{message:'仅观点分类可使用观点修订'});
