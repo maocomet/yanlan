@@ -1,3 +1,4 @@
+import{deliveredRecallEntries}from'./recall-dedup.js';
 import{wakeupMessage}from'../wakeup/trigger.js';
 import type {
   GenerationAttachmentLinkRepository,
@@ -59,7 +60,9 @@ export class HistoryBuilder {
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
       const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));
-      const reference=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall?.renderedReference;
+      const recall=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall;
+      const reference=recall?.renderedReference;
+      const recallReferences=deliveredRecallEntries(recall,g);
       const messages:import('./types.js').HistoryMessage[] = links
         .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
         .map((l) => {
@@ -73,9 +76,9 @@ export class HistoryBuilder {
             isTrigger: l.isTrigger,
             seqInGeneration: l.seqInGeneration,
           };
-          return l.messageId===lastTrigger&&reference?withMemoryReference(base,reference):base;
+          return l.messageId===lastTrigger&&reference?{...withMemoryReference(base,reference),recallReferences}:base;
         });
-      if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',sourceContent:content,isTrigger:true,seqInGeneration:0});}
+      if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});}
       const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
       if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}

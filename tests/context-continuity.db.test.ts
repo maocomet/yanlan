@@ -188,3 +188,21 @@ it('tool count preflight rejection creates no Generation and can recover after a
  const next=(await call('POST',`/conversations/${cid}/generations`,{message_ids:[message.id]})).generation;
  await expect.poll(async()=>(await t.pool.query('SELECT status FROM generation WHERE id=$1',[next.generation_id])).rows[0].status).toBe('completed');
 });
+
+it('deduplicates retained RECALL versions, including across Epochs, but recalls again after omission or budget eviction',async()=>{
+ const mem=await s.mutate(agent,'create',{section:'DAILY',title:'fictional dedup',content:'fictional-dedup-v1',keywords:['pebble'],read_policy:'RECALL'},'user:fixture')as{id:string;version:number};
+ const snap=async(id:string)=>(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[id])).rows[0].runtime_snapshot as RuntimeSnapshot;
+ const first=await generate('pebble first');const second=await generate('pebble second');
+ expect((await snap(first.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(1);
+ expect((await snap(second.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(0);
+ expect((await snap(second.gid)).memory_recall!.deduplicatedCount).toBe(1);
+ expect(JSON.stringify(wires[1]).split('fictional-dedup-v1')).toHaveLength(2);
+ await s.mutate(agent,'update',{id:mem.id,expected_version:mem.version,content:'fictional-dedup-v2'},'user:fixture');
+ const third=await generate('pebble updated');expect((await snap(third.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(1);
+ const epoch=async(basis:string[])=>{const {ulid}=await import('../src/types/ulid.js');const id=ulid();const seq=(await t.pool.query("SELECT max(conversation_seq) n FROM message WHERE conversation_id=$1 AND role='user'",[cid])).rows[0].n;const ordinal=(await t.pool.query('SELECT count(*)::int+1 n FROM context_epoch_v1 WHERE conversation_id=$1',[cid])).rows[0].n;const task=ulid();await t.pool.query("INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot) VALUES($1,$2,$3,'auto','completed','rotated',$4,'{}')",[task,agent,cid,'fictional-'+ordinal]);await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,$3,$4,$5::jsonb,'[]'::jsonb,$6)",[id,cid,ordinal,seq,JSON.stringify(basis),task]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,cid]);};
+ await epoch([third.gid]);const retained=await generate('pebble retained across rotation');expect((await snap(retained.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(0);
+ await epoch([]);const omitted=await generate('pebble '+'猫'.repeat(18000));expect((await snap(omitted.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(1);
+ const evicted=await generate('pebble '+'猫'.repeat(18000));expect((await snap(evicted.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(1);expect(JSON.stringify(wires.at(-1)).split('fictional-dedup-v2')).toHaveLength(2);
+ const other=(await call('POST','/conversations',{agent_id:agent})).conversation.id;const original=cid;cid=other;const separate=await generate('pebble other conversation');expect((await snap(separate.gid)).memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(1);cid=original;
+ expect((await snap(first.gid)).memory_recall!.renderedReference).toContain('fictional-dedup-v1');
+});

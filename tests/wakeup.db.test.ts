@@ -154,12 +154,13 @@ beforeEach(async () => {
               else
                 init?.signal?.addEventListener("abort", stop, { once: true });
             });
-          const wake = wire.messages.findLastIndex((m: { content: unknown }) =>
+          const wakeIndex = wire.messages.findLastIndex((m: { content: unknown }) =>
             String(m.content).includes("YANLAN_WAKEUP_TRIGGER_V1"),
-          ) > wire.messages.findLastIndex((m: { role: string }) => m.role === "user");
+          );
+          const wake = wakeIndex > wire.messages.findLastIndex((m: { role: string }) => m.role === "user");
           let delta: unknown = { content: "虚构正常回复" },
             finish = "stop";
-          const decided = wire.messages.some(
+          const decided = wire.messages.slice(wakeIndex+1).some(
             (m: { role: string; content: unknown }) =>
               m.role === "tool" && String(m.content).includes('"action"'),
           );
@@ -891,4 +892,18 @@ it('saved cancellation and superseded network failures do not block wakeups, but
  await chat('虚构已经继续的新消息');
  const {hasPendingUserSend}=await import('../src/chat/pending-send.js');expect(await hasPendingUserSend(t.db,cid)).toBe(false);
  expect((await new MessageRepository(t.db).findById(orphan.id))?.deletedAt).toBeNull();
+});
+
+it('repeated real wakeup generations do not append the same retained RECALL again',async()=>{
+ const memory=new ManagedMemoryService(t.db);await memory.saveSettings(agent,{memory:'managed',tools:{}});
+ await memory.mutate(agent,'create',{section:'DAILY',title:'fictional wakeup recall',content:'fictional-wakeup-dedup-payload',read_policy:'RECALL',keywords:['pebble']},'user:fixture');
+ const a=await plan({prompt:'pebble'}),b=await plan({prompt:'pebble'});
+ const first=await run(a);expect(first.status).toBe('sent');
+ await t.pool.query("UPDATE wakeup_run_v1 SET outbound_started_at=now()-interval '10 minutes' WHERE id=$1",[first.id]);
+ await t.pool.query("UPDATE wakeup_conversation_v1 SET last_started_at=now()-interval '1 hour',pause_until=NULL WHERE conversation_id=$1",[cid]);
+ const pending=await test(b,'fictional-second-wakeup-dedup');await getWakeupRunner(app)!.tick();const second=await s.run(agent,pending.id);expect(second.status,second.reason??'').toBe('sent');
+ const g=await new GenerationRepository(t.db).findById(second.generation_id!);const snapshot=g!.runtimeSnapshot as import('../src/chat/types.js').RuntimeSnapshot;
+ expect(snapshot.memory_recall!.deduplicatedCount).toBe(1);expect(snapshot.memory_recall!.items.filter(i=>i.policy==='RECALL')).toHaveLength(0);
+ const trigger=snapshot.context_messages!.find(m=>m.messageId==='wakeup:'+second.id)!;expect(trigger.content).not.toContain('fictional-wakeup-dedup-payload');
+ expect(JSON.stringify(wires.at(-1)).split('fictional-wakeup-dedup-payload')).toHaveLength(2);
 });

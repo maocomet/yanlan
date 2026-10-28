@@ -118,6 +118,7 @@ export class ContextAssembler {
           messageId: h.messageId,
           role: h.role,
           ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
+          ...(h.recallReferences?{recallReferences:h.recallReferences}:{}),
           content: h.content,
           ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
           isTrigger: false,

@@ -1,3 +1,4 @@
+import{fitDeduplicatedRecall,type RecallContextEntry}from'../context/recall-dedup.js';
 import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
 import{resolveContextBudget,resolveMaintenanceBudget,maintenanceToolGrowthReserve}from'../context/budget.js';
@@ -7,7 +8,7 @@ import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-sel
 import { ContextAssembler } from '../context/index.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
-import { renderUntrustedMemoryReference, type MemoryRecallService } from '../memory-recall/index.js';
+import { type MemoryRecallService } from '../memory-recall/index.js';
 import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
 import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
@@ -430,21 +431,7 @@ export class GenerationCreateService {
     if(memoryRecall)memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
       items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
       promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};
-    if (memoryRecall !== undefined) {
-      if(memoryRecall.promptSections!==undefined)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
-      const reference=renderUntrustedMemoryReference(memoryRecall);
-      const trace=reference?'\n[Recall provenance '+JSON.stringify({generation_id:generationId,observed_at:memoryRecall.completedAt,versions:memoryRecall.items.filter(i=>i.policy==='RECALL').map(i=>({id:i.id,version:i.memoryVersion}))})+']'+reference:undefined;
-      const fitted = this.deps.assembler.includeMemoryReference(
-        assembled,
-        trace,contextBudget.inputTokens,
-      );
-      assembled = fitted;
-      memoryRecall = {
-        ...memoryRecall,
-        contextTruncated: fitted.memoryContextTruncated,
-        ...(fitted.memoryReference !== undefined ? { renderedReference: fitted.memoryReference } : {}),
-      };
-    }
+    if(memoryRecall?.promptSections)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
     const runtimeParams = (runtimeConfig.params ?? {}) as Record<string, unknown>;
     const isCcRuntime = runtimeConfig.runtimeType === 'external' && runtimeParams.adapter === 'claude-code';
     let ccPlan: FrozenCcSessionPlan | undefined;
@@ -473,6 +460,22 @@ export class GenerationCreateService {
         forkedFromConversationId:ccBinding.forkedFromConversationId,forkedFromSessionId:ccBinding.forkedFromSessionId,
         createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
       };
+    }
+    if(memoryRecall){
+      let afterCompaction:Date|undefined;
+      if(ccPlan&&ccPlan.mode!=='new'){
+        const session=ccPlan.requestedSessionId;
+        if(session){
+          const rows=await client.execute<{created_at:Date}>(sql`SELECT g.created_at FROM generation g JOIN cc_generation_run r ON r.generation_id=g.id
+            WHERE (r.captured_session_id=${session} OR (r.session_mode='resume' AND r.requested_session_id=${session}))
+              AND g.runtime_snapshot->>'native_context_visibility'='compacted-unverified' ORDER BY g.created_at DESC,g.id DESC LIMIT 1`);
+          if(rows.rows[0])afterCompaction=new Date(rows.rows[0].created_at);
+        }
+      }
+      const base=assembled;
+      const eligible=(entry:RecallContextEntry)=>!afterCompaction||new Date(entry.createdAt)>afterCompaction;
+      const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,eligible,fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
+      assembled=fitted.assembled;memoryRecall=fitted.snapshot;
     }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
     const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {
