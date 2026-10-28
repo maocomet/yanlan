@@ -13,6 +13,9 @@ import {
 } from '../src/context/index.js';
 import { TransactionManager } from '../src/db/db.js';
 import { AppError } from '../src/errors/AppError.js';
+import { OpenRouterRuntime } from '../src/runtime/openrouter/runtime.js';
+import { responsesFetch } from '../src/runtime/openai-compatible/responses.js';
+import { MIN_PNG } from './helpers/image-fixtures.js';
 import type { NormalizedGenerateRequest, StreamResult } from '../src/runtime/types.js';
 import { RuntimeRegistry, type ChatRuntime } from '../src/runtime/index.js';
 import {
@@ -237,7 +240,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
 
   function makeLifecycleService(
     registry: RuntimeRegistry,
-    opts: { assetRepo?: Pick<AttachmentAssetRepository, 'listByIds'> } = {},
+    opts: { assetRepo?: Pick<AttachmentAssetRepository, 'listByIds'>; loadAttachmentDataUrl?:(id:string)=>Promise<string> } = {},
   ): GenerationLifecycleService {
     return new GenerationLifecycleService({
       tx: new TransactionManager(t.db),
@@ -252,6 +255,7 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
       runRegistry: new GenerationRunRegistry(),
       attachmentLinkRepo: new GenerationAttachmentLinkRepository(t.db),
       assetRepo: opts.assetRepo ?? new AttachmentAssetRepository(t.db),
+      loadAttachmentDataUrl: opts.loadAttachmentDataUrl,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     });
   }
@@ -294,6 +298,41 @@ runIfDb('Gate 4a · 附件进上下文（chat_backend_test）', () => {
   }
 
   // ── 用例 ──────────────────────────────────────────────────────
+  it.each(['chat-stream','chat-json','responses-json'])('compatible cached vision metadata reaches actual image wire: %s',async mode=>{
+    const {agent,conv,message,assets}=await seedChain({content:'fictional image question',assets:[{kind:'image',filename:'fictional.png',mimeType:'image/png'}]});
+    const connection=await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'fictional-compatible',baseUrl:'https://fixture.example/v1',keyRef:'fixture-key',apiKeyCiphertext:Buffer.from('fictional-ciphertext'),enabled:1});
+    const configs=new RuntimeConfigRepository(t.db),config=(await configs.findByAgent(agent.id))!,model='fixture-vision';
+    await configs.update(config.id,{runtimeType:'openai-compatible',providerConnectionId:connection.id,externalRuntimeConfigId:null,model,capabilities:{}});
+    await new ProviderModelRepository(t.db).upsertMany(connection.id,[{modelId:model,inputModalities:[],rawMetadata:{id:model,architecture:{input_modalities:['text','image']}}}],new Date());
+    const created=await makeCreateService().create({conversationId:conv.id});
+    const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(created.generationId);
+    expect(buildPartsFromFrozenLinks(links).get(message.id)).toMatchObject([{type:'image'}]);
+    const wires:Record<string,unknown>[]=[],dataUrl='data:image/png;base64,'+MIN_PNG.toString('base64');
+    const fetchImpl:typeof fetch=async(_url,init)=>{
+      wires.push(JSON.parse(String(init?.body)));
+      if(mode==='responses-json')return Response.json({id:'fixture-response',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'fictional visible answer'}]}],usage:{input_tokens:10,output_tokens:3}});
+      const choice={index:0,finish_reason:'stop'};
+      return mode==='chat-json'?Response.json({choices:[{...choice,message:{role:'assistant',content:'fictional visible answer'}}],usage:{prompt_tokens:10,completion_tokens:3}}):new Response('data: '+JSON.stringify({choices:[{...choice,delta:{content:'fictional visible answer'}}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+    };
+    const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional-only',model,params:{stream:mode==='chat-stream'},fetchImpl:mode==='responses-json'?responsesFetch(fetchImpl):fetchImpl,runtimeIdentity:'openai-compatible'}));
+    await makeLifecycleService(registry,{loadAttachmentDataUrl:async id=>{expect(id).toBe(assets[0]!.id);return dataUrl;}}).run(created.generationId);
+    expect((await new GenerationRepository(t.db).findById(created.generationId))?.status).toBe('completed');expect(wires).toHaveLength(1);
+    const wire=wires[0]!;
+    if(mode==='responses-json')expect(JSON.stringify(wire.input)).toContain('"type":"input_image","image_url":"'+dataUrl+'"');
+    else expect((wire.messages as {role:string;content:unknown}[]).find(m=>m.role==='user')?.content).toContainEqual({type:'image_url',image_url:{url:dataUrl}});
+    expect(JSON.stringify(links)).not.toContain('base64');
+    const current=await new ProviderModelRepository(t.db).findByConnectionAndModel(connection.id,model);expect(current?.inputModalities).toEqual([]);
+  });
+  it.each(['unknown','text-only','wrong-model'])('compatible %s does not invent image support',async kind=>{
+    const {agent,conv,message}=await seedChain({content:'fictional',assets:[{kind:'image',filename:'fixture.png'}]});
+    const connection=await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'fictional',baseUrl:'https://fixture.example/v1',keyRef:'fixture-key',apiKeyCiphertext:Buffer.from('fixture'),enabled:1});
+    const configs=new RuntimeConfigRepository(t.db),config=(await configs.findByAgent(agent.id))!;
+    await configs.update(config.id,{runtimeType:'openai-compatible',providerConnectionId:connection.id,externalRuntimeConfigId:null,model:'fixture-model',capabilities:{}});
+    await new ProviderModelRepository(t.db).upsertMany(connection.id,[{modelId:'fixture-model',inputModalities:kind==='text-only'?['text']:[],rawMetadata:{id:kind==='wrong-model'?'other-model':'fixture-model',...(kind==='unknown'?{}:{architecture:{input_modalities:['text','image']}})}}],new Date());
+    const gen=await makeCreateService().create({conversationId:conv.id});const links=await new GenerationAttachmentLinkRepository(t.db).listByGeneration(gen.generationId);
+    expect(buildPartsFromFrozenLinks(links).get(message.id)).toMatchObject([{type:'derived_text',source:'placeholder'}]);
+  });
+
   it.each(['deepseek-flash','deepseek-v4-pro'])('API %s: native images only where supported, text extraction and binary/PDF placeholders freeze correctly',async model=>{
     const {agent,conv,message}=await seedChain({content:'fictional attachment request',assets:[{kind:'image',filename:'fictional.png'},{kind:'other',filename:'fictional.txt'},{kind:'pdf',filename:'fictional.pdf',mimeType:'application/pdf'},{kind:'other',filename:'fictional.docx'}]});
     const connection=await new ProviderConnectionRepository(t.db).create({provider:'deepseek',name:'fictional',baseUrl:'https://api.deepseek.com',keyRef:'deepseek:sk_fictional',apiKeyCiphertext:Buffer.from('fictional-ciphertext'),enabled:1});

@@ -1,3 +1,4 @@
+import { parseModelsByProvider } from '../provider-model/parsers.js';
 import{nativeRecallEntries}from'../context/native-recall.js';
 import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
 import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
@@ -650,6 +651,13 @@ export class GenerationCreateService {
       const pm = await this.deps.providerModelRepo.findByConnectionAndModel(backend.connection.id, runtimeConfig.model);
       // provider_model.input_modalities 为 jsonb（drizzle 类型 unknown）；非数组（未声明）→ null（按不支持）。
       inputModalities = Array.isArray(pm?.inputModalities) ? (pm?.inputModalities as unknown[]) : null;
+      // Older compatible discoveries discarded modalities while retaining the raw
+      // catalog row. Recover only explicit metadata for this exact model, without
+      // rewriting cached rows or frozen Generations, or guessing from model names.
+      if(provider==='openai-compatible'&&!inputModalities?.length&&pm?.rawMetadata&&typeof pm.rawMetadata==='object'&&!Array.isArray(pm.rawMetadata)){
+        const raw=pm.rawMetadata as Record<string,unknown>;
+        if(raw.id===runtimeConfig.model)inputModalities=parseModelsByProvider(provider,{data:[raw]})[0]?.inputModalities??null;
+      }
     }
     return resolveAttachmentCapabilities({
       provider,

@@ -186,7 +186,9 @@ export function parseModelsByProvider(provider: string, parsed: unknown): Normal
     case 'openrouter':
       return parseOpenRouterModels(parsed);
     case 'openai-compatible':
-      return parseDeepSeekModels(parsed);
+      // Compatible catalogs may expose OpenRouter-shaped modality metadata. Do not
+      // discard declared capabilities or apply DeepSeek's model-ID exceptions.
+      return parseOpenRouterModels(parsed);
     case 'deepseek':
       return parseDeepSeekModels(parsed);
     case 'glm':
