@@ -1,4 +1,3 @@
-import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.2 工具接线 DB 闭环（chat_backend_test）：证明 lifecycle 组装 `request.tools`（来自
  * snapshot.tools 冻结声明）+ 装配统一 ToolExecutor → Mock External tool-loop 主链路端到端。
@@ -191,7 +190,6 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     expect(gen?.status).toBe('completed');
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
     expect(snap.tools).toEqual([...AVATAR_DECLS, expect.objectContaining({ name: 'mem_read' }),
-      WAKEUP_DECIDE,
     ]);
 
     // lifecycle 组装 request.tools → external wire tools[]（adapter 透传 RuntimeToolDeclaration，非 OpenAI wire 包装）
@@ -199,7 +197,6 @@ runIfDb('6.2 · 工具接线 DB 闭环（chat_backend_test）', () => {
     expect(tools).toEqual([
       ...AVATAR_DECLS,
       expect.objectContaining({ name: 'mem_read', description: '读记忆' }),
-      WAKEUP_DECIDE,
     ]);
 
     // 工具执行闭环：tool.call → 统一 ToolExecutor(fake web_search) → tool_call 行 completed

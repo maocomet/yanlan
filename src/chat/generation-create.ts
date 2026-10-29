@@ -448,7 +448,8 @@ export class GenerationCreateService {
       const configHash = computeCcConfigHash({
         model: runtimeConfig.model,
         systemPrompt: assembled.systemPrompt,
-        tools: toolDeclarations,
+        // Per-run wakeup control is enforced by its executor, not a persona/tool-authority change.
+        tools: toolDeclarations.filter(tool=>tool.name!=='wakeup_decide'),
         capabilities: runtimeConfig.capabilities,
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });

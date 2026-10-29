@@ -1,4 +1,3 @@
-import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.3 web_search 全链路 DB 闭环（chat_backend_test，fake Tavily 端点）：
  * search_provider_config（enabled）→ resolveAgentTools 注入 web_search 声明 → snapshot.tools →
@@ -180,7 +179,6 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     expect(snap.tools).toEqual([
       ...AVATAR_DECLS,
       expect.objectContaining({ name: 'web_search' }),
-      WAKEUP_DECIDE,
     ]);
 
     // request.tools → external wire tools
@@ -188,7 +186,6 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     expect(tools).toEqual([
       ...AVATAR_DECLS,
       expect.objectContaining({ name: 'web_search' }),
-      WAKEUP_DECIDE,
     ]);
 
     // 工具执行：统一 ToolExecutor 解析 web_search → 6.3 handler → fake Tavily（Bearer 头不泄漏明文 Key 之外的形态）
@@ -239,8 +236,8 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     const gen = await new GenerationRepository(t.db).findById(genId);
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
     // enabled=0 → 无 web_search 声明；avatar 声明仍无条件注入（7.2 §16 §12 ⑤）
-    expect(snap.tools).toEqual([...AVATAR_DECLS,WAKEUP_DECIDE]);
-    expect(mock.lastGenerateRequest?.tools).toEqual([...AVATAR_DECLS,WAKEUP_DECIDE]);
+    expect(snap.tools).toEqual([...AVATAR_DECLS]);
+    expect(mock.lastGenerateRequest?.tools).toEqual([...AVATAR_DECLS]);
     expect(searchRequests).toHaveLength(0);
   });
 });

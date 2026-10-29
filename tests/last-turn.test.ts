@@ -222,7 +222,7 @@ describe('API last turn (isolated DB, fake executor, no model calls)', () => {
         t.db,
       ).listByGeneration(gid);
       expect(links).toHaveLength(2);
-      for (const link of links) {
+      for (const [index, link] of links.entries()) {
         expect(link.snapshot).toMatchObject({
           message_id: mid,
           content_part: {
@@ -232,7 +232,9 @@ describe('API last turn (isolated DB, fake executor, no model calls)', () => {
           },
         });
         const snapshot = link.snapshot as { content_part: { text: string } };
-        expect(snapshot.content_part.text).toContain("未提供附件内容");
+        // Unsupported images deliberately expose only their filename; documents retain an honest unreadable marker.
+        if(index===0)expect(snapshot.content_part.text).toBe("fictional.png");
+        else expect(snapshot.content_part.text).toContain("未提供附件内容");
       }
       expect(scheduled).toHaveBeenCalledTimes(1);
     },

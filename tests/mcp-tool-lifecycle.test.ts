@@ -1,4 +1,3 @@
-import {WAKEUP_DECIDE} from '../src/wakeup/tools.js';
 /**
  * 6.5 MCP 工具 DB 全链路（chat_backend_test，fake OpenRouter + fake MCP 端点）：
  *
@@ -298,7 +297,6 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
       expect(snap.tools).toEqual([
         ...AVATAR_DECLS,
         expect.objectContaining({ name: 'mem_read', tool_kind: 'mcp', mcp_server_id: mcpServerId }),
-        WAKEUP_DECIDE,
       ]);
 
       // tool_call 行：tool_kind='mcp' + mcp_server_id 正确（缺口 A 修复验证）
@@ -408,7 +406,6 @@ runIfDb('6.5 · MCP 工具 DB 全链路（chat_backend_test）', () => {
       expect(snapshot.tools).toEqual([
         ...AVATAR_DECLS,
         expect.objectContaining({ name: 'yanlan_test_echo', tool_kind: 'mcp', mcp_server_id: enabledServer.id }),
-        WAKEUP_DECIDE,
       ]);
     } finally {
       await snapshotApp.close();

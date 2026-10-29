@@ -22,7 +22,10 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   await migrate(drizzle(pool),{migrationsFolder:'drizzle'});const db=createDb(pool),service=new ManagedMemoryService(db);
   expect((await pool.query('SELECT count(*)::int n FROM drizzle.__drizzle_migrations')).rows[0].n).toBe(33);
   expect((await service.get(agent,memory)).content).toBe('legacy-fictional-body');
-  await service.mutate(agent,'clear',{id:memory,expected_version:1},'user:fictional');await service.mutate(agent,'append',{id:memory,expected_version:2,content:'post-upgrade-fictional-append'},'user:fictional');
+  await service.mutate(agent,'clear',{id:memory,expected_version:1},'user:fictional');
+  // Fixed profiles now use complete body edits; rejected appends must not consume a version.
+  await expect(service.mutate(agent,'append',{id:memory,expected_version:2,content:'forbidden-fictional-append'},'user:fictional')).rejects.toMatchObject({code:'validation_error'});
+  await service.mutate(agent,'update',{id:memory,expected_version:2,content:'post-upgrade-fictional-body'},'user:fictional');
   const conv=await new ConversationRepository(db).create({agentId:agent});await new MessageRepository(db).create({conversationId:conv.id,conversationSeq:1,authorKind:'user',role:'user',content:'post-upgrade-fictional-chat'});
   const cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(db)).issue(uid,{})).token;
   const skills=new SkillService(db),installed=await skills.install(uid,packageFiles([{path:'SKILL.md',data:Buffer.from('---\nname: fictional-upgrade-skill\ndescription: Fictional upgrade verification\n---\nImmutable fictional document')}]),{type:'upload'},'fixture','127.0.0.1');
@@ -31,7 +34,7 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   const fallbackStarter=process.env.TEST_FALLBACK_MODULE?(await import(pathToFileURL(process.env.TEST_FALLBACK_MODULE).href)).startReadOnlyApp as typeof startReadOnlyApp:startReadOnlyApp;
   const before=await fingerprints();const fallback=await fallbackStarter(loadConfig({NODE_ENV:'test',AUTH_TOKEN:'fictional',DATABASE_URL:url.href,LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir+'/files',AVATAR_DATA_DIR:dir+'/avatars'}));
   try{
-   const get=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}`,headers:{cookie}});expect(get.statusCode,get.body).toBe(200);expect(get.body).toContain('post-upgrade-fictional-append');expect(get.body).not.toContain('legacy-fictional-append');
+   const get=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}`,headers:{cookie}});expect(get.statusCode,get.body).toBe(200);expect(get.body).toContain('post-upgrade-fictional-body');expect(get.body).not.toContain('legacy-fictional-append');
    const history=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}/history`,headers:{cookie}});expect(history.statusCode).toBe(200);expect(history.body).toContain('legacy-fictional-append');
    const library=await fallback.inject({url:'/api/v1/skills',headers:{cookie}});expect(library.statusCode).toBe(200);expect(library.body).toContain('fictional-upgrade-skill');
    const document=await fallback.inject({url:`/api/v1/skills/${installed.skill.id}/resource?path=SKILL.md`,headers:{cookie}});expect(document.statusCode).toBe(200);expect(document.body).toContain('Immutable fictional document');
