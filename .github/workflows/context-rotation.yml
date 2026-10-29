@@ -55,9 +55,10 @@ jobs:
         run: node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs && node reports/android/preview3-20261026/application-role-check.mjs
       - name: Independent quota authorization renewal safety fixtures
         run: python3 scripts/ops/quota-renew.test.py
+      - name: Install browser required by toolbox integration and UI regressions
+        run: npx playwright install --with-deps chromium
       - run: npm test
       - run: node --test ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/cache.test.mjs
-      - run: npx playwright install chromium
       - name: Real backend rotation and review browser acceptance
         run: node tests/browser/rotation-local.browser.mjs && node tests/browser/rotation.browser.mjs
       - name: Real backend Skill management browser acceptance

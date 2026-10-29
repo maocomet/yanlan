@@ -1,18 +1,18 @@
 # 代码基线与维护规则
 
-本文件记录 2026-10-27 基线整理规则，不是生产发布授权。
+本文件更新于 2026-10-29，记录基线整理规则，不是生产发布授权。
 
 ## 单一开发线
 
-`dev` 是默认开发线；本次 PR 合并前，它仍停留在 `848b2b2`。整合分支从该提交创建，以保留全部祖先的 merge 合入 `codex/yanlan-quota-fcm-integration@dc9dd4b`。不能 reset/force push 默认分支，也不能因为分支叫 release 就认定最新。
+`dev` 是默认开发线；本次 PR 合并前，它仍停留在 `848b2b2`。此前整合 `686bb4c` 已保留 dev 独有历史和 quota/FCM 成果；本次从完整继承该整合的 `codex/yanlan-toolbox-ui-polish@6f27d47` 建立 `codex/yanlan-dev-integration-20261029`，补齐后续 22 个提交。不能 reset/force push 默认分支，也不能因为分支叫 release 就认定最新。
 
 `dev` 独有的开屏说明与最新功能线内容相同；独有的 Android dispatch 登记壳被同路径的完整固定签名工作流取代，原提交仍在历史中。签名 Environment 的唯一允许分支继续为 `codex/yanlan-android-preview-phase2`；合并本 PR 不自动授权其他分支使用证书。
 
-保留旧分支、Tag、Release 和 Draft。分支被完整继承仅说明提交可达，不证明该分支仍部署或功能已人工验收。归档前还要检查部署、回退、外部链接、Environment 策略与在途工作。
+保留旧分支、Tag、Release、Draft 及现有 PR #1—#3。Android 两个开发分支不列入删除候选；旧 PR 与旧分支须等新版进入 dev 并确认后再单独处理。本轮不自动合并或删除。分支被完整继承仅说明提交可达，不证明该分支仍部署或功能已人工验收。归档前还要检查部署、回退、外部链接、Environment 策略与在途工作。
 
 ## 组件和版本
 
-前端、API 与自有 Claude P Worker 可以来自不同提交，必须分别核实实际 WorkingDirectory / 构建元数据。本轮只读记录：API `60a4b0b`，前端和自有 Worker `101ca5d`。代码整合不会切换这些服务。
+前端、API 与自有 Claude P Worker 可以来自不同提交，必须分别核实实际 WorkingDirectory / 构建元数据。本轮只读记录：API / 前端 `8c9021c`，自有 Worker `7a9088b`。代码整合不会切换这些服务。
 
 纸页前端在 `ui/diary`，同时依赖 `prototypes/diary-v1` 的资源。Android 将这份真实连接版 UI 打包到本地，并通过原生网络桥访问 API；不能以静态演示替换真实前端。
 
