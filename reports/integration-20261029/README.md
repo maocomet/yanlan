@@ -47,3 +47,21 @@ Android 原生工程、Keystore/SQLite、通知客户端、Preview 3 既有身�
 同提交 [Android Debug 40852618314](https://github.com/maocomet/yanlan/actions/runs/40852618314) 编译/JVM/Lint/身份验证通过；Artifact 上传因 GitHub 配额失败，无可下载 Debug 产物。任务结论 success 不等于上传成功；未创建 Release 替代物。
 
 修正后先在全新临时 PostgreSQL 集群执行相关 9 文件回归，再提交新的整合快照，重新运行综合与 Android Debug 检查。最终合入条件以 PR #4 当前提交的实际结果为准；仍不启用自动合并。
+
+
+## 第二轮整合验证与测试夹具兼容
+
+提交 `29a0c09` 的 [综合 CI 40854699067](https://github.com/maocomet/yanlan/actions/runs/40854699067) 已通过全部 **176 文件 / 1727 用例**，无 skipped；先前 17 项失败已解决。轮换/审核、Skill、唤醒、额度与连接状态浏览器检查通过。随后旧聊天浏览器夹具因缺少 `/function-models` 路由，使伙伴加载收到模拟 404，等待聊天页面超时；因此整体仍记为失败，后续诊断/开屏及 Android 桥接步骤未执行，不宣称完整成功。
+
+对应修正仅更新 `ui/diary/browser.test.mjs` 的隔离模拟接口与已确认 UI 交互：新增已鉴权功能模型 GET；紧凑工具卡片保存检查真实 PUT 回执，不依赖已移除的常驻成功文案；检查无可见关闭按钮并点击空白处关闭。保留原有聊天、权限隔离、记忆、OAuth、附件和布局断言，没有通过移除脚本来绕过检查。
+
+同提交 [Android Debug 40854699023](https://github.com/maocomet/yanlan/actions/runs/40854699023) 编译/JVM/Lint/身份验证通过，Artifact 仍因存储配额失败；不提供下载承诺，不改变现有 Preview 3。
+
+修正后的相关隔离 PostgreSQL 回归为 **9 文件 / 65 用例通过，retry=0**，包含安全 Fork、不安全配置重建、旧范围恢复、唤醒正常 resume 与 Epoch 后 new、固定资料拒绝追加、版本与只读回退。均为虚构数据与模拟 Runtime，不等于真实 Claude 账号或手机验收。临时测试实例已停止，未操作现有生产进程。
+
+最终验证状态以 [本次 PR #4 的 Checks](https://github.com/maocomet/yanlan/pull/4/checks) 和 PR 描述补录的当前提交运行证据为准。本文件保留中途失败证据，不使用前一快照的成功掩盖当前失败。
+
+
+本地补齐检查已完成：聊天浏览器 **174 项断言通过**、诊断浏览器通过、开屏浏览器通过；使用最新打包的 504 项本地资源，Android 离线启动/缓存/草稿/断网与 SSE 恢复浏览器检查及通知权限/前台抑制/鉴权跳转 mock 检查通过。无浏览器 JavaScript 错误，没有真实模型调用或真实 FCM 投递。仅打包本地测试资源，未生成或签名 Preview APK。
+
+Android npm 安装报告保留 3 项 moderate 告警；未在本轮擅自大版本升级。根项目本轮审计为生产 0 项已知告警、全依赖 6 项 moderate / high=0 / critical=0；不能将其扩大为所有依赖零风险。

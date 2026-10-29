@@ -165,6 +165,7 @@ const backend = http.createServer(async (req, res) => {
     logged = false;
     return answer(res, 200, {});
   }
+  if(path==="/function-models" && req.method==="GET")return answer(res,200,{selection:null,version:0,connections:[]});
   const recallRoute=path.match(/^\/conversations\/([^/]+)\/generations\/([^/]+)\/memory-snapshot$/);
   if(recallRoute){
     const g=data.generations.get(recallRoute[2]);if(!g||g.cid!==recallRoute[1])return answer(res,404,{error:{code:'not_found'}});
@@ -1100,18 +1101,16 @@ try {
     "unavailable MCP tool disabled",
     await p.locator("[name=s1-blocked_name]").isDisabled(),
   );
+  const toolPermissionSaved=p.waitForResponse(r=>r.url().endsWith("/agents/a1/settings")&&r.request().method()==="PUT");
   await p.locator("[name=s1-read_notes]").uncheck();
-  await p.waitForFunction(() =>
-    document
-      .querySelector(".tool-options .inline-status")
-      .textContent.includes("服务器"),
-  );
+  check("compact tool permission receives a real save acknowledgement",(await toolPermissionSaved).status()===200);
   check(
     "MCP tool permission saved for one partner",
     data.settings.a1.tools.read_notes === false &&
       data.settings.a2.tools.read_notes === undefined,
   );
-  await p.locator("dialog [data-close]").click();
+  check("compact tool card has no visible close control",await p.locator("dialog [data-close]:visible").count()===0);
+  await p.mouse.click(4,4);
   await p.locator("dialog").waitFor({ state: "hidden" });
   await p.locator("[name=s1-on]").uncheck();
   await p.waitForFunction(() =>
