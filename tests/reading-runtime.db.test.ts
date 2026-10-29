@@ -15,7 +15,7 @@ import { BridgeGenerationRegistry } from '../src/mcp-bridge/generation-registry.
 import { PrivateToolRuntimeService } from '../src/mcp-bridge/service.js';
 import { DeviceSessionService } from '../src/auth/device-session.js';
 import { UserAccountRepository, DeviceSessionRepository, GenerationRepository, CcSessionBindingRepository, ExternalRuntimeConfigRepository } from '../src/repository/index.js';
-import { ReadingService } from '../src/reading/service.js';
+import { ReadingService, READING_TOOL_NAMES } from '../src/reading/service.js';
 import { history } from '../src/rotation/service.js';
 import type { RuntimeSnapshot } from '../src/chat/types.js';
 import { currentEpoch } from '../src/rotation/epoch.js';
@@ -294,4 +294,22 @@ it('reliable silent stop is valid only for a background reading task, normal cha
     const gid = (await call('POST', `/conversations/${conversation}/generations`, { message_ids: [m.id] })).generation.generation_id;
     await expect.poll(async () => (await new GenerationRepository(t.db).findById(gid))?.status).toBe('failed');
     expect((await new GenerationRepository(t.db).findById(gid))?.errorCode).toBe('empty_response');
+});
+
+it('catalog, normal API declarations and child generation honor saved co-reading grants', async () => {
+ const catalog=await call('GET',`/agents/${agent}/tool-catalog`);
+ expect(catalog.tools.filter((t:{name:string})=>t.name.startsWith('reading_')).map((t:{name:string})=>t.name).sort()).toEqual([...READING_TOOL_NAMES].sort());
+ await call('PUT',`/agents/${agent}/settings`,{memory:'off',tools:Object.fromEntries(READING_TOOL_NAMES.map(n=>[n,false]))});
+ const off=await generate('关闭共读不影响正常聊天');
+ expect((await new GenerationRepository(t.db).findById(off))?.runtimeSnapshot.tools?.some(t=>t.name.startsWith('reading_'))).toBe(false);
+ const denied=await app.inject({method:'POST',url:'/api/v1/reading/rooms',headers:{cookie},payload:{book_id:book,agent_ids:[agent],operation_key:'disabled-room-test'}});expect(denied.statusCode).toBe(409);
+ await call('PUT',`/agents/${agent}/settings`,{memory:'off',tools:{reading_list_books:true,reading_start:true,reading_get_state:false,reading_read:false}});
+ const on=await generate('仅开启部分共读工具');
+ expect((await new GenerationRepository(t.db).findById(on))?.runtimeSnapshot.tools?.filter(t=>t.name.startsWith('reading_')).map(t=>t.name).sort()).toEqual(['reading_list_books','reading_start']);
+ const room=await start(),runner=getReadingRunner(app)!,work=await runner.claim();expect(work).toBeDefined();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
+ const id=await runner.prepare(task,work!);expect(id).toBeDefined();
+ const child=(await new GenerationRepository(t.db).findById(id!))!.runtimeSnapshot;
+ expect(child.tools?.some(t=>t.name==='reading_read'||t.name==='reading_get_state')).toBe(false);
+ expect(child.tools?.some(t=>t.name==='reading_annotate')).toBe(true);
 });

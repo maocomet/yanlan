@@ -27,13 +27,22 @@ it('EPUB follows spine order, extracts safe text and stable content-version anch
     expect(new Set(c.chapters.flatMap(x => x.paragraphs.map(p => p.id))).size).toBe(4);
     expect((await parseBook(Buffer.from('改变后的正文'), 'book.txt')).sha256).not.toBe(c.sha256);
 });
-it('rejects path escapes, links, duplicate names, CRC damage, invalid UTF8 and hostile XML', async () => {
+it('rejects path escapes, links, duplicate names, CRC damage, broken text encodings and hostile XML', async () => {
     for (const name of ['/etc/passwd', '../escape', 'a/../../x', 'file:///x', 'a\\b'])
         expect(() => archivePath(name)).toThrow();
     for (const extra of [[{ path: '../escape', text: 'x' }], [{ path: 'link', text: 'secret', mode: 0xa1ff }], [{ path: 'MIMETYPE', text: 'duplicate' }], [{ path: 'bad', text: 'corrupt', crc: 0 }], [{ path: 'OEBPS/evil', text: 'x' }, { path: 'OEBPS/evil', text: 'y' }]])
         await expect(parseBook(epub(extra), 'bad.epub')).rejects.toThrow();
-    await expect(parseBook(Buffer.from([0xff, 0xfe, 0, 1]), 'bad.txt')).rejects.toThrow();
+    await expect(parseBook(Buffer.from([0xff, 0xfe, 0]), 'bad.txt')).rejects.toThrow();
     await expect(parseBook(Buffer.alloc(BOOK_LIMITS.upload + 1), 'large.txt')).rejects.toThrow();
     const bad = skillZip([{ path: 'mimetype', text: 'application/epub+zip' }, { path: 'META-INF/container.xml', text: '<!DOCTYPE x [<!ENTITY s SYSTEM "file:///secret">]><rootfile full-path="x"/>' }]);
     await expect(parseBook(bad, 'bad.epub')).rejects.toThrow();
+});
+
+it('imports strict UTF-8, GBK/GB18030 and BOM UTF-16 TXT without replacing malformed text', async () => {
+    const expected='中文测试';
+    const samples=[Buffer.from(expected),Buffer.from('d6d0cec4b2e2cad4','hex'),Buffer.concat([Buffer.from([255,254]),Buffer.from(expected,'utf16le')])];
+    const be=Buffer.from(expected,'utf16le');be.swap16();samples.push(Buffer.concat([Buffer.from([254,255]),be]));
+    for(const bytes of samples)expect((await parseBook(bytes,'fictional.txt')).chapters[0].paragraphs[0].text).toBe(expected);
+    const nonBmp=await parseBook(Buffer.from('9439fc36','hex'),'gb18030.txt');expect(nonBmp.chapters[0].paragraphs[0].text).toBe('😀');
+    for(const bytes of [Buffer.from([0x81]),Buffer.from([0xff,0xfe,0x00,0xd8]),Buffer.from([0x00,0x01,0x02])])await expect(parseBook(bytes,'bad.txt')).rejects.toMatchObject({code:'validation_error',userMessage:expect.any(String)});
 });

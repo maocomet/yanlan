@@ -62,6 +62,7 @@ export class ReadingTools {
                         args.limit = limit;
                     }
                 }
+                if ((await this.s.assertAgentEnabled(agent)).tools[d.name] === false) fail('当前伙伴未获授权使用此共读工具', 'invalid_state');
                 const result = await this.invoke(d.name, args, { user, agent, task, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id) });
                 return { status: 'completed' as const, result };
             });

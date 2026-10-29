@@ -28,7 +28,7 @@ export interface ParsedBook {
     };
 }
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-const invalid = (message: string): never => { throw new AppError('validation_error', { message }); };
+const invalid = (message: string): never => { throw new AppError('validation_error', { message, userMessage: message }); };
 export function archivePath(value: string) {
     if (!value || value.length > 800 || value.includes('\\') || /[\u0000-\u001f]/u.test(value) || value.startsWith('/') || value.split('/').some(p => p === '..') || /^[a-z]+:/iu.test(value))
         invalid('书籍包含不安全的资源路径');
@@ -54,6 +54,21 @@ function utf8(data: Buffer): string {
     catch {
         return invalid('书籍文本必须为有效 UTF-8 编码，请先转换编码后导入');
     }
+}
+/** TXT commonly uses GBK/GB18030 or BOM-labelled UTF-16; EPUB remains strict UTF-8. */
+function txt(data: Buffer): string {
+    let value: string | undefined;
+    const bom = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' : data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : undefined;
+    if (bom) {
+        try { value = new TextDecoder(bom, { fatal: true }).decode(data); } catch { /* Reject broken BOM encoding rather than guess another. */ }
+    } else {
+        for (const encoding of ['utf-8', 'gb18030']) {
+            try { value = new TextDecoder(encoding, { fatal: true }).decode(data); break; } catch { /* Try only the supported strict fallback. */ }
+        }
+    }
+    if (value === undefined) invalid('书籍文本编码无法识别，请使用 UTF-8、GBK/GB18030 或带 BOM 的 UTF-16');
+    if (/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/u.test(value!)) invalid('TXT 包含二进制内容');
+    return value!.replace(/^\ufeff/u, '');
 }
 function paragraphs(text: string) {
     const lines = text.replace(/\r\n?/gu, '\n').split('\n'), nonEmpty = lines.filter(l => l.trim()).length;
@@ -177,7 +192,7 @@ export async function parseBook(data: Buffer, filename: string): Promise<ParsedB
     }[] = [];
     let title = filename.replace(/\.(epub|txt)$/iu, ''), author = '', cover: ParsedBook['cover'];
     if (/\.txt$/iu.test(filename)) {
-        const text = utf8(data);
+        const text = txt(data);
         if (text.includes('\0'))
             invalid('TXT 包含二进制内容');
         const chunks = text.split(/(?=^第[\d一二三四五六七八九十百千万]+[章节回][^\n]*$)/gmu).filter(s => s.trim());

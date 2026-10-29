@@ -14,9 +14,10 @@
  const stages={freezing:'冻结聊天范围',waiting_cross_midnight_round:'等待跨午夜回复结束',waiting_chat_submission:'等待当前发送或回复结束',waiting_provider_capacity:'等待模型容量',summarizing_chunk:'分段整理',synthesizing_proposals:'综合记忆建议',persisting_proposals:'保存审核提案',rotated:'已建立新周期',covered_by_current_epoch:'范围已由当前周期覆盖',no_new_chat:'无新增聊天',queued:'排队中',range_frozen:'范围已冻结',cancelling:'正在取消',reviewing_context:'阶段性回顾',waiting_existing_maintenance:'等待原运行结束'};
  async function list(root,id,host){return detail(root,id,host);}
  async function local(root,id,host){
+  const placeholder=root.querySelector('[data-local-rotation]');
   const data=await host.api(path(id)+'/rotation');if(!root.isConnected)return;
   const row=el('div',undefined,'permission-row rotation-task-row'),label=btn('上下文轮换',()=>host.ui.go('rotation-detail',{pid:id}),'resource-name'),t=toggle(!!data.config.auto_enabled,'');t.input.setAttribute('aria-label','自动上下文轮换');
-  row.append(label,t.label);(root.querySelector('.permission-list')||root).append(row);const status=notes(root);window.YanlanPencilSwitch?.enhance(row);t.input.setAttribute('aria-label','自动上下文轮换');
+  row.append(label,t.label);if(placeholder)placeholder.replaceWith(row);else(root.querySelector('.permission-list')||root).append(row);const status=notes(root);window.YanlanPencilSwitch?.enhance(row);t.input.setAttribute('aria-label','自动上下文轮换');
   t.input.onchange=async event=>{event.stopPropagation();const wanted=t.input.checked;t.input.disabled=true;try{const saved=await host.api(path(id)+'/rotation',{method:'PUT',body:{auto_enabled:wanted,expected_binding_revision:data.config.binding_revision}});data.config=saved.config;t.input.checked=!!saved.config.auto_enabled;status.textContent='';}catch(e){t.input.checked=!wanted;error(status,e);}finally{t.input.disabled=false;window.YanlanPencilSwitch?.enhance(row);}};
  }
  async function detail(root,id,host){

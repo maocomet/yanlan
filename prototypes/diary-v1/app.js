@@ -1248,12 +1248,15 @@
       `<form class="form permission-list" data-form="tools" data-pid="${p.id}">${state.servers.map((s) => `<div class="permission-row"><button class="resource-name" data-action="partner-mcp-card" data-id="${s.id}" type="button"><span>${esc(s.name)}</span>${s.enabled ? "" : "<small>共享连接已停用</small>"}</button>${grantSwitch(s.id + "-on", !!p.servers[s.id]?.on, "允许使用 " + s.name, `data-server-switch="${s.id}"`)}</div>`).join("") || '<p class="muted">还没有 MCP 连接。</p>'}</form>`,
     );
   }
+  function localRotationRow() {
+    return `<div class="permission-row rotation-task-row" data-local-rotation><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button><span class="local-tool-loading" aria-label="正在读取轮换状态" role="status">…</span></div>`;
+  }
   function localTools() {
     const p = partner();
     return page(
       "本地工具",
       "",
-      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}</button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}</form>`,
+      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `${g.id==="reading"&&live?localRotationRow():""}<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}</button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}${live&&!localCatalog.some(g=>g.id==="reading")?localRotationRow():""}</form>`,
     );
   }
   function toolCard(id, local = false) {
@@ -2075,6 +2078,7 @@
       );
     if (a === "partner-mcp-card") return toolCard(id);
     if (a === "local-tool-card") return toolCard(id, true);
+    if (a === "local-rotation") return go("rotation-detail", {pid:route.pid});
     if (a === "provider") return go("provider", { rid: id });
     if (a === "server") return go("server", { sid: id });
     if (a === "recent" || a === "archived") {

@@ -198,3 +198,5 @@ body[data-mode="live"] .composer-note {
  .application-info[open]::details-content{block-size:auto;opacity:1}
 }
 @media(prefers-reduced-motion:reduce){.application-info::details-content{transition:none}}
+
+.local-tool-loading{min-width:72px;text-align:center;color:var(--muted);}
