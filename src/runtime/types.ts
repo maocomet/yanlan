@@ -221,6 +221,8 @@ export interface RuntimeToolDeclaration {
 }
 
 export interface NormalizedGenerateRequest {
+  /** Trusted isolated reading context may deliberately finish silently with a reliable stop. */
+  backgroundReading?:boolean;
   maintenanceTask?:boolean;
   requestId?: string;
   contextTokenBudget?:number;

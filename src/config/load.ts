@@ -97,6 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   return {
+    readingEnabled:parseBoolean(env.YANLAN_READING_ENABLED,false),
     androidPushEnabled:parseBoolean(env.ANDROID_PUSH_ENABLED,false),
     firebaseProjectId:nonEmpty(env.FIREBASE_PROJECT_ID),
     host: env.HOST ?? DEFAULT_HOST,

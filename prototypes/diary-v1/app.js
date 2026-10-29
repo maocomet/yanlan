@@ -322,7 +322,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -380,6 +380,7 @@
     window.scrollTo(0, 0);
   }
   function back() {
+    if(window.YanlanReading?.back())return;
     if (
       dirty &&
       !confirm(live ? "放弃未保存的修改？" : "放弃未保存的示例修改？")
@@ -391,6 +392,7 @@
     } else go("chat", { cid: state.last });
   }
   window.addEventListener("popstate", async (e) => {
+    if(window.YanlanReading?.back()){history.pushState(route,"","#"+route.page);return;}
     if (sheet.open) sheet.close();
     dirty = false;
     const ticket = ++navigationEpoch,
@@ -884,8 +886,9 @@
     },
   ];
   homeIconCatalog.push({ id: "diagnostics", label: "诊断", paths: "M13 9q18-2 35 1l1 44-35 1z M22 22l4 4 7-9 M22 37h17 M22 44h11 M41 22a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M46 34l7 8" });
+  homeIconCatalog.push({id:'reading',label:'书房',paths:'M8 14q12-5 24 3 12-8 24-3l-1 37q-11-4-23 2-12-6-23-2z M32 17v36 M14 24q7-2 12 1 M38 25q6-3 12-1 M14 34q7-2 12 1 M38 35q6-3 12-1'});
   const homeShortcuts = [
-    ...["partners", "chat", "diagnostics", "settings", "appearance"].map((id) =>
+    ...["partners", "chat", "diagnostics", "settings", "appearance", "reading"].map((id) =>
       homeIconCatalog.find((item) => item.id === id),
     ),
     {
@@ -1586,6 +1589,9 @@
       account,
       gallery,
       info,
+      reading:()=>page('书房','', '<div data-reading-root></div>'),
+      'reading-settings':()=>page('书房设置','', '<div data-reading-root></div>'),
+      'reading-reader':()=>page('阅读','', '<div data-reading-root></div>'),
       skills: () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 管理">连接后读取 Skill 库。</div>'),
       "skill-detail": () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 详情">连接后读取 Skill。</div>'),
       wakeups:()=>page("定时唤醒","",'<div data-wakeup-root></div>'),
@@ -1967,6 +1973,7 @@
     if (["send", "spark"].includes(a)) return;
     if (live && live.action(a, id, b)) return;
     if (a === "menu") return nav();
+    if (a === "back" && window.YanlanReading?.back()) return;
     if (a === "back") return back();
     if (a === "nav") {
       await closeSheet();

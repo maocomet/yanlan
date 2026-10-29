@@ -19,7 +19,7 @@ export interface RotationConfig extends Record<string,unknown>{agent_id:string;c
 export interface RotationTask extends Record<string,unknown>{id:string;agent_id:string;conversation_id:string;mode:'midnight'|'manual'|'auto';target_day:string|null;status:string;stage:string;attempts:number;retry_count:number;lease_token:string|null;snapshot:Record<string,unknown>;range_snapshot:RangeSnapshot|null;cancel_requested:boolean;epoch_id:string|null}
 export interface RangeSnapshot{rounds:Array<HistoryRound&{triggerCreatedAt?:string}>;source_ids:string[];boundary_user_seq:number;frozen_at:string;date_start?:string;date_end?:string;version:string}
 export const ACTIVE_TASKS=['queued','waiting','running','retry_wait'];
-export function history(db:DbClient){return new HistoryBuilder({generations:new GenerationRepository(db),links:new GenerationMessageLinkRepository(db),attachmentLinks:new GenerationAttachmentLinkRepository(db),toolCalls:new ToolCallRepository(db),events:new GenerationEventRepository(db)});}
+export function history(db:DbClient){return new HistoryBuilder({client:db,generations:new GenerationRepository(db),links:new GenerationMessageLinkRepository(db),attachmentLinks:new GenerationAttachmentLinkRepository(db),toolCalls:new ToolCallRepository(db),events:new GenerationEventRepository(db)});}
 export function runtimeIdentity(value:unknown):string{const v=value as Record<string,unknown>|undefined;return computeCcConfigHash(v?{model:v.model,params:v.params,capabilities:v.capabilities,runtimeType:v.runtimeType,providerConnectionId:v.providerConnectionId,externalRuntimeConfigId:v.externalRuntimeConfigId}:null);}
 export class RotationService{
  inspectMaintenanceBudget?: (agent:string)=>Promise<import('../context/budget.js').ContextBudget>;

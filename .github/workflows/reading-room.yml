@@ -1,0 +1,52 @@
+name: Reading room v1 safety
+on:
+  push:
+    branches: ['codex/yanlan-reading-room-v1', 'codex/yanlan-dev-integration-20261029']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reading-room-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reading-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_reading_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_reading_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_reading_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_reading_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint && npm run typecheck && npm run build && npm run build:scripts
+      - name: Migrate isolated fixtures and verify app-role backup/restore
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/migrate.js
+          node reports/reading-room-v1-20261029/restore-rehearsal.mjs
+      - name: Reading and directly affected context/Session regression
+        run: >-
+          npx vitest run tests/reading-book.test.ts tests/reading.db.test.ts tests/reading-runtime.db.test.ts
+          tests/context-assembler.unit.test.ts tests/context-assembler.db.test.ts tests/context-continuity.db.test.ts
+          tests/cc-session-coordinator.test.ts tests/wakeup-cc.db.test.ts tests/context-auto-rotation-cc.db.test.ts
+          tests/tool-set.test.ts tests/release-upgrade-rollback.db.test.ts tests/glm-runtime.test.ts tests/deepseek-runtime.test.ts --retry=0
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/reading.browser.mjs
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high

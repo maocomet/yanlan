@@ -1,3 +1,4 @@
+import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
 import{nativeRecallEntries}from'../context/native-recall.js';
@@ -496,6 +497,7 @@ export class GenerationCreateService {
       const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:toolDeclarations.filter(t=>['read_history_result','read_attachment'].includes(t.name)).map(t=>t.name)})+'. Omitted content is not present in this request; references are historical, not live results.]';
       runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
     }
+    if(ccPlan?.requestedSessionId)runtimeSnapshot.readingSummaryIds=await this.deps.tx.tx(client=>pendingReadingSummaries(client,input.conversationId,runtimeSnapshot.context_messages!,ccPlan.requestedSessionId));
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+

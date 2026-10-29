@@ -82,6 +82,7 @@
     window.YanlanRecallPanels?.clearPrivateState();
     turns.clear();
     authenticated = false;
+    window.YanlanReading?.clearPrivateState();
     sessionEpoch++;
     preferences = null;
     remembered = "";
@@ -94,6 +95,7 @@
     nameTask = null;
     clearTimeout(nameTimer);
     window.YanlanV03?.clearPrivateState();
+    window.YanlanReading?.close();
     window.YanlanMemoryScene?.clearPrivateState();
     for (const key of [
       "partners",
@@ -498,6 +500,7 @@
       role: m.role,
       text: m.content || "",
       thought: m.reasoning || "",
+      readingSummary:m.source_event?.kind==='reading_summary'?m.source_event:null,
       wakeup: m.source_event?.kind==='wakeup_trigger'?m.source_event:null,
       usage: m.usage,
       createdAt: m.created_at || null,
@@ -661,6 +664,7 @@
     } // Local diagnostics must remain reachable offline.
     await flushName();
     await serial.catch(() => {});
+    window.YanlanReading?.close();
     window.YanlanMemoryScene?.clearPrivateState();
     window.YanlanV03?.clearPrivateState();
     // These global lists must not depend on every partner's history, avatar or
@@ -1213,7 +1217,8 @@
         state.conversations=state.conversations.filter(c=>!ids.has(c.id));
         for(const cid of ids){delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);}
         if(ids.has(state.last))state.last=state.conversations[0]?.id||null;
-        window.YanlanMemoryScene?.clearPrivateState();
+        window.YanlanReading?.close();
+    window.YanlanMemoryScene?.clearPrivateState();
         window.YanlanRecallPanels?.clearPrivateState();
         state.memories=state.memories.filter(m=>m.partner!==id && m.agent_id!==id);
         state.people=state.people.filter(p=>p.partner!==id && p.agent_id!==id);
@@ -2017,6 +2022,7 @@
         if(data.pending_count){const entry=root.querySelector('[data-action="memory"], [data-action="zone"][data-id="lake"]');if(entry){const badge=document.createElement('small');badge.textContent=' · 待审核 '+data.pending_count;entry.append(badge);}}
       }).catch(()=>undefined);
     }
+    if(['reading','reading-settings','reading-reader'].includes(route.page)){const target=root.querySelector('[data-reading-root]'),host={api,ui};if(!window.YanlanReading)throw Error('书房尚未加载，请刷新');if(route.page==='reading')await window.YanlanReading.shelf(target,host);if(route.page==='reading-settings')await window.YanlanReading.settings(target,host);if(route.page==='reading-reader')await window.YanlanReading.reader(target,route,host);}
     if (["skills","skill-detail","partner-skills"].includes(route.page)) {
       const target=root.querySelector('[data-skills-root]');
       if(!window.YanlanSkills)throw new Error("Skill 界面未加载，请重新打开页面");
@@ -2117,6 +2123,8 @@
         );
         if (article && !(flows.get(route.cid) && ((flows.get(route.cid).id && flows.get(route.cid).id === m.generationId) || article.querySelector(".ink-status")))) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
       }
+      void api('/reading/parent/'+enc(route.cid)).then(data=>{if(!root.isConnected||!data.tasks?.length)return;const card=document.createElement('aside');card.className='reading-main-card';for(const task of data.tasks){const b=document.createElement('button');b.type='button';b.className='quiet reading-summary-link';b.textContent='共读 · '+task.title+' · '+({active:'进行中',queued:'等待阅读',closing:'正在收尾',summary_ready:'摘要待投递',error:'需要查看'}[task.status]||task.status);b.onclick=()=>ui.go('reading');card.append(b);}root.querySelector('.conversation')?.insertBefore(card,root.querySelector('.composer'));}).catch(()=>{});
+      for(const m of state.conversations.find(c=>c.id===route.cid)?.messages||[]){if(!m.readingSummary)continue;const article=[...root.querySelectorAll('[data-message]')].find(e=>e.dataset.message===m.id);if(article&&!article.querySelector('.reading-summary-link')){const link=document.createElement('button');link.type='button';link.className='quiet reading-summary-link';link.textContent='共读摘要 · 查看书房记录';link.onclick=()=>ui.go('reading');article.append(link);}}
       if(route.mid){const target=[...root.querySelectorAll('[data-message]')].find(n=>n.dataset.message===route.mid);if(target)requestAnimationFrame(()=>{target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});target.tabIndex=-1;target.focus({preventScroll:true});});}
       lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
