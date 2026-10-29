@@ -8,6 +8,8 @@ import {ERROR_CODES} from './codes.js';
 // Only developer-owned static explanations are promoted to diagnostic guidance.
 // Never pass arbitrary exception messages, provider bodies, SQL or local variables.
 export const DIAGNOSTIC_REASONS={
+ reading_text_encoding:['书籍文本编码无法识别，请使用 UTF-8、GBK/GB18030 或带 BOM 的 UTF-16','TXT 编码无法识别或文件已损坏','请转换为 UTF-8 后重新导入；原文件未被修改。'],
+ reading_text_binary:['TXT 包含二进制内容','文件不是可读取的纯文本','请选择真正的 TXT 或 EPUB 文件，不要仅修改扩展名。'],
  rotation_memory_disabled:['需要先为伙伴开启新记忆系统','这位伙伴尚未开启记忆系统','前往伙伴→记忆开启，再保存上下文轮换设置。'],
  rotation_conversation_invalid:['请选择这位伙伴的有效聊天','尚未绑定这位伙伴的有效对话','选择属于当前伙伴的对话并保存。'],
  rotation_skill_unavailable:['整理 Skill 未启用或尚未授权给当前伙伴','整理 Skill 不可用或未授权','安装并启用 Skill，授权给当前伙伴后重新选择。'],

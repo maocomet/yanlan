@@ -7,6 +7,7 @@ import { conversationTitles } from '../chat/conversation-title.js';
 import { ConversationRepository, RuntimeConfigRepository } from '../repository/index.js';
 import { runtimeIdentity } from '../rotation/service.js';
 import { parseBook, type BookChapter } from './book.js';
+export const READING_TOOL_NAMES = ['reading_list_books','reading_get_state','reading_start','reading_read','reading_get_annotations','reading_annotate','reading_send_message','reading_finish'] as const;
 export type Row = Record<string, unknown>;
 export const object = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : {};
 export function fail(message: string, code: 'validation_error' | 'invalid_state' | 'not_found' | 'version_conflict' = 'validation_error'): never { throw new AppError(code, { message }); }
@@ -157,6 +158,11 @@ export class ReadingService {
     async task(user: string, id: string): Promise<ReadingTask> { await this.authorize(user); const r = (await this.db.execute<ReadingTask>(sql `SELECT * FROM reading_task_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读任务不存在', 'not_found'); }
     async room(user: string, id: string) { await this.authorize(user); const r = (await this.db.execute(sql `SELECT * FROM reading_room_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读房间不存在', 'not_found'); }
     async rooms(user: string, before = '') { await this.authorize(user); return (await this.db.execute(sql `SELECT r.id,r.book_id,b.title,r.status,r.created_at,r.finished_at,r.event_seq,r.seen_seq FROM reading_room_v1 r JOIN reading_book_v1 b ON b.id=r.book_id WHERE r.owner_id=${user} AND (${before === ''} OR r.id<${before}) ORDER BY r.id DESC LIMIT 51`)).rows; }
+    async assertAgentEnabled(agent: string, db: DbClient = this.db) {
+        const settings = await new ManagedMemoryService(db).settings(agent);
+        if (!READING_TOOL_NAMES.some(name => settings.tools[name] !== false)) fail('请先在伙伴本地工具中开启共读', 'invalid_state');
+        return settings;
+    }
     async createRoom(user: string, raw: Row) {
         this.writable();
         const book = await this.book(user, String(raw.book_id));
@@ -174,6 +180,7 @@ export class ReadingService {
             }
             const bindings = [];
             for (const agent of agents) {
+                await this.assertAgentEnabled(String(agent), db);
                 if (!(await db.execute(sql `SELECT id FROM ai_actor WHERE id=${String(agent)} AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
                     fail('伙伴不存在', 'not_found');
                 const b = (await db.execute(sql `SELECT b.*,c.deleted_at,c.status,c.internal_task_id FROM reading_binding_v1 b JOIN conversation c ON c.id=b.conversation_id WHERE b.agent_id=${String(agent)} AND b.owner_id=${user} AND c.agent_id=b.agent_id FOR UPDATE OF b,c`)).rows[0];

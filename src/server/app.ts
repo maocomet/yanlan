@@ -1,5 +1,5 @@
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
-import {ReadingTools,MAIN_READING_TOOLS} from '../reading/tools.js';
+import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js';
 import {ReadingRunner} from '../reading/runner.js';
 import {ReadingService} from '../reading/service.js';
 import {registerReadingRoutes} from '../reading/routes.js';
@@ -704,7 +704,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
+        ...MEMORY_DECLARATIONS,...READING_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
       ];
       const tools = local.map((t) => ({
         name: t.name,
@@ -713,15 +713,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         server_id: null as string | null,
         read_only: t.read_only_hint ?? false,
         available:
-          (!t.name.startsWith("memory_") && !t.name.startsWith("social_")) ||
-          settings.memory === "managed",
+          !t.name.startsWith("reading_") ? ((!t.name.startsWith("memory_") && !t.name.startsWith("social_")) || settings.memory === "managed") : reading.enabled,
         unavailable_reason:
-          (t.name.startsWith("memory_") || t.name.startsWith("social_")) &&
+          t.name.startsWith("reading_") && !reading.enabled ? "共读暂未启用" : (t.name.startsWith("memory_") || t.name.startsWith("social_")) &&
           settings.memory !== "managed"
             ? "记忆未启用"
             : "",
         effective:
-          settings.tools[t.name] !== false &&
+          settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
           (!(t.name.startsWith("memory_") || t.name.startsWith("social_")) ||
             settings.memory === "managed"),
       }));
@@ -761,11 +760,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       tools.push(...await skills.declarations(agentId));
-      if(reading.enabled)tools.push(...MAIN_READING_TOOLS);
+      if(reading.enabled)tools.push(...READING_TOOLS);
       tools.push(WAKEUP_DECIDE);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
-    const resolveTools=async(agentId:string)=>{const all=await resolveAllTools(agentId),modes={...(await managedMemory.settings(agentId)).toolbox},search=!!(await toolbox.setting()).selection;if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;return toolboxPlan(all,modes,search);};
+    const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=!!(await toolbox.setting()).selection;if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;return toolboxPlan(all,modes,search);};
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
       const connection=await new ProviderConnectionRepository(opts.db!).findById(selection.connection_id);
       if(!connection||connection.enabled!==1||!registry)throw new AppError('validation_error',{message:'工具搜索模型连接不可用'});
@@ -897,7 +896,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
-        if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&NATIVE_MEMORY_TOOLS.has(d.name)));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
+        if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&(NATIVE_MEMORY_TOOLS.has(d.name)||d.name.startsWith('reading_'))));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
         if(call.toolName.startsWith('reading_'))return delegate.execute(call,ctx);
         if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
         if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);

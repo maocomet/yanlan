@@ -454,7 +454,7 @@
       _profile: d.profile,
       _settings: settings.settings,
       _toolboxReady:!!functionModels.selection,
-      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??(t.kind==="mcp"&&!!functionModels.selection)])),
+      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||["reading_list_books","reading_get_state","reading_start"].includes(t.name))&&!!functionModels.selection)])),
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
@@ -481,14 +481,15 @@
       (t) => t.kind === "builtin",
     );
     p._locals = locals;
-    const names={list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索"};
+    const names={list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"共读状态",reading_start:"发起共读",reading_read:"阅读原文",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
     const groups=[];
     for(const t of locals){
-      const key=/^(memory_|social_)/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
       let group=groups.find(g=>g.id===key);
-      if(!group){group={id:key,name:key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
+      if(!group){group={id:key,name:key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
       group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
     }
+    groups.sort((a,b)=>(a.id==="reading"?1:0)-(b.id==="reading"?1:0));
     p._localCatalog=groups;
     for(const group of groups){group.available=group.tools.some(t=>t.available!==false);p.localGroups[group.id]={on:group.tools.some(t=>t.available!==false&&p.tools[t.id])};}
     if(ui?.route().pid===id)localCatalog.splice(0,localCatalog.length,...groups);

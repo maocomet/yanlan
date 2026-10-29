@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, afterAll, it, expect } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { ReadingService } from '../src/reading/service.js';
+import { ManagedMemoryService } from '../src/managed-memory/service.js';
+import { READING_TOOL_NAMES, ReadingService } from '../src/reading/service.js';
 import { ActorRepository, UserAccountRepository, ConversationRepository, RuntimeConfigRepository } from '../src/repository/index.js';
 import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
 let t: TestDb, s: ReadingService, user: string, a: string, b: string, ca: string, cb: string, book: string;
@@ -73,4 +74,15 @@ it('disabled mode rejects writes and non-owner access never returns private book
     expect(await s.import(user, Buffer.from('第一章\n\n虚构段落一\n\n虚构段落二\n\n第二章\n\n尚未读到的秘密'), 'renamed.txt')).toMatchObject({ id: book, duplicate: true });
     await t.db.execute(sql `INSERT INTO sync_tombstone(id,entity_type,entity_id,deleted_at) VALUES('fictional-tombstone','agent',${a},now())`);
     expect((await s.settings(user)).agents.some(v => v.id === a)).toBe(false);
+});
+
+it('reading switches use existing per-agent tool settings and block only disabled partner invitations', async () => {
+ const memory=new ManagedMemoryService(t.db);await s.bind(user,a,{revision:0,conversation_id:ca});await s.grant(user,book,a,true);
+ await memory.saveSettings(a,{memory:'off',tools:Object.fromEntries(READING_TOOL_NAMES.map(n=>[n,false]))});
+ await expect(s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'disabled-reading-start'})).rejects.toMatchObject({code:'invalid_state'});
+ expect((await t.pool.query('SELECT count(*)::int n FROM reading_task_v1')).rows[0].n).toBe(0);
+ await expect(s.createRoom(user,{book_id:book,agent_ids:[],operation_key:'still-solo-reading'})).resolves.toHaveProperty('id');
+ await expect(s.assertAgentEnabled(b)).resolves.toBeDefined();
+ await memory.saveSettings(a,{memory:'off',tools:Object.fromEntries(READING_TOOL_NAMES.map(n=>[n,true]))});
+ await expect(s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'enabled-reading-start'})).resolves.toHaveProperty('id');
 });

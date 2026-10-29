@@ -191,10 +191,12 @@ export class ReadingRunner {
             fail('伙伴已删除', 'invalid_state');
         if (!(await this.s.db.execute(sql `SELECT book_id FROM reading_grant_v1 WHERE book_id=${String(room.book_id)} AND agent_id=${task.agent_id} AND owner_id=${task.owner_id}`)).rows.length)
             fail('书籍授权已撤销', 'invalid_state');
+        const permission = await this.deps.memory.settings(task.agent_id);
+        if (w.kind !== 'finish' && w.kind !== 'checkpoint') await this.s.assertAgentEnabled(task.agent_id);
         const authorized = await this.deps.resolveTools(task.agent_id), optional = authorized.filter(t => t.name.startsWith('skill_'));
         const memories = [...new Map([...authorized, ...frozenCatalog(authorized)].filter(t => NATIVE_MEMORY_TOOLS.has(t.name)).map(t => [t.name, t])).values()];
         const deep = authorized.some(t => t.name === 'toolbox_search') ? memories : [];
-        const tools = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start'), ...optional, ...deep], Object.fromEntries(deep.map(t => [t.name, true])));
+        const tools = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start' && permission.tools[t.name] !== false), ...optional, ...deep], {...permission.toolbox,...Object.fromEntries(deep.map(t => [t.name, true]))});
         const frozen = await this.deps.create.freezeForMaintenance(task.agent_id, tools);
         if (runtimeIdentity(frozen.config) !== task.runtime_identity)
             fail('模型配置已变化，请结束或重新邀请', 'version_conflict');
