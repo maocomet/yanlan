@@ -7,7 +7,7 @@ import {loadConfig} from '../src/config/load.js';
 import {InMemorySecretStore} from '../src/secret/SecretStore.js';
 import {RuntimeRegistry} from '../src/runtime/registry.js';
 import {OpenRouterRuntime} from '../src/runtime/openrouter/runtime.js';
-import {UserAccountRepository,DeviceSessionRepository,ActorRepository,GenerationRepository,ToolCallRepository,ConversationRepository} from '../src/repository/index.js';
+import {UserAccountRepository,DeviceSessionRepository,ActorRepository,GenerationRepository,ToolCallRepository,ConversationRepository,MCPServerRepository,AgentMCPLinkRepository} from '../src/repository/index.js';
 import {DeviceSessionService} from '../src/auth/device-session.js';
 import {ToolboxService} from '../src/toolbox/service.js';
 import {ManagedMemoryService,MEMORY_DECLARATIONS} from '../src/managed-memory/service.js';
@@ -98,6 +98,8 @@ it('malformed/foreign search choices fail closed, never silently substitute cand
  h.runner.mockResolvedValueOnce('not json');expect((await h.run(SEARCH.name,{query:'fictional'})).status).toBe('failed');expect(h.delegate.execute).not.toHaveBeenCalled();
 });
 it('mobile shared UI saves accordion model choice, yellow tool mode, disabled grants, and restores after re-entry',async()=>{
+ const prior=await api('GET','/function-models');await api('PUT','/function-models',{selection:null,version:prior.version});
+ const mobileServer=await new MCPServerRepository(t.db).create({name:'fictional Github',url:'https://fixture.example/mobile-mcp',cachedTools:[{name:'fixture_code_read',inputSchema:{type:'object'}},{name:'fixture_code_list',inputSchema:{type:'object'}}]});await new AgentMCPLinkRepository(t.db).create({agentId:aid,mcpServerId:mobileServer.id});
  const {chromium}=await import('@playwright/test');
  // Actual shared diary resources against the authenticated isolated Fastify backend.
  const {makeConnectedServer}=await import('../ui/diary/serve.mjs');
@@ -121,17 +123,34 @@ it('mobile shared UI saves accordion model choice, yellow tool mode, disabled gr
   await p.locator('[data-action="function-models"]').tap();await p.locator('[data-function-models] summary').first().tap();
   await p.locator('[data-function-models] .paper-choice summary').first().tap();await p.getByRole('radio',{name:'fictional provider',exact:true}).tap();
   await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radio',{name:'fictional-model',exact:true}).tap();
-  await p.getByRole('button',{name:'保存',exact:true}).tap();await expect.poll(()=>p.locator('[data-save-state]').innerText()).toBe('已保存');
+  await expect.poll(async()=>(await api('GET','/function-models')).selection?.model).toBe('fictional-model');
+  expect(await p.locator('[data-function-models] [data-save-state], [data-function-models] .fineprint').count()).toBe(0);expect(await p.getByRole('button',{name:'保存',exact:true}).count()).toBe(0);
+  await p.route('**/api/v1/function-models',async route=>{if(route.request().method()==='PUT')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:{code:'database_error',user_message:'fictional save failure'}})});return route.fallback();});
+  await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radiogroup',{name:'模型',exact:true}).getByRole('radio',{name:'未选择',exact:true}).tap();
+  await expect.poll(()=>p.locator('[data-function-models] .paper-choice summary').nth(1).innerText()).toContain('fictional-model');
+  expect((await api('GET','/function-models')).selection?.model).toBe('fictional-model');await p.unroute('**/api/v1/function-models');
   await nav('partners');
   await p.locator(`[data-action="partner"][data-id="${aid}"]`).first().tap();await p.locator('[data-action="local-tools"]').tap();
-  await p.locator('[data-action="local-tool-card"][data-id="memory_search"]').tap();const yellow=p.locator('[data-toolbox="memory_search"]');await yellow.waitFor();expect(await yellow.isChecked()).toBe(true);
+  expect(await p.locator('[data-action="local-tool-card"][data-id="memory_search"]').count()).toBe(0);
+  await p.locator('[data-action="local-tool-card"][data-id="memory"]').tap();
+  expect(await p.locator('dialog[data-kind="tool-card"] .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(17);
+  const yellow=p.locator('[data-toolbox="memory_search"]');await yellow.waitFor();expect(await yellow.isChecked()).toBe(true);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(false);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(true);
   const enabled=p.locator('input[name="memory_search"]');await enabled.tap();await expect.poll(()=>yellow.isDisabled()).toBe(true);expect(await yellow.isChecked()).toBe(true);
   await enabled.tap();await expect.poll(()=>yellow.isDisabled()).toBe(false);
   await p.setViewportSize({width:320,height:740});expect(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  const pair=await p.locator('.toolbox-tool-row').first().evaluate(n=>[...n.querySelectorAll('input')].map(i=>({width:i.getBoundingClientRect().width,height:i.getBoundingClientRect().height})));expect(pair).toEqual([{width:54,height:44},{width:54,height:44}]);
+  await p.mouse.click(5,5);await p.locator('dialog[open]').waitFor({state:'detached'});
+  await p.locator('[data-action="local-tool-card"][data-id="avatar"]').tap();expect(await p.locator('dialog [data-toolbox]').count()).toBe(2);
+  await p.mouse.click(5,5);await p.locator('dialog[open]').waitFor({state:'detached'});
+  const avatarGroup=p.locator('[data-local-group="avatar"]');await avatarGroup.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).tools.set_my_avatar).toBe(false);expect((await new ManagedMemoryService(t.db).settings(aid)).tools.list_avatar_gallery).toBe(false);
+  await avatarGroup.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).tools.set_my_avatar).toBe(true);
+  await p.locator('.topbar [data-action="back"]').tap();await p.locator('[data-action="tools"]').tap();await p.locator(`[data-action="partner-mcp-card"][data-id="${mobileServer.id}"]`).tap();
+  expect(await p.locator('dialog .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(2);expect(await p.locator('[data-toolbox="fixture_code_read"]').isChecked()).toBe(true);
+  await p.locator('[data-toolbox="fixture_code_read"]').tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.fixture_code_read).toBe(false);
   expect(errors).toEqual([]);
-  await p.screenshot({path:dir+'/toolbox-mobile.png',fullPage:true});
+  await p.screenshot({path:process.env.TOOLBOX_UI_SCREENSHOT||dir+'/toolbox-mobile.png',fullPage:true});
  }finally{await browser.close();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 },60000);
 it('concurrent yellow toggles merge atomically without changing ordinary grants',async()=>{
@@ -151,4 +170,15 @@ it('duplicate execution is blocked while running and abort never rewrites cancel
  await t.pool.query("UPDATE generation SET status='aborted' WHERE id=$1",[h.gen.id]);controller.abort();await h.repo.cancelRunningByGeneration(h.gen.id,new Date());release();
  expect((await pending).status).toBe('failed');expect(executor.execute).toHaveBeenCalledTimes(1);
  expect((await h.repo.listByGeneration(h.gen.id)).filter(c=>c.parentCallId===outer.id)).toMatchObject([{status:'cancelled'}]);
+});
+
+it('new MCP declarations default to toolbox after model configuration, explicit false persists, clearing model safely retains unconfigured defaults',async()=>{
+ const server=await new MCPServerRepository(t.db).create({name:'fictional toolbox MCP',url:'https://fixture.example/mcp',cachedTools:[{name:'fictional_mcp_read',inputSchema:{type:'object'}}]});
+ await new AgentMCPLinkRepository(t.db).create({agentId:aid,mcpServerId:server.id});useTools=false;
+ let gid=await start('fictional no tool invocation');let frozen=(await new GenerationRepository(t.db).findById(gid))!.runtimeSnapshot as RuntimeSnapshot;
+ expect(frozen.tools?.find(t=>t.name===SEARCH.name)?.toolbox_catalog?.some(t=>t.name==='fictional_mcp_read')).toBe(true);
+ await api('PUT',`/agents/${aid}/toolbox`,{tools:{fictional_mcp_read:false}});gid=await start('explicit always carry');frozen=(await new GenerationRepository(t.db).findById(gid))!.runtimeSnapshot as RuntimeSnapshot;expect(frozen.tools?.some(t=>t.name==='fictional_mcp_read')).toBe(true);
+ await api('PUT',`/agents/${aid}/toolbox`,{tools:{memory_search:false}});const cfg=await api('GET','/function-models');await api('PUT','/function-models',{version:cfg.version,selection:null});
+ const other=await new MCPServerRepository(t.db).create({name:'fictional no search MCP',url:'https://fixture.example/other',cachedTools:[{name:'fictional_other_read',inputSchema:{type:'object'}}]});await new AgentMCPLinkRepository(t.db).create({agentId:aid,mcpServerId:other.id});
+ gid=await start('unconfigured search model');frozen=(await new GenerationRepository(t.db).findById(gid))!.runtimeSnapshot as RuntimeSnapshot;expect(frozen.tools?.some(t=>t.name==='fictional_other_read')).toBe(true);expect(frozen.tools?.some(t=>t.name===SEARCH.name)).toBe(false);
 });

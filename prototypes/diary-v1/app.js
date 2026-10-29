@@ -560,7 +560,7 @@
     sheet.classList.remove("closing");
     sheet.showModal();
     sheet.append(floatingSpark);
-    sheet.querySelector("input,textarea,[data-close]")?.focus();
+    (kind==="tool-card"?sheetBody.querySelector("input:not(:disabled),button:not(:disabled)"):sheet.querySelector("input,textarea,[data-close]"))?.focus();
   }
   async function closeSheet() {
     if (!sheet.open) return;
@@ -1250,7 +1250,7 @@
     return page(
       "本地工具",
       "",
-      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}<small>本地示例，未连接真实工具目录</small></button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}</form><p class="fineprint">记忆工具随记忆开关一起启用，无需逐项选择。</p>`,
+      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}</button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}</form>`,
     );
   }
   function toolCard(id, local = false) {
@@ -1261,11 +1261,11 @@
     if (!resource) return;
     const list = local ? resource.tools : serverTools(resource),
       allowed = local
-        ? localGrant(p, id).on
+        ? resource.available !== false
         : !!p.servers[id]?.on && resource.enabled;
     showSheet(
       resource.name,
-      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<div class="square-row toolbox-tool-row"><span>${esc(t.name)}</span><div class="toolbox-switches"><div><small>启用</small>${grantSwitch(local ? t.id : id + "-" + t.id,!!(local ? p.tools[t.id] : p.servers[id]?.[t.id]),"启用 "+t.name,`${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${allowed && t.available !== false ? "" : "disabled"}`)}</div><div class="toolbox-yellow"><small>工具箱</small>${grantSwitch("toolbox-"+t.id,!!p._settings?.toolbox?.[t.id],"将 "+t.name+" 放入工具箱",`data-toolbox="${esc(t.id)}" ${allowed && t.available !== false && (local ? p.tools[t.id] : p.servers[id]?.[t.id]) && p._toolboxReady ? "" : "disabled"}`)}</div></div></div>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${!allowed ? "先在上一页开启使用权限" : p._toolboxReady ? "选择后自动保存" : "先到设置·功能模型选择工具搜索模型"}</p></form>`,
+      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<div class="square-row toolbox-tool-row"><span>${esc(t.name)}</span><div class="toolbox-switches"><div><small>启用</small>${grantSwitch(local ? t.id : id + "-" + t.id,!!(local ? p.tools[t.id] : p.servers[id]?.[t.id]),"启用 "+t.name,`${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${allowed && t.available !== false ? "" : "disabled"}`)}</div><div class="toolbox-yellow"><small>工具箱</small>${grantSwitch("toolbox-"+t.id,!!(p.toolboxModes?.[t.id]??p._settings?.toolbox?.[t.id]),"将 "+t.name+" 放入工具箱",`data-toolbox="${esc(t.id)}" ${allowed && t.available !== false && (local ? p.tools[t.id] : p.servers[id]?.[t.id]) && p._toolboxReady ? "" : "disabled"}`)}</div></div></div>`).join("") || '<p class="muted">尚未发现工具。</p>'}</form>`,
       "tool-card",
     );
   }

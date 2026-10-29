@@ -753,7 +753,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tools.push(WAKEUP_DECIDE);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
-    const resolveTools=async(agentId:string)=>toolboxPlan(await resolveAllTools(agentId),(await managedMemory.settings(agentId)).toolbox);
+    const resolveTools=async(agentId:string)=>toolboxPlan(await resolveAllTools(agentId),(await managedMemory.settings(agentId)).toolbox,!!(await toolbox.setting()).selection);
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
       const connection=await new ProviderConnectionRepository(opts.db!).findById(selection.connection_id);
       if(!connection||connection.enabled!==1||!registry)throw new AppError('validation_error',{message:'工具搜索模型连接不可用'});

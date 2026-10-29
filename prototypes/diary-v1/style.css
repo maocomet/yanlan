@@ -2399,6 +2399,25 @@ html[data-reduced=true] .ink-status-label {animation:none!important}
 .thought:empty::before {content:none}
 
 /* Companion-scoped deferred tools; same pencil switch, warm yellow accent. */
-.toolbox-tool-row{gap:12px;align-items:center}.toolbox-tool-row>span{flex:1;min-width:0;overflow-wrap:anywhere}.toolbox-switches{display:flex;gap:14px;flex-shrink:0}.toolbox-switches>div{display:flex;flex-direction:column;align-items:center;gap:4px}.toolbox-switches small{font-size:10px;color:var(--muted,#777)}
-.toolbox-yellow .pencil-switch input:checked~.switch-track{background-color:#e9d791}.toolbox-yellow .pencil-switch input:checked~.switch-thumb{background-color:#f5e7b7}.toolbox-yellow .pencil-switch input:checked~.switch-state{color:#67552b}
-@media(max-width:360px){.toolbox-tool-row{flex-wrap:wrap}.toolbox-switches{margin-left:auto}}
+/* Tool cards share the compact paper surface; names are accessible, without a visible heading. */
+dialog[data-kind="tool-card"]{width:min(370px,calc(100% - 32px))}
+dialog[data-kind="tool-card"] .sheet-surface{min-height:0;max-height:65dvh;padding:16px 14px 12px}
+dialog[data-kind="tool-card"] .sheet-head{display:none}
+dialog[data-kind="tool-card"] .tool-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.form .toolbox-tool-row{min-width:0;min-height:96px;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;padding:8px 0;border-bottom:1px solid var(--rule)}
+.toolbox-tool-row>span{font-size:12px;line-height:1.45;min-height:2.9em;overflow-wrap:anywhere}
+.toolbox-switches{display:flex;gap:6px;justify-content:center}
+.toolbox-switches>div{display:flex;flex-direction:column;align-items:center;gap:0}
+.toolbox-switches small{font-size:9px;line-height:1.2;color:var(--muted,#777)}
+.form .toolbox-switches label.switch{min-height:44px;width:54px;margin:0;padding:0;border:0;display:block}
+.toolbox-switches .pencil-switch{width:54px;height:44px;flex-basis:54px}
+.toolbox-switches .pencil-switch input[type="checkbox"]{width:54px;height:44px}
+.toolbox-switches .switch-track{left:1px;top:7px;width:50px;height:24px}
+.toolbox-switches .switch-thumb{left:3px;top:9px;width:20px;height:20px}
+.toolbox-switches .pencil-switch input:checked~.switch-thumb{transform:translateX(26px)}
+.toolbox-switches .switch-state{font-size:7px;line-height:18px;left:27px;top:10px}
+.toolbox-switches .pencil-switch input:checked~.switch-state{left:7px}
+.toolbox-switches .switch-save-status{top:32px;font-size:9px;line-height:12px}
+.toolbox-yellow .pencil-switch input:checked~.switch-track{background-color:#e9d791}
+.toolbox-yellow .pencil-switch input:checked~.switch-thumb{background-color:#f5e7b7}
+.toolbox-yellow .pencil-switch input:checked~.switch-state{color:#67552b}

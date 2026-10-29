@@ -1,7 +1,7 @@
 name: Yanlan toolbox v1 focused checks
 on:
   push:
-    branches: ['codex/yanlan-toolbox-v1']
+    branches: ['codex/yanlan-toolbox-v1', 'codex/yanlan-toolbox-ui-polish']
   workflow_dispatch:
 permissions:
   contents: read

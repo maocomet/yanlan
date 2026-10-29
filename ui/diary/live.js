@@ -452,6 +452,7 @@
       _profile: d.profile,
       _settings: settings.settings,
       _toolboxReady:!!functionModels.selection,
+      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??(t.kind==="mcp"&&!!functionModels.selection)])),
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
@@ -478,19 +479,17 @@
       (t) => t.kind === "builtin",
     );
     p._locals = locals;
-    for (const t of locals)
-      p.localGroups[t.name] = { on: settings.settings.tools[t.name] !== false };
-    if (ui?.route().pid === id)
-      localCatalog.splice(
-        0,
-        localCatalog.length,
-        ...locals.map((t) => ({
-          id: t.name,
-          name: t.name,
-          available:t.available,
-          tools: [{ id: t.name, name: t.name, available:t.available }],
-        })),
-      );
+    const names={list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索"};
+    const groups=[];
+    for(const t of locals){
+      const key=/^(memory_|social_)/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      let group=groups.find(g=>g.id===key);
+      if(!group){group={id:key,name:key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
+      group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
+    }
+    p._localCatalog=groups;
+    for(const group of groups){group.available=group.tools.some(t=>t.available!==false);p.localGroups[group.id]={on:group.tools.some(t=>t.available!==false&&p.tools[t.id])};}
+    if(ui?.route().pid===id)localCatalog.splice(0,localCatalog.length,...groups);
     return p;
   }
   function mapMessage(m) {
@@ -835,16 +834,7 @@
   function committed(route) {
     window.YanlanNative?.persist(state);
     const p = state.partners.find((p) => p.id === route.pid);
-    if (p?._locals)
-      localCatalog.splice(
-        0,
-        localCatalog.length,
-        ...p._locals.map((t) => ({
-          id: t.name,
-          name: t.name,
-          tools: [{ id: t.name, name: t.name }],
-        })),
-      );
+    if(p?._localCatalog)localCatalog.splice(0,localCatalog.length,...p._localCatalog);
     if (route.page === "chat") {
       const f = flows.get(route.cid);
       ui.setGeneration(f ? { cid: f.cid, id: f.id, phase: f.phase } : null);
@@ -980,6 +970,7 @@
               ? input.name.slice(input.dataset.toolServer.length + 1)
               : input.dataset.localGroup || input.name;
             if(input.dataset.toolbox)await api("/agents/"+enc(pid)+"/toolbox",{method:"PUT",body:{tools:{[input.dataset.toolbox]:desired}}});
+            else if(input.dataset.localGroup){const group=localCatalog.find(g=>g.id===input.dataset.localGroup);if(!group)throw new Error("工具分组已变化，请重新进入");await saveGrants(pid,Object.fromEntries(group.tools.map(t=>[t.id,desired])));}
             else await saveGrants(pid, { [name]: desired });
           } else if (type === "model") {
             const r = p._runtime;
@@ -1017,7 +1008,7 @@
           }
           if (p) await loadPartner(pid);
         });
-      if (status) status.textContent = "已保存到服务器";
+      if (status) status.textContent = input.closest('dialog[data-kind="tool-card"]') ? "" : "已保存到服务器";
     } catch (e) {
       input.checked = old;
       if (type === "appearance") {
@@ -1030,7 +1021,7 @@
       input.disabled = false;
       if(type==='tools'||type==='local-tools')for(const yellow of f.querySelectorAll('[data-toolbox]')){
         const partner=state.partners.find(item=>item.id===pid),tool=partner?._catalog?.find(t=>t.name===yellow.dataset.toolbox);
-        yellow.disabled=!partner?._toolboxReady||!tool?.effective;yellow.checked=!!partner?._settings?.toolbox?.[yellow.dataset.toolbox];window.YanlanPencilSwitch.sync(yellow);
+        yellow.disabled=!partner?._toolboxReady||!tool?.effective;yellow.checked=!!partner?.toolboxModes?.[yellow.dataset.toolbox];window.YanlanPencilSwitch.sync(yellow);
       }
       window.YanlanPencilSwitch.sync(input);
     }
@@ -2058,7 +2049,7 @@
       if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui});
       root
         .querySelectorAll(".resource-name small")
-        .forEach((n) => (n.textContent = "来自后端工具目录"));
+        .forEach((n) => n.remove());
       root.querySelector(":scope > .fineprint")?.remove();
     }
     if (route.page === "tools" || route.page === "local-tools") {

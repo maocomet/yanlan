@@ -383,16 +383,29 @@
   }
   async function functionModels(root,{api,ui}){
     let data=await api('/function-models');
-    root.innerHTML='<details class="paper-fold"><summary>工具搜索模型</summary><div class="paper-fold-body" data-selector></div></details><p class="inline-status" role="status" data-save-state></p>';
-    const body=root.querySelector('[data-selector]'),note=root.querySelector('[data-save-state]');
-    const current=data.selection;let connection=current?.connection_id||'',model=current?.model||'';
+    root.innerHTML='<details class="paper-fold"><summary>工具搜索模型</summary><div class="paper-fold-body" data-selector></div></details>';
+    const body=root.querySelector('[data-selector]');
+    let connection=data.selection?.connection_id||'',model=data.selection?.model||'',pending=Promise.resolve(),serial=0;
     const providers=window.YanlanSettings.choice(body,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],connection);
-    const modelRoot=document.createElement('div');body.append(modelRoot);let models;
-    function renderModels(){modelRoot.replaceChildren();const items=data.connections.find(c=>c.id===connection)?.models||[];models=window.YanlanSettings.choice(modelRoot,'模型',[['','未选择'],...items.map(m=>[m.id,m.name])],model);models.addEventListener('change',()=>{model=models.value;note.textContent='尚未保存';});}
-    providers.addEventListener('change',()=>{connection=providers.value;model='';renderModels();note.textContent='尚未保存';});renderModels();
-    const save=document.createElement('button');save.type='button';save.className='quiet';save.textContent='保存';body.append(save);
-    save.onclick=async()=>{if(connection&&!model){note.textContent='请选择模型';return;}save.disabled=true;try{data=await api('/function-models',{method:'PUT',body:{selection:connection?{connection_id:connection,model}:null,version:data.version}});note.textContent='已保存';}catch(e){note.textContent=e.message;ui.notice(e.message);}finally{save.disabled=false;}};
-    const small=document.createElement('small');small.className='fineprint';small.textContent='仅用于工具检索，按所选模型计费。';body.append(small);
+    const modelRoot=document.createElement('div');body.append(modelRoot);
+    function autoSave(){
+      const selection=connection&&model?{connection_id:connection,model}:null,revision=++serial;
+      pending=pending.then(async()=>{
+        root.setAttribute('aria-busy','true');
+        try{data=await api('/function-models',{method:'PUT',body:{selection,version:data.version}});}
+        catch(e){
+          ui.notice(e.message);
+          try{data=await api('/function-models');}catch{/* Preserve last confirmed state if offline. */}
+          if(revision===serial&&root.isConnected){connection=data.selection?.connection_id||'';model=data.selection?.model||'';providers.value=connection;renderModels();}
+        }finally{root.removeAttribute('aria-busy');}
+      });
+    }
+    function renderModels(){
+      modelRoot.replaceChildren();const items=data.connections.find(c=>c.id===connection)?.models||[];
+      const models=window.YanlanSettings.choice(modelRoot,'模型',[['','未选择'],...items.map(m=>[m.id,m.name])],model);
+      models.addEventListener('change',()=>{model=models.value;if(!model){connection='';providers.value='';renderModels();}autoSave();});
+    }
+    providers.addEventListener('change',()=>{connection=providers.value;model='';renderModels();if(!connection)autoSave();});renderModels();
   }
   window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels };
 })();

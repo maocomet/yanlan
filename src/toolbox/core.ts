@@ -10,8 +10,8 @@ export const SEARCH:RuntimeToolDeclaration={name:'toolbox_search',description:'S
 export const TOOL:RuntimeToolDeclaration={name:'toolbox_tool',description:'Describe a selected toolbox tool to obtain its full real JSON Schema, or execute it with arguments matching that schema. Use the exact tool_id and version returned by search. Tools are not authorized by search; permissions and versions are rechecked before execution.',parameters:{type:'object',properties:{action:{type:'string',enum:['describe','execute']},tool_id:{type:'string',minLength:1,maxLength:200},version:{type:'string',pattern:'^[a-f0-9]{64}$'},arguments:{type:'object'}},required:['action','tool_id','version'],additionalProperties:false}};
 const canonical=(v:unknown):string=>Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical((v as Record<string,unknown>)[k])).join(',')+'}':JSON.stringify(v)??'null';
 export function toolVersion(tool:RuntimeToolDeclaration){return createHash('sha256').update(canonical({name:tool.name,description:tool.description??'',parameters:tool.parameters??{type:'object'},server:tool.mcp_server_id??null})).digest('hex');}
-export function toolboxPlan(all:RuntimeToolDeclaration[],modes:Record<string,boolean>={}){
- const catalog=all.filter(t=>modes[t.name]===true&&!protectedTool(t.name));
+export function toolboxPlan(all:RuntimeToolDeclaration[],modes:Record<string,boolean>={},defaultMcp=false){
+ const catalog=all.filter(t=>(modes[t.name]??(defaultMcp&&t.tool_kind==='mcp'))===true&&!protectedTool(t.name));
  return catalog.length?[...all.filter(t=>!catalog.includes(t)),{...SEARCH,toolbox_catalog:structuredClone(catalog)},{...TOOL}]:all;
 }
 export function frozenCatalog(tools:RuntimeToolDeclaration[]=[]){return tools.find(t=>t.name===SEARCH.name)?.toolbox_catalog??[];}

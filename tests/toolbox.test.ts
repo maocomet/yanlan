@@ -28,3 +28,10 @@ it('later history drops discovery lists/schema payload but retains paired calls 
  expect(transcript.pieces.filter(p=>p.role==='tool')).toHaveLength(3);
  expect(toolboxHistory(real.name,{},calls[2]!.result)).toBe(calls[2]!.result);
 });
+
+it('MCP defaults to deferred only when search is configured, preserving explicit always-carry choices and local defaults',()=>{
+ const mcp={name:'fictional_mcp',tool_kind:'mcp',mcp_server_id:'fictional-server'};
+ expect(toolboxPlan([mcp,real])).toEqual([mcp,real]);
+ const deferred=toolboxPlan([mcp,real],{},true);expect(frozenCatalog(deferred)).toEqual([mcp]);expect(deferred.some(t=>t.name===real.name)).toBe(true);
+ expect(toolboxPlan([mcp,real],{fictional_mcp:false},true)).toEqual([mcp,real]);
+});
