@@ -55,7 +55,7 @@ export class ContextAssembler {
   withClient(client:DbClient):ContextAssembler {
     return new ContextAssembler({client,agentProfile:new AgentProfileRepository(client),
       triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
-      historyBuilder:new HistoryBuilder({toolCalls:new ToolCallRepository(client),events:new GenerationEventRepository(client),generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
+      historyBuilder:new HistoryBuilder({client,toolCalls:new ToolCallRepository(client),events:new GenerationEventRepository(client),generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
       ...(this.deps.attachmentParts ? {attachmentParts:{loadPlainText:this.deps.attachmentParts.loadPlainText,messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
   }
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {

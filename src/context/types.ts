@@ -80,6 +80,8 @@ export interface HistoryMessage {
 
 /** 一个 completed Generation 的"轮"：该轮真正的新消息 + 对应回复（因果序）。 */
 export interface HistoryRound {
+  readingSummary?:{messageId:string;seq:number};
+  createdAt?:string;
   wakeup?:boolean;contextEpochId?:string;wakeupAt?:string;
   visibleMessageIds?:string[];
   status?:string;

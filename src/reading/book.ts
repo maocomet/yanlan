@@ -47,12 +47,14 @@ function relative(from: string, href: string) {
     const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(from), decoded!));
     return archivePath(resolved);
 }
-function utf8(data: Buffer): string { try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/^\ufeff/u, '');
+function utf8(data: Buffer): string {
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(data).replace(/^\ufeff/u, '');
+    }
+    catch {
+        return invalid('书籍文本必须为有效 UTF-8 编码，请先转换编码后导入');
+    }
 }
-catch {
-    return invalid('书籍文本必须为有效 UTF-8 编码，请先转换编码后导入');
-} }
 function paragraphs(text: string) {
     const lines = text.replace(/\r\n?/gu, '\n').split('\n'), nonEmpty = lines.filter(l => l.trim()).length;
     // Same paragraph-boundary design as Coread: preserve indented Chinese paragraphs and chapter headings.
@@ -99,14 +101,21 @@ async function unzip(buffer: Buffer) {
             }
             const files = new Map<string, Buffer>(), names = new Set<string>();
             let count = 0, total = 0, done = false;
-            const fail = () => { if (done)
-                return; done = true; zip.close(); reject(new AppError('validation_error', { message: 'EPUB 条目损坏、包含链接/重复路径，或超过安全大小限制' })); };
-            zip.on('error', fail);
-            zip.on('end', () => { if (!done) {
+            const fail = () => {
+                if (done)
+                    return;
                 done = true;
                 zip.close();
-                resolve(files);
-            } });
+                reject(new AppError('validation_error', { message: 'EPUB 条目损坏、包含链接/重复路径，或超过安全大小限制' }));
+            };
+            zip.on('error', fail);
+            zip.on('end', () => {
+                if (!done) {
+                    done = true;
+                    zip.close();
+                    resolve(files);
+                }
+            });
             zip.on('entry', (entry: Entry) => void (async () => {
                 if (++count > BOOK_LIMITS.entries)
                     throw Error('entries');
@@ -125,8 +134,10 @@ async function unzip(buffer: Buffer) {
                     throw Error('size');
                 const data = await readEntry(zip, entry);
                 files.set(name, data);
-            })().then(() => { if (!done)
-                zip.readEntry(); }, fail));
+            })().then(() => {
+                if (!done)
+                    zip.readEntry();
+            }, fail));
             zip.readEntry();
         });
     });
@@ -139,15 +150,21 @@ function readEntry(zip: ZipFile, entry: Entry) {
         }
         let size = 0;
         const chunks: Buffer[] = [];
-        stream.on('data', (chunk: Buffer) => { size += chunk.length; if (size > BOOK_LIMITS.entry) {
-            stream.destroy(Error('size'));
-            return;
-        } chunks.push(chunk); });
+        stream.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > BOOK_LIMITS.entry) {
+                stream.destroy(Error('size'));
+                return;
+            }
+            chunks.push(chunk);
+        });
         stream.on('error', reject);
-        stream.on('end', () => { if (size !== entry.uncompressedSize || crc32(Buffer.concat(chunks)) !== entry.crc32)
-            reject(Error('size'));
-        else
-            resolve(Buffer.concat(chunks)); });
+        stream.on('end', () => {
+            if (size !== entry.uncompressedSize || crc32(Buffer.concat(chunks)) !== entry.crc32)
+                reject(Error('size'));
+            else
+                resolve(Buffer.concat(chunks));
+        });
     }));
 }
 export async function parseBook(data: Buffer, filename: string): Promise<ParsedBook> {
@@ -175,8 +192,10 @@ export async function parseBook(data: Buffer, filename: string): Promise<ParsedB
         if (!container)
             invalid('EPUB 缺少 container.xml');
         let opf = '';
-        xml(utf8(container!), (name, attrs) => { if (name === 'rootfile' && !opf)
-            opf = archivePath(attrs['full-path'] ?? ''); });
+        xml(utf8(container!), (name, attrs) => {
+            if (name === 'rootfile' && !opf)
+                opf = archivePath(attrs['full-path'] ?? '');
+        });
         const packageData = files.get(opf);
         if (!packageData)
             invalid('EPUB 缺少图书目录');
@@ -186,10 +205,14 @@ export async function parseBook(data: Buffer, filename: string): Promise<ParsedB
             properties: string;
         }>(), spine: string[] = [];
         let coverId = '';
-        xml(utf8(packageData!), (name, a) => { if (name === 'item' && a.id && a.href)
-            manifest.set(a.id, { href: relative(opf, a.href), type: a['media-type'] ?? '', properties: a.properties ?? '' }); if (name === 'itemref' && a.idref)
-            spine.push(a.idref); if (name === 'meta' && a.name === 'cover')
-            coverId = a.content ?? ''; });
+        xml(utf8(packageData!), (name, a) => {
+            if (name === 'item' && a.id && a.href)
+                manifest.set(a.id, { href: relative(opf, a.href), type: a['media-type'] ?? '', properties: a.properties ?? '' });
+            if (name === 'itemref' && a.idref)
+                spine.push(a.idref);
+            if (name === 'meta' && a.name === 'cover')
+                coverId = a.content ?? '';
+        });
         const doc = parseDocument(utf8(packageData!), { xmlMode: true, decodeEntities: true });
         const found = DomUtils.findAll(n => n.name === 'dc:title' || n.name === 'title', doc.children)[0];
         if (found)

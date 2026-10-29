@@ -38,24 +38,40 @@ export function registerReadingRoutes(app: FastifyInstance, s: ReadingService) {
     app.get(root + '/books/:id', async (req, reply) => s.page(await auth(req, reply), id(req), integer(Number((req.query as {
         after?: string;
     }).after ?? 0), 0, 30000)));
-    app.get(root + '/books/:id/cover', async (req, reply) => { const user = await auth(req, reply); await s.book(user, id(req)); const row = (await s.db.execute(sql `SELECT cover_data,cover_mime FROM reading_book_v1 WHERE id=${id(req)} AND owner_id=${user}`)).rows[0]; if (!row?.cover_data)
-        fail('没有封面', 'not_found'); return reply.header('x-content-type-options', 'nosniff').type(String(row.cover_mime)).send(row.cover_data); });
-    app.get(root + '/books/:id/original', async (req, reply) => { const user = await auth(req, reply); await s.book(user, id(req)); const row = (await s.db.execute(sql `SELECT original_data FROM reading_book_v1 WHERE id=${id(req)} AND owner_id=${user}`)).rows[0]!; return reply.header('x-content-type-options', 'nosniff').header('content-disposition', 'attachment; filename="book-original"').type('application/octet-stream').send(row.original_data); });
+    app.get(root + '/books/:id/cover', async (req, reply) => {
+        const user = await auth(req, reply);
+        await s.assertBook(user, id(req));
+        const row = (await s.db.execute(sql `SELECT cover_data,cover_mime FROM reading_book_v1 WHERE id=${id(req)} AND owner_id=${user}`)).rows[0];
+        if (!row?.cover_data)
+            fail('没有封面', 'not_found');
+        return reply.header('x-content-type-options', 'nosniff').type(String(row.cover_mime)).send(row.cover_data);
+    });
+    app.get(root + '/books/:id/original', async (req, reply) => { const user = await auth(req, reply); await s.assertBook(user, id(req)); const row = (await s.db.execute(sql `SELECT original_data FROM reading_book_v1 WHERE id=${id(req)} AND owner_id=${user}`)).rows[0]!; return reply.header('x-content-type-options', 'nosniff').header('content-disposition', 'attachment; filename="book-original"').type('application/octet-stream').send(row.original_data); });
     app.put(root + '/books/:id/progress', async (req, reply) => s.saveProgress(await auth(req, reply), id(req), object(req.body)));
     app.get(root + '/books/:id/notes', async (req, reply) => ({ notes: await s.annotations(await auth(req, reply), id(req), 'human', String((req.query as {
             after?: string;
         }).after ?? '')) }));
     app.post(root + '/books/:id/notes', async (req, reply) => s.annotate(await auth(req, reply), id(req), object(req.body)));
-    app.get(root+'/books/:id/grants',async(req,reply)=>{const user=await auth(req,reply);await s.book(user,id(req));return {agents:(await s.db.execute(sql`SELECT agent_id FROM reading_grant_v1 WHERE book_id=${id(req)} AND owner_id=${user}`)).rows.map(r=>r.agent_id)};});
-    app.put(root + '/books/:id/grants/:agent', async (req, reply) => { const user = await auth(req, reply), enabled = object(req.body).enabled; if (typeof enabled !== 'boolean')
-        fail('请选择允许或取消访问'); return s.grant(user, id(req), (req.params as {
-        agent: string;
-    }).agent, enabled); });
+    app.get(root + '/books/:id/grants', async (req, reply) => { const user = await auth(req, reply); await s.assertBook(user, id(req)); return { agents: (await s.db.execute(sql `SELECT agent_id FROM reading_grant_v1 WHERE book_id=${id(req)} AND owner_id=${user}`)).rows.map(r => r.agent_id) }; });
+    app.put(root + '/books/:id/grants/:agent', async (req, reply) => {
+        const user = await auth(req, reply), enabled = object(req.body).enabled;
+        if (typeof enabled !== 'boolean')
+            fail('请选择允许或取消访问');
+        return s.grant(user, id(req), (req.params as {
+            agent: string;
+        }).agent, enabled);
+    });
     app.get(root + '/settings', async (req, reply) => s.settings(await auth(req, reply)));
     app.put(root + '/bindings/:id', async (req, reply) => s.bind(await auth(req, reply), id(req), object(req.body)));
-    app.get(root + '/parent/:id', async (req, reply) => { const user = await auth(req, reply); if (!s.enabled)
-        return { tasks: [] }; return { tasks: (await s.db.execute(sql `SELECT t.id,t.room_id,t.status,b.title FROM reading_task_v1 t JOIN reading_room_v1 r ON r.id=t.room_id JOIN reading_book_v1 b ON b.id=r.book_id JOIN conversation c ON c.id=t.parent_conversation_id WHERE t.owner_id=${user} AND c.id=${id(req)} AND c.internal_task_id IS NULL AND c.deleted_at IS NULL AND t.status NOT IN ('delivered','cancelled') ORDER BY t.created_at DESC LIMIT 10`)).rows }; });
-    app.get(root + '/rooms', async (req, reply) => {const rows=await s.rooms(await auth(req,reply),String((req.query as {before?:string}).before??'').slice(0,160));return {rooms:rows.slice(0,50),next_cursor:rows.length>50?rows[49]!.id:null};});
+    app.get(root + '/parent/:id', async (req, reply) => {
+        const user = await auth(req, reply);
+        if (!s.enabled)
+            return { tasks: [] };
+        return { tasks: (await s.db.execute(sql `SELECT t.id,t.room_id,t.status,b.title FROM reading_task_v1 t JOIN reading_room_v1 r ON r.id=t.room_id JOIN reading_book_v1 b ON b.id=r.book_id JOIN conversation c ON c.id=t.parent_conversation_id WHERE t.owner_id=${user} AND c.id=${id(req)} AND c.internal_task_id IS NULL AND c.deleted_at IS NULL AND t.status NOT IN ('delivered','cancelled') ORDER BY t.created_at DESC LIMIT 10`)).rows };
+    });
+    app.get(root + '/rooms', async (req, reply) => { const rows = await s.rooms(await auth(req, reply), String((req.query as {
+        before?: string;
+    }).before ?? '').slice(0, 160)); return { rooms: rows.slice(0, 50), next_cursor: rows.length > 50 ? rows[49]!.id : null }; });
     app.post(root + '/rooms', async (req, reply) => s.createRoom(await auth(req, reply), object(req.body)));
     app.post(root + '/tasks/:id/retry', async (req, reply) => s.retry(await auth(req, reply), id(req), object(req.body)));
     app.get(root + '/rooms/:id', async (req, reply) => { const user = await auth(req, reply), room = await s.room(user, id(req)); const tasks = (await s.db.execute(sql `SELECT t.id,t.agent_id,a.name,t.status,t.model_calls,t.max_calls,t.error_code,t.summary,t.parent_conversation_id,t.checkpoint->'failure' AS failure,(SELECT w.id FROM reading_work_v1 w WHERE w.task_id=t.id AND w.status='failed' ORDER BY w.created_at DESC LIMIT 1) AS failed_work_id FROM reading_task_v1 t LEFT JOIN ai_actor a ON a.id=t.agent_id WHERE t.room_id=${id(req)} AND t.owner_id=${user}`)).rows; return { room, tasks }; });

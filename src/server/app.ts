@@ -1,3 +1,8 @@
+import {recordReadingSummaryDelivery} from '../reading/summaries.js';
+import {ReadingTools,MAIN_READING_TOOLS} from '../reading/tools.js';
+import {ReadingRunner} from '../reading/runner.js';
+import {ReadingService} from '../reading/service.js';
+import {registerReadingRoutes} from '../reading/routes.js';
 import {toolboxPlan,TOOLBOX_NAMES} from '../toolbox/core.js';
 import {ToolboxService,type SearchRunner} from '../toolbox/service.js';
 import {registerToolboxRoutes} from '../toolbox/routes.js';
@@ -182,6 +187,8 @@ export const APP_ANDROID_PUSH=Symbol.for('yanlan.app.androidPush');
 export const getAndroidPush=(app:FastifyInstance)=>(app as unknown as Record<symbol,unknown>)[APP_ANDROID_PUSH] as {service:AndroidPushService;loop:AndroidPushLoop}|undefined;
 export const APP_WAKEUP_RUNNER=Symbol.for('yanlan.app.wakeupRunner');
 export function getWakeupRunner(app:FastifyInstance):WakeupRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_WAKEUP_RUNNER]as WakeupRunner|undefined;}
+export const APP_READING_RUNNER=Symbol.for('yanlan.app.readingRunner');
+export function getReadingRunner(app:FastifyInstance):ReadingRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]as ReadingRunner|undefined;}
 export const APP_ROTATION_RUNNER=Symbol.for('yanlan.app.rotationRunner');
 export function getRotationRunner(app:FastifyInstance):RotationRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]as RotationRunner|undefined;}
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
@@ -635,7 +642,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
 
     // 5.3 Generation 创建（Chat Core：Trigger 选择 + 快照 + single-active + Idempotency）
     const triggerSelector = new TriggerSelector({ messages: messageRepo });
-    const historyBuilder = new HistoryBuilder({ toolCalls:toolCallRepo,events:eventRepo,generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
+    const historyBuilder = new HistoryBuilder({client:opts.db, toolCalls:toolCallRepo,events:eventRepo,generations: generationRepo, links: linkRepo,attachmentLinks:generationAttachmentLinkRepo });
     const assembler = new ContextAssembler({
       agentProfile: new AgentProfileRepository(opts.db),
       triggerSelector,
@@ -659,6 +666,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
+    const reading=new ReadingService(opts.db,config.readingEnabled===true&&!config.readOnlyMode);
+    registerReadingRoutes(app,reading);
+    let readingRunner:ReadingRunner|undefined;
+    const readingTools=new ReadingTools(reading);
     const skills = new SkillService(opts.db);
     registerSkillRoutes(app, skills, { sync: syncNotifier, fetcher: opts.skillFetch });
     const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
@@ -750,10 +761,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
       tools.push(...await skills.declarations(agentId));
+      if(reading.enabled)tools.push(...MAIN_READING_TOOLS);
       tools.push(WAKEUP_DECIDE);
       return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
     };
-    const resolveTools=async(agentId:string)=>toolboxPlan(await resolveAllTools(agentId),(await managedMemory.settings(agentId)).toolbox,!!(await toolbox.setting()).selection);
+    const resolveTools=async(agentId:string)=>{const all=await resolveAllTools(agentId),modes={...(await managedMemory.settings(agentId)).toolbox},search=!!(await toolbox.setting()).selection;if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;return toolboxPlan(all,modes,search);};
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
       const connection=await new ProviderConnectionRepository(opts.db!).findById(selection.connection_id);
       if(!connection||connection.enabled!==1||!registry)throw new AppError('validation_error',{message:'工具搜索模型连接不可用'});
@@ -877,6 +889,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       registerMemoryTools(toolRegistry, managedMemory);
       registerWakeupTool(toolRegistry,opts.db);
       skills.register(toolRegistry);
+      readingTools.register(toolRegistry);
       registerMaintenanceTools(toolRegistry,rotation);
       registerHistoryTools(toolRegistry,opts.db);
       registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
@@ -884,6 +897,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
+        if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&NATIVE_MEMORY_TOOLS.has(d.name)));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
+        if(call.toolName.startsWith('reading_'))return delegate.execute(call,ctx);
         if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
         if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);
         if(call.toolName==='wakeup_decide'){if(!bound?.wakeup||!bound.tools?.some(t=>t.name==='wakeup_decide'))return{status:'failed',error:{code:'tool_error',message:'此工具仅限授权的后台唤醒'}};return delegate.execute(call,ctx);}
@@ -1017,8 +1032,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
           }
         },
-        onCompletedInTransaction:(db,id)=>push?.enqueueGeneration(db,id)??Promise.resolve(),
-        beforeExecute:(id)=>wakeupRunner?.beforeExecute(id)??Promise.resolve(),
+        onCompletedInTransaction:async(db,id)=>{await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
+        beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{
           const terminal=await generationRepo.findById(generationId);
           if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&status!=='completed'){
@@ -1104,6 +1119,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           })
         : undefined;
     // 5.6 retry：复用原 Generation 快照创建子 Generation（executor 缺省同上，commit 后调度）。
+    if(lifecycle&&reading.enabled){readingRunner=new ReadingRunner(reading,{create:generationCreateService,lifecycle,assembler,memory:managedMemory,resolveTools,notify:()=>syncNotifier.bump()});(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]=readingRunner;if(config.nodeEnv!=='test')readingRunner.start();app.addHook('onClose',()=>readingRunner!.close());}
     const retryService = new GenerationRetryService({
       validateSnapshot: (agentId,snapshot,client)=>skills.validateRetry(agentId,snapshot,client),
       tx,

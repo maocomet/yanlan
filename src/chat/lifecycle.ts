@@ -811,6 +811,7 @@ export class GenerationLifecycleService {
 
     const request: NormalizedGenerateRequest = {
       maintenanceTask:!!snapshot.maintenance_task_id,
+      backgroundReading:!!snapshot.reading,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
@@ -830,6 +831,7 @@ export class GenerationLifecycleService {
       }),
       params: snapshot.cc === undefined ? snapshot.params : { ...snapshot.params, cc_session: snapshot.cc },
     };
+    if(snapshot.cc?.mode==='resume'&&snapshot.readingSummaryIds?.length)for(const message of request.messages)if(message.role==='assistant'&&snapshot.readingSummaryIds.includes(message.messageId))message.isTrigger=true;
     // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
     // user trigger as in RikkaHub. Historical/OB snapshots keep their existing transport shape.
     if (snapshot.context_messages===undefined && snapshot.memory_recall !== undefined) {
@@ -1082,6 +1084,7 @@ export class GenerationLifecycleService {
   ): GenerationLifecycleSink {
     const placeholderRequest: NormalizedGenerateRequest = {
       maintenanceTask:!!snapshot.maintenance_task_id,
+      backgroundReading:!!snapshot.reading,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',

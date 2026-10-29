@@ -9,10 +9,10 @@ export async function currentEpoch(db:DbClient,conversationId:string):Promise<Co
 export async function filterEpochHistory(db:DbClient,conversationId:string,rounds:HistoryRound[]):Promise<HistoryRound[]>{
  const epoch=await currentEpoch(db,conversationId);if(!epoch)return rounds;
  const ids=rounds.flatMap(r=>r.messages.filter(m=>m.isTrigger).map(m=>m.messageId));
- if(!ids.length)return rounds.filter(r=>r.wakeup&&(r.contextEpochId===epoch.id||epoch.basis_generation_ids.includes(r.generationId)));
+ if(!ids.length)return rounds.filter(r=>r.readingSummary&&(r.readingSummary.seq>epoch.boundary_user_seq||epoch.basis_message_ids.includes(r.readingSummary.messageId))||r.wakeup&&(r.contextEpochId===epoch.id||epoch.basis_generation_ids.includes(r.generationId)));
  const rows=await db.execute<{id:string;conversation_seq:number}>(sql`SELECT id,conversation_seq FROM message WHERE conversation_id=${conversationId} AND id IN (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`);
  const newer=new Set(rows.rows.filter(m=>m.conversation_seq>epoch.boundary_user_seq).map(m=>m.id));const basis=new Set(epoch.basis_generation_ids);
- return rounds.filter(r=>basis.has(r.generationId)||(r.wakeup&&r.contextEpochId===epoch.id)||r.messages.some(m=>m.isTrigger&&newer.has(m.messageId)));
+ return rounds.filter(r=>r.readingSummary&&(r.readingSummary.seq>epoch.boundary_user_seq||epoch.basis_message_ids.includes(r.readingSummary.messageId))||basis.has(r.generationId)||(r.wakeup&&r.contextEpochId===epoch.id)||r.messages.some(m=>m.isTrigger&&newer.has(m.messageId)));
 }
 export async function assertCurrentEpoch(db:DbClient,conversationId:string,snapshot:{context_epoch_id?:string}):Promise<void>{
  const epoch=await currentEpoch(db,conversationId);

@@ -10,12 +10,21 @@ import { parseBook, type BookChapter } from './book.js';
 export type Row = Record<string, unknown>;
 export const object = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : {};
 export function fail(message: string, code: 'validation_error' | 'invalid_state' | 'not_found' | 'version_conflict' = 'validation_error'): never { throw new AppError(code, { message }); }
-export function text(v: unknown, max = 4000): string { if (typeof v !== 'string' || !v.trim() || Array.from(v).length > max)
-    fail('文字为空或超过长度限制'); return v.trim(); }
-export function integer(v: unknown, min: number, max: number) { if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max)
-    fail('数值超出允许范围'); return v; }
-export function key(v: unknown) { if (typeof v !== 'string' || !/^[-_a-zA-Z0-9:.]{8,160}$/u.test(v))
-    fail('缺少有效操作标识'); return v; }
+export function text(v: unknown, max = 4000): string {
+    if (typeof v !== 'string' || !v.trim() || Array.from(v).length > max)
+        fail('文字为空或超过长度限制');
+    return v.trim();
+}
+export function integer(v: unknown, min: number, max: number) {
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max)
+        fail('数值超出允许范围');
+    return v;
+}
+export function key(v: unknown) {
+    if (typeof v !== 'string' || !/^[-_a-zA-Z0-9:.]{8,160}$/u.test(v))
+        fail('缺少有效操作标识');
+    return v;
+}
 export interface ReadingBook extends Row {
     id: string;
     owner_id: string;
@@ -45,9 +54,12 @@ export interface ReadingTask extends Row {
 export class ReadingService {
     constructor(readonly db: DbClient, readonly enabled = false) { }
     async authorize(user: string) { await new ManagedMemoryService(this.db).authorizeUser(user); }
-    writable() { if (!this.enabled)
-        fail('书房共读暂未启用，已有资料保留', 'invalid_state'); }
+    writable() {
+        if (!this.enabled)
+            fail('书房共读暂未启用，已有资料保留', 'invalid_state');
+    }
     async library(user: string) { await this.authorize(user); return (await this.db.execute(sql `SELECT id,title,author,sha256,original_name,paragraph_count,created_at,(cover_data IS NOT NULL) AS has_cover FROM reading_book_v1 WHERE owner_id=${user} AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 200`)).rows; }
+    async assertBook(user:string,id:string){await this.authorize(user);if(!(await this.db.execute(sql`SELECT id FROM reading_book_v1 WHERE id=${id} AND owner_id=${user} AND deleted_at IS NULL`)).rows.length)fail('书籍不存在','not_found');}
     async book(user: string, id: string): Promise<ReadingBook> { await this.authorize(user); const r = (await this.db.execute<ReadingBook>(sql `SELECT id,owner_id,title,author,sha256,chapters,paragraph_count,created_at FROM reading_book_v1 WHERE id=${id} AND owner_id=${user} AND deleted_at IS NULL`)).rows[0]; return r ?? fail('书籍不存在', 'not_found'); }
     async import(user: string, bytes: Buffer, name: string) {
         this.writable();
@@ -99,12 +111,15 @@ export class ReadingService {
             return (await db.execute(sql `SELECT * FROM reading_binding_v1 WHERE agent_id=${agent}`)).rows[0];
         });
     }
-    paragraph(book: ReadingBook, id: string) { for (const c of book.chapters) {
-        const p = c.paragraphs.find(p => p.id === id);
-        if (p)
-            return p;
-    } return fail('段落锚点不属于当前版本', 'version_conflict'); }
-    async progress(user: string, bookId: string, actor = 'human') { await this.book(user, bookId); return (await this.db.execute(sql `SELECT current_ordinal,max_ordinal,settings FROM reading_progress_v1 WHERE book_id=${bookId} AND actor_key=${actor === 'human' ? 'human:' + user : actor}`)).rows[0] ?? { current_ordinal: 0, max_ordinal: 0, settings: {} }; }
+    paragraph(book: ReadingBook, id: string) {
+        for (const c of book.chapters) {
+            const p = c.paragraphs.find(p => p.id === id);
+            if (p)
+                return p;
+        }
+        return fail('段落锚点不属于当前版本', 'version_conflict');
+    }
+    async progress(user: string, bookId: string, actor = 'human') { await this.assertBook(user, bookId); return (await this.db.execute(sql `SELECT current_ordinal,max_ordinal,settings FROM reading_progress_v1 WHERE book_id=${bookId} AND actor_key=${actor === 'human' ? 'human:' + user : actor}`)).rows[0] ?? { current_ordinal: 0, max_ordinal: 0, settings: {} }; }
     async saveProgress(user: string, bookId: string, raw: Row) {
         this.writable();
         const book = await this.book(user, bookId);
@@ -113,22 +128,35 @@ export class ReadingService {
         await this.db.execute(sql `INSERT INTO reading_progress_v1(book_id,actor_key,current_ordinal,max_ordinal,settings) VALUES(${bookId},${'human:' + user},${ordinal},${ordinal},${JSON.stringify(settings)}::jsonb) ON CONFLICT(book_id,actor_key) DO UPDATE SET current_ordinal=excluded.current_ordinal,max_ordinal=greatest(reading_progress_v1.max_ordinal,excluded.max_ordinal),settings=excluded.settings,updated_at=now()`);
         return this.progress(user, bookId);
     }
-    async page(user: string, bookId: string, after = 0) { const book = await this.book(user, bookId); integer(after, 0, book.paragraph_count - 1); let size = 0; const paragraphs = []; for (const p of book.chapters.flatMap(chapter => chapter.paragraphs)) {
-        if (p.ordinal < after)
-            continue;
-        if (paragraphs.length >= 50 || size + Array.from(p.text).length > 12000 && paragraphs.length)
-            break;
-        size += Array.from(p.text).length;
-        paragraphs.push({ ...p, chapter_id: book.chapters.find(c => c.paragraphs.some(v => v.id === p.id))!.id });
-    } return { id: book.id, title: book.title, sha256: book.sha256, paragraph_count: book.paragraph_count, toc: book.chapters.map(c => ({ id: c.id, title: c.title, ordinal: c.paragraphs[0]!.ordinal })), paragraphs, next_ordinal: paragraphs.length && paragraphs.at(-1)!.ordinal + 1 < book.paragraph_count ? paragraphs.at(-1)!.ordinal + 1 : null, progress: await this.progress(user, bookId) }; }
-    async grant(user: string, bookId: string, agent: string, enabled: boolean) { this.writable(); await this.book(user, bookId); if (!(await this.db.execute(sql `SELECT id FROM ai_actor WHERE id=${agent} AND kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
-        fail('伙伴不存在', 'not_found'); if (enabled)
-        await this.db.execute(sql `INSERT INTO reading_grant_v1(book_id,agent_id,owner_id) VALUES(${bookId},${agent},${user}) ON CONFLICT DO NOTHING`);
-    else
-        await this.db.execute(sql `DELETE FROM reading_grant_v1 WHERE book_id=${bookId} AND agent_id=${agent} AND owner_id=${user}`); return { enabled }; }
+    async page(user: string, bookId: string, after = 0) {
+        const book = await this.book(user, bookId);
+        integer(after, 0, book.paragraph_count - 1);
+        let size = 0;
+        const paragraphs = [];
+        for (const p of book.chapters.flatMap(chapter => chapter.paragraphs)) {
+            if (p.ordinal < after)
+                continue;
+            if (paragraphs.length >= 50 || size + Array.from(p.text).length > 12000 && paragraphs.length)
+                break;
+            size += Array.from(p.text).length;
+            paragraphs.push({ ...p, chapter_id: book.chapters.find(c => c.paragraphs.some(v => v.id === p.id))!.id });
+        }
+        return { id: book.id, title: book.title, sha256: book.sha256, paragraph_count: book.paragraph_count, toc: book.chapters.map(c => ({ id: c.id, title: c.title, ordinal: c.paragraphs[0]!.ordinal })), paragraphs, next_ordinal: paragraphs.length && paragraphs.at(-1)!.ordinal + 1 < book.paragraph_count ? paragraphs.at(-1)!.ordinal + 1 : null, progress: await this.progress(user, bookId) };
+    }
+    async grant(user: string, bookId: string, agent: string, enabled: boolean) {
+        this.writable();
+        await this.assertBook(user, bookId);
+        if (!(await this.db.execute(sql `SELECT id FROM ai_actor WHERE id=${agent} AND kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
+            fail('伙伴不存在', 'not_found');
+        if (enabled)
+            await this.db.execute(sql `INSERT INTO reading_grant_v1(book_id,agent_id,owner_id) VALUES(${bookId},${agent},${user}) ON CONFLICT DO NOTHING`);
+        else
+            await this.db.execute(sql `DELETE FROM reading_grant_v1 WHERE book_id=${bookId} AND agent_id=${agent} AND owner_id=${user}`);
+        return { enabled };
+    }
     async task(user: string, id: string): Promise<ReadingTask> { await this.authorize(user); const r = (await this.db.execute<ReadingTask>(sql `SELECT * FROM reading_task_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读任务不存在', 'not_found'); }
     async room(user: string, id: string) { await this.authorize(user); const r = (await this.db.execute(sql `SELECT * FROM reading_room_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读房间不存在', 'not_found'); }
-    async rooms(user: string,before='') { await this.authorize(user); return (await this.db.execute(sql `SELECT r.id,r.book_id,b.title,r.status,r.created_at,r.finished_at,r.event_seq,r.seen_seq FROM reading_room_v1 r JOIN reading_book_v1 b ON b.id=r.book_id WHERE r.owner_id=${user} AND (${before==='' } OR r.id<${before}) ORDER BY r.id DESC LIMIT 51`)).rows; }
+    async rooms(user: string, before = '') { await this.authorize(user); return (await this.db.execute(sql `SELECT r.id,r.book_id,b.title,r.status,r.created_at,r.finished_at,r.event_seq,r.seen_seq FROM reading_room_v1 r JOIN reading_book_v1 b ON b.id=r.book_id WHERE r.owner_id=${user} AND (${before === ''} OR r.id<${before}) ORDER BY r.id DESC LIMIT 51`)).rows; }
     async createRoom(user: string, raw: Row) {
         this.writable();
         const book = await this.book(user, String(raw.book_id));
@@ -250,7 +278,7 @@ export class ReadingService {
             return { ok: true };
         });
     }
-    async annotations(user: string, bookId: string, actor = 'human', after = '') { await this.book(user, bookId); const progress = await this.progress(user, bookId); const own = actor === 'human' ? 'human:' + user : actor; return (await this.db.execute(sql `SELECT * FROM reading_annotation_v1 WHERE book_id=${bookId} AND id>${after} AND (actor_key=${own} OR visibility ? ${actor}) AND (${actor !== 'human'} OR actor_key=${own} OR ordinal<=${Number(progress.max_ordinal)}) ORDER BY id LIMIT 50`)).rows; }
+    async annotations(user: string, bookId: string, actor = 'human', after = '') { await this.assertBook(user, bookId); const progress = await this.progress(user, bookId); const own = actor === 'human' ? 'human:' + user : actor; return (await this.db.execute(sql `SELECT * FROM reading_annotation_v1 WHERE book_id=${bookId} AND id>${after} AND (actor_key=${own} OR visibility ? ${actor}) AND (${actor !== 'human'} OR actor_key=${own} OR ordinal<=${Number(progress.max_ordinal)}) ORDER BY id LIMIT 50`)).rows; }
     async annotate(user: string, bookId: string, raw: Row, actor = 'human', taskId?: string) {
         this.writable();
         const book = await this.book(user, bookId), p = this.paragraph(book, String(raw.paragraph_id)), chars = Array.from(p.text), start = integer(raw.start ?? 0, 0, chars.length), end = integer(raw.end ?? chars.length, start, chars.length);
