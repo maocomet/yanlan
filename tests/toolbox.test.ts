@@ -15,6 +15,7 @@ it('strictly validates real parameters without coercion/defaults and fails close
  expect(argumentErrors(real.parameters,{count:1,kind:'text'})).toEqual([]);
  for(const args of [{count:'1',kind:'text'},{count:0,kind:'text'},{count:1,kind:'bad'},{count:1,kind:'text',extra:true},{kind:'json'}])expect(argumentErrors(real.parameters,args).length).toBeGreaterThan(0);
  expect(argumentErrors({type:'object',properties:{url:{type:'string',format:'uri'}},required:['url']},{url:'no url'}).length).toBeGreaterThan(0);
+ for(const version of ['2020-12','2019-09']){const schema={$schema:`https://json-schema.org/draft/${version}/schema`,type:'object',properties:{n:{type:'integer'}},required:['n'],unevaluatedProperties:false};expect(argumentErrors(schema,{n:1})).toEqual([]);expect(argumentErrors(schema,{n:1,extra:true}).length).toBeGreaterThan(0);}
  expect(argumentErrors({$ref:'https://invalid.example/schema'},{})).toEqual(['schema: unsupported or invalid parameter schema']);
  expect(argumentErrors(real.parameters,{huge:'x'.repeat(65537)})).toContain('arguments: exceeds 64 KiB');
 });

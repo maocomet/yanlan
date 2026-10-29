@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 import {Ajv} from 'ajv';
+import {Ajv2020} from 'ajv/dist/2020.js';
+import {Ajv2019} from 'ajv/dist/2019.js';
 import addFormats from 'ajv-formats';
 import type {RuntimeToolDeclaration} from '../runtime/types.js';
 export const TOOLBOX_NAMES=['toolbox_search','toolbox_tool'] as const;
@@ -16,7 +18,10 @@ export function frozenCatalog(tools:RuntimeToolDeclaration[]=[]){return tools.fi
 export function publicTool(tool:RuntimeToolDeclaration){const result={...tool};delete result.skill_catalog;delete result.toolbox_catalog;return result;}
 export function argumentErrors(schema:unknown,args:unknown):string[]{
  if(JSON.stringify(args??null).length>65536)return ['arguments: exceeds 64 KiB'];
- const ajv=new Ajv({strict:false,allErrors:true,coerceTypes:false,useDefaults:false,removeAdditional:false,ownProperties:true});
+ if(JSON.stringify(schema??null).length>262144)return ['schema: exceeds 256 KiB'];
+ const dialect=schema&&typeof schema==='object'?(schema as {$schema?:unknown}).$schema:undefined;
+ const Validator=typeof dialect==='string'&&dialect.includes('/2020-12/')?Ajv2020:typeof dialect==='string'&&dialect.includes('/2019-09/')?Ajv2019:Ajv;
+ const ajv=new Validator({strict:false,allErrors:true,coerceTypes:false,useDefaults:false,removeAdditional:false,ownProperties:true});
  (addFormats as unknown as (instance:Ajv)=>unknown)(ajv);
  try{const validator=ajv.compile(schema??{type:'object',additionalProperties:false});if('$async' in validator&&validator.$async)return ['schema: asynchronous validation is not supported'];const valid=validator(args);return valid?[]:(validator.errors??[]).slice(0,8).map(e=>`${e.instancePath||'/'}: ${e.keyword}${e.keyword==='required'?' '+String(e.params.missingProperty):''}`);}catch{return ['schema: unsupported or invalid parameter schema'];}
 }
