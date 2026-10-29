@@ -232,6 +232,13 @@
       "when": 1793217600000,
       "tag": "0032_message_read_state",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793304000000,
+      "tag": "0033_reading_room",
+      "breakpoints": true
     }
   ]
 }

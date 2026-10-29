@@ -20,7 +20,7 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   await pool.query("INSERT INTO managed_memory(id,agent_id,section,space,type,title,content,read_policy,fixed_slot) VALUES($1,$2,'AI_PROFILE','LINK','NORMAL','虚构档案','legacy-fictional-body','ALWAYS','AI_PROFILE')",[memory,agent]);
   await pool.query("INSERT INTO memory_append_v03(id,memory_id,content) VALUES($1,$2,'legacy-fictional-append')",[ulid(),memory]);
   await migrate(drizzle(pool),{migrationsFolder:'drizzle'});const db=createDb(pool),service=new ManagedMemoryService(db);
-  expect((await pool.query('SELECT count(*)::int n FROM drizzle.__drizzle_migrations')).rows[0].n).toBe(33);
+  expect((await pool.query('SELECT count(*)::int n FROM drizzle.__drizzle_migrations')).rows[0].n).toBe(JSON.parse(await readFile('drizzle/meta/_journal.json','utf8')).entries.length);
   expect((await service.get(agent,memory)).content).toBe('legacy-fictional-body');
   await service.mutate(agent,'clear',{id:memory,expected_version:1},'user:fictional');
   // Fixed profiles now use complete body edits; rejected appends must not consume a version.

@@ -1,0 +1,76 @@
+import { beforeAll, beforeEach, afterAll, it, expect } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { ReadingService } from '../src/reading/service.js';
+import { ActorRepository, UserAccountRepository, ConversationRepository, RuntimeConfigRepository } from '../src/repository/index.js';
+import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/test-db.js';
+let t: TestDb, s: ReadingService, user: string, a: string, b: string, ca: string, cb: string, book: string;
+beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); });
+afterAll(async () => { await t.pool.end(); });
+beforeEach(async () => {
+    await t.truncateAll();
+    s = new ReadingService(t.db, true);
+    user = (await new UserAccountRepository(t.db).create({ username: 'fictional-reader', passwordHash: 'fixture-not-a-secret' })).id;
+    a = (await new ActorRepository(t.db).create({ slug: 'reader-a', name: '虚构小喵' })).id;
+    b = (await new ActorRepository(t.db).create({ slug: 'reader-b', name: '虚构小克' })).id;
+    ca = (await new ConversationRepository(t.db).create({ agentId: a, title: '主聊天 A' })).id;
+    cb = (await new ConversationRepository(t.db).create({ agentId: b, title: '主聊天 B' })).id;
+    for (const agent of [a, b])
+        await new RuntimeConfigRepository(t.db).create({ agentId: agent, runtimeType: 'openrouter', model: 'fictional', params: {}, capabilities: { tools: true } });
+    book = String((await s.import(user, Buffer.from('第一章\n\n虚构段落一\n\n虚构段落二\n\n第二章\n\n尚未读到的秘密'), 'fixture.txt')).id);
+});
+it('solo reading has no model work, progress survives typography changes, notes keep stable anchors', async () => {
+    const first = await s.page(user, book);
+    const p = first.paragraphs[1];
+    await s.saveProgress(user, book, { ordinal: 1, settings: { font: 30, line_height: 2 } });
+    const note = await s.annotate(user, book, { paragraph_id: p.id, fingerprint: p.fingerprint, start: 0, end: 2, kind: 'comment', content: '虚构私有笔记', operation_key: 'private-note-1' });
+    const solo = await s.createRoom(user, { book_id: book, agent_ids: [], operation_key: 'solo-start-1' });
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_work_v1')).rows[0].n).toBe(0);
+    expect((await s.page(user, book)).progress.settings).toMatchObject({ font: 30 });
+    expect((await s.annotations(user, book))[0].id).toBe(note.id);
+    await expect(s.annotate(user, book, { paragraph_id: p.id, fingerprint: 'wrong', kind: 'highlight', operation_key: 'wrong-version' })).rejects.toMatchObject({ code: 'version_conflict' });
+    await s.control(user, String(solo.id), 'finish');
+    expect((await s.room(user, String(solo.id))).status).toBe('finished');
+});
+it('binding enforces partner ownership and CAS; active tasks freeze original target on rebind', async () => {
+    await expect(s.bind(user, a, { revision: 0, conversation_id: cb })).rejects.toThrow();
+    await s.bind(user, a, { revision: 0, conversation_id: ca });
+    await expect(s.bind(user, a, { revision: 0, conversation_id: ca })).rejects.toMatchObject({ code: 'version_conflict' });
+    await s.grant(user, book, a, true);
+    const room = await s.createRoom(user, { book_id: book, agent_ids: [a], operation_key: 'co-read-start-1' });
+    const other = (await new ConversationRepository(t.db).create({ agentId: a, title: '后来绑定' })).id;
+    await expect(s.bind(user, a, { revision: 1, conversation_id: other })).rejects.toThrow();
+    await s.bind(user, a, { revision: 1, conversation_id: other, confirm_active: true });
+    expect((await t.pool.query('SELECT parent_conversation_id FROM reading_task_v1 WHERE room_id=$1', [room.id])).rows[0].parent_conversation_id).toBe(ca);
+    expect((await s.settings(user)).agents.find(x => x.id === a)?.conversation_id).toBe(other);
+});
+it('private annotations, spoiler boundary, explicit send and repeated finish remain isolated and idempotent', async () => {
+    for (const [agent, conv] of [[a, ca], [b, cb]]) {
+        await s.bind(user, agent, { revision: 0, conversation_id: conv });
+        await s.grant(user, book, agent, true);
+    }
+    const room = String((await s.createRoom(user, { book_id: book, agent_ids: [a, b], operation_key: 'multi-start-1' })).id), tasks = (await t.pool.query('SELECT id,agent_id FROM reading_task_v1 WHERE room_id=$1', [room])).rows;
+    const p = (await s.book(user, book)).chapters.flatMap(c => c.paragraphs).at(-1)!;
+    await s.annotate(user, book, { room_id: room, paragraph_id: p.id, fingerprint: p.fingerprint, kind: 'comment', content: '未来剧情，私有', operation_key: 'private-note-2', visibility: [a] }, a, tasks.find(x => x.agent_id === a).id);
+    expect(await s.annotations(user, book, 'human')).toHaveLength(0);
+    expect(await s.annotations(user, book, b)).toHaveLength(0);
+    expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='annotation'")).rows[0].n).toBe(0);
+    const raw = { task_id: tasks[0].id, content: '明确发送才唤醒', operation_key: 'explicit-send-1' };
+    await s.send(user, room, raw);
+    await s.send(user, room, raw);
+    await expect(s.send(user, room, { ...raw, content: '不同内容' })).rejects.toMatchObject({ code: 'version_conflict' });
+    expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE operation_key LIKE 'event:%'")).rows[0].n).toBe(1);
+    await s.control(user, room, 'finish');
+    await s.control(user, room, 'finish');
+    expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='finish'")).rows[0].n).toBe(2);
+    await expect(s.send(user, room, { ...raw, operation_key: 'after-finish' })).rejects.toThrow();
+    expect((await t.pool.query('SELECT count(*)::int n FROM message')).rows[0].n).toBe(0);
+});
+it('disabled mode rejects writes and non-owner access never returns private books', async () => {
+    await expect(new ReadingService(t.db, false).import(user, Buffer.from('x'), 'x.txt')).rejects.toThrow();
+    const stranger = 'fictional-non-owner';
+    await expect(s.book(stranger, book)).rejects.toThrow();
+    expect(await s.library(user)).toHaveLength(1);
+    expect(await s.import(user, Buffer.from('第一章\n\n虚构段落一\n\n虚构段落二\n\n第二章\n\n尚未读到的秘密'), 'renamed.txt')).toMatchObject({ id: book, duplicate: true });
+    await t.db.execute(sql `INSERT INTO sync_tombstone(id,entity_type,entity_id,deleted_at) VALUES('fictional-tombstone','agent',${a},now())`);
+    expect((await s.settings(user)).agents.some(v => v.id === a)).toBe(false);
+});
