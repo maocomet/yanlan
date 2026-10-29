@@ -26,6 +26,7 @@ const OPINIONS = ["AI_OPINIONS", "USER_OPINIONS"];
 export interface AgentSettings {
   memory: "off" | "managed" | "ob";
   tools: Record<string, boolean>;
+  toolbox?: Record<string, boolean>;
 }
 export interface MemoryRecord {
   id: string;
@@ -125,12 +126,12 @@ export class ManagedMemoryService {
     const config=(r.rows[0]?.config as AgentSettings) ?? { memory: "off", tools: {} };
     return {...config,memory:config.memory==='managed'?'managed':'off'};
   }
-  async saveSettings(agentId: string, raw: unknown): Promise<AgentSettings> {
+  async saveSettings(agentId: string, raw: unknown, toolboxPatch?: Record<string,boolean>): Promise<AgentSettings> {
     await this.agent(agentId);
     const o = object(raw);
     if (!["off", "managed"].includes(String(o.memory)))
       fail("记忆模式非法");
-    const tools = object(o.tools ?? {});
+    let tools = object(o.tools ?? {});
     if (
       Object.keys(tools).length > 500 ||
       Object.entries(tools).some(
@@ -139,9 +140,16 @@ export class ManagedMemoryService {
       )
     )
       fail("工具权限非法");
-    const config = { memory: o.memory, tools };
+    let config: AgentSettings;
     await this.db.transaction(async db=>{
       await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agentId} FOR UPDATE`);
+    const previous=await new ManagedMemoryService(db).settings(agentId);
+    if(toolboxPatch){o.memory=previous.memory;tools=previous.tools;}
+    const toolbox=object(toolboxPatch?{...previous.toolbox,...toolboxPatch}:o.toolbox??previous.toolbox??{});
+    if(Object.keys(toolbox).length>500||Object.entries(toolbox).some(([k,v])=>!/^[A-Za-z0-9_.:-]{1,200}$/.test(k)||typeof v!=="boolean"))fail("工具箱配置非法");
+    if(Object.entries(toolbox).some(([k,v])=>v===true&&tools[k]===false&&previous.toolbox?.[k]!==true))fail("请先启用工具，再放入工具箱");
+    if(Object.keys(toolbox).some(k=>k.startsWith("wakeup_")||k.startsWith("maintenance_")||k.startsWith("skill_")||k.startsWith("toolbox_")))fail("控制工具不能放入工具箱");
+    config = { memory: o.memory, tools, toolbox } as AgentSettings;
     await db.execute(
       sql`INSERT INTO agent_settings_v03(agent_id,config) VALUES(${agentId},${JSON.stringify(config)}::jsonb) ON CONFLICT(agent_id) DO UPDATE SET config=excluded.config,updated_at=now()`,
     );
@@ -151,7 +159,7 @@ export class ManagedMemoryService {
     }
     if (o.memory === "managed") await new ManagedMemoryService(db).ensureFixed(agentId);
     });
-    return config as AgentSettings;
+    return config!;
   }
   private async agent(id: string, db: DbClient = this.db): Promise<void> {
     const r = await db.execute(

@@ -1,3 +1,4 @@
+import {toolboxHistory} from '../toolbox/core.js';
 import{captureDiagnostic,safeDiagnostic}from'../errors/diagnostic.js';
 import{safeCompletionDiagnostics}from'../runtime/completion-diagnostics.js';
 import{modelToolResult,freezeToolTranscript}from'../context/tool-transcript.js';
@@ -1134,12 +1135,12 @@ export class GenerationLifecycleService {
     for (const ancestorId of chain.reverse()) {
       const calls = await this.deps.toolCallRepo.listByGeneration(ancestorId);
       for (const c of calls) {
-        if (c.status !== 'completed') continue;
+        if (c.status !== 'completed'||c.parentCallId) continue;
         messages.push({
           role: 'assistant',
           toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
         });
-        messages.push({ role: 'tool', toolCallId: c.id, content:modelToolResult(c.result,c.id) });
+        messages.push({ role: 'tool', toolCallId: c.id, content:modelToolResult(toolboxHistory(c.toolName,c.arguments,c.result),c.id) });
       }
     }
     return messages.length > 0 ? messages : undefined;

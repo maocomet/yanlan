@@ -1,3 +1,4 @@
+import {toolboxHistory} from '../toolbox/core.js';
 import {sql}from'drizzle-orm';
 import type{DbClient}from'../db/db.js';
 import type{NormalizedToolContextMessage}from'../runtime/types.js';
@@ -19,7 +20,7 @@ export function buildToolTranscript(calls:Call[],events:Event[],status:string):T
  const flush=()=>{if(buffer){pieces.push({role:'assistant',content:buffer,toolCalls:[]});buffer='';}};
  const start=(c:Call)=>{flush();const prior=pieces.at(-1);const frame={toolCallId:c.id,toolName:c.tool_name,arguments:c.arguments};
   if(prior?.role==='assistant'&&prior.toolCalls.length)prior.toolCalls.push(frame);else pieces.push({role:'assistant',toolCalls:[frame]});started.add(c.id);};
- const finish=(c:Call)=>{flush();if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?modelToolResult(c.result,c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
+ const finish=(c:Call)=>{flush();if(!started.has(c.id))start(c);pieces.push({role:'tool',toolCallId:c.id,content:c.status==='completed'?modelToolResult(toolboxHistory(c.tool_name,c.arguments,c.result),c.id):JSON.stringify({status:c.status,error:c.error_detail??null,result_unavailable:true,historical:true})});ended.add(c.id);};
  for(const e of causalEvents){const p=(e.payload??{})as Record<string,unknown>,mid=String(p.message_id??'');
   if((e.event_type==='text.delta'||e.event_type==='message.delta')&&typeof p.delta==='string'){buffer+=p.delta;textByMessage.set(mid,(textByMessage.get(mid)??'')+p.delta);}
   else if(e.event_type==='message.completed'&&typeof p.content==='string'){const prior=textByMessage.get(mid)??'';if(p.content.startsWith(prior))buffer+=p.content.slice(prior.length);else if(!prior)buffer+=p.content;flush();}
@@ -38,7 +39,7 @@ export function buildToolTranscript(calls:Call[],events:Event[],status:string):T
 }
 /** Freeze before transient SSE retention can prune the causal record. Called under terminal CAS lock. */
 export async function freezeToolTranscript(db:DbClient,gid:string):Promise<void>{
- const calls=(await db.execute(sql`SELECT * FROM tool_call WHERE generation_id=${gid} ORDER BY call_seq`)).rows as unknown as Call[];
+ const calls=(await db.execute(sql`SELECT * FROM tool_call WHERE generation_id=${gid} AND parent_call_id IS NULL ORDER BY call_seq`)).rows as unknown as Call[];
  const gen=(await db.execute(sql`SELECT status,runtime_snapshot FROM generation WHERE id=${gid}`)).rows[0];if(!gen)return;
  const snapshot=gen.runtime_snapshot as import('../chat/types.js').RuntimeSnapshot;
  const existing=new Set((snapshot.context_messages??[]).flatMap(m=>(m.historyAfter??[]).flatMap(p=>p.role==='tool'?[p.toolCallId]:p.toolCalls.map(c=>c.toolCallId))));

@@ -2397,3 +2397,8 @@ html[data-reduced=true] .ink-status-label {animation:none!important}
 .message.user .message-text {width:fit-content;align-self:start;white-space:pre-wrap;overflow-wrap:anywhere}
 .user-message-meta {grid-column:1 / -1;grid-row:2;justify-self:end;text-align:right;color:var(--muted);font-size:var(--thought-font,12.48px);line-height:1.6;font-weight:400}
 .thought:empty::before {content:none}
+
+/* Companion-scoped deferred tools; same pencil switch, warm yellow accent. */
+.toolbox-tool-row{gap:12px;align-items:center}.toolbox-tool-row>span{flex:1;min-width:0;overflow-wrap:anywhere}.toolbox-switches{display:flex;gap:14px;flex-shrink:0}.toolbox-switches>div{display:flex;flex-direction:column;align-items:center;gap:4px}.toolbox-switches small{font-size:10px;color:var(--muted,#777)}
+.toolbox-yellow .pencil-switch input:checked~.switch-track{background-color:#e9d791}.toolbox-yellow .pencil-switch input:checked~.switch-thumb{background-color:#f5e7b7}.toolbox-yellow .pencil-switch input:checked~.switch-state{color:#67552b}
+@media(max-width:360px){.toolbox-tool-row{flex-wrap:wrap}.toolbox-switches{margin-left:auto}}

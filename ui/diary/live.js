@@ -412,12 +412,13 @@
     const p = state.partners.find((p) => p.id === id);
     if (!p) return;
     const base = "/agents/" + enc(id);
-    const [d, catalog, settings, links, avatar] = await Promise.all([
+    const [d, catalog, settings, links, avatar, functionModels] = await Promise.all([
       api(base),
       api(base + "/tool-catalog"),
       api(base + "/settings"),
       api(base + "/mcp-links"),
       api(base + "/avatar"),
+      api("/function-models"),
     ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
@@ -450,6 +451,7 @@
       _runtime: r,
       _profile: d.profile,
       _settings: settings.settings,
+      _toolboxReady:!!functionModels.selection,
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
@@ -473,7 +475,7 @@
         p.servers[s.id][t.name] = settings.settings.tools[t.name] !== false;
     }
     const locals = p._catalog.filter(
-      (t) => t.kind === "builtin" && !/^(memory_|social_)/.test(t.name),
+      (t) => t.kind === "builtin",
     );
     p._locals = locals;
     for (const t of locals)
@@ -485,7 +487,8 @@
         ...locals.map((t) => ({
           id: t.name,
           name: t.name,
-          tools: [{ id: t.name, name: t.name }],
+          available:t.available,
+          tools: [{ id: t.name, name: t.name, available:t.available }],
         })),
       );
     return p;
@@ -976,7 +979,8 @@
             const name = input.dataset.toolServer
               ? input.name.slice(input.dataset.toolServer.length + 1)
               : input.dataset.localGroup || input.name;
-            await saveGrants(pid, { [name]: desired });
+            if(input.dataset.toolbox)await api("/agents/"+enc(pid)+"/toolbox",{method:"PUT",body:{tools:{[input.dataset.toolbox]:desired}}});
+            else await saveGrants(pid, { [name]: desired });
           } else if (type === "model") {
             const r = p._runtime;
             if (input.name === "allow_tools")
@@ -1024,6 +1028,10 @@
       report(e);
     } finally {
       input.disabled = false;
+      if(type==='tools'||type==='local-tools')for(const yellow of f.querySelectorAll('[data-toolbox]')){
+        const partner=state.partners.find(item=>item.id===pid),tool=partner?._catalog?.find(t=>t.name===yellow.dataset.toolbox);
+        yellow.disabled=!partner?._toolboxReady||!tool?.effective;yellow.checked=!!partner?._settings?.toolbox?.[yellow.dataset.toolbox];window.YanlanPencilSwitch.sync(yellow);
+      }
       window.YanlanPencilSwitch.sync(input);
     }
   }
@@ -2098,6 +2106,7 @@
       await window.YanlanDiaryResources[route.page](editor, item, host);
     }
 
+    if(route.page==="function-models")await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui});
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
     if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{

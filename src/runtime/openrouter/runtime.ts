@@ -1,3 +1,4 @@
+import {compactToolboxWire} from '../../toolbox/core.js';
 import{completionDiagnostics,type CompletionDiagnostics}from'../completion-diagnostics.js';
 import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
 import{sumRoundUsage}from'../usage-total.js';
@@ -645,7 +646,7 @@ export class OpenRouterRuntime implements ChatRuntime {
           }
           toolBatches++;executedCalls+=outcome.messages.length/2;
           if(outcome.maintenanceFinished)break; // Actual finish result is durable; no paid acknowledgement POST.
-          messages = [...messages, ...outcome.messages];
+          messages = compactToolboxWire([...messages, ...outcome.messages]);
           continue;
         }
         if(!req.maintenanceTask&&!ctx.abortRequested){

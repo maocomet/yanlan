@@ -1,3 +1,4 @@
+import {toolboxHistory} from '../toolbox/core.js';
 import{deliveredRecallEntries}from'./recall-dedup.js';
 import{wakeupMessage}from'../wakeup/trigger.js';
 import type {
@@ -79,9 +80,9 @@ export class HistoryBuilder {
           return l.messageId===lastTrigger&&reference?{...withMemoryReference(base,reference),recallReferences}:base;
         });
       if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});}
-      const storedCalls=await this.deps.toolCalls?.listByGeneration(g.id);
+      const storedCalls=(await this.deps.toolCalls?.listByGeneration(g.id))?.filter(c=>!c.parentCallId);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
-      if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(c.result,c.id)}:p;});}
+      if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(toolboxHistory(c.toolName,c.arguments,c.result),c.id)}:p;});}
       if(!transcript&&this.deps.toolCalls){
         const calls=storedCalls??[];
         if(calls.length){const events=await this.deps.events?.listAfter(g.id,0)??[];

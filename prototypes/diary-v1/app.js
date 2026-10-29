@@ -322,7 +322,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -1250,7 +1250,7 @@
     return page(
       "本地工具",
       "",
-      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}<small>本地示例，未连接真实工具目录</small></button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}"`)}</div>`).join("")}</form><p class="fineprint">记忆工具随记忆开关一起启用，无需逐项选择。</p>`,
+      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}<small>本地示例，未连接真实工具目录</small></button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}</form><p class="fineprint">记忆工具随记忆开关一起启用，无需逐项选择。</p>`,
     );
   }
   function toolCard(id, local = false) {
@@ -1265,7 +1265,7 @@
         : !!p.servers[id]?.on && resource.enabled;
     showSheet(
       resource.name,
-      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<label class="square-row"><span>${esc(t.name)}</span><input class="tool-square" type="checkbox" name="${local ? t.id : id + "-" + t.id}" ${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${(local ? p.tools[t.id] : p.servers[id]?.[t.id]) ? "checked" : ""} ${allowed && t.available !== false ? "" : "disabled"}></label>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${allowed ? "选择后自动保存" : "先在上一页开启使用权限"}</p></form>`,
+      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<div class="square-row toolbox-tool-row"><span>${esc(t.name)}</span><div class="toolbox-switches"><div><small>启用</small>${grantSwitch(local ? t.id : id + "-" + t.id,!!(local ? p.tools[t.id] : p.servers[id]?.[t.id]),"启用 "+t.name,`${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${allowed && t.available !== false ? "" : "disabled"}`)}</div><div class="toolbox-yellow"><small>工具箱</small>${grantSwitch("toolbox-"+t.id,!!p._settings?.toolbox?.[t.id],"将 "+t.name+" 放入工具箱",`data-toolbox="${esc(t.id)}" ${allowed && t.available !== false && (local ? p.tools[t.id] : p.servers[id]?.[t.id]) && p._toolboxReady ? "" : "disabled"}`)}</div></div></div>`).join("") || '<p class="muted">尚未发现工具。</p>'}<p class="inline-status" role="status">${!allowed ? "先在上一页开启使用权限" : p._toolboxReady ? "选择后自动保存" : "先到设置·功能模型选择工具搜索模型"}</p></form>`,
       "tool-card",
     );
   }
@@ -1362,6 +1362,7 @@
         row("本机文件", "", "local-files") +
         row("消息通知", "", "message-notifications") +
         (window.YanlanNative?row("隐私与安全", "", "privacy-security"):"") +
+        row("功能模型", "", "function-models") +
         row("模型与连接", "共享 Provider 与 Claude P", "providers") +
         row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
         row("Skill", "共享文档库，伙伴独立授权", "skills") +
@@ -1575,6 +1576,7 @@
       tools,
       memory,
       settings,
+      "function-models":()=>page("功能模型","",'<div data-function-models></div>'),
       providers,
       provider,
       servers,
@@ -2002,6 +2004,7 @@
         "storage",
         "info",
         "settings",
+        "function-models",
         "partners",
         "home",
       ].includes(a)

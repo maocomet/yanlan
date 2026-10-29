@@ -196,6 +196,8 @@ export type NormalizedToolContextMessage =
 
 /** Tool 声明（仅声明；执行归 Chat Backend Tool Runtime，第六关）。与 wire ExternalToolDeclaration 同构。 */
 export interface RuntimeToolDeclaration {
+  /** Private frozen toolbox grants; never expose in Provider/CLI/public declarations. */
+  toolbox_catalog?: RuntimeToolDeclaration[];
   /** Internal immutable per-Generation Skill grants; never sent as Provider schema or CLI files. */
   skill_catalog?: import('../skills/service.js').SkillGrant[];
   name: string;
