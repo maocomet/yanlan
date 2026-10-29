@@ -44,5 +44,5 @@ it('imports strict UTF-8, GBK/GB18030 and BOM UTF-16 TXT without replacing malfo
     const be=Buffer.from(expected,'utf16le');be.swap16();samples.push(Buffer.concat([Buffer.from([254,255]),be]));
     for(const bytes of samples)expect((await parseBook(bytes,'fictional.txt')).chapters[0].paragraphs[0].text).toBe(expected);
     const nonBmp=await parseBook(Buffer.from('9439fc36','hex'),'gb18030.txt');expect(nonBmp.chapters[0].paragraphs[0].text).toBe('😀');
-    for(const bytes of [Buffer.from([0x81]),Buffer.from([0xff,0xfe,0x00,0xd8]),Buffer.from([0x00,0x01,0x02])])await expect(parseBook(bytes,'bad.txt')).rejects.toMatchObject({code:'validation_error',userMessage:expect.any(String)});
+    for(const bytes of [Buffer.from([0x81]),Buffer.from([0xef,0xbb,0xbf,0x81,0x40]),Buffer.from([0xff,0xfe,0x00,0xd8]),Buffer.from([0x00,0x01,0x02])])await expect(parseBook(bytes,'bad.txt')).rejects.toMatchObject({code:'validation_error',userMessage:expect.any(String)});
 });

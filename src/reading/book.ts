@@ -58,7 +58,7 @@ function utf8(data: Buffer): string {
 /** TXT commonly uses GBK/GB18030 or BOM-labelled UTF-16; EPUB remains strict UTF-8. */
 function txt(data: Buffer): string {
     let value: string | undefined;
-    const bom = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' : data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : undefined;
+    const bom = data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf ? 'utf-8' : data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' : data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : undefined;
     if (bom) {
         try { value = new TextDecoder(bom, { fatal: true }).decode(data); } catch { /* Reject broken BOM encoding rather than guess another. */ }
     } else {
