@@ -40,6 +40,7 @@ jobs:
         run: |
           DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/migrate.js
           node reports/reading-room-v1-20261029/restore-rehearsal.mjs
+          node tests/wakeup-permissions.mjs
       - name: Reading and directly affected context/Session regression
         run: >-
           npx vitest run tests/reading-book.test.ts tests/reading.db.test.ts tests/reading-runtime.db.test.ts
