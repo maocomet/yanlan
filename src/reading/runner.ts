@@ -317,13 +317,20 @@ export class ReadingRunner {
             if (reason !== 'stop')
                 fail('共读未获得可靠的正常结束状态，摘要未投递', 'invalid_state');
         }
+        // Only exact native validation errors raised before invoke() are recoverable here.
         const unfinished = (await this.s.db.execute(sql `SELECT t.id FROM tool_call t WHERE t.generation_id=${id} AND t.status<>'completed'
-            AND NOT coalesce((t.status='failed' AND t.tool_name='toolbox_tool' AND t.arguments->>'action' IN ('describe','execute')
-              AND (t.error_detail->>'message' LIKE '参数校验失败：%' OR t.error_detail->>'message'='请先 describe 读取当前工具参数格式，再执行')
-              AND NOT EXISTS(SELECT 1 FROM tool_call child WHERE child.parent_call_id=t.id)
-              AND EXISTS(SELECT 1 FROM tool_call fixed WHERE fixed.generation_id=t.generation_id
-                AND fixed.call_seq>t.call_seq AND fixed.status='completed' AND fixed.tool_name='toolbox_tool'
-                AND fixed.arguments->>'action'=t.arguments->>'action' AND fixed.arguments->>'tool_id'=t.arguments->>'tool_id')),false) LIMIT 1`)).rows.length;
+            AND NOT coalesce((t.status='failed' AND (
+              (t.tool_name='toolbox_tool' AND t.arguments->>'action' IN ('describe','execute')
+                AND (t.error_detail->>'message' LIKE '参数校验失败：%' OR t.error_detail->>'message'='请先 describe 读取当前工具参数格式，再执行')
+                AND NOT EXISTS(SELECT 1 FROM tool_call child WHERE child.parent_call_id=t.id)
+                AND EXISTS(SELECT 1 FROM tool_call fixed WHERE fixed.generation_id=t.generation_id
+                  AND fixed.call_seq>t.call_seq AND fixed.status='completed' AND fixed.tool_name='toolbox_tool'
+                  AND fixed.arguments->>'action'=t.arguments->>'action' AND fixed.arguments->>'tool_id'=t.arguments->>'tool_id'))
+              OR (t.tool_name IN ('reading_list_books','reading_get_state','reading_start','reading_read','reading_get_annotations','reading_annotate','reading_send_message','reading_finish')
+                AND t.error_detail->>'message' IN ('阅读工具参数格式不正确','包含未知阅读参数')
+                AND EXISTS(SELECT 1 FROM tool_call fixed WHERE fixed.generation_id=t.generation_id
+                  AND fixed.call_seq>t.call_seq AND fixed.status='completed' AND fixed.tool_name=t.tool_name))
+            )),false) LIMIT 1`)).rows.length;
         if (unfinished)
             fail('共读有未成功完成的工具，未提交摘要', 'invalid_state');
         const outputs = await new GenerationMessageLinkRepository(this.s.db).listOutputsByGeneration(id), body = outputs.map(o => o.contentSnapshot).join('\n').trim();

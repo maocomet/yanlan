@@ -43,7 +43,7 @@ interface Wire {
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
 let quietNext = false, legacyNoteDefault = false,sharedReading=false;
-let readingRecovery: 'describe'|'execute'|'corrected'|'limit'|undefined;
+let readingRecovery: 'describe'|'execute'|'corrected'|'limit'|'direct-corrected'|'direct-unresolved'|undefined;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
 afterAll(async () => { await t.pool.end(); await rm(dir, { recursive: true, force: true }); });
@@ -89,6 +89,10 @@ beforeEach(async () => {
                 return response({tool_calls:[{index:0,id:'fictional-direct-reading',type:'function',function:{name,arguments:JSON.stringify({book_id:book,...(prompt.includes('少量')?{limit:3}:{})})}}]},'tool_calls');
             }
             if (prompt.includes('本次工作') && readingRecovery) {
+                if(readingRecovery==='direct-corrected'||readingRecovery==='direct-unresolved'){
+                    const steps=readingRecovery==='direct-corrected'?[{after:-1},{after:0,limit:100}]:[{after:-1}];
+                    const args=steps[results.length];return args?response({tool_calls:[{index:0,id:'fictional-direct-correction-'+results.length,type:'function',function:{name:'reading_read',arguments:JSON.stringify(args)}}]},'tool_calls'):response({content:'虚构直接阅读结束'},'stop');
+                }
                 if(readingRecovery==='limit')return response({tool_calls:[{index:0,id:'fictional-limit-'+results.length,type:'function',function:{name:'reading_read',arguments:JSON.stringify({after:0,limit:10})}}]},'tool_calls');
                 // In-flight old generations may still have frozen reading tools in their toolbox.
                 if(results.length===0){const old=(await t.pool.query("SELECT generation_id FROM reading_work_v1 WHERE status='running' ORDER BY created_at DESC LIMIT 1")).rows[0].generation_id;const snapshot=(await new GenerationRepository(t.db).findById(old))!.runtimeSnapshot as RuntimeSnapshot;await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{tools}',$1::jsonb) WHERE id=$2",[JSON.stringify(toolboxPlan(snapshot.tools??[],{reading_read:true})),old]);}
@@ -513,4 +517,11 @@ it('co-reading carries authorized reading schemas directly even when their ordin
  const work=(await t.pool.query('SELECT w.generation_id,t.status FROM reading_work_v1 w JOIN reading_task_v1 t ON t.id=w.task_id WHERE t.room_id=$1',[room])).rows[0];expect(work.status).toBe('active');
  const snap=(await new GenerationRepository(t.db).findById(work.generation_id))!.runtimeSnapshot as RuntimeSnapshot;
  for(const name of READING_TOOL_NAMES.filter(n=>n!=='reading_start')){expect(snap.tools?.some(d=>d.name===name)).toBe(true);expect(snap.tools?.some(d=>d.toolbox_catalog?.some(t=>t.name===name))).toBe(false);}
+});
+
+it.each(['direct-corrected','direct-unresolved'] as const)('direct reading pre-execution validation is safely classified: %s',async mode=>{
+ sharedReading=true;readingRecovery=mode;const room=await start();await getReadingRunner(app)!.tick();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status).toBe(mode==='direct-corrected'?'active':'error');
+ const calls=(await t.pool.query('SELECT status,error_detail FROM tool_call WHERE generation_id=(SELECT generation_id FROM reading_work_v1 WHERE task_id=$1 LIMIT 1) ORDER BY call_seq',[task.id])).rows;
+ expect(calls[0]).toMatchObject({status:'failed',error_detail:{message:'阅读工具参数格式不正确'}});expect(calls).toHaveLength(mode==='direct-corrected'?2:1);
 });
