@@ -67,7 +67,7 @@
         list.setAttribute('aria-label', '我的书架');
         root.append(list);
         for (const b of data.books) {
-            const row = button('', () => host.ui.go('reading-reader', { bid: b.id }), 'reading-book');
+            const row = button('', () => host.ui.go('reading-reader', { bid: b.id, rid:null, showDiscussion:false }), 'reading-book');
             const cover = node('span', '▱', 'reading-cover');
             if (b.has_cover) {
                 const img = node('img');
@@ -94,7 +94,7 @@
                 const people = Array.isArray(r.participants) ? r.participants : (await host.api(path + '/rooms/' + enc(r.id))).tasks.map(t => t.name);
                 if (!root.isConnected) return;
                 const names = [...new Set(people.filter(Boolean))].join('、');
-                const row = button('', () => host.ui.go('reading-reader', { bid:r.book_id, rid:r.id }), 'reading-record');
+                const row = button('', () => host.ui.go('reading-reader', { bid:r.book_id, rid:r.id, showDiscussion:false }), 'reading-record');
                 for (const value of [r.title, { active:'共读中', paused:'已暂停', closing:'正在收尾', finished:'已结束', error:'待处理' }[r.status] || r.status, names || '独自阅读']) { const text = node('span',value); text.title=value; row.append(text); }
                 body.append(row);
             }
@@ -181,6 +181,8 @@
         if (!root.isConnected) return;
         const controller = new AbortController(), signal = controller.signal;
         let stopped = false, room = route.rid ? await host.api(path + '/rooms/' + enc(route.rid)) : null;
+        if(!root.isConnected)return;
+        if(room&&String(room.room.book_id)!==String(route.bid))throw Error('共读房间与书籍不一致，请返回重新打开');
         let prefs = { font:18, line_height:1.8, theme:'paper', anchor_offset:0, ...book.progress.settings };
         let currentAnchor = { ordinal:Number(book.progress.current_ordinal || 0), offset:Number(prefs.anchor_offset || 0) };
         let batch = book, batchStart = 0, index = 0, count = 1, stride = 0, moving = false, loadTicket = 0;
@@ -309,7 +311,7 @@
                     const payload={book_id:route.bid,agent_ids:agents,...configuration,...(room?{room_id:route.rid}:{})};
                     const key='invite:'+route.bid+':'+(route.rid||''),content=JSON.stringify(payload),prior=attempts.get(key),operation=prior?.content===content?prior.operation:crypto.randomUUID();attempts.set(key,{content,operation});
                     const result=await host.api(path+'/rooms',{method:'POST',body:{...payload,operation_key:operation}});attempts.delete(key);
-                    if(room){await refresh();closePopover();}else{await persist();await host.ui.go('reading-reader',{bid:route.bid,rid:result.id},true);}
+                    if(room){await refresh();closePopover();}else{await persist();await host.ui.go('reading-reader',{bid:route.bid,rid:result.id,showDiscussion:false},true);}
                 }));box.append(start);list.querySelector('input:not(:disabled)')?.focus({preventScroll:true});
             }catch(e){loading.textContent=e.message;}
         }
@@ -443,7 +445,7 @@
         const timer=setInterval(()=>void refresh(),3000);
         cleanup=()=>{stopped=true;controller.abort();clearInterval(timer);observer.disconnect();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(selectionFrame);readerBack=()=>false;document.body.classList.remove('reading-immersive');};
         setChrome(false);updateRoom();viewport();await navigate(currentAnchor.ordinal,currentAnchor.offset);await loadNotes();await refresh();
-        if(!stopped)root.setAttribute('aria-busy','false');
+        if(!stopped){if(route.showDiscussion&&room)setChrome(true);root.setAttribute('aria-busy','false');}
     }
     window.YanlanReading = { shelf, settings, bindings, selectBinding, reader, back() { return readerBack(); }, close() { cleanup(); }, clearPrivateState() { cleanup(); drafts.clear(); attempts.clear(); progressWrites.clear(); } };
 })();

@@ -43,7 +43,7 @@
   }
   function refresh(){
     if(!host)return;
-    for(const article of document.querySelectorAll('.message.assistant')){
+    for(const article of document.querySelectorAll('.message.assistant:not(.reading-invitation-message)')){
       const s=scope(article);if(!s)continue;
       const k=key(s),waitingKey=[s.cid,'waiting','waiting-'+s.cid].join(':');
       if(s.gid&&!modes.has(k)&&modes.has(waitingKey)){modes.set(k,modes.get(waitingKey));modes.delete(waitingKey);}
