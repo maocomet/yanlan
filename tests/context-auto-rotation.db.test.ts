@@ -60,14 +60,14 @@ async function triggerRound(size=1000){
  for(let i=0;i<15;i++)await seedRound(1);
  return seedRound(size);
 }
-it('counts 229/230 actual messages, ignores token-only 100k and deduplicates callbacks/restart',async()=>{
+it('counts 99/100 new messages, ignores token-only 100k and deduplicates callbacks/restart',async()=>{
  const long=await seedRound(101000);await observeCompleted(service,long);expect(await task()).toBeUndefined();
- for(let i=0;i<113;i++)await seedRound(1);
+ for(let i=0;i<48;i++)await seedRound(1);
  const gen=await seedRound(1),ai=(await t.pool.query("SELECT message_id FROM generation_message_link WHERE generation_id=$1 AND direction='output'",[gen])).rows[0].message_id;
  await t.pool.query('UPDATE message SET hidden=true WHERE id=$1',[ai]);
- expect(await measureContext(service,cid)).toMatchObject({message_count:229,message_interval:230});await observeCompleted(service,gen);expect(await task()).toBeUndefined();
+ expect(await measureContext(service,cid)).toMatchObject({message_count:99,message_interval:130,new_message_count:99,new_message_interval:100});await observeCompleted(service,gen);expect(await task()).toBeUndefined();
  await t.pool.query('UPDATE message SET hidden=false WHERE id=$1',[ai]);
- expect(await measureContext(service,cid)).toMatchObject({message_count:230,trigger_reason:'message_count'});
+ expect(await measureContext(service,cid)).toMatchObject({message_count:100,new_message_count:100,trigger_reason:'message_count'});
  await Promise.all([observeCompleted(service,gen),observeCompleted(service,gen)]);await scanAuto(service);
  expect((await t.pool.query("SELECT count(*)::int n FROM rotation_task_v1 WHERE mode='auto'")).rows[0].n).toBe(1);
  expect(rotationThreshold({inputTokens:20000})).toBe(16000);expect(rotationThreshold({inputTokens:200000})).toBe(160000);
@@ -300,4 +300,14 @@ it('a co-reading summary counts once and retains its associated hidden causal hi
  expect((await task()).status).toBe('completed');
  const epoch=await currentEpoch(t.db,cid);expect(epoch?.basis_message_ids).toHaveLength(30);expect(epoch?.basis_message_ids).toContain(summary.id);expect(epoch?.basis_generation_ids).toContain(reading.id);
  expect(await measureContext(service,cid)).toMatchObject({message_count:30});
+});
+
+it('retained thirty do not count as new: ninety-nine waits and one hundred triggers',async()=>{
+ empty=true;const g=await triggerRound();await observeCompleted(service,g);await getRotationRunner(app)!.tick();
+ await service.save(agent,{message_interval:130});expect(await measureContext(service,cid)).toMatchObject({message_count:30,new_message_count:0,new_message_interval:100});
+ for(let i=0;i<49;i++)await seedRound(1);
+ const latest=await seedRound(1),ai=(await t.pool.query("SELECT message_id FROM generation_message_link WHERE generation_id=$1 AND direction='output'",[latest])).rows[0].message_id;
+ await t.pool.query('UPDATE message SET hidden=true WHERE id=$1',[ai]);expect(await measureContext(service,cid)).toMatchObject({message_count:129,new_message_count:99});await observeCompleted(service,latest);
+ expect((await t.pool.query("SELECT count(*)::int n FROM rotation_task_v1 WHERE status='queued'")).rows[0].n).toBe(0);
+ await t.pool.query('UPDATE message SET hidden=false WHERE id=$1',[ai]);await observeCompleted(service,latest);expect((await task()).status).toBe('queued');expect(await measureContext(service,cid)).toMatchObject({message_count:130,new_message_count:100});
 });

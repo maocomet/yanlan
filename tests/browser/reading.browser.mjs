@@ -132,10 +132,10 @@ try{
  pass('co-reading group persists all actual backend tool grants',(await pool.query("SELECT config->'tools' AS tools FROM agent_settings_v03 WHERE agent_id=$1",[actor.id])).rows[0].tools.reading_start===false);
  await page.getByRole('button',{name:'共读',exact:true}).click();await page.locator('dialog[data-kind="tool-card"]').waitFor();pass('co-reading opens existing compact tool card with eight tools',await page.locator('dialog[data-kind="tool-card"] .square-row').count()===8);
  await page.locator('dialog[data-kind="tool-card"]').press('Escape');
- await page.getByRole('button',{name:'上下文轮换',exact:true}).click();await page.getByLabel('轮换间隔（消息条数）').waitFor();
- pass('rotation starts with a real message progress bar and editable default 230',await page.getByLabel('轮换间隔（消息条数）').inputValue()==='230'&&await page.getByRole('progressbar',{name:'当前周期消息条数'}).getAttribute('max')==='230');
- await page.getByLabel('轮换间隔（消息条数）').fill('300');await page.getByRole('button',{name:'保存设置',exact:true}).click();await page.getByRole('status').filter({hasText:'已保存'}).waitFor();
- pass('custom message interval saves to the authenticated backend',(await pool.query('SELECT message_interval FROM rotation_config_v1 WHERE agent_id=$1',[actor.id])).rows[0].message_interval===300&&await page.getByRole('progressbar').getAttribute('max')==='300');
+ await page.getByRole('button',{name:'上下文轮换',exact:true}).click();await page.getByLabel('轮换间隔（新增消息条数）').waitFor();
+ pass('rotation starts with a real message progress bar and editable default 100',await page.getByLabel('轮换间隔（新增消息条数）').inputValue()==='100'&&await page.getByRole('progressbar',{name:'当前周期消息条数'}).getAttribute('max')==='100');
+ await page.getByLabel('轮换间隔（新增消息条数）').fill('300');await page.getByRole('button',{name:'保存设置',exact:true}).click();await page.getByRole('status').filter({hasText:'已保存'}).waitFor();
+ pass('custom message interval saves to the authenticated backend',(await pool.query('SELECT message_interval FROM rotation_config_v1 WHERE agent_id=$1',[actor.id])).rows[0].message_interval===330&&await page.getByRole('progressbar').getAttribute('max')==='300');
  const messageShots='/tmp/yanlan-message-rotation-screenshots';await mkdir(messageShots,{recursive:true});
  for(const width of [360,390,430]){await page.setViewportSize({width,height:844});pass('message interval and progress fit '+width,await page.evaluate(()=>{const row=document.querySelector('.rotation-interval').getBoundingClientRect(),input=document.querySelector('.rotation-interval input').getBoundingClientRect();return document.documentElement.scrollWidth<=innerWidth+1&&input.right<=innerWidth&&Math.abs(row.y+row.height/2-input.y-input.height/2)<2;}));await page.screenshot({path:messageShots+'/rotation-'+width+'.png'});}
  assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,screenshots:folder,room,mode:'real browser + isolated PostgreSQL, zero model calls'},null,2));

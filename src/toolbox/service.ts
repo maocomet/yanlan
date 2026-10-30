@@ -72,9 +72,7 @@ export class ToolboxService{
   const tool=allowed.find(t=>t.name===args.tool_id&&toolVersion(t)===args.version);
   if(!tool)fail('工具未授权、已停用或版本已变化，请重新搜索');
   if(args.action==='describe')return {status:'completed',result:{tool_id:tool.name,version:toolVersion(tool),...publicTool(tool)}};
-  const described=(await this.db.execute(sql`SELECT id FROM tool_call WHERE generation_id=${row.id} AND tool_name='toolbox_tool' AND status='completed' AND arguments->>'action'='describe' AND arguments->>'tool_id'=${tool.name} AND arguments->>'version'=${args.version as string} LIMIT 1`)).rows[0];
-  if(!described)fail('请先 describe 读取当前工具参数格式，再执行');
-  const invalid=argumentErrors(tool.parameters,args.arguments);if(invalid.length)fail('参数校验失败：'+invalid.join('; '));
+  const invalid=argumentErrors(tool.parameters,args.arguments);if(invalid.length)return {status:'failed',error:{code:'tool_error',message:'参数校验失败：'+invalid.join('; ')},result:{status:'validation_failed',tool_id:tool.name,version:toolVersion(tool),issues:invalid,parameters:tool.parameters,note:'No tool was executed. Correct the arguments or use describe if needed.'}};
   const child=await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM generation WHERE id=${row.id} FOR UPDATE`);
    const active=(await db.execute(sql`SELECT id FROM generation WHERE id=${row.id} AND status IN ('pending','running','streaming')`)).rows[0];const parent=await new ToolCallRepository(db).findById(call.toolCallId);if(!active||parent?.status!=='running'||ctx.signal?.aborted)fail('生成或工具调用已结束或取消');

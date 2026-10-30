@@ -83,9 +83,9 @@ async function direct(){
  async function run(name:string,args:unknown,ctxAid=aid){const row=await repo.create({id:ulid(),generationId:gen.id,callSeq:await repo.nextCallSeq(gen.id),toolName:name,toolKind:'builtin',arguments:args,status:'running'});const result=await service.execute({toolCallId:row.id,toolName:name,arguments:args},{agentId:ctxAid},delegate);await repo.finalizeIfRunning(row.id,result.status,{result:result.result,errorDetail:result.error});return result;}
  return {tool,service,repo,gen,delegate,runner,run,revoke:()=>{allowed=[];},change:()=>{allowed=[{...tool,description:'changed'}];}};
 }
-it('exact schema, prior description, active Generation, partner scope, current grants and versions are enforced before a side effect',async()=>{
+it('exact schema, optional description, active Generation, partner scope, current grants and versions are enforced before a side effect',async()=>{
  const h=await direct(),args={tool_id:h.tool.name,version:toolVersion(h.tool)};
- expect((await h.run(TOOL.name,{...args,action:'execute',arguments:{n:1}})).status).toBe('failed');expect(h.delegate.execute).not.toHaveBeenCalled();
+ const invalid=await h.run(TOOL.name,{...args,action:'execute',arguments:{n:'wrong'}});expect(invalid.status).toBe('failed');expect(invalid.result).toMatchObject({status:'validation_failed',parameters:h.tool.parameters});expect(h.delegate.execute).not.toHaveBeenCalled();
  expect((await h.run(TOOL.name,{...args,action:'describe'},bid)).status).toBe('failed');
  expect((await h.run(TOOL.name,{...args,action:'describe'})).status).toBe('completed');
  expect((await h.run(TOOL.name,{...args,action:'execute',arguments:{n:'1'}})).status).toBe('failed');expect(h.delegate.execute).not.toHaveBeenCalled();
@@ -181,4 +181,10 @@ it('new MCP declarations default to toolbox after model configuration, explicit 
  await api('PUT',`/agents/${aid}/toolbox`,{tools:{memory_search:false}});const cfg=await api('GET','/function-models');await api('PUT','/function-models',{version:cfg.version,selection:null});
  const other=await new MCPServerRepository(t.db).create({name:'fictional no search MCP',url:'https://fixture.example/other',cachedTools:[{name:'fictional_other_read',inputSchema:{type:'object'}}]});await new AgentMCPLinkRepository(t.db).create({agentId:aid,mcpServerId:other.id});
  gid=await start('unconfigured search model');frozen=(await new GenerationRepository(t.db).findById(gid))!.runtimeSnapshot as RuntimeSnapshot;expect(frozen.tools?.some(t=>t.name==='fictional_other_read')).toBe(true);expect(frozen.tools?.some(t=>t.name===SEARCH.name)).toBe(false);
+});
+
+it('executes a known schema without prior describe and still records the actual child execution',async()=>{
+ const h=await direct();const result=await h.run(TOOL.name,{action:'execute',tool_id:h.tool.name,version:toolVersion(h.tool),arguments:{n:1}});
+ expect(result.status).toBe('completed');expect(h.delegate.execute).toHaveBeenCalledTimes(1);
+ const calls=await h.repo.listByGeneration(h.gen.id);expect(calls.map(c=>c.toolName)).toEqual(['toolbox_tool','fixture_write']);expect(calls.every(c=>c.status==='completed')).toBe(true);
 });

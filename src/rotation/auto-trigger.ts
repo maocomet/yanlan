@@ -8,9 +8,9 @@ import {conversationTitles} from '../chat/conversation-title.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import {ulid} from '../types/ulid.js';
 
-export const DEFAULT_MESSAGE_INTERVAL=230;
+export const DEFAULT_MESSAGE_INTERVAL=130;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.floor(budget.inputTokens*.8));}
-export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
+export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -25,6 +25,8 @@ export async function measureContext(service:RotationService,conversationId:stri
  const eligible=messageIds.length?(await service.db.execute<{id:string;conversation_seq:number;role:string}>(sql`SELECT id,conversation_seq,role FROM message WHERE conversation_id=${conversationId} AND id IN (${sql.join(messageIds.map(id=>sql`${id}`),sql`,`)}) AND deleted_at IS NULL AND NOT hidden AND role IN ('user','assistant')`)).rows:[];
  const messageCount=eligible.filter(m=>!epoch||retained.has(m.id)||m.conversation_seq>epoch.boundary_user_seq).length;
  const messageInterval=config.message_interval??DEFAULT_MESSAGE_INTERVAL;
+ const newMessageInterval=messageInterval-30;
+ const newMessageCount=messageCount-eligible.filter(m=>retained.has(m.id)).length;
  const savedBudget=snap.context_policy?.budget;
  const budget=savedBudget&&savedBudget.source!=='conservative-fallback'?savedBudget:resolveContextBudget({baseUrl:snap.base_url,runtimeType:snap.runtime_type,model:snap.model,params:snap.params??{},capabilities:snap.capabilities??{},tools:snap.tools??[]});
  let safeBudget=budget,unavailable=false;
@@ -37,8 +39,8 @@ export async function measureContext(service:RotationService,conversationId:stri
  const usage=snap.runtime_type==='external'&&!native?await new GenerationUsageRepository(service.db).getByGeneration(row.id):undefined;
  const tokens=native?Number(sample!.input_tokens)+Number(sample!.output_tokens):estimate;
  const threshold=rotationThreshold(safeBudget);
- const triggerReason=messageCount>=messageInterval?'message_count' as const:tokens>=threshold?'context_window' as const:undefined;
- return{latest_user_seq:Math.max(0,...eligible.filter(m=>m.role==='user').map(m=>m.conversation_seq)),message_count:messageCount,message_interval:messageInterval,...(triggerReason?{trigger_reason:triggerReason}:{}),window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
+ const triggerReason=newMessageCount>=newMessageInterval?'message_count' as const:tokens>=threshold?'context_window' as const:undefined;
+ return{latest_user_seq:Math.max(0,...eligible.filter(m=>m.role==='user').map(m=>m.conversation_seq)),message_count:messageCount,new_message_count:newMessageCount,new_message_interval:newMessageInterval,message_interval:messageInterval,...(triggerReason?{trigger_reason:triggerReason}:{}),window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
 }
 export async function observeCompleted(service:RotationService,generationId:string):Promise<void>{
  const g=await new GenerationRepository(service.db).findById(generationId);if(!g||g.status!=='completed'||!g.agentId)return;

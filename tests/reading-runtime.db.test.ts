@@ -1,6 +1,6 @@
 import {ManagedMemoryService} from '../src/managed-memory/service.js';
 import {READING_TOOLS} from '../src/reading/tools.js';
-import {toolVersion} from '../src/toolbox/core.js';
+import {toolVersion,toolboxPlan} from '../src/toolbox/core.js';
 import { beforeAll, beforeEach, afterEach, afterAll, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -43,7 +43,7 @@ interface Wire {
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
 let quietNext = false, legacyNoteDefault = false,sharedReading=false;
-let readingRecovery: 'describe'|'execute'|undefined;
+let readingRecovery: 'describe'|'execute'|'corrected'|'limit'|undefined;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
 afterAll(async () => { await t.pool.end(); await rm(dir, { recursive: true, force: true }); });
@@ -89,9 +89,12 @@ beforeEach(async () => {
                 return response({tool_calls:[{index:0,id:'fictional-direct-reading',type:'function',function:{name,arguments:JSON.stringify({book_id:book,...(prompt.includes('少量')?{limit:3}:{})})}}]},'tool_calls');
             }
             if (prompt.includes('本次工作') && readingRecovery) {
+                if(readingRecovery==='limit')return response({tool_calls:[{index:0,id:'fictional-limit-'+results.length,type:'function',function:{name:'reading_read',arguments:JSON.stringify({after:0,limit:10})}}]},'tool_calls');
+                // In-flight old generations may still have frozen reading tools in their toolbox.
+                if(results.length===0){const old=(await t.pool.query("SELECT generation_id FROM reading_work_v1 WHERE status='running' ORDER BY created_at DESC LIMIT 1")).rows[0].generation_id;const snapshot=(await new GenerationRepository(t.db).findById(old))!.runtimeSnapshot as RuntimeSnapshot;await t.pool.query("UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{tools}',$1::jsonb) WHERE id=$2",[JSON.stringify(toolboxPlan(snapshot.tools??[],{reading_read:true})),old]);}
                 const version=toolVersion(READING_TOOLS.find(d=>d.name==='reading_read')!);
                 const recovered=readingRecovery==='describe';
-                const steps=recovered?[
+                const steps=readingRecovery==='corrected'?[{name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:-1}}},{name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:0,limit:100}}},{name:'reading_send_message',args:{content:'虚构纠正参数后的共读回复'}}]:recovered?[
                     {name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version:'wrong-format'}},
                     {name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version}},
                     {name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:0,limit:6000}}},
@@ -172,7 +175,7 @@ it('API actual tool loop stays in child, finishes exactly once and parent receiv
     const room = await start(), runner = getReadingRunner(app)!;
     await runner.tick();
     const task = (await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1', [room])).rows[0];
-    expect(task.status).toBe('active');
+    expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');
     expect(task.child_conversation_id).not.toBe(conversation);
     expect((await t.pool.query('SELECT visibility FROM reading_annotation_v1 WHERE room_id=$1',[room])).rows[0].visibility).toEqual(expect.arrayContaining(['human',agent]));
     expect((await t.pool.query('SELECT tool_name,t.status FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE g.conversation_id=$1', [task.child_conversation_id])).rows).toHaveLength(3);
@@ -402,7 +405,7 @@ it('a corrected toolbox describe error does not invalidate actual co-reading del
     await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{}},{reading_read:true,reading_send_message:true,reading_finish:true});
     const room=await start();await getReadingRunner(app)!.tick();
     const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
-    expect(task.status).toBe('active');
+    expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');
     const work=(await t.pool.query('SELECT * FROM reading_work_v1 WHERE task_id=$1',[task.id])).rows[0];expect(work.status).toBe('completed');
     const calls=(await t.pool.query('SELECT tool_name,status FROM tool_call WHERE generation_id=$1 ORDER BY call_seq',[work.generation_id])).rows;
     expect(calls.some(c=>c.tool_name==='toolbox_tool'&&c.status==='failed')).toBe(true);
@@ -430,7 +433,7 @@ it('shared API co-reading replays its real tools in the parent but counts one fi
  const room=await start(),runner=getReadingRunner(app)!;
  await runner.tick();
  const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
- expect(task.status).toBe('active');expect(task.child_conversation_id).toBeNull();
+ expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');expect(task.child_conversation_id).toBeNull();
  const gs=(await t.pool.query("SELECT id,runtime_snapshot FROM generation WHERE runtime_snapshot#>>'{reading,taskId}'=$1",[task.id])).rows;
  expect(gs).toHaveLength(1);expect(gs[0].runtime_snapshot.reading.sharedConversation).toBe(true);
  expect((await t.pool.query('SELECT count(*)::int n FROM conversation')).rows[0].n).toBe(1);
@@ -463,7 +466,7 @@ it('shared Claude co-reading resumes the parent Session without Fork or a separa
  const before=await new CcSessionBindingRepository(t.db).findByConversation(conversation);
  const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
  expect(wires.at(-1)!.params.cc_session).toMatchObject({mode:'resume',requestedSessionId:before!.ccSessionId});
- const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status).toBe('active');expect(task.child_conversation_id).toBeNull();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');expect(task.child_conversation_id).toBeNull();
  await call('POST',`/reading/rooms/${room}/control`,{action:'finish'});await runner.tick();await runner.tick();
  await generate('共读之后仍在原 Claude 聊天');
  expect(wires.at(-1)!.params.cc_session).toMatchObject({mode:'resume',requestedSessionId:before!.ccSessionId});
@@ -482,4 +485,32 @@ it('a foreground message safely waits for an in-flight shared reading call witho
  await working;await normal;
  expect((await t.pool.query('SELECT status FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0].status).toBe('active');
  expect((await t.pool.query("SELECT count(*)::int n FROM generation WHERE status IN ('failed','aborted')")).rows[0].n).toBe(0);
+});
+
+it('corrected pre-execution errors do not close shared reading or require describe',async()=>{
+ sharedReading=true;readingRecovery='corrected';
+ await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{}},{reading_read:true});
+ const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');
+ const calls=(await t.pool.query('SELECT tool_name,status,arguments,parent_call_id FROM tool_call WHERE generation_id=(SELECT generation_id FROM reading_work_v1 WHERE task_id=$1 LIMIT 1) ORDER BY call_seq',[task.id])).rows;
+ expect(calls.some(c=>c.tool_name==='toolbox_tool'&&c.status==='failed')).toBe(true);expect(calls.some(c=>c.tool_name==='reading_read'&&c.status==='completed')).toBe(true);expect(calls.some(c=>c.arguments.action==='describe')).toBe(false);
+ readingRecovery=undefined;await call('POST',`/reading/rooms/${room}/send`,{content:'纠正之后继续',operation_key:'corrected-continue'});await runner.tick();
+ expect((await t.pool.query('SELECT status FROM reading_task_v1 WHERE id=$1',[task.id])).rows[0].status).toBe('active');
+});
+it('tool round limit preserves results and permits a subsequent user message without automatic paid continuation',async()=>{
+ sharedReading=true;readingRecovery='limit';const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status,JSON.stringify((await t.pool.query('SELECT tool_name,status,error_detail FROM tool_call WHERE generation_id IN (SELECT generation_id FROM reading_work_v1 WHERE task_id=$1) ORDER BY call_seq',[task.id])).rows)).toBe('active');expect(task.error_code).toBe('tool_round_limit');expect(task.model_calls).toBe(1);
+ const work=(await t.pool.query('SELECT * FROM reading_work_v1 WHERE task_id=$1',[task.id])).rows[0];expect(work.status).toBe('failed');expect(work.error_code).toBe('tool_round_limit');
+ expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE generation_id=$1 AND tool_name='reading_read' AND status='completed'",[work.generation_id])).rows[0].n).toBe(11);
+ const before=wires.length;await runner.tick();expect(wires).toHaveLength(before);
+ readingRecovery=undefined;await call('POST',`/reading/rooms/${room}/send`,{content:'接着刚才的读书结果继续',operation_key:'limit-continue'});await runner.tick();
+ const after=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE id=$1',[task.id])).rows[0];expect(after.status).toBe('active');expect(after.model_calls).toBe(2);
+});
+
+it('co-reading carries authorized reading schemas directly even when their ordinary-chat toolbox mode is enabled',async()=>{
+ sharedReading=true;await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{}},Object.fromEntries(READING_TOOL_NAMES.map(n=>[n,true])));
+ const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
+ const work=(await t.pool.query('SELECT w.generation_id,t.status FROM reading_work_v1 w JOIN reading_task_v1 t ON t.id=w.task_id WHERE t.room_id=$1',[room])).rows[0];expect(work.status).toBe('active');
+ const snap=(await new GenerationRepository(t.db).findById(work.generation_id))!.runtimeSnapshot as RuntimeSnapshot;
+ for(const name of READING_TOOL_NAMES.filter(n=>n!=='reading_start')){expect(snap.tools?.some(d=>d.name===name)).toBe(true);expect(snap.tools?.some(d=>d.toolbox_catalog?.some(t=>t.name===name))).toBe(false);}
 });

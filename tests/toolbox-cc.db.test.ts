@@ -33,7 +33,7 @@ it('Claude toolbox uses the existing Bridge, separates new/resume/fork, and reco
   const listed=calls.list(wire.generation_id,actor.id);expect(JSON.stringify(listed)).not.toContain('toolbox_catalog');
   const query=await calls.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'search-'+round,toolName:SEARCH.name,arguments:{query:'find fictional memory'}});expect(query.status).toBe('completed');const candidate=(query.result as {candidates:Array<{tool_id:string;version:string}>}).candidates[0]!;
   const args={tool_id:candidate.tool_id,version:candidate.version};
-  expect((await calls.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'describe-'+round,toolName:TOOL.name,arguments:{...args,action:'describe'}})).status).toBe('completed');
+  if(round===1)expect((await calls.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'describe-'+round,toolName:TOOL.name,arguments:{...args,action:'describe'}})).status).toBe('completed');
   expect((await calls.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'execute-'+round,toolName:TOOL.name,arguments:{...args,action:'execute',arguments:{query:'fictional'}}})).status).toBe('completed');
   const frame=(event:string,data:unknown)=>`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   return new Response(frame('started',{cc_session_id:session})+frame('message.started',{external_message_id:'answer-'+round,seq_in_generation:1})+frame('text.delta',{external_message_id:'answer-'+round,delta:'fictional skill reply'})+frame('message.completed',{external_message_id:'answer-'+round,role:'assistant',content:'fictional skill reply',seq:1})+frame('done',{external_message_ids:['answer-'+round],usage:{}}),{headers:{'content-type':'text/event-stream'}});
@@ -48,6 +48,7 @@ it('Claude toolbox uses the existing Bridge, separates new/resume/fork, and reco
   await memory.saveSettings(actor.id,{memory:'managed',tools:{},toolbox:{memory_search:true,memory_get:true}});await generate('config change rebuild');expect(wires[2]!.params.cc_session.mode).toBe('new');
   const restored=serializeCcContext(selectCcPromptMessages(wires[2]!.messages,{mode:'new'}));expect(restored).toContain('schema_loaded');expect(restored).not.toContain('匹配标题、当前正文');
   const source=cid;cid=(await call('POST','/conversations',{agent_id:actor.id,forked_from_conversation_id:source})).conversation.id;await generate('forked conversation');expect(wires[3]!.params.cc_session.mode).toBe('fork');
+  expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='toolbox_tool' AND arguments->>'action'='describe'")).rows[0].n).toBe(1);
   expect((await t.pool.query("SELECT count(*)::int n FROM tool_call WHERE tool_name='memory_search' AND status='completed'")).rows[0].n).toBe(4);
  }finally{await app.close();await t.pool.end();}
 });

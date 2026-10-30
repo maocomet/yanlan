@@ -188,7 +188,7 @@ export class ReadingRunner {
         await this.s.db.transaction(async db => {
             const changed = await db.execute(sql`UPDATE reading_work_v1 SET status='failed',error_code=${code},finished_at=now() WHERE id=${w.id} AND status='running' AND lease_token=${w.lease_token} RETURNING id`);
             if (!changed.rows.length) return;
-            await db.execute(sql`UPDATE reading_task_v1 SET status=CASE WHEN status='closing' THEN 'closing' ELSE 'error' END,error_code=${code},checkpoint=checkpoint||${JSON.stringify({failure:{work_id:w.id,stage:w.kind,code,at:new Date().toISOString()}})}::jsonb,updated_at=now() WHERE id=${w.task_id} AND status NOT IN ('delivered','summary_ready')`);
+            await db.execute(sql`UPDATE reading_task_v1 SET status=CASE WHEN status='closing' THEN 'closing' WHEN ${code==='tool_round_limit'} AND EXISTS(SELECT 1 FROM reading_room_v1 r WHERE r.id=reading_task_v1.room_id AND r.status='active') THEN 'active' ELSE 'error' END,error_code=${code},checkpoint=checkpoint||${JSON.stringify({failure:{work_id:w.id,stage:w.kind,code,at:new Date().toISOString()}})}::jsonb,updated_at=now() WHERE id=${w.task_id} AND status NOT IN ('delivered','summary_ready')`);
         });
     }
     async prepare(task: ReadingTask, w: Work) {
@@ -203,7 +203,7 @@ export class ReadingRunner {
         const authorized = await this.deps.resolveTools(task.agent_id), optional = authorized.filter(t => t.name.startsWith('skill_'));
         const memories = [...new Map([...authorized, ...frozenCatalog(authorized)].filter(t => NATIVE_MEMORY_TOOLS.has(t.name)).map(t => [t.name, t])).values()];
         const deep = authorized.some(t => t.name === 'toolbox_search') ? memories : [];
-        const tools = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start' && permission.tools[t.name] !== false), ...optional, ...deep], {...permission.toolbox,...Object.fromEntries(deep.map(t => [t.name, true])),reading_send_message:false,reading_finish:false});
+        const tools = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start' && permission.tools[t.name] !== false), ...optional, ...deep], {...permission.toolbox,...Object.fromEntries(deep.map(t => [t.name, true])),...Object.fromEntries(READING_TOOLS.map(t=>[t.name,false]))});
         const shared=task.binding_snapshot.execution_mode==='shared-conversation-v1'||(!task.child_conversation_id&&task.binding_snapshot.execution_mode!=='isolated-v1');
         if(shared){
             const upper=task.cutoff_seq??Number(room.event_seq);
@@ -309,7 +309,7 @@ export class ReadingRunner {
     async finalize(w: Work, id: string) {
         const g = await new GenerationRepository(this.s.db).findById(id);
         if (g?.status !== 'completed')
-            throw new AppError('provider_error', { message: '共读生成未正常完成；记录保留，不自动重复调用' });
+            throw new AppError(g?.errorCode==='tool_round_limit'?'tool_round_limit':'provider_error', { message: g?.errorCode==='tool_round_limit'?'本次工具轮次已达上限，已保存结果；可以继续发消息共读':'共读生成未正常完成；记录保留，不自动重复调用' });
         const snap = g.runtimeSnapshot as RuntimeSnapshot;
         if (snap.runtime_type !== 'external') {
             const evt = (await this.s.db.execute(sql `SELECT payload FROM generation_event WHERE generation_id=${id} AND event_type='generation.completed' ORDER BY seq DESC LIMIT 1`)).rows[0];
@@ -318,12 +318,12 @@ export class ReadingRunner {
                 fail('共读未获得可靠的正常结束状态，摘要未投递', 'invalid_state');
         }
         const unfinished = (await this.s.db.execute(sql `SELECT t.id FROM tool_call t WHERE t.generation_id=${id} AND t.status<>'completed'
-            AND NOT coalesce((t.status='failed' AND t.tool_name='toolbox_tool' AND t.arguments->>'action'='describe'
-              AND t.error_detail->>'message' LIKE '参数校验失败：%'
+            AND NOT coalesce((t.status='failed' AND t.tool_name='toolbox_tool' AND t.arguments->>'action' IN ('describe','execute')
+              AND (t.error_detail->>'message' LIKE '参数校验失败：%' OR t.error_detail->>'message'='请先 describe 读取当前工具参数格式，再执行')
               AND NOT EXISTS(SELECT 1 FROM tool_call child WHERE child.parent_call_id=t.id)
               AND EXISTS(SELECT 1 FROM tool_call fixed WHERE fixed.generation_id=t.generation_id
                 AND fixed.call_seq>t.call_seq AND fixed.status='completed' AND fixed.tool_name='toolbox_tool'
-                AND fixed.arguments->>'action'='describe' AND fixed.arguments->>'tool_id'=t.arguments->>'tool_id')),false) LIMIT 1`)).rows.length;
+                AND fixed.arguments->>'action'=t.arguments->>'action' AND fixed.arguments->>'tool_id'=t.arguments->>'tool_id')),false) LIMIT 1`)).rows.length;
         if (unfinished)
             fail('共读有未成功完成的工具，未提交摘要', 'invalid_state');
         const outputs = await new GenerationMessageLinkRepository(this.s.db).listOutputsByGeneration(id), body = outputs.map(o => o.contentSnapshot).join('\n').trim();
@@ -338,7 +338,7 @@ export class ReadingRunner {
                 return;
             if (w.kind !== 'checkpoint') {
                 const upper = snap.reading?.eventSeq ?? task.checkpoint_seq;
-                await db.execute(sql `UPDATE reading_task_v1 SET checkpoint_seq=greatest(checkpoint_seq,${upper}) WHERE id=${task.id}`);
+                await db.execute(sql `UPDATE reading_task_v1 SET checkpoint_seq=greatest(checkpoint_seq,${upper}),error_code=NULL WHERE id=${task.id}`);
                 await db.execute(sql `UPDATE reading_work_v1 w SET status='skipped',error_code='reading_events_coalesced',finished_at=now() WHERE w.task_id=${task.id} AND w.id<>${w.id} AND w.status='queued' AND w.kind IN ('message','annotation') AND EXISTS(SELECT 1 FROM reading_event_v1 e WHERE e.id=w.event_id AND e.seq<=${upper})`);
                 if (w.event_id) {
                     const source = (await db.execute(sql `SELECT seq FROM reading_event_v1 WHERE id=${w.event_id}`)).rows[0];
