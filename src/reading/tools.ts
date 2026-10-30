@@ -76,7 +76,7 @@ export class ReadingTools {
     }) {
         const { user, agent, task } = ctx, db = this.s.db;
         if (name === 'reading_list_books')
-            return { books: (await db.execute(sql `SELECT b.id,b.title,b.author,b.sha256,b.paragraph_count FROM reading_book_v1 b JOIN reading_grant_v1 g ON g.book_id=b.id WHERE b.owner_id=${user} AND g.owner_id=${user} AND g.agent_id=${agent} AND b.deleted_at IS NULL ORDER BY b.id LIMIT 50`)).rows };
+            return { books: (await db.execute(sql `SELECT b.id,b.title,b.author,b.sha256,b.paragraph_count FROM reading_book_v1 b WHERE b.owner_id=${user} AND b.deleted_at IS NULL ORDER BY b.id LIMIT 50`)).rows };
         if (name === 'reading_start') {
             const binding = (await db.execute(sql `SELECT conversation_id FROM reading_binding_v1 WHERE agent_id=${agent} AND owner_id=${user}`)).rows[0];
             if (binding?.conversation_id !== ctx.conversation || task)
@@ -88,8 +88,7 @@ export class ReadingTools {
         if (!task)
             fail('此操作仅供隔离共读子任务使用', 'invalid_state');
         const room = await this.s.room(user, task.room_id), bookId = String(room.book_id);
-        if (!(await db.execute(sql `SELECT book_id FROM reading_grant_v1 WHERE book_id=${bookId} AND agent_id=${agent} AND owner_id=${user}`)).rows.length)
-            fail('书籍授权已撤销', 'invalid_state');
+        await this.s.assertBook(user, bookId);
         if (name === 'reading_get_state')
             return { task_id: task.id, book_id: bookId, status: room.status, progress: await this.s.progress(user, bookId, agent), events: (await db.execute(sql `SELECT id,seq,kind,left(content,800) AS content FROM reading_event_v1 WHERE room_id=${task.room_id} AND (actor_key=${agent} OR visible_to ? ${agent} OR (actor_key=${'human:' + user} AND kind IN ('user_message','start'))) AND seq<=${task.cutoff_seq ?? Number(room.event_seq)} ORDER BY seq DESC LIMIT 20`)).rows.reverse() };
         if (room.status !== 'active')

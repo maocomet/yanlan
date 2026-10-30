@@ -52,7 +52,7 @@ export function registerReadingRoutes(app: FastifyInstance, s: ReadingService) {
             after?: string;
         }).after ?? '')) }));
     app.post(root + '/books/:id/notes', async (req, reply) => s.annotate(await auth(req, reply), id(req), object(req.body)));
-    app.get(root + '/books/:id/grants', async (req, reply) => { const user = await auth(req, reply); await s.assertBook(user, id(req)); return { agents: (await s.db.execute(sql `SELECT agent_id FROM reading_grant_v1 WHERE book_id=${id(req)} AND owner_id=${user}`)).rows.map(r => r.agent_id) }; });
+    app.get(root + '/books/:id/grants', async (req, reply) => { const user = await auth(req, reply); await s.assertBook(user, id(req)); return { agents: (await s.db.execute(sql `SELECT id AS agent_id FROM ai_actor WHERE kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.map(r => r.agent_id) }; });
     app.put(root + '/books/:id/grants/:agent', async (req, reply) => {
         const user = await auth(req, reply), enabled = object(req.body).enabled;
         if (typeof enabled !== 'boolean')

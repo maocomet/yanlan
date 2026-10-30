@@ -312,12 +312,13 @@
       primary = ["partners", "sessions", "diagnostics", "settings", "appearance"].includes(
         route.page,
       );
-    const left = chatting
+    const readingSettingsIcon = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 16h20M6 24h20M11 5v6M21 13v6M14 21v6"/></svg>';
+    const left = route.page === "reading" ? `<button class="icon reading-settings-icon" data-action="reading-settings" aria-label="书房设置">${readingSettingsIcon}</button>` : chatting
       ? '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>'
       : primary
         ? '<span class="header-spacer" aria-hidden="true"></span>'
         : '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>';
-    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}>${["reading-bindings","reading-select"].includes(route.page) ? '<span class="header-spacer" aria-hidden="true"></span>' : `<button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button>`}</header>`;
+    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}>${["reading","reading-bindings","reading-select"].includes(route.page) ? '<span class="header-spacer" aria-hidden="true"></span>' : `<button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button>`}</header>`;
   }
   function page(title, sub, body) {
     return (
@@ -348,7 +349,7 @@
       if (navigationStatus === status) navigationStatus = null;
     }
   }
-  async function go(pageName, opts = {}) {
+  async function go(pageName, opts = {}, replace = false) {
     if (
       dirty &&
       !confirm(
@@ -371,11 +372,11 @@
     if (ticket !== navigationEpoch) return;
     dirty = false;
     scrolls.set(JSON.stringify(route), window.scrollY);
-    stack.push({ ...route });
+    if (!replace) stack.push({ ...route });
     route = destination;
     zone = "";
     if (pageName === "chat") markOpened();
-    history.pushState(route, "", "#" + pageName);
+    history[replace ? "replaceState" : "pushState"](route, "", "#" + pageName);
     render();
     window.scrollTo(0, 0);
   }
@@ -1977,6 +1978,7 @@
       id = b.dataset.id;
     if (["send", "spark"].includes(a)) return;
     if (live && live.action(a, id, b)) return;
+    if (a === "reading-settings") return go("reading-settings");
     if (a === "menu") return nav();
     if (a === "back" && window.YanlanReading?.back()) return;
     if (a === "back") return back();

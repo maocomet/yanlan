@@ -189,8 +189,7 @@ export class ReadingRunner {
             fail('绑定主聊天不可写，记录已保留', 'invalid_state');
         if (!(await this.s.db.execute(sql `SELECT id FROM ai_actor WHERE id=${task.agent_id} AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
             fail('伙伴已删除', 'invalid_state');
-        if (!(await this.s.db.execute(sql `SELECT book_id FROM reading_grant_v1 WHERE book_id=${String(room.book_id)} AND agent_id=${task.agent_id} AND owner_id=${task.owner_id}`)).rows.length)
-            fail('书籍授权已撤销', 'invalid_state');
+        await this.s.assertBook(task.owner_id, String(room.book_id));
         const permission = await this.deps.memory.settings(task.agent_id);
         if (w.kind !== 'finish' && w.kind !== 'checkpoint') await this.s.assertAgentEnabled(task.agent_id);
         const authorized = await this.deps.resolveTools(task.agent_id), optional = authorized.filter(t => t.name.startsWith('skill_'));

@@ -86,3 +86,25 @@ it('reading switches use existing per-agent tool settings and block only disable
  await memory.saveSettings(a,{memory:'off',tools:Object.fromEntries(READING_TOOL_NAMES.map(n=>[n,true]))});
  await expect(s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'enabled-reading-start'})).resolves.toHaveProperty('id');
 });
+
+it('books default to the owned library and broadcast is atomic/idempotent while old targeted sends remain compatible',async()=>{
+ for(const [agent,cid] of [[a,ca],[b,cb]])await s.bind(user,agent,{revision:0,conversation_id:cid});
+ const room=await s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'fictional-all-books'});
+ const joined=await s.createRoom(user,{book_id:book,room_id:room.id,agent_ids:[b],operation_key:'fictional-invite-b'});
+ expect(joined.id).toBe(room.id);
+ expect((await s.createRoom(user,{book_id:book,room_id:room.id,agent_ids:[b],operation_key:'fictional-invite-b'})).duplicate).toBe(true);
+ expect((await t.pool.query('SELECT count(*)::int n FROM reading_grant_v1')).rows[0].n).toBe(0);
+ expect((await t.pool.query('SELECT count(*)::int n FROM reading_task_v1 WHERE room_id=$1',[room.id])).rows[0].n).toBe(2);
+ const event=await s.send(user,String(room.id),{content:'虚构通知所有同行',operation_key:'broadcast-1'});
+ await s.send(user,String(room.id),{content:'虚构通知所有同行',operation_key:'broadcast-1'});
+ expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE event_id=$1",[event.id])).rows[0].n).toBe(2);
+ await expect(s.send(user,String(room.id),{content:'不同内容',operation_key:'broadcast-1'})).rejects.toMatchObject({code:'version_conflict'});
+ const stranger='fictional-non-owner';
+ await expect(s.createRoom(stranger,{book_id:book,room_id:room.id,agent_ids:[],operation_key:'cross-owner'})).rejects.toThrow();
+ await expect(s.send(stranger,String(room.id),{content:'不可发送',operation_key:'cross-send'})).rejects.toThrow();
+ expect((await s.rooms(user))[0].participants).toEqual(expect.arrayContaining(['虚构小喵','虚构小克']));
+ const first=(await s.page(user,book)).paragraphs[0];
+ await s.saveProgress(user,book,{ordinal:first.ordinal,settings:{anchor_offset:2,font:24}});
+ expect((await s.progress(user,book)).settings).toMatchObject({anchor_offset:2,font:24});
+ await expect(s.saveProgress(user,book,{ordinal:0,settings:{anchor_offset:999999}})).rejects.toThrow();
+});

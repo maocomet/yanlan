@@ -84,6 +84,8 @@ export class ReadingService {
         const agents = (await this.db.execute(sql `SELECT a.id,a.name,b.conversation_id,b.revision FROM ai_actor a LEFT JOIN reading_binding_v1 b ON b.agent_id=a.id AND b.owner_id=${user} WHERE a.kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=a.id) ORDER BY a.created_at LIMIT 200`)).rows;
         const conversations = [];
         for (const a of agents) {
+            const settings = await new ManagedMemoryService(this.db).settings(String(a.id));
+            a.reading_enabled = READING_TOOL_NAMES.some(name => settings.tools[name] !== false);
             const rows = (await new ConversationRepository(this.db).listByAgent(String(a.id), { limit: 200 })).items;
             conversations.push(...await conversationTitles(this.db, user, rows.filter(c => !c.deletedAt && c.status === 'active')));
         }
@@ -125,7 +127,7 @@ export class ReadingService {
         this.writable();
         const book = await this.book(user, bookId);
         const ordinal = integer(raw.ordinal, 0, book.paragraph_count - 1), s = object(raw.settings);
-        const settings = { font: integer(s.font ?? 18, 12, 40), line_height: typeof s.line_height === 'number' && s.line_height >= 1.4 && s.line_height <= 2.4 ? s.line_height : 1.8, theme: ['paper', 'night', 'sage'].includes(String(s.theme)) ? s.theme : 'paper' };
+        const settings = { anchor_offset: integer(s.anchor_offset ?? 0, 0, Array.from(book.chapters.flatMap(c => c.paragraphs).find(p => p.ordinal === ordinal)!.text).length), font: integer(s.font ?? 18, 12, 40), line_height: typeof s.line_height === 'number' && s.line_height >= 1.4 && s.line_height <= 2.4 ? s.line_height : 1.8, theme: ['paper', 'night', 'sage'].includes(String(s.theme)) ? s.theme : 'paper' };
         await this.db.execute(sql `INSERT INTO reading_progress_v1(book_id,actor_key,current_ordinal,max_ordinal,settings) VALUES(${bookId},${'human:' + user},${ordinal},${ordinal},${JSON.stringify(settings)}::jsonb) ON CONFLICT(book_id,actor_key) DO UPDATE SET current_ordinal=excluded.current_ordinal,max_ordinal=greatest(reading_progress_v1.max_ordinal,excluded.max_ordinal),settings=excluded.settings,updated_at=now()`);
         return this.progress(user, bookId);
     }
@@ -149,15 +151,13 @@ export class ReadingService {
         await this.assertBook(user, bookId);
         if (!(await this.db.execute(sql `SELECT id FROM ai_actor WHERE id=${agent} AND kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
             fail('伙伴不存在', 'not_found');
-        if (enabled)
-            await this.db.execute(sql `INSERT INTO reading_grant_v1(book_id,agent_id,owner_id) VALUES(${bookId},${agent},${user}) ON CONFLICT DO NOTHING`);
-        else
-            await this.db.execute(sql `DELETE FROM reading_grant_v1 WHERE book_id=${bookId} AND agent_id=${agent} AND owner_id=${user}`);
-        return { enabled };
+        if (typeof enabled !== 'boolean') fail('访问选项无效');
+        // Legacy endpoint retained; books now belong to the user library, not per-book grants.
+        return { enabled: true };
     }
     async task(user: string, id: string): Promise<ReadingTask> { await this.authorize(user); const r = (await this.db.execute<ReadingTask>(sql `SELECT * FROM reading_task_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读任务不存在', 'not_found'); }
     async room(user: string, id: string) { await this.authorize(user); const r = (await this.db.execute(sql `SELECT * FROM reading_room_v1 WHERE id=${id} AND owner_id=${user}`)).rows[0]; return r ?? fail('共读房间不存在', 'not_found'); }
-    async rooms(user: string, before = '') { await this.authorize(user); return (await this.db.execute(sql `SELECT r.id,r.book_id,b.title,r.status,r.created_at,r.finished_at,r.event_seq,r.seen_seq FROM reading_room_v1 r JOIN reading_book_v1 b ON b.id=r.book_id WHERE r.owner_id=${user} AND (${before === ''} OR r.id<${before}) ORDER BY r.id DESC LIMIT 51`)).rows; }
+    async rooms(user: string, before = '') { await this.authorize(user); return (await this.db.execute(sql `SELECT r.id,r.book_id,b.title,r.status,r.created_at,r.finished_at,r.event_seq,r.seen_seq,(SELECT coalesce(jsonb_agg(a.name ORDER BY t.id),'[]'::jsonb) FROM reading_task_v1 t JOIN ai_actor a ON a.id=t.agent_id WHERE t.room_id=r.id AND t.owner_id=${user}) AS participants FROM reading_room_v1 r JOIN reading_book_v1 b ON b.id=r.book_id WHERE r.owner_id=${user} AND (${before === ''} OR r.id<${before}) ORDER BY r.id DESC LIMIT 51`)).rows; }
     async assertAgentEnabled(agent: string, db: DbClient = this.db) {
         const settings = await new ManagedMemoryService(db).settings(agent);
         if (!READING_TOOL_NAMES.some(name => settings.tools[name] !== false)) fail('请先在伙伴本地工具中开启共读', 'invalid_state');
@@ -174,33 +174,36 @@ export class ReadingService {
             await db.execute(sql `SELECT id FROM user_account WHERE id=${user} FOR UPDATE`);
             const duplicate = (await db.execute(sql `SELECT room_id,data FROM reading_event_v1 WHERE actor_key=${'human:' + user} AND operation_key=${'start:' + operation} LIMIT 1`)).rows[0];
             if (duplicate) {
-                if (object(duplicate.data).book_id !== book.id || JSON.stringify(object(duplicate.data).agent_ids) !== JSON.stringify([...agents].sort()))
+                if (object(duplicate.data).book_id !== book.id || (object(duplicate.data).room_id ?? null) !== (raw.room_id ?? null) || JSON.stringify(object(duplicate.data).agent_ids) !== JSON.stringify([...agents].sort()))
                     fail('操作标识已用于另一轮共读', 'version_conflict');
                 return { id: duplicate.room_id, duplicate: true };
             }
+            const existing = typeof raw.room_id === 'string' ? (await db.execute(sql`SELECT * FROM reading_room_v1 WHERE id=${raw.room_id} AND owner_id=${user} AND book_id=${book.id} FOR UPDATE`)).rows[0] : undefined;
+            if (raw.room_id && (!existing || existing.status !== 'active')) fail('本轮共读已不可邀请', 'invalid_state');
+            const members = existing ? (await db.execute(sql`SELECT agent_id FROM reading_task_v1 WHERE room_id=${String(existing.id)}`)).rows.map(t => String(t.agent_id)) : [];
+            if (new Set([...members, ...agents]).size > 6) fail('每轮最多六位伙伴');
             const bindings = [];
             for (const agent of agents) {
+                if (members.includes(String(agent))) continue;
                 await this.assertAgentEnabled(String(agent), db);
                 if (!(await db.execute(sql `SELECT id FROM ai_actor WHERE id=${String(agent)} AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.length)
                     fail('伙伴不存在', 'not_found');
                 const b = (await db.execute(sql `SELECT b.*,c.deleted_at,c.status,c.internal_task_id FROM reading_binding_v1 b JOIN conversation c ON c.id=b.conversation_id WHERE b.agent_id=${String(agent)} AND b.owner_id=${user} AND c.agent_id=b.agent_id FOR UPDATE OF b,c`)).rows[0];
                 if (!b || b.deleted_at || b.status !== 'active' || b.internal_task_id)
                     fail('请先为受邀伙伴选择有效主聊天框', 'invalid_state');
-                if (!(await db.execute(sql `SELECT book_id FROM reading_grant_v1 WHERE book_id=${book.id} AND agent_id=${String(agent)} AND owner_id=${user}`)).rows.length)
-                    fail('请先允许伙伴访问这本书');
                 const runtime = await new RuntimeConfigRepository(db).findByAgent(String(agent));
                 if (!runtime)
                     fail('伙伴尚未配置模型', 'invalid_state');
                 bindings.push({ agent: String(agent), binding: b, identity: runtimeIdentity(runtime) });
             }
-            const room = ulid(), now = new Date(), expires = new Date(now.getTime() + minutes * 60000), idleAt = new Date(now.getTime() + idle * 60000);
-            await db.execute(sql `INSERT INTO reading_room_v1(id,owner_id,book_id,config,expires_at,idle_deadline,next_random_at) VALUES(${room},${user},${book.id},${JSON.stringify({ minutes, idle_minutes: idle, random_enabled: raw.random_enabled === true })}::jsonb,${expires},${idleAt},${raw.random_enabled === true ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 10)) * 60000) : null})`);
+            const room = existing ? String(existing.id) : ulid(), now = new Date(), expires = new Date(now.getTime() + minutes * 60000), idleAt = new Date(now.getTime() + idle * 60000);
+            if (!existing) await db.execute(sql `INSERT INTO reading_room_v1(id,owner_id,book_id,config,expires_at,idle_deadline,next_random_at) VALUES(${room},${user},${book.id},${JSON.stringify({ minutes, idle_minutes: idle, random_enabled: raw.random_enabled === true })}::jsonb,${expires},${idleAt},${raw.random_enabled === true ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 10)) * 60000) : null})`);
             for (const b of bindings) {
                 const task = ulid();
                 await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify(b.binding)}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
                 await this.enqueue(db, task, 'message', 'start:' + operation, null);
             }
-            await this.event(db, room, 'human:' + user, 'start', '开始共读', { book_id: book.id, agent_ids: [...agents].sort() }, 'start:' + operation);
+            await this.event(db, room, 'human:' + user, 'start', '开始共读', { book_id: book.id, agent_ids: [...agents].sort(), ...(raw.room_id ? { room_id: raw.room_id } : {}) }, 'start:' + operation);
             return { id: room, duplicate: false };
         });
     }
@@ -227,12 +230,16 @@ export class ReadingService {
             const r = (await db.execute(sql `SELECT * FROM reading_room_v1 WHERE id=${roomId} FOR UPDATE`)).rows[0];
             if (r?.status !== 'active')
                 fail('共读已暂停或正在结束', 'invalid_state');
-            const target = typeof raw.task_id === 'string' ? (await db.execute(sql `SELECT * FROM reading_task_v1 WHERE id=${raw.task_id} AND room_id=${roomId} AND status IN ('queued','active')`)).rows[0] : null;
-            if (raw.notify !== false && !target)
-                fail('请选择本轮共读的收件伙伴');
-            const event = await this.event(db, roomId, 'human:' + user, 'user_message', content, { notify: raw.notify !== false }, operation, target ? String(target.id) : null);
-            if (target && raw.notify !== false)
-                await this.enqueue(db, String(target.id), 'message', 'event:' + String(event.id), String(event.id));
+            if (r.owner_id !== user) fail('房间不存在', 'not_found');
+            const prior = (await db.execute(sql`SELECT * FROM reading_event_v1 WHERE room_id=${roomId} AND actor_key=${'human:' + user} AND operation_key=${operation}`)).rows[0];
+            if (prior) {
+                if (prior.content !== content || (prior.task_id ?? null) !== (typeof raw.task_id === 'string' ? raw.task_id : null) || object(prior.data).notify !== (raw.notify !== false)) fail('操作标识已用于不同内容', 'version_conflict');
+                return prior;
+            }
+            const targets = (await db.execute(sql`SELECT id FROM reading_task_v1 WHERE room_id=${roomId} AND status IN ('queued','active') AND (${typeof raw.task_id !== 'string'} OR id=${typeof raw.task_id === 'string' ? raw.task_id : ''})`)).rows;
+            if (raw.notify !== false && !targets.length) fail('本轮没有可接收消息的共读伙伴');
+            const event = await this.event(db, roomId, 'human:' + user, 'user_message', content, { notify: raw.notify !== false, ...(typeof raw.task_id !== 'string' ? { recipients: targets.map(t => t.id) } : {}) }, operation, typeof raw.task_id === 'string' && targets[0] ? String(targets[0].id) : null);
+            if (raw.notify !== false) for (const t of targets) await this.enqueue(db, String(t.id), 'message', 'event:' + String(event.id), String(event.id));
             await db.execute(sql `UPDATE reading_room_v1 SET idle_deadline=now()+((config->>'idle_minutes')::int*interval '1 minute') WHERE id=${roomId}`);
             return event;
         });
