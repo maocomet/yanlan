@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, afterAll, it, expect } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { READING_TOOLS } from '../src/reading/tools.js';
+import { READING_TOOLS, MAIN_READING_TOOLS, ReadingTools } from '../src/reading/tools.js';
 import { argumentErrors } from '../src/toolbox/core.js';
 import { ManagedMemoryService } from '../src/managed-memory/service.js';
 import { READING_TOOL_NAMES, ReadingService } from '../src/reading/service.js';
@@ -143,9 +143,65 @@ it('AI reading notes default to all room participants and private choices remain
 });
 it('reading descriptions distinguish actions and the visibility schema accepts named and legacy scopes', () => {
     expect(READING_TOOLS).toHaveLength(8);
-    expect(READING_TOOLS.every(t=>!t.description.includes('共读'))).toBe(true);
+    expect(MAIN_READING_TOOLS.some(t=>t.name==='reading_read')).toBe(true);
+    expect(READING_TOOLS.find(t=>t.name==='reading_start')?.description).toContain('邀请用户');
     const annotate=READING_TOOLS.find(t=>t.name==='reading_annotate')!;
     const args={paragraph_id:'fictional-paragraph',fingerprint:'fictional-hash',kind:'comment'};
     for(const visibility of [undefined,'private','public',['human','fictional-agent']]) expect(argumentErrors(annotate.parameters,{...args,...(visibility===undefined?{}:{visibility})})).toHaveLength(0);
     for(const visibility of ['unknown',[],{},true]) expect(argumentErrors(annotate.parameters,{...args,visibility}).length).toBeGreaterThan(0);
+});
+
+it('reading alone needs no room, binding or background model work and advances a Unicode cursor',async()=>{
+    const tools=new ReadingTools(s),ctx={user,agent:a,conversation:ca,operation:'solo-direct-read'};
+    const soloBook=String((await s.import(user,Buffer.from('甲🌙乙丙丁戊己庚辛壬'),'fictional-unicode.txt')).id);
+    const first=await tools.invoke('reading_read',{book_id:soloBook,limit:3},ctx) as {paragraphs:Array<{id:string;fingerprint:string;text:string;start_offset:number;end_offset:number}>;next_offset:number};
+    expect(first.paragraphs[0].text).toBe('甲🌙乙');expect(first.next_offset).toBe(3);
+    const second=await tools.invoke('reading_read',{book_id:soloBook,limit:3},ctx) as typeof first;
+    expect(second.paragraphs[0].text).toBe('丙丁戊');expect(second.paragraphs[0].start_offset).toBe(3);
+    await tools.invoke('reading_read',{book_id:soloBook,after:0,offset:0,limit:1},ctx);
+    expect((await s.progress(user,soloBook,a)).settings).toMatchObject({read_ends:{[first.paragraphs[0].id]:6}});
+    await tools.invoke('reading_read',{book_id:soloBook,after:0,offset:6},ctx);
+    expect(await tools.invoke('reading_read',{book_id:soloBook},ctx)).toMatchObject({paragraphs:[],next_ordinal:null,eof:true});
+    const p=first.paragraphs[0];
+    const shared=await tools.invoke('reading_annotate',{book_id:soloBook,paragraph_id:p.id,fingerprint:p.fingerprint,start:0,end:3,kind:'comment',content:'虚构自主阅读笔记'},ctx) as {id:string;visibility:string[]};
+    expect(shared.visibility).toEqual(expect.arrayContaining(['human',a,b]));
+    const privateNote=await tools.invoke('reading_annotate',{book_id:soloBook,paragraph_id:p.id,fingerprint:p.fingerprint,start:0,end:3,kind:'comment',content:'虚构私人笔记',visibility:'private'},{...ctx,operation:'solo-private'}) as {id:string};
+    expect((await s.annotations(user,soloBook,b)).map(n=>n.id)).toContain(shared.id);
+    expect((await s.annotations(user,soloBook,b)).map(n=>n.id)).not.toContain(privateNote.id);
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_room_v1')).rows[0].n).toBe(0);
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_work_v1')).rows[0].n).toBe(0);
+    await expect(tools.invoke('reading_read',{book_id:'foreign-book'},ctx)).rejects.toMatchObject({code:'not_found'});
+    await expect(tools.invoke('reading_read',{},ctx)).rejects.toMatchObject({code:'validation_error'});
+});
+it('only an explicit co-reading start creates one durable invitation in the bound chat',async()=>{
+    await s.bind(user,a,{conversation_id:ca,revision:0});const tools=new ReadingTools(s),ctx={user,agent:a,conversation:ca,operation:'model-reading-invite'};
+    const room=await tools.invoke('reading_start',{book_id:book},ctx) as {id:string;invitation_message_id:string};
+    expect(room.invitation_message_id).toBeTruthy();
+    expect(await tools.invoke('reading_start',{book_id:book},ctx)).toMatchObject({id:room.id,invitation_message_id:room.invitation_message_id,duplicate:true});
+    expect(await tools.invoke('reading_start',{book_id:book},{...ctx,operation:'second-distinct-invitation'})).toMatchObject({id:room.id,invitation_message_id:room.invitation_message_id});
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_task_v1')).rows[0].n).toBe(1);
+    const rows=(await t.pool.query("SELECT conversation_id,source_event FROM message WHERE source_event->>'kind'='reading_invitation'")).rows;
+    expect(rows).toHaveLength(1);expect(rows[0].conversation_id).toBe(ca);expect(rows[0].source_event).toMatchObject({book_id:book,room_id:room.id});
+    await expect(tools.invoke('reading_start',{book_id:book},{...ctx,conversation:cb,operation:'wrong-bound-invite'})).rejects.toMatchObject({code:'invalid_state'});
+});
+it('an AI finishing its reading never ends the other participant and repeated finish is idempotent',async()=>{
+    await s.bind(user,a,{conversation_id:ca,revision:0});await s.bind(user,b,{conversation_id:cb,revision:0});
+    const room=String((await s.createRoom(user,{book_id:book,agent_ids:[a,b],operation_key:'partial-finish-room'})).id);
+    const tasks=(await t.pool.query('SELECT id,agent_id FROM reading_task_v1 WHERE room_id=$1',[room])).rows;
+    const task=tasks.find(t=>t.agent_id===a).id;
+    await s.finishParticipant(user,task);await s.finishParticipant(user,task);
+    expect((await s.room(user,room)).status).toBe('active');
+    expect((await s.task(user,tasks.find(t=>t.agent_id===b).id)).status).toBe('queued');
+    expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE task_id=$1 AND kind='finish'",[task])).rows[0].n).toBe(1);
+});
+
+it('replying to an older visible note does not depend on the first fifty notes',async()=>{
+    const p=(await s.page(user,book)).paragraphs[0];
+    const base={paragraph_id:p.id,fingerprint:p.fingerprint,kind:'comment',content:'虚构批注'};
+    const first=await s.annotate(user,book,{...base,operation_key:'old-note-first'});
+    for(let i=0;i<51;i++)await s.annotate(user,book,{...base,operation_key:'other-note-'+i});
+    const newest=await s.annotate(user,book,{...base,operation_key:'newest-note-last'});
+    expect((await s.annotations(user,book)).some(n=>n.id===newest.id)).toBe(false);
+    expect(await s.annotate(user,book,{...base,reply_to:newest.id,operation_key:'reply-outside-page'})).toMatchObject({reply_to:newest.id});
+    await expect(s.annotate(user,book,{...base,reply_to:first.id,operation_key:'foreign-note-reply'},a)).rejects.toMatchObject({code:'not_found'});
 });

@@ -4,7 +4,7 @@ import { AppError } from '../errors/AppError.js';
 import { ulid } from '../types/ulid.js';
 import { ManagedMemoryService } from '../managed-memory/service.js';
 import { conversationTitles } from '../chat/conversation-title.js';
-import { ConversationRepository, RuntimeConfigRepository } from '../repository/index.js';
+import { ConversationRepository, RuntimeConfigRepository, MessageRepository } from '../repository/index.js';
 import { runtimeIdentity } from '../rotation/service.js';
 import { parseBook, type BookChapter } from './book.js';
 export const READING_TOOL_NAMES = ['reading_list_books','reading_get_state','reading_start','reading_read','reading_get_annotations','reading_annotate','reading_send_message','reading_finish'] as const;
@@ -163,7 +163,7 @@ export class ReadingService {
         if (!READING_TOOL_NAMES.some(name => settings.tools[name] !== false)) fail('请先在伙伴本地工具中开启共读', 'invalid_state');
         return settings;
     }
-    async createRoom(user: string, raw: Row) {
+    async createRoom(user: string, raw: Row, invitation?: {agentId:string;conversationId:string}) {
         this.writable();
         const book = await this.book(user, String(raw.book_id));
         const agents = Array.isArray(raw.agent_ids) ? [...new Set(raw.agent_ids)] : [];
@@ -174,12 +174,17 @@ export class ReadingService {
             await db.execute(sql `SELECT id FROM user_account WHERE id=${user} FOR UPDATE`);
             const duplicate = (await db.execute(sql `SELECT room_id,data FROM reading_event_v1 WHERE actor_key=${'human:' + user} AND operation_key=${'start:' + operation} LIMIT 1`)).rows[0];
             if (duplicate) {
-                if (object(duplicate.data).book_id !== book.id || (object(duplicate.data).room_id ?? null) !== (raw.room_id ?? null) || JSON.stringify(object(duplicate.data).agent_ids) !== JSON.stringify([...agents].sort()))
+                if (object(duplicate.data).book_id !== book.id || (object(duplicate.data).room_id ?? null) !== (raw.room_id ?? null) || JSON.stringify(object(duplicate.data).agent_ids) !== JSON.stringify([...agents].sort()) || (object(duplicate.data).invitation_conversation_id ?? null)!==(invitation?.conversationId??null))
                     fail('操作标识已用于另一轮共读', 'version_conflict');
-                return { id: duplicate.room_id, duplicate: true };
+                return { id: duplicate.room_id, duplicate: true, ...(object(duplicate.data).invitation_message_id?{invitation_message_id:object(duplicate.data).invitation_message_id}:{}) };
             }
-            const existing = typeof raw.room_id === 'string' ? (await db.execute(sql`SELECT * FROM reading_room_v1 WHERE id=${raw.room_id} AND owner_id=${user} AND book_id=${book.id} FOR UPDATE`)).rows[0] : undefined;
-            if (raw.room_id && (!existing || existing.status !== 'active')) fail('本轮共读已不可邀请', 'invalid_state');
+            let targetRoom=typeof raw.room_id==='string'?raw.room_id:undefined;
+            if(invitation&&!targetRoom){
+                const prior=(await db.execute(sql`SELECT r.id FROM reading_room_v1 r JOIN reading_task_v1 t ON t.room_id=r.id WHERE r.owner_id=${user} AND r.book_id=${book.id} AND r.status IN ('active','paused') AND t.agent_id=${invitation.agentId} AND t.parent_conversation_id=${invitation.conversationId} AND t.status IN ('queued','active','error') ORDER BY r.created_at DESC LIMIT 1`)).rows[0];
+                if(prior)targetRoom=String(prior.id);
+            }
+            const existing = targetRoom ? (await db.execute(sql`SELECT * FROM reading_room_v1 WHERE id=${targetRoom} AND owner_id=${user} AND book_id=${book.id} FOR UPDATE`)).rows[0] : undefined;
+            if (targetRoom && (!existing || existing.status !== 'active' && !(invitation&&existing.status==='paused'))) fail('本轮共读已不可邀请', 'invalid_state');
             const members = existing ? (await db.execute(sql`SELECT agent_id FROM reading_task_v1 WHERE room_id=${String(existing.id)}`)).rows.map(t => String(t.agent_id)) : [];
             if (new Set([...members, ...agents]).size > 6) fail('每轮最多六位伙伴');
             const bindings = [];
@@ -196,6 +201,8 @@ export class ReadingService {
                     fail('伙伴尚未配置模型', 'invalid_state');
                 bindings.push({ agent: String(agent), binding: b, identity: runtimeIdentity(runtime) });
             }
+            if(existing?.status==='paused'&&bindings.length)fail('请先恢复共读再邀请新伙伴','invalid_state');
+            if(invitation && !bindings.some(b=>b.agent===invitation.agentId&&b.binding.conversation_id===invitation.conversationId) && !(existing&&(await db.execute(sql`SELECT id FROM reading_task_v1 WHERE room_id=${String(existing.id)} AND agent_id=${invitation.agentId} AND parent_conversation_id=${invitation.conversationId}`)).rows.length)) fail('邀请与已绑定的伙伴聊天不符','invalid_state');
             const room = existing ? String(existing.id) : ulid(), now = new Date(), expires = new Date(now.getTime() + minutes * 60000), idleAt = new Date(now.getTime() + idle * 60000);
             if (!existing) await db.execute(sql `INSERT INTO reading_room_v1(id,owner_id,book_id,config,expires_at,idle_deadline,next_random_at) VALUES(${room},${user},${book.id},${JSON.stringify({ minutes, idle_minutes: idle, random_enabled: raw.random_enabled === true })}::jsonb,${expires},${idleAt},${raw.random_enabled === true ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 10)) * 60000) : null})`);
             for (const b of bindings) {
@@ -203,8 +210,19 @@ export class ReadingService {
                 await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify(b.binding)}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
                 await this.enqueue(db, task, 'message', 'start:' + operation, null);
             }
-            await this.event(db, room, 'human:' + user, 'start', '开始共读', { book_id: book.id, agent_ids: [...agents].sort(), ...(raw.room_id ? { room_id: raw.room_id } : {}) }, 'start:' + operation);
-            return { id: room, duplicate: false };
+            let invitationMessageId:string|undefined;
+            if(invitation){
+                const messages=new MessageRepository(db);
+                const prior=(await db.execute(sql`SELECT id FROM message WHERE conversation_id=${invitation.conversationId} AND agent_id=${invitation.agentId} AND deleted_at IS NULL AND source_event->>'kind'='reading_invitation' AND source_event->>'room_id'=${room} LIMIT 1`)).rows[0];
+                if(prior)invitationMessageId=String(prior.id);
+                else{
+                    const message=await messages.create({id:ulid(),createdAt:now,conversationId:invitation.conversationId,conversationSeq:await messages.nextConversationSeq(invitation.conversationId),agentId:invitation.agentId,authorKind:'ai',role:'assistant',contentType:'text',content:'邀请你一起读《'+book.title+'》',status:'complete',sourceEvent:{kind:'reading_invitation',room_id:room,book_id:book.id,book_title:book.title}});
+                    invitationMessageId=message.id;await new ConversationRepository(db).touch(invitation.conversationId);
+                }
+            }
+            await this.event(db, room, 'human:' + user, 'start', '开始共读', { book_id: book.id, agent_ids: [...agents].sort(), ...(raw.room_id ? { room_id: raw.room_id } : {}),...(invitation?{invitation_conversation_id:invitation.conversationId,invitation_message_id:invitationMessageId}:{}) }, 'start:' + operation);
+            return { id: room, duplicate: false,...(invitationMessageId?{invitation_message_id:invitationMessageId}:{}) };
+
         });
     }
     async event(db: DbClient, room: string, actor: string, kind: string, content: string, data: Row, operation: string, task: string | null = null, visible: string[] = ['human'], spoiler = 0) {
@@ -271,6 +289,18 @@ export class ReadingService {
             return { ok: true };
         });
     }
+    async finishParticipant(user:string,taskId:string){
+        const task=await this.task(user,taskId);this.writable();
+        return this.db.transaction(async db=>{
+            const room=(await db.execute(sql`SELECT * FROM reading_room_v1 WHERE id=${task.room_id} AND owner_id=${user} FOR UPDATE`)).rows[0];
+            if(!room)fail('共读房间不存在','not_found');
+            const updated=await db.execute(sql`UPDATE reading_task_v1 SET status='closing',cutoff_seq=coalesce(cutoff_seq,${Number(room.event_seq)}),finish_key=coalesce(finish_key,${'participant:'+taskId}),updated_at=now() WHERE id=${taskId} AND status NOT IN ('delivered','cancelled','summary_ready') RETURNING id`);
+            if(updated.rows.length)await this.enqueue(db,taskId,'finish','finish-participant:'+taskId,null);
+            const others=(await db.execute(sql`SELECT id FROM reading_task_v1 WHERE room_id=${task.room_id} AND status IN ('queued','active') LIMIT 1`)).rows.length;
+            if(!others&&room.status==='active')await db.execute(sql`UPDATE reading_room_v1 SET status='closing' WHERE id=${task.room_id}`);
+            return{ok:true,task_id:taskId};
+        });
+    }
     async retry(user: string, taskId: string, raw: Row) {
         this.writable();
         const task = await this.task(user, taskId), operation = key(raw.operation_key);
@@ -311,12 +341,16 @@ export class ReadingService {
             if (actor !== 'human' && !participants.includes(actor))
                 fail('批注作者不属于当前读书房间');
         }
-        // New AI notes default to every participant in this room, including the user.
+        else if(actor!=='human') {
+            participants=(await this.db.execute(sql`SELECT id FROM ai_actor WHERE kind='ai' AND NOT EXISTS(SELECT 1 FROM sync_tombstone st WHERE st.entity_type='agent' AND st.entity_id=ai_actor.id)`)).rows.map(a=>String(a.id));
+            if(!participants.includes(actor))fail('批注作者不存在','not_found');
+        }
+        // New AI notes default to the relevant partners, including the user.
         // Explicit private scopes and human notes keep their existing privacy semantics.
         const visibility = Array.isArray(raw.visibility) ? [...new Set(raw.visibility)]
             : raw.visibility === 'private' ? [actor]
-            : raw.visibility === 'public' && roomId ? ['human', ...participants]
-            : raw.visibility === undefined ? actor !== 'human' && roomId ? ['human', ...participants] : [actor]
+            : raw.visibility === 'public' && (roomId || actor!=='human') ? ['human', ...participants]
+            : raw.visibility === undefined ? actor !== 'human' ? ['human', ...participants] : [actor]
             : fail('批注可见范围无效');
         if (!visibility.length || visibility.some(a => typeof a !== 'string'))
             fail('批注可见范围无效');
@@ -325,11 +359,12 @@ export class ReadingService {
             if (visibility.some(v => v !== 'human' && !participants.includes(String(v))))
                 fail('可见范围超出参与伙伴');
         }
-        else if (visibility.some(v => v !== actor))
-            fail('私人笔记需要在共读中明确共享');
+        else if (visibility.some(v => v !== actor && (actor==='human' || v!=='human'&&!participants.includes(String(v)))))
+            fail('批注可见范围超出当前账号');
         if (raw.reply_to) {
-            const visible = await this.annotations(user, bookId, actor);
-            if (!visible.some(n => n.id === raw.reply_to))
+            const progress=await this.progress(user,bookId,actor);
+            const visible=(await this.db.execute(sql`SELECT id FROM reading_annotation_v1 WHERE id=${String(raw.reply_to)} AND book_id=${bookId} AND owner_id=${user} AND (actor_key=${own} OR visibility ? ${actor}) AND (${actor!=='human'} OR actor_key=${own} OR ordinal<=${Number(progress.max_ordinal)})`)).rows;
+            if (!visible.length)
                 fail('不可回复无权限批注', 'not_found');
         }
         return this.db.transaction(async (db) => {

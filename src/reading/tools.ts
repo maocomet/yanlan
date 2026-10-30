@@ -10,15 +10,15 @@ const string = { type: 'string', minLength: 1, maxLength: 160 };
 const def = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): RuntimeToolDeclaration => ({ name, description, parameters: { type: 'object', additionalProperties: false, properties, required } });
 export const READING_TOOLS: RuntimeToolDeclaration[] = [
     def('reading_list_books', '查找书架上的书。返回当前账号书籍的ID、书名、作者和段落数量，适合寻找某本书或查看有哪些书；只返回目录信息，不读取正文。', {}),
-    def('reading_get_state', '查询本助手的读书任务、任务状态、当前阅读位置及有权查看的近期讨论。适合确认读到哪里、是否仍在阅读；不用于读取正文或完整批注。', { task_id: string }),
-    def('reading_start', '开始读一本书。使用书籍ID创建独立阅读任务，可指定阅读时长；只能从书房已绑定的主聊天发起。此工具负责开始阅读，不直接返回正文。', { book_id: string, minutes: { type: 'integer', minimum: 5, maximum: 240 } }, ['book_id']),
-    def('reading_read', '读取当前阅读任务中书籍的正文，继续往下读或重读指定段落。按段落序号和段内字符偏移分页，返回原文及下一页位置；每次最多6000个Unicode字符，预算不足时会减少。仅独立阅读任务可用。', { after: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 6000 }, offset: { type: 'integer', minimum: 0 } }),
-    def('reading_get_annotations', '查看当前书籍中对本助手可见的划线、批注和书签，适合寻找已有阅读笔记及回复关系。分页返回，每次最多10条；不读取书籍正文。仅独立阅读任务可用。', { after: string, limit: { type: 'integer', minimum: 1, maximum: 10 } }),
-    def('reading_annotate', '在已经读到的文字上划线、写批注、添加书签或回复批注。使用段落ID、内容指纹和已读文字范围定位；默认公开给当前读书房间的用户与所有参与助手；visibility设为private时仅自己可见，用户也不可见。仅独立阅读任务可用，不用于发送普通聊天消息。', { paragraph_id: string, fingerprint: string, start: { type: 'integer', minimum: 0 }, end: { type: 'integer', minimum: 0 }, kind: { type: 'string', enum: ['highlight', 'comment', 'bookmark'] }, content: { type: 'string', maxLength: 4000 }, visibility: { default: 'public', description: '省略或public：对当前读书房间的用户与所有参与助手可见；private：仅作者本人可见，用户也不可见。也兼容显式可见对象数组，human代表用户，助手使用其ID。', anyOf: [{ type: 'string', enum: ['public', 'private'] }, { type: 'array', minItems: 1, maxItems: 7, items: string }] }, reply_to: string }, ['paragraph_id', 'fingerprint', 'kind']),
+    def('reading_get_state', '查询阅读进度或本助手的共读任务。自己读书时提供book_id查看独立保存的阅读位置，不创建任务；共读中可查看当前进度与近期讨论。不读取正文。', { book_id: string, task_id: string }),
+    def('reading_start', '邀请用户一起读书，并创建独立共读房间和可点击的邀请卡。仅用于发起共读，需book_id，可指定时长，并须从已绑定的主聊天调用。若只是自己读书，不要调用此工具，直接使用reading_read。', { book_id: string, minutes: { type: 'integer', minimum: 5, maximum: 240 } }, ['book_id']),
+    def('reading_read', '自己读书、继续往下读或重读指定段落。普通聊天提供book_id即可直接读原文，不创建共读任务；共读中使用当前房间的书。省略位置时沿已保存的阅读游标继续；每次最多6000个Unicode字符，预算不足时减少。', { book_id: string, after: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 6000 }, offset: { type: 'integer', minimum: 0 } }),
+    def('reading_get_annotations', '查看书中对本助手可见的划线、批注和书签。普通聊天提供book_id即可查询，无需先开始共读；共读中使用当前房间的书。分页返回，每次最多10条，不读取正文。', { book_id: string, after: string, limit: { type: 'integer', minimum: 1, maximum: 10 } }),
+    def('reading_annotate', '对已读文字划线、写批注、加书签或回复批注。自己读书时提供book_id，无需共读任务；共读中使用房间书籍。需段落ID、指纹和已读范围。默认公开给用户和可见伙伴；visibility为private时只有自己可见，用户也看不到。不用于普通发消息。', { book_id: string, paragraph_id: string, fingerprint: string, start: { type: 'integer', minimum: 0 }, end: { type: 'integer', minimum: 0 }, kind: { type: 'string', enum: ['highlight', 'comment', 'bookmark'] }, content: { type: 'string', maxLength: 4000 }, visibility: { default: 'public', description: '省略或public：对用户和当前共读参与者可见；自己读书时对本账号伙伴公开。private：仅作者本人可见，用户也不可见。也兼容显式可见对象数组，human代表用户，助手使用其ID。', anyOf: [{ type: 'string', enum: ['public', 'private'] }, { type: 'array', minItems: 1, maxItems: 7, items: string }] }, reply_to: string }, ['paragraph_id', 'fingerprint', 'kind']),
     def('reading_send_message', '向用户发送一条读书聊天消息，用于讨论书中内容、回答用户或分享阅读感想，不绑定具体文字片段。每条最多4000字符，不会自动唤醒其他助手；仅独立阅读任务可用。', { content: { type: 'string', minLength: 1, maxLength: 4000 } }, ['content']),
-    def('reading_finish', '结束当前整轮读书，包括同一轮的其他阅读伙伴。请求冻结本轮并安排生成结束摘要，不删除书籍、聊天或笔记；不用于暂停、翻页或结束一次发言。仅独立阅读任务可用。', {}),
+    def('reading_finish', '结束本助手的这轮共读并安排结束摘要，不结束其他伙伴的阅读，不删除书籍、聊天或笔记。仅共读任务可用；自己在普通聊天读书时无需调用，不用于结束一次发言。', {}),
 ];
-export const MAIN_READING_TOOLS = READING_TOOLS.slice(0, 3);
+export const MAIN_READING_TOOLS = READING_TOOLS.filter(t => !['reading_send_message', 'reading_finish'].includes(t.name));
 /** Persisted tool-call + frozen generation identity, never model-supplied task/actor IDs. */
 export class ReadingTools {
     constructor(readonly s: ReadingService) { }
@@ -29,10 +29,10 @@ export class ReadingTools {
                 if (ctx.signal?.aborted)
                     fail('共读已取消', 'invalid_state');
                 if (argumentErrors(d.parameters, req.arguments ?? {}).length)
-                    fail('共读参数格式不正确');
+                    fail('阅读工具参数格式不正确');
                 const args = object(req.arguments), props = object(object(d.parameters).properties);
                 if (Object.keys(args).some(k => !(k in props)))
-                    fail('包含未知共读参数');
+                    fail('包含未知阅读参数');
                 const row = (await this.s.db.execute(sql `SELECT g.id,g.agent_id,g.conversation_id,g.runtime_snapshot,t.parent_call_id FROM tool_call t JOIN generation g ON g.id=t.generation_id JOIN conversation c ON c.id=g.conversation_id WHERE t.id=${ctx.toolCallId} AND t.tool_name=${d.name} AND t.status='running' AND g.agent_id=${ctx.agentId ?? ''} AND c.agent_id=g.agent_id AND c.deleted_at IS NULL AND g.status IN ('pending','running','streaming')`)).rows[0];
                 const snapshot = row?.runtime_snapshot as RuntimeSnapshot | undefined;
                 if (!row || !snapshot?.tools?.some(t => t.name === d.name || row.parent_call_id && t.toolbox_catalog?.some(c => c.name === d.name)))
@@ -53,24 +53,24 @@ export class ReadingTools {
                 if (d.name === 'reading_read') {
                     const budget = snapshot.context_policy?.budget.inputTokens;
                     if (budget) {
-                        const prior = (await this.s.db.execute(sql `SELECT coalesce(sum(length(coalesce(t.model_result::text,t.result::text,''))),0)::int AS bytes FROM tool_call t WHERE t.generation_id=${String(row.id)}`)).rows[0];
+                        const prior = (await this.s.db.execute(sql `SELECT t.model_result,t.result FROM tool_call t WHERE t.generation_id=${String(row.id)}`)).rows;
                         const system = (await this.s.db.execute(sql `SELECT system_prompt_snapshot FROM generation WHERE id=${String(row.id)}`)).rows[0];
-                        const remaining = budget - estimateTokens(String(system?.system_prompt_snapshot ?? '')) - (snapshot.context_messages ?? []).reduce((n, m) => n + estimateMessageTokens(m), 0) - Number(prior?.bytes ?? 0) - 1024;
-                        const limit = Math.min(Number(args.limit ?? 6000), Math.floor(remaining / 2));
-                        if (limit < 100)
-                            fail('本次共读输入预算已接近上限，请结束本次生成后建立检查点', 'invalid_state');
-                        args.limit = limit;
+                        const remaining = budget - estimateTokens(String(system?.system_prompt_snapshot ?? '')) - (snapshot.context_messages ?? []).reduce((n, m) => n + estimateMessageTokens(m), 0) - prior.reduce((n,t)=>n+estimateTokens(JSON.stringify(t.model_result??t.result??'')),0) - 1024;
+                        const available = Math.floor(remaining / 2);
+                        if (available < 100)
+                            fail('本次阅读输入预算已接近上限，请在下一轮继续读取', 'invalid_state');
+                        args.limit = Math.min(Number(args.limit ?? 6000), available);
                     }
                 }
-                if ((await this.s.assertAgentEnabled(agent)).tools[d.name] === false) fail('当前伙伴未获授权使用此共读工具', 'invalid_state');
+                if ((await this.s.assertAgentEnabled(agent)).tools[d.name] === false) fail('当前伙伴未获授权使用此阅读工具', 'invalid_state');
+                const declared = snapshot.tools?.flatMap(t => [t, ...(t.toolbox_catalog ?? [])]).find(t => t.name === d.name);
                 if (d.name === 'reading_annotate' && args.visibility === undefined) {
                     // Honor the declaration frozen for this Generation: an older model was told
                     // that omitted visibility meant private, so never expose its notes on upgrade.
-                    const declared = snapshot.tools?.flatMap(t => [t, ...(t.toolbox_catalog ?? [])]).find(t => t.name === d.name);
                     const visibility = object(object(object(declared?.parameters).properties).visibility);
                     args.visibility = visibility.default === 'public' ? 'public' : 'private';
                 }
-                const result = await this.invoke(d.name, args, { user, agent, task, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id) });
+                const result = await this.invoke(d.name, args, { user, agent, task, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id), emitInvitation: d.name==='reading_start' ? declared?.description?.startsWith('邀请用户一起读书')===true : undefined });
                 return { status: 'completed' as const, result };
             });
     }
@@ -80,6 +80,7 @@ export class ReadingTools {
         task?: ReadingTask;
         operation: string;
         conversation: string;
+        emitInvitation?: boolean;
     }) {
         const { user, agent, task } = ctx, db = this.s.db;
         if (name === 'reading_list_books')
@@ -88,20 +89,29 @@ export class ReadingTools {
             const binding = (await db.execute(sql `SELECT conversation_id FROM reading_binding_v1 WHERE agent_id=${agent} AND owner_id=${user}`)).rows[0];
             if (binding?.conversation_id !== ctx.conversation || task)
                 fail('请从书房绑定的主聊天发起', 'invalid_state');
-            return this.s.createRoom(user, { book_id: text(args.book_id, 160), agent_ids: [agent], minutes: args.minutes ?? 60, operation_key: ctx.operation });
+            return this.s.createRoom(user, { book_id: text(args.book_id, 160), agent_ids: [agent], minutes: args.minutes ?? 60, operation_key: ctx.operation }, ctx.emitInvitation===false?undefined:{ agentId: agent, conversationId: ctx.conversation });
         }
-        if (name === 'reading_get_state' && !task)
-            return { tasks: (await db.execute(sql `SELECT id,room_id,status FROM reading_task_v1 WHERE owner_id=${user} AND agent_id=${agent} ORDER BY created_at DESC LIMIT 10`)).rows };
-        if (!task)
-            fail('此操作仅供隔离共读子任务使用', 'invalid_state');
-        const room = await this.s.room(user, task.room_id), bookId = String(room.book_id);
+        if (name === 'reading_get_state' && !task) {
+            if (args.book_id) {
+                const bookId=text(args.book_id,160);await this.s.assertBook(user,bookId);
+                return { book_id:bookId, progress:await this.s.progress(user,bookId,agent) };
+            }
+            return { tasks: (await db.execute(sql `SELECT id,room_id,status FROM reading_task_v1 WHERE owner_id=${user} AND agent_id=${agent} AND (${!args.task_id} OR id=${String(args.task_id ?? '')}) ORDER BY created_at DESC LIMIT 10`)).rows };
+        }
+        const room = task ? await this.s.room(user, task.room_id) : undefined;
+        if (!task && !['reading_read','reading_get_annotations','reading_annotate'].includes(name))
+            fail('此操作仅供共读任务使用', 'invalid_state');
+        if(!room&&typeof args.book_id!=='string')fail('自己读书请提供book_id，无需发起共读');
+        const bookId = room ? String(room.book_id) : text(args.book_id,160);
+        if (room && args.book_id !== undefined && args.book_id !== bookId) fail('不能在当前共读任务中切换到另一本书');
         await this.s.assertBook(user, bookId);
-        if (name === 'reading_get_state')
+        if (name === 'reading_get_state' && task && room)
             return { task_id: task.id, book_id: bookId, status: room.status, progress: await this.s.progress(user, bookId, agent), events: (await db.execute(sql `SELECT id,seq,kind,left(content,800) AS content FROM reading_event_v1 WHERE room_id=${task.room_id} AND (actor_key=${agent} OR visible_to ? ${agent} OR (actor_key=${'human:' + user} AND kind IN ('user_message','start'))) AND seq<=${task.cutoff_seq ?? Number(room.event_seq)} ORDER BY seq DESC LIMIT 20`)).rows.reverse() };
-        if (room.status !== 'active')
-            fail('共读已暂停或正在结束', 'invalid_state');
+        if (room && room.status !== 'active') fail('共读已暂停或正在结束', 'invalid_state');
         if (name === 'reading_read') {
-            const book = await this.s.book(user, bookId), current = await this.s.progress(user, bookId, agent), after = integer(args.after ?? current.current_ordinal, 0, book.paragraph_count - 1), limit = integer(args.limit ?? 6000, 1, 6000), offset = integer(args.offset ?? 0, 0, 6000);
+            const book = await this.s.book(user, bookId), current = await this.s.progress(user, bookId, agent), settings=object(current.settings), continuing=args.after===undefined&&args.offset===undefined;
+            if(continuing&&settings.read_next_ordinal===null)return{book_id:bookId,sha256:book.sha256,paragraphs:[],next_ordinal:null,next_offset:0,eof:true};
+            const after=integer(args.after ?? (continuing ? settings.read_next_ordinal ?? current.current_ordinal : current.current_ordinal),0,book.paragraph_count-1),limit=integer(args.limit??6000,1,6000),offset=integer(args.offset ?? (continuing?settings.read_next_offset??0:0),0,6000);
             let used = 0;
             const paragraphs = [];
             for (const p of book.chapters.flatMap(c => c.paragraphs).filter(p => p.ordinal >= after)) {
@@ -118,7 +128,7 @@ export class ReadingTools {
             }
             const last = paragraphs.at(-1);
             if (last)
-                await db.execute(sql `INSERT INTO reading_progress_v1(book_id,actor_key,current_ordinal,max_ordinal,settings) VALUES(${bookId},${agent},${last.ordinal},${last.ordinal},${JSON.stringify({ read_ends: Object.fromEntries(paragraphs.map(p => [p.id, p.end_offset])) })}::jsonb) ON CONFLICT(book_id,actor_key) DO UPDATE SET current_ordinal=excluded.current_ordinal,max_ordinal=greatest(reading_progress_v1.max_ordinal,excluded.max_ordinal),settings=jsonb_set(reading_progress_v1.settings,'{read_ends}',coalesce(reading_progress_v1.settings->'read_ends','{}'::jsonb)||(excluded.settings->'read_ends')),updated_at=now()`);
+                await db.execute(sql `INSERT INTO reading_progress_v1(book_id,actor_key,current_ordinal,max_ordinal,settings) VALUES(${bookId},${agent},${last.ordinal},${last.ordinal},${JSON.stringify({ read_ends: Object.fromEntries(paragraphs.map(p => [p.id, p.end_offset])), read_next_ordinal:last.complete?(last.ordinal+1<book.paragraph_count?last.ordinal+1:null):last.ordinal, read_next_offset:last.complete?0:last.end_offset })}::jsonb) ON CONFLICT(book_id,actor_key) DO UPDATE SET current_ordinal=excluded.current_ordinal,max_ordinal=greatest(reading_progress_v1.max_ordinal,excluded.max_ordinal),settings=jsonb_set(reading_progress_v1.settings||(excluded.settings-'read_ends'),'{read_ends}',(SELECT coalesce(jsonb_object_agg(k,v),'{}'::jsonb) FROM (SELECT key AS k,max(value::int) AS v FROM (SELECT * FROM jsonb_each_text(coalesce(reading_progress_v1.settings->'read_ends','{}'::jsonb)) UNION ALL SELECT * FROM jsonb_each_text(excluded.settings->'read_ends')) ends GROUP BY key) merged)),updated_at=now()`);
             return { book_id: bookId, sha256: book.sha256, paragraphs, next_ordinal: last ? (last.complete ? (last.ordinal + 1 < book.paragraph_count ? last.ordinal + 1 : null) : last.ordinal) : null, next_offset: last && !last.complete ? last.end_offset : 0, budget_limited: limit < 6000 };
         }
         if (name === 'reading_get_annotations') {
@@ -137,9 +147,9 @@ export class ReadingTools {
             const book = await this.s.book(user, bookId), p = this.s.paragraph(book, String(args.paragraph_id)), progress = await this.s.progress(user, bookId, agent);
             if (p.ordinal > Number(progress.max_ordinal) || Number(object(object(progress.settings).read_ends)[p.id] ?? -1) < Number(args.end ?? Array.from(p.text).length))
                 fail('请先读取批注所处文字；分页批注请填写已读 start/end');
-            return this.s.annotate(user, bookId, { ...args, room_id: task.room_id, operation_key: ctx.operation }, agent, task.id);
+            return this.s.annotate(user, bookId, { ...args, ...(task?{room_id:task.room_id}:{}), operation_key: ctx.operation }, agent, task?.id);
         }
-        if (name === 'reading_send_message') {
+        if (name === 'reading_send_message' && task) {
             const progress = await this.s.progress(user, bookId, agent);
             return db.transaction(async (tx) => {
                 const r = (await tx.execute(sql `SELECT status FROM reading_room_v1 WHERE id=${task.room_id} FOR UPDATE`)).rows[0];
@@ -148,8 +158,8 @@ export class ReadingTools {
                 return this.s.event(tx, task.room_id, agent, 'assistant_message', text(args.content), {}, ctx.operation, task.id, ['human'], Number(progress.max_ordinal));
             });
         }
-        if (name === 'reading_finish')
-            return this.s.control(user, task.room_id, 'finish');
+        if (name === 'reading_finish' && task)
+            return this.s.finishParticipant(user, task.id);
         return fail('工具不存在', 'not_found');
     }
 }

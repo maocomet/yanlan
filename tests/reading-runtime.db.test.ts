@@ -78,6 +78,11 @@ beforeEach(async () => {
                 return response({ content: 'CHECKPOINT_ONLY：保留虚构阅读位置和未完成讨论。' }, 'stop');
             if (prompt.includes('本轮已经冻结'))
                 return response({ content: 'SUMMARY_ONLY：一起读了虚构第一段，之后从第二段继续。' }, 'stop');
+            if((prompt.includes('自己读书测试')||prompt.includes('邀请共读测试'))&&results.length===0){
+                const name=prompt.includes('自己读书测试')?'reading_read':'reading_start';
+                if(prompt.includes('旧声明'))await t.pool.query(`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{tools}',(SELECT jsonb_agg(CASE WHEN d->>'name'='reading_start' THEN jsonb_set(d,'{description}',to_jsonb('开始读一本书，创建独立阅读任务。'::text)) ELSE d END) FROM jsonb_array_elements(runtime_snapshot->'tools') d)) WHERE id=(SELECT id FROM generation WHERE conversation_id=$1 AND status IN ('pending','running','streaming') ORDER BY created_at DESC LIMIT 1)`,[conversation]);
+                return response({tool_calls:[{index:0,id:'fictional-direct-reading',type:'function',function:{name,arguments:JSON.stringify({book_id:book,...(prompt.includes('少量')?{limit:3}:{})})}}]},'tool_calls');
+            }
             if (prompt.includes('本次工作')) {
                 let name = '', args: Record<string, unknown> = {};
                 if (results.length === 0) {
@@ -119,6 +124,10 @@ beforeEach(async () => {
                 name?: string;
             }) => d.name === 'reading_read')) {
                 const r = await privateTools.call({ generationId: wire.generation_id, agentId: agent, externalToolCallId: 'fictional-reading-bridge', toolName: 'reading_read', arguments: { after: 0 } });
+                expect(r.status).toBe('completed');
+            }
+            if(wire.messages.some((m:Wire['messages'][number])=>m.is_trigger&&String(m.content).includes('自己读书测试'))){
+                const r=await privateTools.call({generationId:wire.generation_id,agentId:agent,externalToolCallId:'fictional-solo-reading-bridge',toolName:'reading_read',arguments:{book_id:book}});
                 expect(r.status).toBe('completed');
             }
             const text = reading ? 'SUMMARY_ONLY：虚构共读子会话回应。' : '正常 Claude 主聊天。';
@@ -311,7 +320,7 @@ it('catalog, normal API declarations and child generation honor saved co-reading
  const denied=await app.inject({method:'POST',url:'/api/v1/reading/rooms',headers:{cookie},payload:{book_id:book,agent_ids:[agent],operation_key:'disabled-room-test'}});expect(denied.statusCode).toBe(409);
  await call('PUT',`/agents/${agent}/settings`,{memory:'off',tools:{reading_list_books:true,reading_start:true,reading_get_state:false,reading_read:false}});
  const on=await generate('仅开启部分共读工具');
- expect((await new GenerationRepository(t.db).findById(on))?.runtimeSnapshot.tools?.filter(t=>t.name.startsWith('reading_')).map(t=>t.name).sort()).toEqual(['reading_list_books','reading_start']);
+ expect((await new GenerationRepository(t.db).findById(on))?.runtimeSnapshot.tools?.filter(t=>t.name.startsWith('reading_')).map(t=>t.name).sort()).toEqual(['reading_annotate','reading_get_annotations','reading_list_books','reading_start']);
  const room=await start(),runner=getReadingRunner(app)!,work=await runner.claim();expect(work).toBeDefined();
  const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
  const id=await runner.prepare(task,work!);expect(id).toBeDefined();
@@ -326,4 +335,46 @@ it('an older frozen tool declaration keeps omitted AI notes private after an upg
     const notes=(await t.pool.query('SELECT visibility FROM reading_annotation_v1 WHERE room_id=$1',[room])).rows;
     expect(notes).toHaveLength(1);expect(notes[0].visibility).toEqual([agent]);
     expect(await new ReadingService(t.db,true).annotations(user,book)).toHaveLength(0);
+});
+
+it('normal API reads books directly without creating a reading task or changing the parent Epoch',async()=>{
+    const before=await currentEpoch(t.db,conversation),id=await generate('自己读书测试');
+    expect((await new GenerationRepository(t.db).findById(id))?.status).toBe('completed');
+    expect((await t.pool.query('SELECT tool_name,status FROM tool_call WHERE generation_id=$1',[id])).rows).toEqual([{tool_name:'reading_read',status:'completed'}]);
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_task_v1')).rows[0].n).toBe(0);
+    expect(await currentEpoch(t.db,conversation)).toEqual(before);
+    expect(JSON.stringify(wires.at(-1)?.messages)).toContain('BOOK_PRIVATE');
+});
+it('an ordinary API invitation is durable and does not become an extra user trigger',async()=>{
+    await generate('邀请共读测试');
+    const messages=(await call('GET',`/conversations/${conversation}/messages`)).messages;
+    const card=messages.find((m:{source_event?:{kind:string}})=>m.source_event?.kind==='reading_invitation');
+    expect(card).toMatchObject({role:'assistant',source_event:{book_id:book}});
+    expect((await call('GET',`/reading/rooms/${card.source_event.room_id}`)).room.book_id).toBe(book);
+    expect((await t.pool.query("SELECT count(*)::int n FROM message WHERE role='user'")).rows[0].n).toBe(1);
+    await generate('邀请之后继续聊天');
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_room_v1')).rows[0].n).toBe(1);
+});
+it('ClaudeP reads through the same authorized bridge directly without forking a co-reading Session',async()=>{
+    const config=await new ExternalRuntimeConfigRepository(t.db).create({name:'fictional-solo-worker',baseUrl:'http://fixture.invalid',authTokenRef:'fictional'});
+    await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'external',external_runtime_config_id:config.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true,context_window_mode:'manual',context_window_tokens:200000}});
+    const id=await generate('自己读书测试');
+    expect((await new GenerationRepository(t.db).findById(id))?.status).toBe('completed');
+    expect((await t.pool.query("SELECT status FROM tool_call WHERE generation_id=$1 AND tool_name='reading_read'",[id])).rows[0]?.status).toBe('completed');
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_task_v1')).rows[0].n).toBe(0);
+    expect(wires.some(w=>w.params?.cc_session?.mode==='fork')).toBe(false);
+});
+
+it('requesting a tiny reading page is not mistaken for an exhausted context budget',async()=>{
+    const id=await generate('自己读书测试·少量');
+    const calls=(await t.pool.query("SELECT status,result FROM tool_call WHERE generation_id=$1 AND tool_name='reading_read'",[id])).rows;
+    expect(calls).toHaveLength(1);expect(calls[0].status).toBe('completed');
+    expect(calls[0].result.paragraphs[0].text).toBe('BOO');
+    expect(calls[0].result.next_offset).toBe(3);
+});
+
+it('an older frozen reading-start declaration does not unexpectedly send a new invitation card',async()=>{
+    await generate('邀请共读测试·旧声明');
+    expect((await t.pool.query('SELECT count(*)::int n FROM reading_room_v1')).rows[0].n).toBe(1);
+    expect((await t.pool.query("SELECT count(*)::int n FROM message WHERE source_event->>'kind'='reading_invitation'")).rows[0].n).toBe(0);
 });
