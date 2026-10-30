@@ -2023,7 +2023,7 @@
         if(data.pending_count){const entry=root.querySelector('[data-action="memory"], [data-action="zone"][data-id="lake"]');if(entry){const badge=document.createElement('small');badge.textContent=' · 待审核 '+data.pending_count;entry.append(badge);}}
       }).catch(()=>undefined);
     }
-    if(['reading','reading-settings','reading-reader'].includes(route.page)){const target=root.querySelector('[data-reading-root]'),host={api,ui};if(!window.YanlanReading)throw Error('书房尚未加载，请刷新');if(route.page==='reading')await window.YanlanReading.shelf(target,host);if(route.page==='reading-settings')await window.YanlanReading.settings(target,host);if(route.page==='reading-reader')await window.YanlanReading.reader(target,route,host);}
+    if(['reading','reading-settings','reading-bindings','reading-select','reading-reader'].includes(route.page)){const target=root.querySelector('[data-reading-root]'),host={api,ui};if(!window.YanlanReading)throw Error('书房尚未加载，请刷新');if(route.page==='reading')await window.YanlanReading.shelf(target,host);if(route.page==='reading-settings')await window.YanlanReading.settings(target,host);if(route.page==='reading-bindings')await window.YanlanReading.bindings(target,host);if(route.page==='reading-select')await window.YanlanReading.selectBinding(target,route,host);if(route.page==='reading-reader')await window.YanlanReading.reader(target,route,host);}
     if (["skills","skill-detail","partner-skills"].includes(route.page)) {
       const target=root.querySelector('[data-skills-root]');
       if(!window.YanlanSkills)throw new Error("Skill 界面未加载，请重新打开页面");
