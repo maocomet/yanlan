@@ -233,7 +233,9 @@ export class GenerationLifecycleSink {
     for(const e of events){this.deps.bus.publish(generationId,{id:e.seq,event:e.eventType as ChatEventType,data:e.payload as ChatEventPayloadMap[ChatEventType]});this.publishedWakeSeq=e.seq;}
   }
   private async wakeFields(client:import('../db/db.js').DbClient){
-    const wake=(this.deps.gen.runtimeSnapshot as RuntimeSnapshot).wakeup;if(!wake)return{};
+    const snapshot=this.deps.gen.runtimeSnapshot as RuntimeSnapshot;
+    if(snapshot.reading?.sharedConversation)return{hidden:true,sourceEvent:{kind:'reading_internal',task_id:snapshot.reading.taskId}};
+    const wake=snapshot.wakeup;if(!wake)return{};
     const r=(await client.execute(sql`SELECT decision,status,cancel_requested FROM wakeup_run_v1 WHERE id=${wake.runId}`)).rows[0];
     return{hidden:r?.decision!=='send'||r.cancel_requested===true,sourceEvent:{kind:'wakeup_trigger',wakeup_run_id:wake.runId,name:wake.name}};
   }

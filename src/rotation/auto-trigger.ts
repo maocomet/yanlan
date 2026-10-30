@@ -8,9 +8,9 @@ import {conversationTitles} from '../chat/conversation-title.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import {ulid} from '../types/ulid.js';
 
-export const AUTO_THRESHOLD=100000;
-export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.min(AUTO_THRESHOLD,Math.floor(budget.inputTokens*.8)));}
-export interface AutoObservation {generation_id:string;epoch_key:string;tokens:number;threshold:number;default_threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
+export const DEFAULT_MESSAGE_INTERVAL=230;
+export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.floor(budget.inputTokens*.8));}
+export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -19,6 +19,12 @@ export async function measureContext(service:RotationService,conversationId:stri
  const row=await new GenerationRepository(service.db).findById(gen.id);if(!row)return null;
  const snap=row.runtimeSnapshot as RuntimeSnapshot,epoch=await currentEpoch(service.db,conversationId);
  const rounds=await history(service.db).build(conversationId,undefined,await epochTriggerIds(service.db,conversationId));
+ const config=await service.config(row.agentId!);
+ const messageIds=[...new Set(rounds.filter(r=>r.status==='completed').flatMap(r=>r.visibleMessageIds??[]))];
+ const retained=new Set(epoch?.basis_message_ids??[]);
+ const eligible=messageIds.length?(await service.db.execute<{id:string;conversation_seq:number;role:string}>(sql`SELECT id,conversation_seq,role FROM message WHERE conversation_id=${conversationId} AND id IN (${sql.join(messageIds.map(id=>sql`${id}`),sql`,`)}) AND deleted_at IS NULL AND NOT hidden AND role IN ('user','assistant')`)).rows:[];
+ const messageCount=eligible.filter(m=>!epoch||retained.has(m.id)||m.conversation_seq>epoch.boundary_user_seq).length;
+ const messageInterval=config.message_interval??DEFAULT_MESSAGE_INTERVAL;
  const savedBudget=snap.context_policy?.budget;
  const budget=savedBudget&&savedBudget.source!=='conservative-fallback'?savedBudget:resolveContextBudget({baseUrl:snap.base_url,runtimeType:snap.runtime_type,model:snap.model,params:snap.params??{},capabilities:snap.capabilities??{},tools:snap.tools??[]});
  let safeBudget=budget,unavailable=false;
@@ -30,24 +36,29 @@ export async function measureContext(service:RotationService,conversationId:stri
  const native=snap.runtime_type==='external'&&(snap.context_epoch_id??null)===(epoch?.id??null)&&sample?.source==='claude-message-usage'&&Number.isSafeInteger(sample.input_tokens)&&Number(sample.input_tokens)>0&&Number.isSafeInteger(sample.output_tokens)&&Number(sample.output_tokens)>=0&&Number.isSafeInteger(Number(sample.input_tokens)+Number(sample.output_tokens));
  const usage=snap.runtime_type==='external'&&!native?await new GenerationUsageRepository(service.db).getByGeneration(row.id):undefined;
  const tokens=native?Number(sample!.input_tokens)+Number(sample!.output_tokens):estimate;
- return{window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),default_threshold:AUTO_THRESHOLD,source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
+ const threshold=rotationThreshold(safeBudget);
+ const triggerReason=messageCount>=messageInterval?'message_count' as const:tokens>=threshold?'context_window' as const:undefined;
+ return{latest_user_seq:Math.max(0,...eligible.filter(m=>m.role==='user').map(m=>m.conversation_seq)),message_count:messageCount,message_interval:messageInterval,...(triggerReason?{trigger_reason:triggerReason}:{}),window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
 }
 export async function observeCompleted(service:RotationService,generationId:string):Promise<void>{
  const g=await new GenerationRepository(service.db).findById(generationId);if(!g||g.status!=='completed'||!g.agentId)return;
+ const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;if(reading&&!(await service.db.execute(sql`SELECT id FROM reading_task_v1 WHERE id=${reading.taskId} AND status='delivered' AND summary_generation_id=${g.id}`)).rows.length)return;
  const conv=await new ConversationRepository(service.db).findById(g.conversationId);if(!conv||conv.internalTaskId||conv.deletedAt)return;
  const c=await service.config(g.agentId);if(c.conversation_id!==conv.id)return;
  const observation=await measureContext(service,conv.id);if(!observation||observation.generation_id!==g.id)return;
  await service.db.transaction(async db=>{
   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${g.agentId} FOR UPDATE`);
   const saved=await service.config(g.agentId!,db);if(saved.conversation_id!==conv.id||saved.binding_revision!==c.binding_revision)return;
+  if((saved.message_interval??DEFAULT_MESSAGE_INTERVAL)!==observation.message_interval)return;
   await new ConversationRepository(db).lockById(conv.id);
   const epoch=await currentEpoch(db,conv.id);if((epoch?.id??'initial')!==observation.epoch_key)return;
   // No background fork while normal output/session capture is still active.
   if((await db.execute(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length)return;
   await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
-  if(observation.blocked_reason||!saved.auto_enabled||observation.tokens<observation.threshold)return;
-  const upper=Number((await db.execute(sql`SELECT max(m.conversation_seq)::int AS n FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=${g.id} AND l.is_trigger`)).rows[0]?.n??0);
-  if(upper<=Number(epoch?.boundary_user_seq??0))return;
+  if(observation.blocked_reason||!saved.auto_enabled||!observation.trigger_reason)return;
+  const upper=observation.latest_user_seq;
+  const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
+  if(upper<=Number(epoch?.boundary_user_seq??0)&&!wake&&!reading)return;
   let valid;try{valid=await service.validate(g.agentId!,saved,db);}catch{observation.blocked_reason='configuration_unavailable';await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);return;}
   const title=(await conversationTitles(db,(await new UserAccountRepository(db).getPrimary())?.id,[conv]))[0]!.title||'新的一页';
   const snapshot={auto_v1:true,binding_revision:saved.binding_revision,skill:valid.skill,conversation_title:title,runtime_identity:runtimeIdentity(valid.runtime),model:valid.runtime.model,upper_user_seq:upper,previous_boundary:epoch?.boundary_user_seq??0,created_epoch:epoch?.id??null,trigger_generation_id:g.id,observation};

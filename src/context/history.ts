@@ -63,6 +63,7 @@ export class HistoryBuilder {
       const partsByMessage = await this.loadPartsByMessage(g.id);
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
       const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;
+      if(reading?.sharedConversation&&reading.kind==='finish')continue;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
       const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));
       const recall=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall;
@@ -83,7 +84,7 @@ export class HistoryBuilder {
           };
           return l.messageId===lastTrigger&&reference?{...withMemoryReference(base,reference),recallReferences}:base;
         });
-      if(reading){const trigger=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='reading-trigger:'+reading.workId);if(trigger)messages.unshift({...structuredClone(trigger),isTrigger:true,seqInGeneration:0});}
+      if(reading){const trigger=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='reading-trigger:'+reading.workId);if(trigger)messages.unshift({...structuredClone(trigger),recallReferences,sourceContent:trigger.content,isTrigger:true,seqInGeneration:0});}
       if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});}
       const storedCalls=(await this.deps.toolCalls?.listByGeneration(g.id))?.filter(c=>!c.parentCallId);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
@@ -100,12 +101,12 @@ export class HistoryBuilder {
       if(hiddenWake&&transcript)transcript.pieces=transcript.pieces.filter(p=>p.role==='tool'||p.toolCalls.length>0).map(p=>p.role==='assistant'?{...p,content:''}:p);
       if(transcript?.schemaVersion===1&&transcript.pieces.length){
         const trigger=messages.findLast(m=>m.isTrigger);
-        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId),createdAt:g.createdAt.toISOString(),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
-      }else rounds.push({...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId), createdAt:g.createdAt.toISOString(),status:g.status,generationId: g.id, messages });
+        if(trigger){Object.assign(trigger,{historyAfter:transcript.pieces});rounds.push({...(reading?.sharedConversation?{sharedReading:true,readingTaskId:reading.taskId,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id}:{}),...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId),createdAt:g.createdAt.toISOString(),status:g.status,generationId:g.id,messages:messages.filter(m=>m.role!=='assistant')});}
+      }else rounds.push({...(reading?.sharedConversation?{sharedReading:true,readingTaskId:reading.taskId,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id}:{}),...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId), createdAt:g.createdAt.toISOString(),status:g.status,generationId: g.id, messages });
     }
     if(this.deps.client){
-      const summaries=(await this.deps.client.execute<{id:string;content:string;conversation_seq:number;created_at:Date}>(sql`SELECT m.id,m.content,m.conversation_seq,m.created_at FROM message m JOIN conversation c ON c.id=m.conversation_id LEFT JOIN context_epoch_v1 e ON e.id=c.current_epoch_id WHERE m.conversation_id=${conversationId} AND m.source_event->>'kind'='reading_summary' AND m.role='assistant' AND m.deleted_at IS NULL AND NOT m.hidden AND (e.id IS NULL OR m.conversation_seq>e.boundary_user_seq OR e.basis_message_ids ? m.id) ORDER BY m.conversation_seq`)).rows;
-      for(const m of summaries)rounds.push({generationId:'reading-summary:'+m.id,createdAt:new Date(m.created_at).toISOString(),readingSummary:{messageId:m.id,seq:m.conversation_seq},visibleMessageIds:[m.id],status:'completed',messages:[{messageId:m.id,role:'assistant',content:m.content,isTrigger:false,seqInGeneration:0}]});
+      const summaries=(await this.deps.client.execute<{id:string;content:string;conversation_seq:number;created_at:Date;task_id:string}>(sql`SELECT m.id,m.content,m.conversation_seq,m.created_at,m.source_event->>'task_id' AS task_id FROM message m JOIN conversation c ON c.id=m.conversation_id LEFT JOIN context_epoch_v1 e ON e.id=c.current_epoch_id WHERE m.conversation_id=${conversationId} AND m.source_event->>'kind'='reading_summary' AND m.role='assistant' AND m.deleted_at IS NULL AND NOT m.hidden AND (e.id IS NULL OR m.conversation_seq>e.boundary_user_seq OR e.basis_message_ids ? m.id) ORDER BY m.conversation_seq`)).rows;
+      for(const m of summaries)rounds.push({generationId:'reading-summary:'+m.id,createdAt:new Date(m.created_at).toISOString(),readingSummary:{messageId:m.id,seq:m.conversation_seq},readingTaskId:m.task_id,visibleMessageIds:[m.id],status:'completed',messages:[{messageId:m.id,role:'assistant',content:m.content,isTrigger:false,seqInGeneration:0}]});
       rounds.sort((a,b)=>(a.createdAt??'').localeCompare(b.createdAt??''));
     }
     return rounds;

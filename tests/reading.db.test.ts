@@ -46,7 +46,7 @@ it('binding enforces partner ownership and CAS; active tasks freeze original tar
     expect((await t.pool.query('SELECT parent_conversation_id FROM reading_task_v1 WHERE room_id=$1', [room.id])).rows[0].parent_conversation_id).toBe(ca);
     expect((await s.settings(user)).agents.find(x => x.id === a)?.conversation_id).toBe(other);
 });
-it('private annotations, spoiler boundary, explicit send and repeated finish remain isolated and idempotent', async () => {
+it('private annotations, shared visibility, explicit send and repeated finish remain isolated and idempotent', async () => {
     for (const [agent, conv] of [[a, ca], [b, cb]]) {
         await s.bind(user, agent, { revision: 0, conversation_id: conv });
         await s.grant(user, book, agent, true);
@@ -121,8 +121,8 @@ it('AI reading notes default to all room participants and private choices remain
         const note=await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,kind,content:kind==='comment'?'虚构共享笔记':'',operation_key:'default-ai-'+kind},a,task);
         expect(note.visibility).toEqual(expect.arrayContaining([a,b,'human']));expect(note.visibility).toHaveLength(3);notes.push(note);
     }
-    // Sharing never bypasses the existing spoiler boundary.
-    expect(await s.annotations(user,book)).toHaveLength(0);
+    // Shared notes are visible regardless of reading progress; private scopes remain protected.
+    expect(await s.annotations(user,book)).toHaveLength(3);
     await s.saveProgress(user,book,{ordinal:p.ordinal});
     expect((await s.annotations(user,book)).map(n=>n.id).sort()).toEqual(notes.map(n=>n.id).sort());
     expect(await s.annotations(user,book,b)).toHaveLength(3);
@@ -204,4 +204,10 @@ it('replying to an older visible note does not depend on the first fifty notes',
     expect((await s.annotations(user,book)).some(n=>n.id===newest.id)).toBe(false);
     expect(await s.annotate(user,book,{...base,reply_to:newest.id,operation_key:'reply-outside-page'})).toMatchObject({reply_to:newest.id});
     await expect(s.annotate(user,book,{...base,reply_to:first.id,operation_key:'foreign-note-reply'},a)).rejects.toMatchObject({code:'not_found'});
+});
+
+it('shared replies and notes are visible ahead of the user progress, private content stays hidden',async()=>{
+    await s.bind(user,a,{conversation_id:ca,revision:0});const room=String((await s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'no-spoiler-filter'})).id);
+    await s.db.transaction(async db=>{await s.event(db,room,a,'assistant_message','虚构超前回复',{},'ahead-public',null,['human'],9999);await s.event(db,room,a,'assistant_message','虚构私密回复',{},'ahead-private',null,[a],9999);});
+    const events=await s.events(user,room);expect(events.some(e=>e.content==='虚构超前回复')).toBe(true);expect(events.some(e=>e.content==='虚构私密回复')).toBe(false);
 });

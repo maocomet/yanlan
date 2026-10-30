@@ -8,7 +8,7 @@ import type{ExternalGenerateRequest}from'../src/external/protocol.js';
 import type{FrozenCcSessionPlan}from'../src/cc-worker/session-coordinator.js';
 import{it,expect,vi}from'vitest';import{mkdtemp,rm}from'node:fs/promises';
 import{createTestDb,resolveTestDatabaseUrl}from'./helpers/test-db.js';import{buildApp}from'../src/server/app.js';import{loadConfig}from'../src/config/load.js';import{RuntimeRegistry}from'../src/runtime/registry.js';import{ExternalRuntimeChatRuntime}from'../src/runtime/external-adapter-runtime.js';
-import{UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ConversationRepository,ExternalRuntimeConfigRepository,RuntimeConfigRepository,CcSessionBindingRepository,GenerationRepository}from'../src/repository/index.js';
+import{UserAccountRepository,DeviceSessionRepository,ActorRepository,AgentProfileRepository,ConversationRepository,ExternalRuntimeConfigRepository,RuntimeConfigRepository,CcSessionBindingRepository,GenerationRepository,MessageRepository,GenerationMessageLinkRepository}from'../src/repository/index.js';
 import{DeviceSessionService}from'../src/auth/device-session.js';import{ManagedMemoryService}from'../src/managed-memory/service.js';import{CcSessionCoordinator}from'../src/cc-worker/session-coordinator.js';import{TransactionManager}from'../src/db/db.js';import{selectCcPromptMessages}from'../src/cc-worker/server.js';
 it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance isolates parent and records safe fork or explicit rebuild (mode=%s)',async(mode)=>{
  const unsafe=mode==='unsafe',rebuild=mode!=='fork';
@@ -36,8 +36,15 @@ it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance iso
  try{
   const generate=async(text:string)=>{const msg=(await call('POST',`/conversations/${conv.id}/messages`,{content:text})).message;const created=(await call('POST',`/conversations/${conv.id}/generations`,{message_ids:[msg.id]})).generation;await expect.poll(async()=>(await new GenerationRepository(t.db).findById(created.generation_id))?.status,{timeout:10000}).toBe('completed');return created;};
   const skills=new SkillService(t.db),skill=(await skills.install(user.id,packageFiles([{path:'SKILL.md',data:Buffer.from('---\nname: auto-cc-fictional\ndescription: fictional\n---\nfictional skill core')}]),{},'fixture','127.0.0.1')).skill;
-  await skills.grant(user.id,actor.id,skill.id,true,'fixture','127.0.0.1');const service=new (await import('../src/rotation/service.js')).RotationService(t.db,skills,memory);await service.save(actor.id,{conversation_id:conv.id,skill_id:skill.id,auto_enabled:true});
-  await generate('猫'.repeat(101000));
+  await skills.grant(user.id,actor.id,skill.id,true,'fixture','127.0.0.1');const service=new (await import('../src/rotation/service.js')).RotationService(t.db,skills,memory);await service.save(actor.id,{conversation_id:conv.id,skill_id:skill.id,auto_enabled:true,message_interval:31});
+  const messages=new MessageRepository(t.db),links=new GenerationMessageLinkRepository(t.db);
+  for(let i=0;i<15;i++){
+   const u=await messages.create({conversationId:conv.id,conversationSeq:await messages.nextConversationSeq(conv.id),role:'user',authorKind:'user',content:'fictional earlier question '+i});
+   const a=await messages.create({conversationId:conv.id,conversationSeq:await messages.nextConversationSeq(conv.id),role:'assistant',authorKind:'ai',content:'fictional earlier answer',status:'complete'});
+   const g=await new GenerationRepository(t.db).create({conversationId:conv.id,agentId:actor.id,status:'completed',runtimeSnapshot:{runtime_type:'external',model:'claude-opus-5-5',params:{},capabilities:{}},systemPromptSnapshot:'',createdAt:new Date(),finishedAt:new Date()});
+   for(const [n,m]of[u,a].entries())await links.create({generationId:g.id,messageId:m.id,direction:n?'output':'input',seqInGeneration:n+1,roleSnapshot:n?'assistant':'user',contentSnapshot:m.content,isTrigger:!n});
+  }
+  await generate('猫'.repeat(1000));
   await vi.waitFor(async()=>expect((await t.pool.query("SELECT id FROM rotation_task_v1 WHERE mode='auto'")).rows.length).toBe(1));
   if(unsafe)await t.pool.query('UPDATE cc_session_binding SET config_hash=$1 WHERE conversation_id=$2',['fictional-changed-config',conv.id]);
   if(mode==='recovery'){await generate('fictional-later-chat-outside-frozen-range');await t.pool.query("UPDATE rotation_task_v1 SET snapshot=snapshot||'{\"recovery_frozen_replay\":true}'::jsonb WHERE mode='auto'");}
@@ -51,7 +58,7 @@ it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance iso
   expect(child.captured_session_id).not.toBe(before!.ccSessionId);if(!rebuild)expect(child.requested_session_id).toBe(before!.ccSessionId);
   expect(await new CcSessionBindingRepository(t.db).findByConversation(conv.id)).toEqual(before);
   const prompt=selectCcPromptMessages(maintenance.messages,rebuild?{mode:'new'}:{mode:'fork',sessionId:before!.ccSessionId!});
-  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(100000)))).toBe(rebuild);
+  expect(prompt.some(m=>String(m.content).includes('猫'.repeat(1000)))).toBe(rebuild);
   expect(prompt.some(m=>String(m.content).includes('fictional-later-chat-outside-frozen-range'))).toBe(false);
   expect(prompt.at(-1)?.content).toContain('无需再次询问猫猫是否开始');expect(prompt.at(-1)?.content).toContain('可以零提案正常结束');expect(prompt.at(-1)?.content).toContain('fictional skill core');
   expect(await skills.resource(user.id,skill.id,'SKILL.md')).toBe(originalSkill);

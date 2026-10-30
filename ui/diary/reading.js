@@ -290,7 +290,7 @@
             if(room){const visibility=choice(appearance,'批注可见',[['private','仅自己'],['shared','共读伙伴']],noteVisibility);visibility.onchange=()=>{noteVisibility=visibility.value;};}
             for(const f of [minutes,idle,calls,random]) f.disabled=!!room;
             if(room) {
-                for(const t of room.tasks.filter(t=>t.failed_work_id)) { const retry=button(t.name+' · 重试',()=>void busy(retry,feedback,async()=>{await host.api(path+'/tasks/'+enc(t.id)+'/retry',{method:'POST',body:{work_id:t.failed_work_id,confirm_cost:true,operation_key:crypto.randomUUID()}});await refresh();closePopover();}));box.append(retry); }
+                for(const t of room.tasks.filter(t=>t.failed_work_id&&['error','closing'].includes(t.status))) { const retry=button(t.name+' · 重试',()=>void busy(retry,feedback,async()=>{await host.api(path+'/tasks/'+enc(t.id)+'/retry',{method:'POST',body:{work_id:t.failed_work_id,confirm_cost:true,operation_key:crypto.randomUUID()}});await refresh();closePopover();}));box.append(retry); }
             }
             const done=icon('完成设置',drawings.check,()=>{
                 const value={minutes:Number(minutes.value),idle_minutes:Number(idle.value),max_calls:Number(calls.value),random_enabled:random.checked};
@@ -325,7 +325,8 @@
         function updateRoom() {
             const active=room?.room.status==='active'; end.disabled=!room||['finished','closing'].includes(room.room.status);pause.disabled=!room||!['active','paused'].includes(room.room.status);
             const paused=room?.room.status==='paused';pause.setAttribute('aria-label',paused?'继续共读':'暂停共读');pause.querySelector('path').setAttribute('d',paused?drawings.play:drawings.pause);
-            input.disabled=send.disabled=!active; input.placeholder=active?'说给同行的伙伴听…':room?.room.status==='paused'?'本轮已暂停':room?'本轮已结束':'邀请伙伴一起共读';plus.disabled=!!room&&!active;
+            const canReceive=active&&room.tasks.some(t=>['queued','active'].includes(t.status));
+            input.disabled=send.disabled=!canReceive; input.placeholder=active&&!canReceive?'伙伴暂不可回复，请查看共读状态':active?'说给同行的伙伴听…':room?.room.status==='paused'?'本轮已暂停':room?'本轮已结束':'邀请伙伴一起共读';plus.disabled=!!room&&!active;
         }
         // Paragraph IDs and Unicode offsets are the only durable reading anchors, never screen/page numbers.
         function rangeAt(p, offset) {

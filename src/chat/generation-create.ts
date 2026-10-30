@@ -1,3 +1,4 @@
+import {hasPendingUserSend} from './pending-send.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
@@ -313,6 +314,8 @@ export class GenerationCreateService {
     return result;
   }
 
+  async createReading(conversationId:string,reading:NonNullable<GenerationCreateInput['reading']>){return this.createNormal({conversationId,reading});}
+
   async createWakeup(conversationId:string,wakeup:WakeupTrigger){return this.createNormal({conversationId,wakeup});}
 
   async create(input: GenerationCreateInput): Promise<GenerationCreateResult> {
@@ -332,7 +335,7 @@ export class GenerationCreateService {
         providerModelRepo:new ProviderModelRepository(client),assembler:this.deps.assembler.withClient(client),executor:undefined});
       return nested.createPrepared(input);
     });
-    if(!input.wakeup&&this.deps.executor)try{await this.deps.executor(result.generationId);}catch{this.deps.log?.warn?.('Generation scheduling failed after durable creation');}
+    if(!input.wakeup&&!input.reading&&this.deps.executor)try{await this.deps.executor(result.generationId);}catch{this.deps.log?.warn?.('Generation scheduling failed after durable creation');}
     return result;
   }
   private async createPrepared(input: GenerationCreateInput): Promise<GenerationCreateResult> {
@@ -350,6 +353,12 @@ export class GenerationCreateService {
 
     if(input.wakeup){const r=(await this.deps.contextClient!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${input.wakeup.runId} AND conversation_id=${input.conversationId} AND agent_id=${conv.agentId} AND status='running' AND generation_id IS NULL AND NOT cancel_requested AND lease_until>now() FOR UPDATE`)).rows[0];if(!r)throw new AppError('invalid_state',{message:'wakeup lease unavailable'});}
 
+    if(input.reading){
+      const r=input.reading;
+      const valid=(await this.deps.contextClient!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN reading_task_v1 t ON t.id=w.task_id JOIN reading_room_v1 r ON r.id=t.room_id WHERE w.id=${r.workId} AND t.id=${r.taskId} AND w.status='running' AND w.lease_token=${r.leaseToken} AND w.lease_until>now() AND w.generation_id IS NULL AND t.parent_conversation_id=${conv.id} AND t.agent_id=${conv.agentId} AND t.status IN ('queued','active','closing') AND r.status IN ('active','closing') AND (r.status='active' OR ${r.kind==='finish'}) FOR UPDATE OF w,t`)).rows.length;
+      if(!valid)throw new AppError('invalid_state',{message:'共读执行租约或绑定已失效'});
+      if(await hasPendingUserSend(this.deps.contextClient!,conv.id))throw new AppError('generation_in_progress',{message:'主聊天有待处理的发送，共读暂缓'});
+    }
     // 2. message_ids 语义（5.3 Review）：显式空数组 `[]` → 409，禁止静默退回自动模式。
     if (input.triggerMessageIds !== undefined && input.triggerMessageIds.length === 0) {
       throw new AppError('invalid_state', {
@@ -388,7 +397,8 @@ export class GenerationCreateService {
     // Execution still requires the persisted, leased wakeup run in registerWakeupTools.
     const keepWakeupDecision=input.wakeup!==undefined || (resolvedTools.some(t=>t.name==='wakeup_decide') && this.deps.contextClient!==undefined &&
       (await this.deps.contextClient.execute(sql`SELECT id FROM wakeup_plan_v1 WHERE conversation_id=${input.conversationId} AND agent_id=${conv.agentId} AND enabled AND deleted_at IS NULL LIMIT 1`)).rows.length>0);
-    const toolDeclarations=resolvedTools.filter(t=>t.name!=='wakeup_decide'||keepWakeupDecision);
+    const identityToolDeclarations=resolvedTools.filter(t=>t.name!=='wakeup_decide'||keepWakeupDecision);
+    const toolDeclarations=input.reading?.tools??identityToolDeclarations;
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
@@ -396,7 +406,7 @@ export class GenerationCreateService {
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
-      ...(input.wakeup?{internalTrigger:wakeupMessage(input.wakeup)}:{}),
+      ...(input.wakeup?{internalTrigger:wakeupMessage(input.wakeup)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
@@ -407,7 +417,7 @@ export class GenerationCreateService {
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
     // 非空显式 message_ids 过滤后为空同样落到这里。
-    if (!input.wakeup&&assembled.triggerMessageIds.length === 0) {
+    if (!input.wakeup&&!input.reading&&assembled.triggerMessageIds.length === 0) {
       throw new AppError('invalid_state', {
         message: 'no unanswered user messages to answer',
         userMessage: '没有待答复的用户消息，无法创建生成',
@@ -455,11 +465,12 @@ export class GenerationCreateService {
         model: runtimeConfig.model,
         systemPrompt: assembled.systemPrompt,
         // Per-run wakeup control is enforced by its executor, not a persona/tool-authority change.
-        tools: toolDeclarations.filter(tool=>tool.name!=='wakeup_decide'),
+        tools: identityToolDeclarations.filter(tool=>tool.name!=='wakeup_decide'),
         capabilities: runtimeConfig.capabilities,
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });
       ccPlan = planCcSession(ccBinding, configHash, input.forkedFromCcSessionId);
+      if(input.reading&&ccPlan.mode==='fork')ccPlan={mode:'new',configHash,clearActiveSession:true,rebuildReason:'configuration_changed'};
       if(epoch && ccBinding?.contextEpochId!==epoch.id)ccPlan={mode:'new',configHash,clearActiveSession:true,rebuildReason:'context_epoch_changed'};
       if(ccPlan.clearActiveSession&&ccBinding?.forkedFromConversationId&&!ccBinding.ccSessionId){
         throw new AppError('invalid_state',{message:'Fork source configuration or epoch has changed',userMessage:'源会话配置或上下文周期已变化；请先在源会话发送一条消息，再创建分叉，避免遗漏历史。'});
@@ -493,6 +504,7 @@ export class GenerationCreateService {
     });
 
     if(input.wakeup){runtimeSnapshot.wakeup={...input.wakeup,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${input.wakeup.runId}`);}
+    if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
     runtimeSnapshot.context_policy={...(ccPlan?.clearActiveSession?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init.legacy,runtimeContextMode:ccPlan&&ccPlan.mode!=='new'?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
@@ -515,7 +527,7 @@ export class GenerationCreateService {
       await this.deps.tx.tx(async (client) => {
         const lockedConv=await new ConversationRepository(client).lockById(input.conversationId);
         if(!lockedConv || lockedConv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
-        for(const m of assembled.messages.filter(m=>m.isTrigger&&!m.messageId.startsWith('wakeup:'))) {
+        for(const m of assembled.messages.filter(m=>m.isTrigger&&!m.messageId.startsWith('wakeup:')&&!m.messageId.startsWith('reading-trigger:'))) {
           const current=await new MessageRepository(client).findById(m.messageId);
           if(!current || current.content!==m.content)throw new AppError('version_conflict',{message:'trigger edited while assembling'});
         }
@@ -567,7 +579,7 @@ export class GenerationCreateService {
         let seq = 0;
         if(input.wakeup)await client.execute(sql`UPDATE wakeup_run_v1 SET generation_id=${generationId} WHERE id=${input.wakeup.runId} AND status='running'`);
         for (const m of assembled.messages) {
-          if(m.messageId.startsWith('wakeup:'))continue;
+          if(m.messageId.startsWith('wakeup:')||m.messageId.startsWith('reading-trigger:'))continue;
           seq += 1;
           await linkRepo.create({
             id: ulid(),
@@ -581,6 +593,7 @@ export class GenerationCreateService {
           });
         }
 
+        if(input.reading){const r=input.reading;await client.execute(sql`UPDATE reading_work_v1 SET generation_id=${generationId},outbound_started_at=now() WHERE id=${r.workId} AND status='running' AND lease_token=${r.leaseToken}`);await client.execute(sql`UPDATE reading_task_v1 SET status=CASE WHEN status='closing' THEN status ELSE 'active' END,model_calls=model_calls+1,updated_at=now() WHERE id=${r.taskId}`);}
         if(runtimeConfig.runtimeType!=='external') {
           for(const mid of assembled.triggerMessageIds)await selectTurn(client,mid,generationId);
         }

@@ -1063,7 +1063,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
-      beforeNormal:async(conversationId)=>{await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
+      beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,
       conversationRepo,
       generationRepo,
@@ -1118,7 +1118,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           })
         : undefined;
     // 5.6 retry：复用原 Generation 快照创建子 Generation（executor 缺省同上，commit 后调度）。
-    if(lifecycle&&reading.enabled){readingRunner=new ReadingRunner(reading,{create:generationCreateService,lifecycle,assembler,memory:managedMemory,resolveTools,notify:()=>syncNotifier.bump()});(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]=readingRunner;if(config.nodeEnv!=='test')readingRunner.start();app.addHook('onClose',()=>readingRunner!.close());}
+    if(lifecycle&&reading.enabled){readingRunner=new ReadingRunner(reading,{create:generationCreateService,lifecycle,assembler,memory:managedMemory,resolveTools,notify:()=>syncNotifier.bump(),onDelivered:async cid=>{const row=(await opts.db!.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${cid} AND status='completed' ORDER BY created_at DESC,id DESC LIMIT 1`)).rows[0];if(row)await observeCompleted(rotation,row.id);}});(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]=readingRunner;if(config.nodeEnv!=='test')readingRunner.start();app.addHook('onClose',()=>readingRunner!.close());}
     const retryService = new GenerationRetryService({
       validateSnapshot: (agentId,snapshot,client)=>skills.validateRetry(agentId,snapshot,client),
       tx,

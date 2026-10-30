@@ -1,3 +1,6 @@
+import {ManagedMemoryService} from '../src/managed-memory/service.js';
+import {READING_TOOLS} from '../src/reading/tools.js';
+import {toolVersion} from '../src/toolbox/core.js';
 import { beforeAll, beforeEach, afterEach, afterAll, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -39,7 +42,8 @@ interface Wire {
     generation_id: string;
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
-let quietNext = false, legacyNoteDefault = false;
+let quietNext = false, legacyNoteDefault = false,sharedReading=false;
+let readingRecovery: 'describe'|'execute'|undefined;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
 afterAll(async () => { await t.pool.end(); await rm(dir, { recursive: true, force: true }); });
@@ -49,6 +53,7 @@ beforeEach(async () => {
     failNext = false;
     quietNext = false;
     legacyNoteDefault = false;
+    readingRecovery=undefined;sharedReading=false;
     hold = undefined;
     releaseHold = () => { };
     user = (await new UserAccountRepository(t.db).create({ username: 'fictional-reader-runtime', passwordHash: 'fixture' })).id;
@@ -82,6 +87,18 @@ beforeEach(async () => {
                 const name=prompt.includes('自己读书测试')?'reading_read':'reading_start';
                 if(prompt.includes('旧声明'))await t.pool.query(`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{tools}',(SELECT jsonb_agg(CASE WHEN d->>'name'='reading_start' THEN jsonb_set(d,'{description}',to_jsonb('开始读一本书，创建独立阅读任务。'::text)) ELSE d END) FROM jsonb_array_elements(runtime_snapshot->'tools') d)) WHERE id=(SELECT id FROM generation WHERE conversation_id=$1 AND status IN ('pending','running','streaming') ORDER BY created_at DESC LIMIT 1)`,[conversation]);
                 return response({tool_calls:[{index:0,id:'fictional-direct-reading',type:'function',function:{name,arguments:JSON.stringify({book_id:book,...(prompt.includes('少量')?{limit:3}:{})})}}]},'tool_calls');
+            }
+            if (prompt.includes('本次工作') && readingRecovery) {
+                const version=toolVersion(READING_TOOLS.find(d=>d.name==='reading_read')!);
+                const recovered=readingRecovery==='describe';
+                const steps=recovered?[
+                    {name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version:'wrong-format'}},
+                    {name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version}},
+                    {name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:0,limit:6000}}},
+                    {name:'reading_send_message',args:{content:'虚构纠正参数后的共读回复'}}
+                ]:[{name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version}},{name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:-1}}}];
+                const step=steps[results.length];
+                return step?response({tool_calls:[{index:0,id:'fictional-recovery-'+results.length,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]},'tool_calls'):response({content:'虚构本轮结束'},'stop');
             }
             if (prompt.includes('本次工作')) {
                 let name = '', args: Record<string, unknown> = {};
@@ -148,7 +165,7 @@ beforeEach(async () => {
 afterEach(async () => { releaseHold(); await app.close(); });
 async function call(method: 'GET' | 'POST' | 'PUT', path: string, payload?: unknown) { const r = await app.inject({ method, url: '/api/v1' + path, headers: { cookie }, payload: payload as never }); expect(r.statusCode, r.body).toBeLessThan(400); return r.json(); }
 async function generate(text: string) { const msg = (await call('POST', `/conversations/${conversation}/messages`, { content: text })).message; const gid = (await call('POST', `/conversations/${conversation}/generations`, { message_ids: [msg.id] })).generation.generation_id; await expect.poll(async () => (await new GenerationRepository(t.db).findById(gid))?.status, { timeout: 15000 }).toBe('completed'); return gid; }
-async function start() { return String((await call('POST', '/reading/rooms', { book_id: book, agent_ids: [agent], operation_key: 'runtime-start-1' })).id); }
+async function start() { const room=String((await call('POST', '/reading/rooms', { book_id: book, agent_ids: [agent], operation_key: 'runtime-start-1' })).id);if(!sharedReading)await t.pool.query("UPDATE reading_task_v1 SET binding_snapshot=binding_snapshot||'{\"execution_mode\":\"isolated-v1\"}'::jsonb WHERE room_id=$1",[room]);return room; }
 it('API actual tool loop stays in child, finishes exactly once and parent receives summary without book/tool replay', async () => {
     await generate('主聊天之前的虚构问候');
     const epochBefore = await currentEpoch(t.db, conversation);
@@ -163,7 +180,7 @@ it('API actual tool loop stays in child, finishes exactly once and parent receiv
     await call('POST', `/reading/rooms/${room}/control`, { action: 'finish' });
     await runner.tick();
     await runner.tick();
-    expect((await t.pool.query('SELECT status FROM reading_task_v1 WHERE room_id=$1', [room])).rows[0].status).toBe('summary_ready');
+    expect((await t.pool.query('SELECT status FROM reading_task_v1 WHERE room_id=$1', [room])).rows[0].status).toBe('delivered');
     await call('PUT', `/reading/books/${book}/progress`, { ordinal: 1 });
     await runner.tick();
     expect((await t.pool.query('SELECT status FROM reading_room_v1 WHERE id=$1', [room])).rows[0].status).toBe('finished');
@@ -262,6 +279,7 @@ it('a second partner receives only its own summary, and shared AI annotations ne
     await s.bind(user, second, { conversation_id: target, revision: 0 });
     await s.grant(user, book, second, true);
     const room = String((await call('POST', '/reading/rooms', { book_id: book, agent_ids: [agent, second], operation_key: 'two-partner-reading' })).id), runner = getReadingRunner(app)!;
+    await t.pool.query("UPDATE reading_task_v1 SET binding_snapshot=binding_snapshot||'{\"execution_mode\":\"isolated-v1\"}'::jsonb WHERE room_id=$1",[room]);
     await runner.tick();
     await runner.tick();
     expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='annotation'")).rows[0].n).toBe(0);
@@ -377,4 +395,91 @@ it('an older frozen reading-start declaration does not unexpectedly send a new i
     await generate('邀请共读测试·旧声明');
     expect((await t.pool.query('SELECT count(*)::int n FROM reading_room_v1')).rows[0].n).toBe(1);
     expect((await t.pool.query("SELECT count(*)::int n FROM message WHERE source_event->>'kind'='reading_invitation'")).rows[0].n).toBe(0);
+});
+
+it('a corrected toolbox describe error does not invalidate actual co-reading delivery',async()=>{
+    readingRecovery='describe';
+    await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{}},{reading_read:true,reading_send_message:true,reading_finish:true});
+    const room=await start();await getReadingRunner(app)!.tick();
+    const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
+    expect(task.status).toBe('active');
+    const work=(await t.pool.query('SELECT * FROM reading_work_v1 WHERE task_id=$1',[task.id])).rows[0];expect(work.status).toBe('completed');
+    const calls=(await t.pool.query('SELECT tool_name,status FROM tool_call WHERE generation_id=$1 ORDER BY call_seq',[work.generation_id])).rows;
+    expect(calls.some(c=>c.tool_name==='toolbox_tool'&&c.status==='failed')).toBe(true);
+    expect(calls.some(c=>c.tool_name==='reading_send_message'&&c.status==='completed')).toBe(true);
+    const events=await call('GET',`/reading/rooms/${room}/events`);expect(events.events.some((e:{content:string})=>e.content==='虚构纠正参数后的共读回复')).toBe(true);
+    const snap=(await new GenerationRepository(t.db).findById(work.generation_id))!.runtimeSnapshot as RuntimeSnapshot;
+    for(const name of ['reading_send_message','reading_finish']){expect(snap.tools?.some(d=>d.name===name)).toBe(true);expect(snap.tools?.some(d=>d.toolbox_catalog?.some(t=>t.name===name))).toBe(false);}
+    await call('POST',`/reading/rooms/${room}/send`,{content:'纠正后仍可继续讨论',operation_key:'continue-after-fixed'});
+});
+it('an unresolved execute failure remains failed and sending explains unavailability as state, not validation',async()=>{
+    readingRecovery='execute';
+    await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{}},{reading_read:true});
+    const room=await start();await getReadingRunner(app)!.tick();
+    const task=(await t.pool.query('SELECT status FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status).toBe('error');
+    const r=await app.inject({method:'POST',url:`/api/v1/reading/rooms/${room}/send`,headers:{cookie},payload:{content:'不可误报已发送',operation_key:'failed-receiver-state'}});
+    expect(r.statusCode).toBe(409);expect(r.json().error.code).toBe('invalid_state');
+});
+
+it('shared API co-reading replays its real tools in the parent but counts one final summary only',async()=>{
+ sharedReading=true;
+ const epoch='01FICTIONALSHAREDEPOCH000001';
+ await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,1,0,'[]','[]','fictional-task')",[epoch,conversation]);
+ await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[epoch,conversation]);
+ await generate('原聊天开始');
+ const room=await start(),runner=getReadingRunner(app)!;
+ await runner.tick();
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];
+ expect(task.status).toBe('active');expect(task.child_conversation_id).toBeNull();
+ const gs=(await t.pool.query("SELECT id,runtime_snapshot FROM generation WHERE runtime_snapshot#>>'{reading,taskId}'=$1",[task.id])).rows;
+ expect(gs).toHaveLength(1);expect(gs[0].runtime_snapshot.reading.sharedConversation).toBe(true);
+ expect((await t.pool.query('SELECT count(*)::int n FROM conversation')).rows[0].n).toBe(1);
+ expect((await call('GET',`/conversations/${conversation}/messages`)).messages).toHaveLength(2);
+ const hidden=await app.inject({method:'GET',url:`/api/v1/generations/${gs[0].id}`,headers:{cookie}});expect(hidden.statusCode).toBe(404);
+ await generate('阅读之间的正常聊天');
+ expect(JSON.stringify(wires.at(-1)!.messages)).toContain('BOOK_PRIVATE');
+ expect(JSON.stringify(wires.at(-1)!.messages)).toContain('reading_annotate');
+ await call('POST',`/reading/rooms/${room}/control`,{action:'finish'});
+ await runner.tick();await runner.tick();
+ const visible=(await call('GET',`/conversations/${conversation}/messages`)).messages;
+ expect(visible).toHaveLength(5);expect(visible.filter((m:{source_event?:{kind:string}})=>m.source_event?.kind==='reading_summary')).toHaveLength(1);
+ const rounds=await history(t.db).build(conversation);
+ expect(rounds.filter(r=>r.sharedReading)).toHaveLength(1);
+ expect(rounds.filter(r=>r.readingSummary)).toHaveLength(1);
+ expect(rounds.filter(r=>r.sharedReading).flatMap(r=>r.visibleMessageIds??[])).toEqual([]);
+ const summary=visible.find((m:{source_event?:{kind:string}})=>m.source_event?.kind==='reading_summary');
+ const boundary=(await t.pool.query('SELECT max(conversation_seq)::int n FROM message WHERE conversation_id=$1',[conversation])).rows[0].n;
+ const next='01FICTIONALSHAREDEPOCH000002';
+ await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,2,$3,$4::jsonb,$5::jsonb,'fictional-task-2')",[next,conversation,boundary,JSON.stringify([gs[0].id,'reading-summary:'+summary.id]),JSON.stringify([summary.id])]);
+ await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[next,conversation]);
+ await generate('保留共读消息之后的新周期');
+ expect(JSON.stringify(wires.at(-1)!.messages)).toContain('BOOK_PRIVATE');
+});
+it('shared Claude co-reading resumes the parent Session without Fork or a separate conversation',async()=>{
+ sharedReading=true;
+ const config=await new ExternalRuntimeConfigRepository(t.db).create({name:'fictional-shared-worker',baseUrl:'http://fixture.invalid',authTokenRef:'fictional'});
+ await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'external',external_runtime_config_id:config.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true,context_window_mode:'manual',context_window_tokens:200000}});
+ await generate('原 Claude 共享聊天');
+ const before=await new CcSessionBindingRepository(t.db).findByConversation(conversation);
+ const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
+ expect(wires.at(-1)!.params.cc_session).toMatchObject({mode:'resume',requestedSessionId:before!.ccSessionId});
+ const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status).toBe('active');expect(task.child_conversation_id).toBeNull();
+ await call('POST',`/reading/rooms/${room}/control`,{action:'finish'});await runner.tick();await runner.tick();
+ await generate('共读之后仍在原 Claude 聊天');
+ expect(wires.at(-1)!.params.cc_session).toMatchObject({mode:'resume',requestedSessionId:before!.ccSessionId});
+ expect(wires.some(w=>w.params.cc_session.mode==='fork')).toBe(false);
+ expect((await t.pool.query('SELECT count(*)::int n FROM conversation')).rows[0].n).toBe(1);
+ expect((await new CcSessionBindingRepository(t.db).findByConversation(conversation))?.ccSessionId).toBe(before?.ccSessionId);
+});
+it('a foreground message safely waits for an in-flight shared reading call without cancelling its Session',async()=>{
+ sharedReading=true;await generate('共享阅读之前');
+ const room=await start(),runner=getReadingRunner(app)!;
+ hold=new Promise<void>(resolve=>{releaseHold=resolve;});
+ const working=runner.tick();
+ await expect.poll(async()=>(await t.pool.query("SELECT count(*)::int n FROM generation WHERE runtime_snapshot#>>'{reading,sharedConversation}'='true' AND status IN ('pending','running','streaming')")).rows[0].n).toBe(1);
+ const normal=generate('共读进行中发送普通消息');
+ setTimeout(()=>releaseHold(),150);
+ await working;await normal;
+ expect((await t.pool.query('SELECT status FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0].status).toBe('active');
+ expect((await t.pool.query("SELECT count(*)::int n FROM generation WHERE status IN ('failed','aborted')")).rows[0].n).toBe(0);
 });

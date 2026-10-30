@@ -44,7 +44,7 @@ export class ReadingTools {
                 let task: ReadingTask | undefined;
                 if (snapshot.reading?.taskId) {
                     task = await this.s.task(user, snapshot.reading.taskId);
-                    if (task.agent_id !== agent || task.child_conversation_id !== row.conversation_id)
+                    if (task.agent_id !== agent || (snapshot.reading.sharedConversation?task.parent_conversation_id:task.child_conversation_id) !== row.conversation_id)
                         fail('共读身份不符', 'invalid_state');
                     const active = (await this.s.db.execute(sql `SELECT id FROM reading_work_v1 WHERE id=${snapshot.reading.workId} AND task_id=${task.id} AND generation_id=${String(row.id)} AND status='running' AND lease_until>now()`)).rows.length;
                     if (!active)

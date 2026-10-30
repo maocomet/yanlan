@@ -23,7 +23,7 @@ import type {
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
   readingSummaryIds?:string[];
-  reading?:{taskId:string;workId:string;kind:string;eventSeq?:number};
+  reading?:{taskId:string;workId:string;kind:string;eventSeq?:number;sharedConversation?:boolean};
   wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
   /** Last public Claude model-request sample, never aggregate billing usage. */
   native_context_usage?:{source:'claude-message-usage';input_tokens:number;output_tokens:number};
@@ -123,6 +123,8 @@ export type GenerationExecutor = (generationId: string) => void | Promise<void>;
 
 /** 创建请求（服务层输入）。 */
 export interface GenerationCreateInput {
+  /** Trusted reading runner only; HTTP routes never decode these fields. */
+  reading?:{taskId:string;workId:string;kind:string;eventSeq:number;leaseToken:string;tools:RuntimeToolDeclaration[];trigger:import('../runtime/types.js').NormalizedInputMessage};
   /** Trusted internal input; never decoded from ordinary generation HTTP bodies. */
   wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
   /** Internal provenance for API last-turn rebuilds, never client-controlled. */

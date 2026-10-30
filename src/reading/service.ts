@@ -10,7 +10,7 @@ import { parseBook, type BookChapter } from './book.js';
 export const READING_TOOL_NAMES = ['reading_list_books','reading_get_state','reading_start','reading_read','reading_get_annotations','reading_annotate','reading_send_message','reading_finish'] as const;
 export type Row = Record<string, unknown>;
 export const object = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : {};
-export function fail(message: string, code: 'validation_error' | 'invalid_state' | 'not_found' | 'version_conflict' = 'validation_error'): never { throw new AppError(code, { message }); }
+export function fail(message: string, code: 'validation_error' | 'invalid_state' | 'not_found' | 'version_conflict' = 'validation_error'): never { throw new AppError(code, { message, userMessage: message }); }
 export function text(v: unknown, max = 4000): string {
     if (typeof v !== 'string' || !v.trim() || Array.from(v).length > max)
         fail('文字为空或超过长度限制');
@@ -207,7 +207,7 @@ export class ReadingService {
             if (!existing) await db.execute(sql `INSERT INTO reading_room_v1(id,owner_id,book_id,config,expires_at,idle_deadline,next_random_at) VALUES(${room},${user},${book.id},${JSON.stringify({ minutes, idle_minutes: idle, random_enabled: raw.random_enabled === true })}::jsonb,${expires},${idleAt},${raw.random_enabled === true ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 10)) * 60000) : null})`);
             for (const b of bindings) {
                 const task = ulid();
-                await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify(b.binding)}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
+                await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify({...b.binding,execution_mode:'shared-conversation-v1'})}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
                 await this.enqueue(db, task, 'message', 'start:' + operation, null);
             }
             let invitationMessageId:string|undefined;
@@ -239,7 +239,7 @@ export class ReadingService {
         return (await db.execute(sql `INSERT INTO reading_event_v1(id,room_id,seq,task_id,actor_key,kind,content,data,operation_key,visible_to,spoiler_ordinal) VALUES(${id},${room},${Number(r.event_seq)},${task},${actor},${kind},${content},${JSON.stringify(data)}::jsonb,${operation},${JSON.stringify(visible)}::jsonb,${spoiler}) RETURNING *`)).rows[0]!;
     }
     async enqueue(db: DbClient, task: string, kind: string, operation: string, event: string | null) { await db.execute(sql `INSERT INTO reading_work_v1(id,task_id,kind,event_id,operation_key) VALUES(${ulid()},${task},${kind},${event},${operation}) ON CONFLICT(task_id,operation_key) DO NOTHING`); }
-    async events(user: string, roomId: string, after = 0) { const room = await this.room(user, roomId), progress = await this.progress(user, String(room.book_id)); return (await this.db.execute(sql `SELECT id,seq,task_id,actor_key,kind,content,data,created_at FROM reading_event_v1 WHERE room_id=${roomId} AND seq>${after} AND visible_to ? 'human' AND spoiler_ordinal<=${Number(progress.max_ordinal)} ORDER BY seq LIMIT 100`)).rows; }
+    async events(user: string, roomId: string, after = 0) { await this.room(user, roomId); return (await this.db.execute(sql `SELECT id,seq,task_id,actor_key,kind,content,data,created_at FROM reading_event_v1 WHERE room_id=${roomId} AND seq>${after} AND visible_to ? 'human' ORDER BY seq LIMIT 100`)).rows; }
     async send(user: string, roomId: string, raw: Row) {
         this.writable();
         await this.room(user, roomId);
@@ -255,7 +255,7 @@ export class ReadingService {
                 return prior;
             }
             const targets = (await db.execute(sql`SELECT id FROM reading_task_v1 WHERE room_id=${roomId} AND status IN ('queued','active') AND (${typeof raw.task_id !== 'string'} OR id=${typeof raw.task_id === 'string' ? raw.task_id : ''})`)).rows;
-            if (raw.notify !== false && !targets.length) fail('本轮没有可接收消息的共读伙伴');
+            if (raw.notify !== false && !targets.length) fail('共读伙伴当前不可回复，请查看任务状态或重新邀请', 'invalid_state');
             const event = await this.event(db, roomId, 'human:' + user, 'user_message', content, { notify: raw.notify !== false, ...(typeof raw.task_id !== 'string' ? { recipients: targets.map(t => t.id) } : {}) }, operation, typeof raw.task_id === 'string' && targets[0] ? String(targets[0].id) : null);
             if (raw.notify !== false) for (const t of targets) await this.enqueue(db, String(t.id), 'message', 'event:' + String(event.id), String(event.id));
             await db.execute(sql `UPDATE reading_room_v1 SET idle_deadline=now()+((config->>'idle_minutes')::int*interval '1 minute') WHERE id=${roomId}`);
@@ -322,7 +322,7 @@ export class ReadingService {
             return { ok: true };
         });
     }
-    async annotations(user: string, bookId: string, actor = 'human', after = '') { await this.assertBook(user, bookId); const progress = await this.progress(user, bookId); const own = actor === 'human' ? 'human:' + user : actor; return (await this.db.execute(sql `SELECT * FROM reading_annotation_v1 WHERE book_id=${bookId} AND id>${after} AND (actor_key=${own} OR visibility ? ${actor}) AND (${actor !== 'human'} OR actor_key=${own} OR ordinal<=${Number(progress.max_ordinal)}) ORDER BY id LIMIT 50`)).rows; }
+    async annotations(user: string, bookId: string, actor = 'human', after = '') { await this.assertBook(user, bookId); const own = actor === 'human' ? 'human:' + user : actor; return (await this.db.execute(sql `SELECT * FROM reading_annotation_v1 WHERE book_id=${bookId} AND id>${after} AND (actor_key=${own} OR visibility ? ${actor}) ORDER BY id LIMIT 50`)).rows; }
     async annotate(user: string, bookId: string, raw: Row, actor = 'human', taskId?: string) {
         this.writable();
         const book = await this.book(user, bookId), p = this.paragraph(book, String(raw.paragraph_id)), chars = Array.from(p.text), start = integer(raw.start ?? 0, 0, chars.length), end = integer(raw.end ?? chars.length, start, chars.length);
@@ -362,8 +362,7 @@ export class ReadingService {
         else if (visibility.some(v => v !== actor && (actor==='human' || v!=='human'&&!participants.includes(String(v)))))
             fail('批注可见范围超出当前账号');
         if (raw.reply_to) {
-            const progress=await this.progress(user,bookId,actor);
-            const visible=(await this.db.execute(sql`SELECT id FROM reading_annotation_v1 WHERE id=${String(raw.reply_to)} AND book_id=${bookId} AND owner_id=${user} AND (actor_key=${own} OR visibility ? ${actor}) AND (${actor!=='human'} OR actor_key=${own} OR ordinal<=${Number(progress.max_ordinal)})`)).rows;
+            const visible=(await this.db.execute(sql`SELECT id FROM reading_annotation_v1 WHERE id=${String(raw.reply_to)} AND book_id=${bookId} AND owner_id=${user} AND (actor_key=${own} OR visibility ? ${actor})`)).rows;
             if (!visible.length)
                 fail('不可回复无权限批注', 'not_found');
         }
