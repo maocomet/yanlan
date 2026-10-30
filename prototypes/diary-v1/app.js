@@ -313,12 +313,12 @@
         route.page,
       );
     const readingSettingsIcon = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 16h20M6 24h20M11 5v6M21 13v6M14 21v6"/></svg>';
-    const left = route.page === "reading" ? `<button class="icon reading-settings-icon" data-action="reading-settings" aria-label="书房设置">${readingSettingsIcon}</button>` : chatting
+    const left = chatting
       ? '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>'
       : primary
         ? '<span class="header-spacer" aria-hidden="true"></span>'
         : '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>';
-    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}>${["reading","reading-bindings","reading-select"].includes(route.page) ? '<span class="header-spacer" aria-hidden="true"></span>' : `<button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button>`}</header>`;
+    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}>${route.page === "reading" ? `<button class="icon reading-settings-icon" data-action="reading-settings" aria-label="书房设置">${readingSettingsIcon}</button>` : ["reading-bindings","reading-select"].includes(route.page) ? '<span class="header-spacer" aria-hidden="true"></span>' : `<button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button>`}</header>`;
   }
   function page(title, sub, body) {
     return (

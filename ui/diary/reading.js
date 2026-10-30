@@ -34,17 +34,22 @@
         cleanup();
         root.replaceChildren();
         const feedback = status(root);
-        const upload = node('label', '＋ EPUB / TXT', 'avatar-upload'), file = node('input');
+        const file = node('input'), upload = button('', () => file.click(), 'reading-book reading-import');
+        upload.setAttribute('aria-label', '导入新书');
+        const importCover = node('span', undefined, 'reading-cover reading-import-cover');
+        importCover.setAttribute('aria-hidden', 'true');
+        importCover.innerHTML = '<svg viewBox="0 0 32 32"><path d="M16 7q-.5 9 0 18M7 16q9-.5 18 0"/></svg>';
+        upload.append(importCover);
         file.type = 'file';
+        file.hidden = true;
         file.accept = '.epub,.txt';
         file.setAttribute('aria-label', '导入书籍');
-        upload.append(file);
-        root.append(upload);
+        root.append(file);
         file.onchange = () => {
             const f = file.files[0];
             if (!f)
                 return;
-            void busy(file, feedback, async () => {
+            void busy(upload, feedback, async () => {
                 if (f.size > 16 * 1024 * 1024)
                     throw Error('书籍最大 16 MiB');
                 const body = new FormData();
@@ -52,17 +57,15 @@
                 await host.api(path + '/import', { method: 'POST', body });
                 if (root.isConnected)
                     await shelf(root, host);
-            });
+            }).finally(() => { file.value = ''; });
         };
         const data = await host.api(path + '/library');
         if (!root.isConnected)
             return;
-        file.disabled = !data.enabled;
+        file.disabled = upload.disabled = !data.enabled;
         const list = node('section', undefined, 'reading-shelf');
         list.setAttribute('aria-label', '我的书架');
         root.append(list);
-        if (!data.books.length)
-            list.append(node('p', '这里还空着，放一本喜欢的书吧。', 'fineprint'));
         for (const b of data.books) {
             const row = button('', () => host.ui.go('reading-reader', { bid: b.id }), 'reading-book');
             const cover = node('span', '▱', 'reading-cover');
@@ -79,6 +82,7 @@
             row.append(cover, text);
             list.append(row);
         }
+        list.append(upload);
     }
     async function records(root, host) {
         const body = fold(root, '共读记录');
@@ -270,12 +274,18 @@
             }; size.onchange=line.onchange=theme.onchange=apply;
         }
         function openOptions(inviteAfter) {
-            const box = openPopover('共读设置',settingsButton); typography(fold(box,'阅读'));
-            if(room){const visibility=choice(box,'批注可见',[['private','仅自己'],['shared','共读伙伴']],noteVisibility);visibility.onchange=()=>{noteVisibility=visibility.value;};}
-            const minutes = field(box,'共读分钟',configuration.minutes,'number'); minutes.min=5;minutes.max=240;
-            const idle = field(box,'空闲结束（分钟）',configuration.idle_minutes,'number'); idle.min=5;idle.max=120;
-            const calls = field(box,'最多唤醒次数',configuration.max_calls,'number'); calls.min=2;calls.max=200;
+            const box = openPopover('共读设置',settingsButton,'reading-session-options');
+            const fields = node('div', undefined, 'reading-session-fields'); box.append(fields);
+            const number = (name, value, unit, min, max) => {
+                const input = field(fields,name,value,'number'); input.min=min;input.max=max;input.inputMode='numeric';
+                const valueBox=node('span',undefined,'reading-setting-value');input.parentElement.append(valueBox);valueBox.append(input,node('span',unit,'reading-setting-unit'));return input;
+            };
+            const minutes = number('共读时长',configuration.minutes,'分钟',5,240);
+            const idle = number('空闲结束',configuration.idle_minutes,'分钟',5,120);
+            const calls = number('唤醒上限',configuration.max_calls,'次',2,200);
             const label = node('label','偶尔自主阅读','switch'), random=node('input');random.type='checkbox';random.checked=configuration.random_enabled;label.append(random);box.append(label);
+            const appearance=fold(box,'阅读');typography(appearance);
+            if(room){const visibility=choice(appearance,'批注可见',[['private','仅自己'],['shared','共读伙伴']],noteVisibility);visibility.onchange=()=>{noteVisibility=visibility.value;};}
             for(const f of [minutes,idle,calls,random]) f.disabled=!!room;
             if(room) {
                 for(const t of room.tasks.filter(t=>t.failed_work_id)) { const retry=button(t.name+' · 重试',()=>void busy(retry,feedback,async()=>{await host.api(path+'/tasks/'+enc(t.id)+'/retry',{method:'POST',body:{work_id:t.failed_work_id,confirm_cost:true,operation_key:crypto.randomUUID()}});await refresh();closePopover();}));box.append(retry); }
