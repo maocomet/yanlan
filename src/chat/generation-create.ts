@@ -383,7 +383,12 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
-    const toolDeclarations=(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:(await this.deps.toolSetResolver(conv.agentId)).filter(t=>t.name!=='wakeup_decide'||input.wakeup!==undefined);
+    const resolvedTools=(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    // Keep the protected control declaration stable for this conversation only.
+    // Execution still requires the persisted, leased wakeup run in registerWakeupTools.
+    const keepWakeupDecision=input.wakeup!==undefined || (resolvedTools.some(t=>t.name==='wakeup_decide') && this.deps.contextClient!==undefined &&
+      (await this.deps.contextClient.execute(sql`SELECT id FROM wakeup_plan_v1 WHERE conversation_id=${input.conversationId} AND agent_id=${conv.agentId} AND enabled AND deleted_at IS NULL LIMIT 1`)).rows.length>0);
+    const toolDeclarations=resolvedTools.filter(t=>t.name!=='wakeup_decide'||keepWakeupDecision);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);

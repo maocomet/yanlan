@@ -49,6 +49,7 @@ let t: TestDb,
 const pushDeliveries: Array<{token:string;eventId:string;deviceId:string;title:string;body:string}>=[];
 let pushFailure: Error|undefined;
 let wires: Array<{
+  tools?: unknown;
   messages: Array<{
     role: string;
     content: string;
@@ -868,8 +869,23 @@ it('unseen ordinary reply uses same outbox, default hidden content and no replay
  await call('GET','/conversations/'+cid);await call('GET','/android-push/unread');expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(1);
 });
 
+it('enabled plans keep ordinary and wakeup control declarations identical only in their bound conversation',async()=>{
+ const controls=()=>wires.at(-1)!.tools;
+ await chat('FICTIONAL no plan');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
+ const other=(await new ConversationRepository(t.db).create({agentId:agent,title:'Fictional other chat'})).id;
+ const foreign=await plan({conversation_id:other});
+ await chat('FICTIONAL plan belongs to other conversation');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
+ const p=await plan();await chat('FICTIONAL enabled plan');const normal=controls();expect(JSON.stringify(normal)).toContain('wakeup_decide');
+ const r=await run(p);expect(r.status).toBe('sent');expect(controls()).toEqual(normal);
+ await call('PUT',`/agents/${agent}/wakeups/${p.id}`,{expected_version:p.version,config:{...p.config,enabled:false}});
+ await chat('FICTIONAL disabled plan');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
+ const enabled=await plan();await call('DELETE',`/agents/${agent}/wakeups/${enabled.id}`);
+ await chat('FICTIONAL deleted plan');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
+ expect((await s.plan(agent,foreign.id)).enabled).toBe(true);
+});
+
 it('normal chat cannot execute a background wake decision even when its declaration is visible',async()=>{
- mode='ordinary-decision';const generation=await chat('FICTIONAL ordinary conversation');
+ await plan();mode='ordinary-decision';const generation=await chat('FICTIONAL ordinary conversation');
  expect((await new GenerationRepository(t.db).findById(generation))?.runtimeSnapshot).not.toHaveProperty('wakeup');
  const rows=(await t.pool.query("SELECT status,error_code FROM tool_call WHERE generation_id=$1 AND tool_name='wakeup_decide'",[generation])).rows;
  expect(rows).toEqual([{status:'failed',error_code:'tool_error'}]);

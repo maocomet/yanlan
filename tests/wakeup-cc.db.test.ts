@@ -235,6 +235,10 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
         },
       })
     ).plan;
+    await chat("虚构已启用计划的正常聊天");
+    const ordinaryTools = wires.at(-1)!.tools;
+    expect(JSON.stringify(ordinaryTools)).toContain("wakeup_decide");
+    expect(wires.at(-1)!.params.cc_session.mode).toBe("resume");
     const service = new WakeupService(t.db);
     const wake = async (key: string) => {
       const r = (
@@ -250,6 +254,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     };
     const first = await wake("fixture-native-wakeup-0001");
     const firstWire = wires.at(-1)!;
+    expect(firstWire.tools).toEqual(ordinaryTools);
     expect(firstWire.params.cc_session.mode).toBe("resume");
     expect(
       (await new CcSessionBindingRepository(t.db).findByConversation(cid))
@@ -361,7 +366,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
           "SELECT count(*)::int n FROM message WHERE author_kind='user'",
         )
       ).rows[0].n,
-    ).toBe(6);
+    ).toBe(7); // Includes the added ordinary turn with an enabled plan.
   } finally {
     releaseWake();
     await app.close();
