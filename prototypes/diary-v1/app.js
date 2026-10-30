@@ -317,12 +317,12 @@
       : primary
         ? '<span class="header-spacer" aria-hidden="true"></span>'
         : '<button class="back" data-action="back" aria-label="返回">‹ 返回</button>';
-    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}><button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button></header>`;
+    return `<header class="topbar ${chatting ? "chat-header" : primary ? "primary-header" : "detail-header"}">${left}<${chatting ? "button" : "div"} class="topbar-title" ${chatting ? 'data-action="partner" aria-label="查看当前伙伴"' : ""}><h1>${esc(title)}</h1></${chatting ? "button" : "div"}>${["reading-bindings","reading-select"].includes(route.page) ? '<span class="header-spacer" aria-hidden="true"></span>' : `<button class="icon home-icon" data-action="home" aria-label="回到小屋">${houseIcon}</button>`}</header>`;
   }
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -1593,6 +1593,8 @@
       gallery,
       info,
       reading:()=>page('书房','', '<div data-reading-root></div>'),
+      'reading-bindings':()=>page('绑定聊天框','', '<div data-reading-root></div>'),
+      'reading-select':()=>page('选择聊天框','', '<div data-reading-root></div>'),
       'reading-settings':()=>page('书房设置','', '<div data-reading-root></div>'),
       'reading-reader':()=>page('阅读','', '<div data-reading-root></div>'),
       skills: () => page("Skill", "", '<div data-skills-root role="region" aria-label="Skill 管理">连接后读取 Skill 库。</div>'),

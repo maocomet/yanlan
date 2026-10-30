@@ -81,40 +81,101 @@
             row.append(cover, text);
             list.append(row);
         }
-        const history = fold(root, '共读记录');
-        async function loadRooms(before) { const rooms = await host.api(path + '/rooms' + (before ? '?before=' + enc(before) : '')); if (!root.isConnected)
-            return; for (const r of rooms.rooms) {
-            const b = button(r.title + ' · ' + ({ active: '共读中', paused: '已暂停', closing: '正在收尾', finished: '已结束', error: '待处理' }[r.status] || r.status), () => host.ui.go('reading-reader', { bid: r.book_id, rid: r.id }), 'row');
-            history.append(b);
-        } if (rooms.next_cursor) {
-            const more = button('更早的共读', () => void busy(more, feedback, async () => { await loadRooms(rooms.next_cursor); more.remove(); }));
-            history.append(more);
-        } }
-        await loadRooms();
+    }
+    async function records(root, host) {
+        const body = fold(root, '共读记录');
+        const feedback = status(body);
+        async function load(before) {
+            const data = await host.api(path + '/rooms' + (before ? '?before=' + enc(before) : ''));
+            if (!root.isConnected) return;
+            for (const r of data.rooms) {
+                const detail = await host.api(path + '/rooms/' + enc(r.id));
+                if (!root.isConnected) return;
+                const names = [...new Set((detail.tasks || []).map(t => t.name).filter(Boolean))].join('、');
+                body.append(button([r.title, { active:'共读中', paused:'已暂停', closing:'正在收尾', finished:'已结束', error:'待处理' }[r.status] || r.status, names].filter(Boolean).join(' · '), () => host.ui.go('reading-reader', { bid:r.book_id, rid:r.id }), 'row'));
+            }
+            if (data.next_cursor) {
+                const more = button('更早的共读', () => void busy(more, feedback, async () => { await load(data.next_cursor); more.remove(); }));
+                body.append(more);
+            }
+        }
+        let loaded = false;
+        const details = body.closest('details');
+        details.addEventListener('toggle', () => { if (details.open && !loaded) { loaded = true; void load().catch(e => { loaded = false; feedback.textContent = e.message; }); } });
     }
     async function settings(root, host) {
-        cleanup();
-        root.replaceChildren();root.classList.add('paper-settings');
+        cleanup(); root.replaceChildren(); root.classList.add('paper-settings');
+        root.append(button('绑定聊天框　›', () => host.ui.go('reading-bindings'), 'row'));
+        await records(root, host);
+    }
+    async function bindings(root, host) {
+        cleanup(); root.replaceChildren(); root.classList.add('paper-settings');
+        const loading = node('p', '正在读取…', 'fineprint'); root.append(loading);
         const data = await host.api(path + '/settings');
-        if (!root.isConnected)
-            return;
-        const feedback = status(root);
+        if (!root.isConnected) return;
+        loading.remove();
+        if (!data.agents.length) root.append(node('p', '暂无助手', 'fineprint'));
         for (const a of data.agents) {
-            const body = fold(root, a.name), selected = choice(body, '主聊天框', [['', '尚未绑定'], ...data.conversations.filter(c => c.agent_id === a.id).map(c => [c.id, c.title])], a.conversation_id || '');
-            const save = button('保存', () => void busy(save, feedback, async () => {
-                const raw = { conversation_id: selected.value || null, revision: a.revision || 0 };
-                const active = data.active.some(t => t.agent_id === a.id);
-                if (active) {
-                    const confirm = node('div', undefined, 'reading-confirm');
-                    confirm.append(node('p', '当前共读继续投递到原聊天框。'), button('确认更换', () => void busy(save, feedback, async () => { await host.api(path + '/bindings/' + enc(a.id), { method: 'PUT', body: { ...raw, confirm_active: true } }); await settings(root, host); })));
-                    body.append(confirm);
-                    return;
-                }
-                await host.api(path + '/bindings/' + enc(a.id), { method: 'PUT', body: raw });
-                await settings(root, host);
-            }));
-            body.append(save);
+            const saved = data.conversations.find(c => c.id === a.conversation_id && c.agent_id === a.id);
+            const row = button('', () => host.ui.go('reading-select', { aid:a.id }), 'row reading-binding');
+            const avatar = node('span', a.name.slice(0, 1), 'avatar'); avatar.setAttribute('aria-hidden', 'true');
+            const text = node('span', undefined, 'row-body');
+            text.append(node('strong', a.name), node('small', saved?.title || (a.conversation_id ? '需要重新绑定' : '未绑定')));
+            const arrow = node('span', '›', 'arrow'); arrow.setAttribute('aria-hidden', 'true');
+            row.append(avatar, text, arrow); root.append(row);
+            void host.api('/agents/' + enc(a.id) + '/avatar').then(result => {
+                const id = result.avatar?.avatar_asset_id;
+                if (!id || !avatar.isConnected) return;
+                const image = node('img'); image.alt = ''; image.src = '/api/v1/avatar-assets/' + enc(id) + '/content';
+                image.onerror = () => avatar.replaceChildren(document.createTextNode(a.name.slice(0, 1)));
+                avatar.replaceChildren(image);
+            }).catch(() => {});
         }
+    }
+    async function selectBinding(root, route, host) {
+        cleanup(); root.replaceChildren(); root.classList.add('paper-settings');
+        const loading = node('p', '正在读取…', 'fineprint'); root.append(loading);
+        const data = await host.api(path + '/settings');
+        if (!root.isConnected) return;
+        loading.remove();
+        const a = data.agents.find(a => a.id === route.aid);
+        if (!a) { root.append(node('p', '助手已不可用', 'fineprint')); return; }
+        root.append(node('p', a.name, 'fineprint'));
+        const list = node('section', undefined, 'reading-binding-options'); list.setAttribute('aria-label', '聊天框'); root.append(list);
+        const feedback = status(root), options = data.conversations.filter(c => c.agent_id === a.id);
+        let sending = false;
+        async function save(id, confirmed = false) {
+            if (sending) return;
+            if (id === a.conversation_id) { await host.ui.back(); return; }
+            if (!confirmed && data.active.some(t => t.agent_id === a.id)) {
+                confirm.replaceChildren(node('p', '当前共读仍使用原聊天框。', 'fineprint'), button('继续更换', () => void save(id, true)), button('取消', () => confirm.replaceChildren()));
+                return;
+            }
+            sending = true; feedback.textContent = '正在绑定…';
+            root.querySelectorAll('button').forEach(b => b.disabled = true);
+            try {
+                await host.api(path + '/bindings/' + enc(a.id), { method:'PUT', body:{ conversation_id:id, revision:a.revision || 0, confirm_active:confirmed } });
+                if (root.isConnected) { await host.ui.back(); host.ui.notice('已绑定'); }
+            } catch (e) {
+                feedback.textContent = e.message || '绑定失败，请重试';
+                // Re-read the CAS revision before retry, without altering a saved binding on failure.
+                try { const fresh = await host.api(path + '/settings'); Object.assign(a, fresh.agents.find(x => x.id === a.id) || {}); data.active = fresh.active; } catch { /* Offline: preserve old revision and binding. */ }
+            } finally { sending = false; root.querySelectorAll('button').forEach(b => b.disabled = false); }
+        }
+        if (!options.length) { list.append(node('p', '暂无可绑定的聊天框', 'fineprint'), button('去聊天', () => host.ui.go('sessions', { pid:a.id }))); }
+        if (options.length > 8) {
+            const search = node('input'); search.type = 'search'; search.placeholder = '查找聊天框'; search.setAttribute('aria-label', '查找聊天框'); root.insertBefore(search, list);
+            search.oninput = () => list.querySelectorAll('button').forEach(b => b.hidden = !b.textContent.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()));
+        }
+        for (const c of options) {
+            const b = button('', () => void save(c.id), 'row');
+            b.append(node('span', c.title, 'row-body'), node('span', c.id === a.conversation_id ? '✓' : '', 'reading-binding-check'));
+            b.setAttribute('aria-pressed', String(c.id === a.conversation_id)); list.append(b);
+        }
+        const confirm = node('div', undefined, 'reading-confirm'); root.append(confirm);
+        if (a.conversation_id) root.append(button('解除绑定', () => {
+            confirm.replaceChildren(node('p', '解除之后，新共读将不再使用此聊天框。', 'fineprint'), button('解除绑定', () => void save(null, true)), button('取消', () => confirm.replaceChildren()));
+        }));
     }
     async function reader(root, route, host) {
         cleanup();
@@ -475,7 +536,7 @@
         window.YanlanPencilSwitch?.enhance(root);
         root.setAttribute('aria-busy', 'false');
     }
-    window.YanlanReading = { shelf, settings, reader, back() {
+    window.YanlanReading = { shelf, settings, bindings, selectBinding, reader, back() {
             const p = document.getElementById('reading-chat-panel');
             if (p && !p.hidden) {
                 document.querySelector('.reading-chat-open')?.click();
