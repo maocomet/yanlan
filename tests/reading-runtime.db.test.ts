@@ -39,7 +39,7 @@ interface Wire {
     generation_id: string;
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
-let quietNext = false;
+let quietNext = false, legacyNoteDefault = false;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
 afterAll(async () => { await t.pool.end(); await rm(dir, { recursive: true, force: true }); });
@@ -48,6 +48,7 @@ beforeEach(async () => {
     wires = [];
     failNext = false;
     quietNext = false;
+    legacyNoteDefault = false;
     hold = undefined;
     releaseHold = () => { };
     user = (await new UserAccountRepository(t.db).create({ username: 'fictional-reader-runtime', passwordHash: 'fixture' })).id;
@@ -84,9 +85,13 @@ beforeEach(async () => {
                     args = { after: 0, limit: 6000 };
                 }
                 if (results.length === 1) {
+                    if (legacyNoteDefault) {
+                        // Simulate an in-flight Generation frozen before the visibility-default upgrade.
+                        await t.pool.query(`UPDATE generation SET runtime_snapshot=jsonb_set(runtime_snapshot,'{tools}',(SELECT jsonb_agg(CASE WHEN d->>'name'='reading_annotate' THEN jsonb_set(d,'{parameters,properties,visibility}','{"type":"array","maxItems":7,"items":{"type":"string"}}'::jsonb) ELSE d END) FROM jsonb_array_elements(runtime_snapshot->'tools') d)) WHERE id=(SELECT generation_id FROM reading_work_v1 WHERE status='running' ORDER BY created_at DESC LIMIT 1)`);
+                    }
                     const p = JSON.parse(results[0].content).paragraphs[0];
                     name = 'reading_annotate';
-                    args = { paragraph_id: p.id, fingerprint: p.fingerprint, kind: 'comment', content: '虚构共读批注', visibility: ['human', agent] };
+                    args = { paragraph_id: p.id, fingerprint: p.fingerprint, kind: 'comment', content: '虚构共读批注' };
                 }
                 if (results.length === 2) {
                     name = 'reading_send_message';
@@ -143,6 +148,7 @@ it('API actual tool loop stays in child, finishes exactly once and parent receiv
     const task = (await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1', [room])).rows[0];
     expect(task.status).toBe('active');
     expect(task.child_conversation_id).not.toBe(conversation);
+    expect((await t.pool.query('SELECT visibility FROM reading_annotation_v1 WHERE room_id=$1',[room])).rows[0].visibility).toEqual(expect.arrayContaining(['human',agent]));
     expect((await t.pool.query('SELECT tool_name,t.status FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE g.conversation_id=$1', [task.child_conversation_id])).rows).toHaveLength(3);
     expect((await t.pool.query('SELECT count(*)::int n FROM message WHERE conversation_id=$1', [conversation])).rows[0].n).toBe(2);
     await call('POST', `/reading/rooms/${room}/control`, { action: 'finish' });
@@ -312,4 +318,12 @@ it('catalog, normal API declarations and child generation honor saved co-reading
  const child=(await new GenerationRepository(t.db).findById(id!))!.runtimeSnapshot;
  expect(child.tools?.some(t=>t.name==='reading_read'||t.name==='reading_get_state')).toBe(false);
  expect(child.tools?.some(t=>t.name==='reading_annotate')).toBe(true);
+});
+
+it('an older frozen tool declaration keeps omitted AI notes private after an upgrade', async () => {
+    legacyNoteDefault=true;
+    const room=await start();await getReadingRunner(app)!.tick();
+    const notes=(await t.pool.query('SELECT visibility FROM reading_annotation_v1 WHERE room_id=$1',[room])).rows;
+    expect(notes).toHaveLength(1);expect(notes[0].visibility).toEqual([agent]);
+    expect(await new ReadingService(t.db,true).annotations(user,book)).toHaveLength(0);
 });

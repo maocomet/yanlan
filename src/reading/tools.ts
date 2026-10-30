@@ -9,14 +9,14 @@ import { ReadingService, object, integer, text, fail, type ReadingTask } from '.
 const string = { type: 'string', minLength: 1, maxLength: 160 };
 const def = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): RuntimeToolDeclaration => ({ name, description, parameters: { type: 'object', additionalProperties: false, properties, required } });
 export const READING_TOOLS: RuntimeToolDeclaration[] = [
-    def('reading_list_books', '查看本人已获授权的书籍目录，不返回整本原文。', {}),
-    def('reading_get_state', '查看本助手共读状态与有权查看的近期事件。', { task_id: string }),
-    def('reading_start', '按书房中已保存的主聊天绑定发起独立共读；不在主聊天读取原文。', { book_id: string, minutes: { type: 'integer', minimum: 5, maximum: 240 } }, ['book_id']),
-    def('reading_read', '仅共读子任务：按稳定段落序号分页读原文，每次最多6000 Unicode字符。', { after: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 6000 }, offset: { type: 'integer', minimum: 0 } }),
-    def('reading_get_annotations', '仅共读子任务：分页读取明确对本助手可见的批注，不返回整本笔记。', { after: string, limit: { type: 'integer', minimum: 1, maximum: 10 } }),
-    def('reading_annotate', '仅共读子任务：在已读段落划线、批注或回复；默认仅本人可见。', { paragraph_id: string, fingerprint: string, start: { type: 'integer', minimum: 0 }, end: { type: 'integer', minimum: 0 }, kind: { type: 'string', enum: ['highlight', 'comment', 'bookmark'] }, content: { type: 'string', maxLength: 4000 }, visibility: { type: 'array', maxItems: 7, items: string }, reply_to: string }, ['paragraph_id', 'fingerprint', 'kind']),
-    def('reading_send_message', '仅共读子任务：向共读浮层发送一条消息；不会自动唤醒其他助手。', { content: { type: 'string', minLength: 1, maxLength: 4000 } }, ['content']),
-    def('reading_finish', '仅共读子任务：请求冻结本轮并生成结束摘要；不是立即删除上下文。', {}),
+    def('reading_list_books', '查找书架上的书。返回当前账号书籍的ID、书名、作者和段落数量，适合寻找某本书或查看有哪些书；只返回目录信息，不读取正文。', {}),
+    def('reading_get_state', '查询本助手的读书任务、任务状态、当前阅读位置及有权查看的近期讨论。适合确认读到哪里、是否仍在阅读；不用于读取正文或完整批注。', { task_id: string }),
+    def('reading_start', '开始读一本书。使用书籍ID创建独立阅读任务，可指定阅读时长；只能从书房已绑定的主聊天发起。此工具负责开始阅读，不直接返回正文。', { book_id: string, minutes: { type: 'integer', minimum: 5, maximum: 240 } }, ['book_id']),
+    def('reading_read', '读取当前阅读任务中书籍的正文，继续往下读或重读指定段落。按段落序号和段内字符偏移分页，返回原文及下一页位置；每次最多6000个Unicode字符，预算不足时会减少。仅独立阅读任务可用。', { after: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 6000 }, offset: { type: 'integer', minimum: 0 } }),
+    def('reading_get_annotations', '查看当前书籍中对本助手可见的划线、批注和书签，适合寻找已有阅读笔记及回复关系。分页返回，每次最多10条；不读取书籍正文。仅独立阅读任务可用。', { after: string, limit: { type: 'integer', minimum: 1, maximum: 10 } }),
+    def('reading_annotate', '在已经读到的文字上划线、写批注、添加书签或回复批注。使用段落ID、内容指纹和已读文字范围定位；默认公开给当前读书房间的用户与所有参与助手；visibility设为private时仅自己可见，用户也不可见。仅独立阅读任务可用，不用于发送普通聊天消息。', { paragraph_id: string, fingerprint: string, start: { type: 'integer', minimum: 0 }, end: { type: 'integer', minimum: 0 }, kind: { type: 'string', enum: ['highlight', 'comment', 'bookmark'] }, content: { type: 'string', maxLength: 4000 }, visibility: { default: 'public', description: '省略或public：对当前读书房间的用户与所有参与助手可见；private：仅作者本人可见，用户也不可见。也兼容显式可见对象数组，human代表用户，助手使用其ID。', anyOf: [{ type: 'string', enum: ['public', 'private'] }, { type: 'array', minItems: 1, maxItems: 7, items: string }] }, reply_to: string }, ['paragraph_id', 'fingerprint', 'kind']),
+    def('reading_send_message', '向用户发送一条读书聊天消息，用于讨论书中内容、回答用户或分享阅读感想，不绑定具体文字片段。每条最多4000字符，不会自动唤醒其他助手；仅独立阅读任务可用。', { content: { type: 'string', minLength: 1, maxLength: 4000 } }, ['content']),
+    def('reading_finish', '结束当前整轮读书，包括同一轮的其他阅读伙伴。请求冻结本轮并安排生成结束摘要，不删除书籍、聊天或笔记；不用于暂停、翻页或结束一次发言。仅独立阅读任务可用。', {}),
 ];
 export const MAIN_READING_TOOLS = READING_TOOLS.slice(0, 3);
 /** Persisted tool-call + frozen generation identity, never model-supplied task/actor IDs. */
@@ -63,6 +63,13 @@ export class ReadingTools {
                     }
                 }
                 if ((await this.s.assertAgentEnabled(agent)).tools[d.name] === false) fail('当前伙伴未获授权使用此共读工具', 'invalid_state');
+                if (d.name === 'reading_annotate' && args.visibility === undefined) {
+                    // Honor the declaration frozen for this Generation: an older model was told
+                    // that omitted visibility meant private, so never expose its notes on upgrade.
+                    const declared = snapshot.tools?.flatMap(t => [t, ...(t.toolbox_catalog ?? [])]).find(t => t.name === d.name);
+                    const visibility = object(object(object(declared?.parameters).properties).visibility);
+                    args.visibility = visibility.default === 'public' ? 'public' : 'private';
+                }
                 const result = await this.invoke(d.name, args, { user, agent, task, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id) });
                 return { status: 'completed' as const, result };
             });

@@ -301,15 +301,27 @@ export class ReadingService {
         const kind = ['highlight', 'comment', 'bookmark'].includes(String(raw.kind)) ? String(raw.kind) : fail('批注类型无效');
         const content = kind === 'comment' ? text(raw.content) : typeof raw.content === 'string' ? raw.content.slice(0, 4000) : '';
         const own = actor === 'human' ? 'human:' + user : actor;
-        const visibility = Array.isArray(raw.visibility) ? [...new Set(raw.visibility)] : [actor];
-        if (!visibility.length || visibility.some(a => typeof a !== 'string'))
-            fail('批注可见范围无效');
-        const operation = key(raw.operation_key), roomId = typeof raw.room_id === 'string' ? raw.room_id : null;
+        const roomId = typeof raw.room_id === 'string' ? raw.room_id : null;
+        let participants: string[] = [];
         if (roomId) {
             const room = await this.room(user, roomId);
             if (room.book_id !== bookId || room.status !== 'active')
                 fail('房间与书籍不符或不可写');
-            const participants = (await this.db.execute(sql `SELECT agent_id FROM reading_task_v1 WHERE room_id=${roomId}`)).rows.map(t => String(t.agent_id));
+            participants = (await this.db.execute(sql `SELECT agent_id FROM reading_task_v1 WHERE room_id=${roomId}`)).rows.map(t => String(t.agent_id));
+            if (actor !== 'human' && !participants.includes(actor))
+                fail('批注作者不属于当前读书房间');
+        }
+        // New AI notes default to every participant in this room, including the user.
+        // Explicit private scopes and human notes keep their existing privacy semantics.
+        const visibility = Array.isArray(raw.visibility) ? [...new Set(raw.visibility)]
+            : raw.visibility === 'private' ? [actor]
+            : raw.visibility === 'public' && roomId ? ['human', ...participants]
+            : raw.visibility === undefined ? actor !== 'human' && roomId ? ['human', ...participants] : [actor]
+            : fail('批注可见范围无效');
+        if (!visibility.length || visibility.some(a => typeof a !== 'string'))
+            fail('批注可见范围无效');
+        const operation = key(raw.operation_key);
+        if (roomId) {
             if (visibility.some(v => v !== 'human' && !participants.includes(String(v))))
                 fail('可见范围超出参与伙伴');
         }

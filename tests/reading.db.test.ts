@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, afterAll, it, expect } from 'vitest';
 import { sql } from 'drizzle-orm';
+import { READING_TOOLS } from '../src/reading/tools.js';
+import { argumentErrors } from '../src/toolbox/core.js';
 import { ManagedMemoryService } from '../src/managed-memory/service.js';
 import { READING_TOOL_NAMES, ReadingService } from '../src/reading/service.js';
 import { ActorRepository, UserAccountRepository, ConversationRepository, RuntimeConfigRepository } from '../src/repository/index.js';
@@ -107,4 +109,43 @@ it('books default to the owned library and broadcast is atomic/idempotent while 
  await s.saveProgress(user,book,{ordinal:first.ordinal,settings:{anchor_offset:2,font:24}});
  expect((await s.progress(user,book)).settings).toMatchObject({anchor_offset:2,font:24});
  await expect(s.saveProgress(user,book,{ordinal:0,settings:{anchor_offset:999999}})).rejects.toThrow();
+});
+
+it('AI reading notes default to all room participants and private choices remain author-only', async () => {
+    for (const [agent, conv] of [[a, ca], [b, cb]]) await s.bind(user, agent, { revision: 0, conversation_id: conv });
+    const room = String((await s.createRoom(user, { book_id: book, agent_ids: [a, b], operation_key: 'notes-visibility-room' })).id);
+    const task = (await t.pool.query('SELECT id FROM reading_task_v1 WHERE room_id=$1 AND agent_id=$2', [room,a])).rows[0].id;
+    const p = (await s.book(user, book)).chapters.flatMap(c => c.paragraphs).at(-1)!;
+    const notes=[];
+    for (const kind of ['highlight','comment','bookmark']) {
+        const note=await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,kind,content:kind==='comment'?'虚构共享笔记':'',operation_key:'default-ai-'+kind},a,task);
+        expect(note.visibility).toEqual(expect.arrayContaining([a,b,'human']));expect(note.visibility).toHaveLength(3);notes.push(note);
+    }
+    // Sharing never bypasses the existing spoiler boundary.
+    expect(await s.annotations(user,book)).toHaveLength(0);
+    await s.saveProgress(user,book,{ordinal:p.ordinal});
+    expect((await s.annotations(user,book)).map(n=>n.id).sort()).toEqual(notes.map(n=>n.id).sort());
+    expect(await s.annotations(user,book,b)).toHaveLength(3);
+    const raw={room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,kind:'comment',content:'虚构私人笔记'};
+    const privateNote=await s.annotate(user,book,{...raw,visibility:'private',operation_key:'explicit-ai-private'},a,task);
+    const legacyPrivate=await s.annotate(user,book,{...raw,visibility:[a],operation_key:'legacy-ai-private'},a,task);
+    const shared=await s.annotate(user,book,{...raw,visibility:'public',operation_key:'explicit-ai-shared'},a,task);
+    expect(privateNote.visibility).toEqual([a]);expect(legacyPrivate.visibility).toEqual([a]);expect(shared.visibility).toEqual(expect.arrayContaining([a,b,'human']));
+    expect((await s.annotations(user,book)).map(n=>n.id)).not.toContain(privateNote.id);
+    expect((await s.annotations(user,book)).map(n=>n.id)).not.toContain(legacyPrivate.id);
+    expect((await s.annotations(user,book,a)).map(n=>n.id)).toContain(privateNote.id);
+    // Reading or retrying an existing private note never changes its visibility.
+    expect((await s.annotate(user,book,{...raw,visibility:[a],operation_key:'legacy-ai-private'},a,task)).id).toBe(legacyPrivate.id);
+    await expect(s.annotate(user,book,{...raw,visibility:'public',operation_key:'legacy-ai-private'},a,task)).rejects.toMatchObject({code:'version_conflict'});
+    const human=await s.annotate(user,book,{...raw,operation_key:'human-private-default'});
+    expect(human.visibility).toEqual(['human']);expect((await s.annotations(user,book,a)).map(n=>n.id)).not.toContain(human.id);
+    expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='annotation'")).rows[0].n).toBe(0);
+});
+it('reading descriptions distinguish actions and the visibility schema accepts named and legacy scopes', () => {
+    expect(READING_TOOLS).toHaveLength(8);
+    expect(READING_TOOLS.every(t=>!t.description.includes('共读'))).toBe(true);
+    const annotate=READING_TOOLS.find(t=>t.name==='reading_annotate')!;
+    const args={paragraph_id:'fictional-paragraph',fingerprint:'fictional-hash',kind:'comment'};
+    for(const visibility of [undefined,'private','public',['human','fictional-agent']]) expect(argumentErrors(annotate.parameters,{...args,...(visibility===undefined?{}:{visibility})})).toHaveLength(0);
+    for(const visibility of ['unknown',[],{},true]) expect(argumentErrors(annotate.parameters,{...args,visibility}).length).toBeGreaterThan(0);
 });
