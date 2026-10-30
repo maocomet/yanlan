@@ -10,7 +10,7 @@
         return e;
     };
     const button = (label, run, cls = 'quiet') => { const b = node('button', label, cls); b.type = 'button'; b.onclick = run; return b; };
-    const enc = encodeURIComponent, path = '/reading', drafts = new Map(), attempts = new Map(), progressWrites = new Map();
+    const enc = encodeURIComponent, path = '/reading', drafts = new Map(), attempts = new Map(), progressWrites = new Map(), companionAvatars = new Map();
     let cleanup = () => { }, readerBack = () => false;
     const status = root => { const n = node('p', '', 'inline-status'); n.setAttribute('role', 'status'); root.append(n); return n; };
     const field = (root, label, value, type = 'text') => { const l = node('label', label), input = node('input'); input.type = type; input.value = value; input.setAttribute('aria-label', label); l.append(input); root.append(l); return input; };
@@ -221,6 +221,32 @@
         }
         mine.append(avatar(host.ui.state.profile));
         const plus = icon('邀请共读', drawings.plus, () => configured ? void openInvite() : openOptions(true));
+        const inviteIcon = plus.firstElementChild.cloneNode(true);
+        let companionSignature;
+        function updateCompanionAvatar() {
+            const members = (room?.tasks || []).filter(t => t.status !== 'cancelled');
+            const roomId = room?.room.id;
+            const membership = members.map(t => t.agent_id).sort().join(',');
+            const previous = companionAvatars.get(roomId);
+            let selected = previous?.agent;
+            if (previous?.membership !== membership) {
+                selected = members.length ? members[Math.floor(Math.random() * members.length)].agent_id : undefined;
+                if (roomId && selected) {
+                    companionAvatars.set(roomId, {agent:selected, membership});
+                    if (companionAvatars.size > 100) companionAvatars.delete(companionAvatars.keys().next().value);
+                }
+            }
+            const member = members.find(t => t.agent_id === selected);
+            const person = member && (host.ui.state.partners.find(p => p.id === selected) || member);
+            const signature = person ? JSON.stringify([selected, person.name, person.avatar, host.ui.state.avatars.find(a => a.id === person.avatar)?.src]) : '';
+            if (signature === companionSignature) return;
+            companionSignature = signature;
+            plus.classList.toggle('reading-person', !!person);
+            plus.replaceChildren(person ? avatar(person) : inviteIcon.cloneNode(true));
+            if (person) plus.dataset.readingPartner = selected;
+            else delete plus.dataset.readingPartner;
+            plus.title = person ? person.name + ' · 邀请共读' : '邀请共读';
+        }
         const middle = node('span', undefined, 'reading-companions'); middle.append(mine, heart, plus);
         const settingsButton = icon('共读设置', drawings.settings, () => openOptions(false)); bottom.append(left, middle, settingsButton); root.append(top, bottom);
         const panel = node('section', undefined, 'reading-chat-panel'); panel.id = 'reading-chat-panel'; panel.setAttribute('aria-label','共读消息');
@@ -323,6 +349,7 @@
         }
         async function control(b, action) { if(!room)return; await busy(b,feedback,async()=>{await host.api(path+'/rooms/'+enc(route.rid)+'/control',{method:'POST',body:{action}});await refresh();}); }
         function updateRoom() {
+            updateCompanionAvatar();
             const active=room?.room.status==='active'; end.disabled=!room||['finished','closing'].includes(room.room.status);pause.disabled=!room||!['active','paused'].includes(room.room.status);
             const paused=room?.room.status==='paused';pause.setAttribute('aria-label',paused?'继续共读':'暂停共读');pause.querySelector('path').setAttribute('d',paused?drawings.play:drawings.pause);
             const canReceive=active&&room.tasks.some(t=>['queued','active'].includes(t.status));
@@ -448,5 +475,5 @@
         setChrome(false);updateRoom();viewport();await navigate(currentAnchor.ordinal,currentAnchor.offset);await loadNotes();await refresh();
         if(!stopped){if(route.showDiscussion&&room)setChrome(true);root.setAttribute('aria-busy','false');}
     }
-    window.YanlanReading = { shelf, settings, bindings, selectBinding, reader, back() { return readerBack(); }, close() { cleanup(); }, clearPrivateState() { cleanup(); drafts.clear(); attempts.clear(); progressWrites.clear(); } };
+    window.YanlanReading = { shelf, settings, bindings, selectBinding, reader, back() { return readerBack(); }, close() { cleanup(); }, clearPrivateState() { cleanup(); drafts.clear(); attempts.clear(); progressWrites.clear(); companionAvatars.clear(); } };
 })();
