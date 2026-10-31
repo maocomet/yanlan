@@ -186,7 +186,7 @@
         let prefs = { font:18, line_height:1.8, theme:'paper', anchor_offset:0, ...book.progress.settings };
         let currentAnchor = { ordinal:Number(book.progress.current_ordinal || 0), offset:Number(prefs.anchor_offset || 0) };
         let batch = book, batchStart = 0, index = 0, count = 1, stride = 0, moving = false, loadTicket = 0;
-        let chrome = false, popover = null, notes = [], lastSeq = 0, polling = false, noteAnchors = [], noteEditing = false, noteVisibility = 'private';
+        let chrome = false, popover = null, notes = [], lastSeq = 0, polling = false, noteAnchors = [], noteEditing = false, noteVisibility = 'shared';
         let lastReadOrdinal = Number(book.progress.max_ordinal || 0);
         let configured = !!room, configuration = { minutes:60, idle_minutes:30, max_calls:room?.tasks[0]?.max_calls||20, random_enabled:false, ...room?.room.config };
         const cache = new Map([[0, book]]), previousBatches = [], seen = new Set(), reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -251,6 +251,32 @@
         const settingsButton = icon('共读设置', drawings.settings, () => openOptions(false)); bottom.append(left, middle, settingsButton); root.append(top, bottom);
         const panel = node('section', undefined, 'reading-chat-panel'); panel.id = 'reading-chat-panel'; panel.setAttribute('aria-label','共读消息');
         const chatLog = node('div', undefined, 'reading-chat-log'); chatLog.setAttribute('role','log'); panel.append(chatLog); root.append(panel);
+        let noteViewer = null;
+        function closeNoteViewer() {
+            if (!noteViewer) return;
+            const trigger = noteViewer.trigger;
+            noteViewer.remove(); noteViewer = null;
+            trigger?.focus({preventScroll:true});
+        }
+        function showNoteViewer(mark) {
+            const ids = (mark.dataset.notes || '').split(',');
+            const comments = notes.filter(n => ids.includes(n.id) && n.kind === 'comment');
+            if (!comments.length) return;
+            closeNoteViewer(); closeNote(); getSelection()?.removeAllRanges(); setChrome(false);
+            const box = node('section', undefined, 'reading-note-overlay');
+            box.setAttribute('role','dialog'); box.setAttribute('aria-modal','true'); box.setAttribute('aria-label','批注'); box.tabIndex=-1; box.trigger=mark; box.onkeydown=e=>{if(e.key==='Tab')e.preventDefault();};
+            const p = batch.paragraphs.find(p => p.id === comments[0].paragraph_id);
+            const quote = node('blockquote', Array.from(p?.text || '').slice(Math.min(...comments.map(n=>n.start_offset)), Math.max(...comments.map(n=>n.end_offset))).join(''), 'reading-note-quote');
+            box.append(quote);
+            const list = node('div', undefined, 'reading-note-comments');
+            for (const n of comments) {
+                const human = n.actor_key.startsWith('human:'), person = human ? host.ui.state.profile : host.ui.state.partners.find(a=>a.id===n.actor_key) || {name:n.author_name};
+                const card = node('article', undefined, 'reading-note-card'), author = node('div', undefined, 'reading-note-author');
+                author.append(avatar(person), node('span', person?.name || n.author_name)); card.append(author, node('p', n.content)); list.append(card);
+            }
+            box.append(list); box.onclick=e=>{if(e.target===box)closeNoteViewer();};
+            root.append(box); noteViewer=box; box.focus({preventScroll:true});
+        }
         const composer = node('form', undefined, 'reading-composer'), input = node('textarea'); input.rows = 1; input.setAttribute('aria-label','共读消息'); input.placeholder = '说给同行的伙伴听…';
         input.value = drafts.get(route.rid) || ''; input.oninput = () => drafts.set(route.rid, input.value);
         const send = icon('发送', drawings.send, () => composer.requestSubmit()); composer.append(input, send); root.append(composer);
@@ -390,7 +416,7 @@
             for(const el of article.querySelectorAll('[data-paragraph]')){
                 const p=batch.paragraphs.find(p=>p.id===el.dataset.paragraph), marks=notes.filter(n=>n.paragraph_id===p.id&&n.fingerprint===p.fingerprint&&n.kind!=='bookmark'),chars=Array.from(p.text);
                 const cuts=[...new Set([0,chars.length,...marks.flatMap(n=>[n.start_offset,n.end_offset])])].filter(v=>Number.isInteger(v)&&v>=0&&v<=chars.length).sort((a,b)=>a-b);el.replaceChildren();
-                for(let i=0;i<cuts.length-1;i++){const a=cuts[i],b=cuts[i+1],over=marks.filter(n=>n.start_offset<=a&&n.end_offset>=b),part=over.length?node('mark',chars.slice(a,b).join(''),'reading-mark'):document.createTextNode(chars.slice(a,b).join(''));if(over.length){part.dataset.hand=over.some(n=>n.actor_key.startsWith('human:'))?'human':'partner';part.title=over.map(n=>n.author_name+(n.content?' · '+n.content:'')).join(' / ');}el.append(part);}
+                for(let i=0;i<cuts.length-1;i++){const a=cuts[i],b=cuts[i+1],over=marks.filter(n=>n.start_offset<=a&&n.end_offset>=b),part=over.length?node('mark',chars.slice(a,b).join(''),'reading-mark'):document.createTextNode(chars.slice(a,b).join(''));if(over.length){part.dataset.hand=over.some(n=>n.actor_key.startsWith('human:'))?'human':'partner';const comments=over.filter(n=>n.kind==='comment');if(comments.length){part.dataset.notes=comments.map(n=>n.id).join(',');part.tabIndex=0;part.setAttribute('role','button');part.setAttribute('aria-label','查看批注');part.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showNoteViewer(part);}};}}el.append(part);}
             }
         }
         async function getBatch(after) {
@@ -442,12 +468,26 @@
         stage.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.swiping){if(performance.now()-drag.t>350||Math.abs(dy)>12||!getSelection()?.isCollapsed){drag=null;return;}if(Math.abs(dx)<12||Math.abs(dx)<Math.abs(dy)*1.4)return;drag.swiping=true;stage.setPointerCapture(e.pointerId);}e.preventDefault();drag.dx=dx;const boundary=dx>0?index===0&&batchStart===0:index===count-1&&batch.next_ordinal===null;translate(boundary?dx*.25:dx);},{signal});
         const finishDrag=e=>{if(!drag||drag.id!==e.pointerId)return;const value=drag;drag=null;if(value.swiping){releasePoint={x:e.clientX,y:e.clientY};ignoreClick=true;setTimeout(()=>ignoreClick=false,350);if(Math.abs(value.dx)>stride*.22)void turn(value.dx<0?1:-1);else translate(0,true);}};
         stage.addEventListener('pointerup',finishDrag,{signal});stage.addEventListener('pointercancel',()=>{drag=null;translate(0,true);},{signal});
-        stage.addEventListener('click',e=>{if(ignoreClick&&releasePoint&&Math.abs(e.clientX-releasePoint.x)<12&&Math.abs(e.clientY-releasePoint.y)<12)return;if(!getSelection()?.isCollapsed)return;if(chrome){setChrome(false);return;}const x=e.clientX-stage.getBoundingClientRect().left;if(x<stride*.28)void turn(-1);else if(x>stride*.72)void turn(1);else setChrome(true);},{signal});
+        stage.addEventListener('click',e=>{if(ignoreClick&&releasePoint&&Math.abs(e.clientX-releasePoint.x)<12&&Math.abs(e.clientY-releasePoint.y)<12)return;if(!getSelection()?.isCollapsed)return;if(chrome)return;const marked=e.target.closest('[data-notes]');if(marked){showNoteViewer(marked);return;}const x=e.clientX-stage.getBoundingClientRect().left;if(x<stride*.28)void turn(-1);else if(x>stride*.72)void turn(1);else setChrome(true);},{signal});
         stage.addEventListener('keydown',e=>{if(e.target!==stage||!getSelection()?.isCollapsed)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();void turn(e.key==='ArrowRight'?1:-1);}if(e.key==='Enter'||e.key===' '){e.preventDefault();setChrome(!chrome);}},{signal});
-        dim.onclick=()=>setChrome(false);
-        panel.onclick=e=>{if(e.target===panel||e.target===chatLog)setChrome(false);};
+        // A double tap anywhere in the discussion (including bubbles) returns to reading.
+        // Ignore controls/editors and drags; a single tap keeps the discussion open.
+        let discussionTap = null, lastDiscussionTap = null;
+        root.addEventListener('pointerdown',e=>{
+            if(!chrome || !e.isPrimary || e.button!==0 || e.target.closest('button,input,textarea,.reading-popover,.reading-annotation')){discussionTap=null;lastDiscussionTap=null;return;}
+            discussionTap={x:e.clientX,y:e.clientY,t:performance.now()};
+        },{signal});
+        root.addEventListener('pointermove',e=>{if(discussionTap&&Math.hypot(e.clientX-discussionTap.x,e.clientY-discussionTap.y)>12){discussionTap=null;lastDiscussionTap=null;}},{signal});
+        root.addEventListener('pointerup',e=>{
+            if(!discussionTap || !chrome)return;
+            const tap=discussionTap,now=performance.now();discussionTap=null;
+            if(now-tap.t>300 || Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>12){lastDiscussionTap=null;return;}
+            if(lastDiscussionTap && now-lastDiscussionTap.t<350 && Math.hypot(e.clientX-lastDiscussionTap.x,e.clientY-lastDiscussionTap.y)<28){lastDiscussionTap=null;getSelection()?.removeAllRanges();setChrome(false);}
+            else lastDiscussionTap={x:e.clientX,y:e.clientY,t:now};
+        },{signal});
+        root.addEventListener('pointercancel',()=>{discussionTap=null;lastDiscussionTap=null;},{signal});
         root.addEventListener('pointerdown',e=>{if(popover&&!popover.contains(e.target)&&!popover.trigger.contains(e.target))closePopover();if(!annotation.contains(e.target)&&!stage.contains(e.target)&&!noteEditing)closeNote();},{signal});
-        const backLayer=()=>{if(popover){closePopover();return true;}if(!annotation.hidden){closeNote();return true;}if(chrome){setChrome(false);return true;}return false;};readerBack=backLayer;
+        const backLayer=()=>{if(noteViewer){closeNoteViewer();return true;}if(popover){closePopover();return true;}if(!annotation.hidden){closeNote();return true;}if(chrome){setChrome(false);return true;}return false;};readerBack=backLayer;
         document.addEventListener('keydown',e=>{if(e.key==='Escape'&&backLayer()){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,signal});
         function renderChatEvent(e) {
             if(seen.has(e.id))return;seen.add(e.id);
@@ -471,7 +511,7 @@
         document.fonts.ready.then(()=>{if(!stopped)layout(currentAnchor);});
         window.visualViewport?.addEventListener('resize',viewport,{signal});window.visualViewport?.addEventListener('scroll',viewport,{signal});window.addEventListener('resize',viewport,{signal});
         const timer=setInterval(()=>void refresh(),3000);
-        cleanup=()=>{stopped=true;controller.abort();clearInterval(timer);observer.disconnect();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(selectionFrame);readerBack=()=>false;document.body.classList.remove('reading-immersive');};
+        cleanup=()=>{stopped=true;noteViewer?.remove();noteViewer=null;controller.abort();clearInterval(timer);observer.disconnect();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(selectionFrame);readerBack=()=>false;document.body.classList.remove('reading-immersive');};
         setChrome(false);updateRoom();viewport();await navigate(currentAnchor.ordinal,currentAnchor.offset);await loadNotes();await refresh();
         if(!stopped){if(route.showDiscussion&&room)setChrome(true);root.setAttribute('aria-busy','false');}
     }

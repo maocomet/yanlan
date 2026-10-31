@@ -346,11 +346,11 @@ export class ReadingService {
             if(!participants.includes(actor))fail('批注作者不存在','not_found');
         }
         // New AI notes default to the relevant partners, including the user.
-        // Explicit private scopes and human notes keep their existing privacy semantics.
+        // Explicit private scopes remain private; new in-room human notes default to sharing.
         const visibility = Array.isArray(raw.visibility) ? [...new Set(raw.visibility)]
             : raw.visibility === 'private' ? [actor]
             : raw.visibility === 'public' && (roomId || actor!=='human') ? ['human', ...participants]
-            : raw.visibility === undefined ? actor !== 'human' ? ['human', ...participants] : [actor]
+            : raw.visibility === undefined ? actor !== 'human' || roomId ? ['human', ...participants] : [actor]
             : fail('批注可见范围无效');
         if (!visibility.length || visibility.some(a => typeof a !== 'string'))
             fail('批注可见范围无效');
@@ -381,16 +381,15 @@ export class ReadingService {
             const id = ulid();
             const result = (await db.execute(sql `INSERT INTO reading_annotation_v1(id,book_id,room_id,owner_id,actor_key,author_name,paragraph_id,fingerprint,ordinal,start_offset,end_offset,kind,content,visibility,reply_to,operation_key) VALUES(${id},${bookId},${roomId},${user},${own},${actor === 'human' ? '我' : String((await db.execute(sql `SELECT name FROM ai_actor WHERE id=${actor}`)).rows[0]?.name ?? '伙伴')},${p.id},${p.fingerprint},${p.ordinal},${start},${end},${kind},${content},${JSON.stringify(visibility)}::jsonb,${typeof raw.reply_to === 'string' ? raw.reply_to : null},${operation}) RETURNING *`)).rows[0]!;
             if (roomId) {
-                const event = await this.event(db, roomId, own, 'annotation', content, { annotation_id: id, paragraph_id: p.id }, 'annotation:' + id, taskId ?? null, visibility as string[], p.ordinal);
+                const event = await this.event(db, roomId, own, 'annotation', content, { annotation_id: id, paragraph_id: p.id, fingerprint:p.fingerprint, start, end, kind, quote:chars.slice(start,end).join('') }, 'annotation:' + id, taskId ?? null, visibility as string[], p.ordinal);
                 if (actor === 'human') {
                     const targets = (await db.execute(sql `SELECT id,agent_id FROM reading_task_v1 WHERE room_id=${roomId} AND status IN ('queued','active')`)).rows;
                     for (const target of targets)
                         if (visibility.includes(String(target.agent_id))) {
-                            const recent = (await db.execute(sql `SELECT id FROM reading_work_v1 WHERE task_id=${String(target.id)} AND kind='annotation' AND created_at>now()-interval '60 seconds' LIMIT 1`)).rows.length;
-                            if (!recent) {
-                                await this.enqueue(db, String(target.id), 'annotation', 'annotation:' + id, String(event.id));
-                                await db.execute(sql `UPDATE reading_work_v1 SET available_at=now()+interval '10 seconds' WHERE task_id=${String(target.id)} AND operation_key=${'annotation:' + id}`);
-                            }
+                            // Each shared note remains queued even if an earlier note was already handled.
+                            // The runner coalesces all frozen events after the short debounce.
+                            await this.enqueue(db, String(target.id), 'annotation', 'annotation:' + id, String(event.id));
+                            await db.execute(sql `UPDATE reading_work_v1 SET available_at=now()+interval '10 seconds' WHERE task_id=${String(target.id)} AND operation_key=${'annotation:' + id}`);
                         }
                 }
             }

@@ -1,4 +1,5 @@
 import { estimateTokens, estimateMessageTokens } from '../context/truncation.js';
+import { AppError } from '../errors/AppError.js';
 import { sql } from 'drizzle-orm';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import type { RuntimeSnapshot } from '../chat/types.js';
@@ -50,12 +51,14 @@ export class ReadingTools {
                     if (!active)
                         fail('共读租约已失效', 'invalid_state');
                 }
+                let resultTokenBudget: number | undefined;
                 if (d.name === 'reading_read') {
                     const budget = snapshot.context_policy?.budget.inputTokens;
                     if (budget) {
                         const prior = (await this.s.db.execute(sql `SELECT t.model_result,t.result FROM tool_call t WHERE t.generation_id=${String(row.id)}`)).rows;
                         const system = (await this.s.db.execute(sql `SELECT system_prompt_snapshot FROM generation WHERE id=${String(row.id)}`)).rows[0];
                         const remaining = budget - estimateTokens(String(system?.system_prompt_snapshot ?? '')) - (snapshot.context_messages ?? []).reduce((n, m) => n + estimateMessageTokens(m), 0) - prior.reduce((n,t)=>n+estimateTokens(JSON.stringify(t.model_result??t.result??'')),0) - 1024;
+                        resultTokenBudget = Math.max(0, remaining - 512);
                         const available = Math.floor(remaining / 2);
                         if (available < 100)
                             fail('本次阅读输入预算已接近上限，请在下一轮继续读取', 'invalid_state');
@@ -70,7 +73,7 @@ export class ReadingTools {
                     const visibility = object(object(object(declared?.parameters).properties).visibility);
                     args.visibility = visibility.default === 'public' ? 'public' : 'private';
                 }
-                const result = await this.invoke(d.name, args, { user, agent, task, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id), emitInvitation: d.name==='reading_start' ? declared?.description?.startsWith('邀请用户一起读书')===true : undefined });
+                const result = await this.invoke(d.name, args, { user, agent, task, resultTokenBudget, operation: 'tool:' + ctx.toolCallId, conversation: String(row.conversation_id), emitInvitation: d.name==='reading_start' ? declared?.description?.startsWith('邀请用户一起读书')===true : undefined });
                 return { status: 'completed' as const, result };
             });
     }
@@ -81,6 +84,7 @@ export class ReadingTools {
         operation: string;
         conversation: string;
         emitInvitation?: boolean;
+        resultTokenBudget?: number;
     }) {
         const { user, agent, task } = ctx, db = this.s.db;
         if (name === 'reading_list_books')
@@ -112,7 +116,7 @@ export class ReadingTools {
             const book = await this.s.book(user, bookId), current = await this.s.progress(user, bookId, agent), settings=object(current.settings), continuing=args.after===undefined&&args.offset===undefined;
             if(continuing&&settings.read_next_ordinal===null)return{book_id:bookId,sha256:book.sha256,paragraphs:[],next_ordinal:null,next_offset:0,eof:true};
             const after=integer(args.after ?? (continuing ? settings.read_next_ordinal ?? current.current_ordinal : current.current_ordinal),0,book.paragraph_count-1),limit=integer(args.limit??6000,1,6000),offset=integer(args.offset ?? (continuing?settings.read_next_offset??0:0),0,6000);
-            let used = 0;
+            let used = 0, resultTokens = 128, metadataLimited = false;
             const paragraphs = [];
             for (const p of book.chapters.flatMap(c => c.paragraphs).filter(p => p.ordinal >= after)) {
                 const chars = Array.from(p.text), start = p.ordinal === after ? offset : 0;
@@ -121,25 +125,33 @@ export class ReadingTools {
                 const take = Math.min(chars.length - start, limit - used);
                 if (take <= 0)
                     break;
-                paragraphs.push({ ...p, text: chars.slice(start, start + take).join(''), start_offset: start, end_offset: start + take, complete: start + take === chars.length });
+                const part = { ...p, text: chars.slice(start, start + take).join(''), start_offset: start, end_offset: start + take, complete: start + take === chars.length };
+                const cost = estimateTokens(JSON.stringify(part));
+                if (ctx.resultTokenBudget !== undefined && resultTokens + cost > ctx.resultTokenBudget) { metadataLimited = true; break; }
+                paragraphs.push(part); resultTokens += cost;
                 used += take;
-                if (start + take < chars.length || paragraphs.length >= 30 || used >= limit)
+                if (start + take < chars.length || used >= limit)
                     break;
             }
+            if (metadataLimited && !paragraphs.length) throw new AppError('context_budget_exceeded', {message:'本次阅读结果无法容纳段落信息，请减少limit或在下一轮继续'});
             const last = paragraphs.at(-1);
             if (last)
                 await db.execute(sql `INSERT INTO reading_progress_v1(book_id,actor_key,current_ordinal,max_ordinal,settings) VALUES(${bookId},${agent},${last.ordinal},${last.ordinal},${JSON.stringify({ read_ends: Object.fromEntries(paragraphs.map(p => [p.id, p.end_offset])), read_next_ordinal:last.complete?(last.ordinal+1<book.paragraph_count?last.ordinal+1:null):last.ordinal, read_next_offset:last.complete?0:last.end_offset })}::jsonb) ON CONFLICT(book_id,actor_key) DO UPDATE SET current_ordinal=excluded.current_ordinal,max_ordinal=greatest(reading_progress_v1.max_ordinal,excluded.max_ordinal),settings=jsonb_set(reading_progress_v1.settings||(excluded.settings-'read_ends'),'{read_ends}',(SELECT coalesce(jsonb_object_agg(k,v),'{}'::jsonb) FROM (SELECT key AS k,max(value::int) AS v FROM (SELECT * FROM jsonb_each_text(coalesce(reading_progress_v1.settings->'read_ends','{}'::jsonb)) UNION ALL SELECT * FROM jsonb_each_text(excluded.settings->'read_ends')) ends GROUP BY key) merged)),updated_at=now()`);
-            return { book_id: bookId, sha256: book.sha256, paragraphs, next_ordinal: last ? (last.complete ? (last.ordinal + 1 < book.paragraph_count ? last.ordinal + 1 : null) : last.ordinal) : null, next_offset: last && !last.complete ? last.end_offset : 0, budget_limited: limit < 6000 };
+            return { book_id: bookId, sha256: book.sha256, paragraphs, next_ordinal: last ? (last.complete ? (last.ordinal + 1 < book.paragraph_count ? last.ordinal + 1 : null) : last.ordinal) : null, next_offset: last && !last.complete ? last.end_offset : 0, budget_limited: limit < 6000 || metadataLimited };
         }
         if (name === 'reading_get_annotations') {
             const all = await this.s.annotations(user, bookId, agent, typeof args.after === 'string' ? args.after : ''), limit = integer(args.limit ?? 10, 1, 10), notes = [];
             let chars = 0;
+            const annotatedBook = await this.s.book(user, bookId);
             for (const n of all) {
-                const size = Array.from(String(n.content ?? '')).length + 300;
+                const paragraph = this.s.paragraph(annotatedBook, String(n.paragraph_id));
+                const selected = Array.from(paragraph.text).slice(Number(n.start_offset), Number(n.end_offset));
+                const quote = selected.slice(0, 1200).join('');
+                const size = Array.from(String(n.content ?? '')).length + Array.from(quote).length + 300;
                 if (notes.length >= limit || chars + size > 6000)
                     break;
                 chars += size;
-                notes.push({ id: n.id, actor: n.author_name, paragraph_id: n.paragraph_id, fingerprint: n.fingerprint, start: n.start_offset, end: n.end_offset, kind: n.kind, content: n.content, reply_to: n.reply_to, visibility: n.visibility });
+                notes.push({ id: n.id, actor: n.author_name, paragraph_id: n.paragraph_id, fingerprint: n.fingerprint, start: n.start_offset, end: n.end_offset, kind: n.kind, content: n.content, quote, quote_truncated: selected.length > 1200, reply_to: n.reply_to, visibility: n.visibility });
             }
             return { notes, next_after: notes.length && (notes.length < all.length || all.length === 50) ? notes.at(-1)!.id : null };
         }

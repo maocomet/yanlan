@@ -137,7 +137,7 @@ it('AI reading notes default to all room participants and private choices remain
     // Reading or retrying an existing private note never changes its visibility.
     expect((await s.annotate(user,book,{...raw,visibility:[a],operation_key:'legacy-ai-private'},a,task)).id).toBe(legacyPrivate.id);
     await expect(s.annotate(user,book,{...raw,visibility:'public',operation_key:'legacy-ai-private'},a,task)).rejects.toMatchObject({code:'version_conflict'});
-    const human=await s.annotate(user,book,{...raw,operation_key:'human-private-default'});
+    const human=await s.annotate(user,book,{...raw,visibility:'private',operation_key:'human-explicit-private'});
     expect(human.visibility).toEqual(['human']);expect((await s.annotations(user,book,a)).map(n=>n.id)).not.toContain(human.id);
     expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='annotation'")).rows[0].n).toBe(0);
 });
@@ -210,4 +210,30 @@ it('shared replies and notes are visible ahead of the user progress, private con
     await s.bind(user,a,{conversation_id:ca,revision:0});const room=String((await s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'no-spoiler-filter'})).id);
     await s.db.transaction(async db=>{await s.event(db,room,a,'assistant_message','虚构超前回复',{},'ahead-public',null,['human'],9999);await s.event(db,room,a,'assistant_message','虚构私密回复',{},'ahead-private',null,[a],9999);});
     const events=await s.events(user,room);expect(events.some(e=>e.content==='虚构超前回复')).toBe(true);expect(events.some(e=>e.content==='虚构私密回复')).toBe(false);
+});
+
+it('shared human notes include selected text and queue later highlights without losing them to the old minute throttle',async()=>{
+ await s.bind(user,a,{revision:0,conversation_id:ca});
+ const room=String((await s.createRoom(user,{book_id:book,agent_ids:[a],operation_key:'notes-wake-room'})).id);
+ const p=(await s.book(user,book)).chapters.flatMap(c=>c.paragraphs)[1]!;
+ const first=await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,start:0,end:2,kind:'highlight',operation_key:'shared-highlight'});
+ expect(first.visibility).toEqual(['human',a]);
+ await t.pool.query("UPDATE reading_work_v1 SET status='completed',finished_at=now() WHERE kind='annotation'");
+ const second=await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,start:2,end:4,kind:'comment',content:'虚构想法',operation_key:'shared-comment'});
+ expect((await t.pool.query("SELECT count(*)::int n FROM reading_work_v1 WHERE kind='annotation' AND status='queued'")).rows[0].n).toBe(1);
+ const event=(await t.pool.query("SELECT data FROM reading_event_v1 WHERE data->>'annotation_id'=$1",[second.id])).rows[0].data;
+ expect(event).toMatchObject({quote:Array.from(p.text).slice(2,4).join(''),kind:'comment',start:2,end:4});
+ const result=await new ReadingTools(s).invoke('reading_get_annotations',{book_id:book},{user,agent:a,conversation:ca,operation:'lookup-note'});
+ expect(result?.notes).toEqual(expect.arrayContaining([expect.objectContaining({id:first.id,quote:Array.from(p.text).slice(0,2).join('')})]));
+ await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,kind:'comment',content:'私密',visibility:'private',operation_key:'private-in-room'});
+ expect((await s.annotations(user,book,a)).map(n=>n.content)).not.toContain('私密');
+});
+it('reading fills Unicode character pages across more than thirty short paragraphs and respects result metadata budget',async()=>{
+ const id=String((await s.import(user,Buffer.from(Array.from({length:120},()=> '猫🌙'.repeat(30)).join('\n\n')),'short-paragraphs.txt')).id);
+ const tools=new ReadingTools(s),ctx={user,agent:a,conversation:ca,operation:'read-short-paragraphs'};
+ const result=await tools.invoke('reading_read',{book_id:id,limit:6000},ctx);
+ expect(result?.paragraphs?.length).toBeGreaterThan(30);
+ expect(result?.paragraphs?.reduce((n,p)=>n+Array.from(p.text).length,0)).toBe(6000);
+ const limited=await tools.invoke('reading_read',{book_id:id,after:0,limit:6000},{...ctx,resultTokenBudget:1000});
+ expect(limited?.budget_limited).toBe(true);expect(limited?.next_ordinal).not.toBeNull();
 });

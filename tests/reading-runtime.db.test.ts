@@ -42,7 +42,7 @@ interface Wire {
     generation_id: string;
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
-let quietNext = false, legacyNoteDefault = false,sharedReading=false;
+let quietNext = false, legacyNoteDefault = false,sharedReading=false, readingUseMemory=false;
 let readingRecovery: 'describe'|'execute'|'corrected'|'limit'|'direct-corrected'|'direct-unresolved'|undefined;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
@@ -53,7 +53,7 @@ beforeEach(async () => {
     failNext = false;
     quietNext = false;
     legacyNoteDefault = false;
-    readingRecovery=undefined;sharedReading=false;
+    readingRecovery=undefined;sharedReading=false;readingUseMemory=false;
     hold = undefined;
     releaseHold = () => { };
     user = (await new UserAccountRepository(t.db).create({ username: 'fictional-reader-runtime', passwordHash: 'fixture' })).id;
@@ -106,6 +106,10 @@ beforeEach(async () => {
                 ]:[{name:'toolbox_tool',args:{action:'describe',tool_id:'reading_read',version}},{name:'toolbox_tool',args:{action:'execute',tool_id:'reading_read',version,arguments:{after:-1}}}];
                 const step=steps[results.length];
                 return step?response({tool_calls:[{index:0,id:'fictional-recovery-'+results.length,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]},'tool_calls'):response({content:'虚构本轮结束'},'stop');
+            }
+            if (prompt.includes('本次工作') && readingUseMemory) {
+                const step=results.length===0?{name:'memory_search',args:{query:'虚构阅读'}}:results.length===1?{name:'reading_send_message',args:{content:'虚构记忆查询后的共读消息'}}:undefined;
+                return step?response({tool_calls:[{index:0,id:'fictional-reading-memory-'+results.length,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]},'tool_calls'):response({content:'虚构记忆工具闭环完成'},'stop');
             }
             if (prompt.includes('本次工作')) {
                 let name = '', args: Record<string, unknown> = {};
@@ -524,4 +528,20 @@ it.each(['direct-corrected','direct-unresolved'] as const)('direct reading pre-e
  const task=(await t.pool.query('SELECT * FROM reading_task_v1 WHERE room_id=$1',[room])).rows[0];expect(task.status).toBe(mode==='direct-corrected'?'active':'error');
  const calls=(await t.pool.query('SELECT status,error_detail FROM tool_call WHERE generation_id=(SELECT generation_id FROM reading_work_v1 WHERE task_id=$1 LIMIT 1) ORDER BY call_seq',[task.id])).rows;
  expect(calls[0]).toMatchObject({status:'failed',error_detail:{message:'阅读工具参数格式不正确'}});expect(calls).toHaveLength(mode==='direct-corrected'?2:1);
+});
+
+it('shared reading retains authorized resident memory tools without requiring a toolbox search model',async()=>{
+ sharedReading=true;readingUseMemory=true;
+ await new ManagedMemoryService(t.db).saveSettings(agent,{memory:'managed',tools:{memory_delete:false},toolbox:{}});
+ const room=await start(),runner=getReadingRunner(app)!;await runner.tick();
+ const work=(await t.pool.query('SELECT generation_id FROM reading_work_v1 WHERE task_id IN (SELECT id FROM reading_task_v1 WHERE room_id=$1) AND generation_id IS NOT NULL',[room])).rows[0];
+ const snap=(await new GenerationRepository(t.db).findById(work.generation_id))!.runtimeSnapshot as RuntimeSnapshot;
+ expect(snap.tools?.some(t=>t.name==='memory_search')).toBe(true);
+ expect(snap.tools?.some(t=>t.name==='memory_delete')).toBe(false);
+ expect((await t.pool.query("SELECT status FROM tool_call WHERE generation_id=$1 AND tool_name='memory_search'",[work.generation_id])).rows).toEqual([{status:'completed'}]);
+ expect((await t.pool.query("SELECT content FROM reading_event_v1 WHERE room_id=$1 AND kind='assistant_message'",[room])).rows.length).toBeGreaterThan(0);
+ const s=new ReadingService(t.db,true),p=(await s.book(user,book)).chapters.flatMap(c=>c.paragraphs)[0]!;
+ await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,start:0,end:4,kind:'highlight',operation_key:'runtime-highlight-wake'});
+ await t.pool.query("UPDATE reading_work_v1 SET available_at=now() WHERE status='queued' AND kind='annotation'");
+ await runner.tick();expect(wires.at(-1)!.messages.some(m=>typeof m.content==='string'&&m.content.includes('"quote":"BOOK"'))).toBe(true);
 });
