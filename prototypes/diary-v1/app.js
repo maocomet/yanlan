@@ -302,7 +302,7 @@
   const av = (p, large = false) =>
     `<span class="avatar ${p.id === "p2" ? "blue" : ""} ${large ? "large" : ""}" aria-hidden="true">${avatarContent(p)}</span>`;
   const row = (label, sub, action, extra = "") =>
-    `<button class="row" data-action="${action}" ${extra}><span class="row-body"><strong>${esc(label)}</strong><small>${esc(sub)}</small></span><span class="arrow" aria-hidden="true">›</span></button>`;
+    `<button class="row" data-action="${action}" ${extra}><span class="row-body"><strong>${esc(label)}</strong>${sub ? `<small>${esc(sub)}</small>` : ""}</span><span class="arrow" aria-hidden="true">›</span></button>`;
   const input = (label, name, value = "", type = "text") =>
     `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
   const houseIcon =
@@ -1183,7 +1183,7 @@
     );
   }
   function picker(kind, label, current, options) {
-    return `<section class="diary-picker"><button class="picker-trigger" data-action="picker" data-id="${kind}" aria-controls="picker-${kind}" aria-expanded="false"><span>${label}</span><span class="picker-current">${esc(current || "尚未选择")}<i aria-hidden="true">⌄</i></span></button><div class="picker-body" id="picker-${kind}" aria-hidden="true" inert><div class="picker-clip"><div class="picker-scroll" role="group" aria-label="${label}选项">${options || '<p class="fineprint">先选择一个提供商。</p>'}</div></div></div></section>`;
+    return `<section class="diary-picker"><button class="picker-trigger" data-action="picker" data-id="${kind}" aria-controls="picker-${kind}" aria-expanded="false"><span>${label}</span><span class="picker-current">${esc(current || "尚未选择")}</span></button><div class="picker-body" id="picker-${kind}" aria-hidden="true" inert><div class="picker-clip"><div class="picker-scroll" role="group" aria-label="${label}选项">${options || '<p class="fineprint">先选择一个提供商。</p>'}</div></div></div></section>`;
   }
   function basic() {
     const p = partner(),
@@ -1252,7 +1252,7 @@
     );
   }
   function localRotationRow() {
-    return `<div class="permission-row rotation-task-row" data-local-rotation><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button><span class="local-tool-loading" aria-label="正在读取轮换状态" role="status">…</span></div>`;
+    return `<div class="permission-row rotation-task-row" data-local-rotation><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button>${grantSwitch("rotation-auto",false,"正在读取轮换状态", "disabled data-rotation-loading")}</div>`;
   }
   function localTools() {
     const p = partner();
@@ -1372,11 +1372,11 @@
         row("消息通知", "", "message-notifications") +
         (window.YanlanNative?row("隐私与安全", "", "privacy-security"):"") +
         row("功能模型", "", "function-models") +
-        row("模型与连接", "共享 Provider 与 Claude P", "providers") +
-        row("MCP 连接", "地址、认证、请求头和工具发现", "servers") +
-        row("Skill", "共享文档库，伙伴独立授权", "skills") +
-        row("文件存储", "附件用量与文件清理", "storage") +
-        row("头像图库", "共用图片，独立的伙伴选择流程", "gallery") +
+        row("模型与连接", "", "providers") +
+        row("MCP 连接", "", "servers") +
+        row("Skill", "", "skills") +
+        row("文件存储", "", "storage") +
+        row("头像图库", "", "gallery") +
         `<details class="paper-fold application-info"><summary>应用信息</summary><div class="paper-fold-body" data-application-info></div></details>`,
     );
   }

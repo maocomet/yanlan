@@ -6,6 +6,7 @@ import type {DbClient,Database} from '../db/db.js';
 import {AppError} from '../errors/AppError.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import type {ProviderConnectionSecretService} from '../secret/index.js';
+import {UserAccountRepository} from '../repository/index.js';
 import {ManagedMemoryService} from '../managed-memory/service.js';
 import {parseVoice,type VoiceSegment} from './protocol.js';
 import {synthesize,type VoiceConfig} from './provider.js';
@@ -40,7 +41,11 @@ export class VoiceService{
   if(this.options.enabled===false)return;
   const s=await this.settings(agent);if(!s.voice_id||!s.connection_id)return;
   try{const c=await this.connections.findById(String(s.connection_id));if(!c||!c.keyRef||!c.enabled||!['elevenlabs','fish-audio'].includes(c.provider))return;
-   return{provider:c.provider as VoiceConfig['provider'],connection_id:c.id,key_ref:c.keyRef,base_url:c.baseUrl!,voice_id:String(s.voice_id),synthesis_version:1,format:'mp3',sample_rate:44100,bitrate:128,model:c.provider==='elevenlabs'?'eleven_multilingual_v2':'s2.1-pro'};
+   const owner=await new UserAccountRepository(this.db).getPrimary();
+   const prefs=owner?(await this.db.execute(sql`SELECT data FROM user_preferences WHERE user_id=${owner.id}`)).rows[0]?.data as {tts_models?:Record<string,string>}|undefined:undefined;
+   const allowed=c.provider==='elevenlabs'?['eleven_multilingual_v2','eleven_flash_v2_5','eleven_turbo_v2_5','eleven_v3']:['s2.1-pro','s2.1-pro-free','s2-pro','s1','drama-3'];
+   const selected=prefs?.tts_models?.[c.id];
+   return{provider:c.provider as VoiceConfig['provider'],connection_id:c.id,key_ref:c.keyRef,base_url:c.baseUrl!,voice_id:String(s.voice_id),synthesis_version:1,format:'mp3',sample_rate:44100,bitrate:128,model:selected&&allowed.includes(selected)?selected:allowed[0]!};
   }catch{return;}
  }
  /** Same transaction as durable assistant text. No provider network call occurs here. */

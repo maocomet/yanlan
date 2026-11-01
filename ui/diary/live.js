@@ -2169,6 +2169,11 @@
           (a) => a.dataset.message === m.id,
         );
         if (!article) continue;
+        const attachmentSignature=JSON.stringify(m.attachments||[]);
+        const previousFiles=article.querySelector('[data-message-attachments]');
+        if(previousFiles?.dataset.signature===attachmentSignature)continue;
+        previousFiles?.remove();
+        const files=document.createElement('div');files.className='message-attachments';files.dataset.messageAttachments='';files.dataset.signature=attachmentSignature;
         for (const a of m.attachments || []) {
           if (
             !/^\/api\/v1\/attachments\/[^/]+\/content$/.test(
@@ -2178,12 +2183,15 @@
             continue;
           const link = document.createElement("a");
           link.href = a.content_url;
+          link.title = a.original_name || "附件";
           link.target = "_blank";
           link.rel = "noopener";
-          link.textContent = "附件：" + a.original_name;
-          link.className = "live-attachment";
-          article.append(link);
+          if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
+            const image=document.createElement('img');image.src=a.content_url;image.alt=a.original_name||'图片';image.loading='lazy';image.decoding='async';link.classList.add('image-attachment');link.append(image);
+          }else link.textContent = "附件：" + a.original_name;
+          link.classList.add('live-attachment');files.append(link);
         }
+        if(files.childElementCount)article.insertBefore(files,article.querySelector('.user-message-meta')||null);
       }
     }
   }

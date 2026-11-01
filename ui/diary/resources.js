@@ -100,8 +100,15 @@
     const { api } = host;
     const path = "/provider-connections/" + enc(item._raw.id);
     if(['elevenlabs','fish-audio'].includes(item.kind)){
-      root.innerHTML=`<form class="form" data-edit-provider>${field("名称","name",item.name)}${field("Base URL","url",item.url,"url")}<button class="primary">保存连接</button></form><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled?'checked':''}></label>${status}`;
-      const c=context(root,host);c.toggle(item,path);c.bind(root.querySelector('form'),'submit',async(_,fd)=>{await api(path,{method:'PATCH',body:{name:String(fd.get('name')),base_url:String(fd.get('url'))}});});return;
+      const pref=(await api('/me/preferences')).preferences;
+      root.innerHTML=`<form class="form" data-edit-provider>${field("名称","name",item.name)}${field("Base URL","url",item.url,"url")}<div data-tts-model></div><button class="primary">保存连接</button></form><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled?'checked':''}></label>${status}`;
+      const models=item.kind==='elevenlabs'?[['eleven_multilingual_v2','Multilingual v2'],['eleven_flash_v2_5','Flash v2.5'],['eleven_turbo_v2_5','Turbo v2.5'],['eleven_v3','Eleven v3']]:[['s2.1-pro','S2.1 Pro'],['s2.1-pro-free','S2.1 Pro Free'],['s2-pro','S2 Pro'],['drama-3','Drama 3'],['s1','S1（旧版）']];
+      const model=window.YanlanSettings.choice(root.querySelector('[data-tts-model]'),'启用模型',models,pref?.data?.tts_models?.[item._raw.id]||models[0][0]);
+      let preferences=pref;
+      const c=context(root,host);c.toggle(item,path);c.bind(root.querySelector('form'),'submit',async(_,fd)=>{
+        await api(path,{method:'PATCH',body:{name:String(fd.get('name')),base_url:String(fd.get('url'))}});
+        try{const saved=await api('/me/preferences',{method:'PUT',body:{version:preferences?.version,data:{tts_models:{[item._raw.id]:model.value}},merge:true}});preferences=saved.preferences;}catch(error){preferences=(await api('/me/preferences')).preferences;throw error;}
+      });return;
     }
     if (item.id.startsWith("e:")) {
       root.innerHTML = '<div data-model-list></div><section class="subscription-quota" aria-label="Claude 订阅额度"><div class="quota-heading"><span>订阅额度 · 已用</span><button type="button" data-quota-refresh>刷新</button></div><div data-quota-rows></div><p class="fineprint" role="status" aria-live="polite" data-quota-status>正在读取额度…</p></section>';

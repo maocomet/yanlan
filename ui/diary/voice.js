@@ -26,12 +26,16 @@
  }
  async function settings(root,partner){
   const [config,connections]=await Promise.all([api('/agents/'+encodeURIComponent(partner)+'/voice'),api('/provider-connections')]);if(!root.isConnected)return;
-  const box=window.YanlanSettings.fold(root,'音色 ID'),providers=connections.provider_connections.filter(c=>['elevenlabs','fish-audio'].includes(c.provider)&&c.enabled),note=el('p','','inline-status');let version=config.version,pending=Promise.resolve();
-  const current=providers.find(c=>c.id===config.connection_id),provider=window.YanlanSettings.choice(box,'语音提供商',[['elevenlabs','ElevenLabs'],['fish-audio','Fish Audio']],current?.provider||'elevenlabs');
-  const connectionRoot=el('div'),label=el('label','音色 ID'),input=el('input');input.value=config.voice_id||'';input.maxLength=160;input.autocomplete='off';label.append(input);box.append(connectionRoot,label,note);let connection;
-  function choices(){connectionRoot.replaceChildren();const items=providers.filter(c=>c.provider===provider.value);connection=window.YanlanSettings.choice(connectionRoot,'连接',[['','未选择'],...items.map(c=>[c.id,c.name])],items.some(c=>c.id===config.connection_id)?config.connection_id:items.length===1?items[0].id:'');connection.onchange=save;}
-  function save(){const value=input.value.trim(),id=connection.value;if(value&&!id){note.textContent='请先在模型与链接添加对应语音连接';return;}pending=pending.then(async()=>{try{const result=await api('/agents/'+encodeURIComponent(partner)+'/voice',{method:'PUT',body:{connection_id:id||null,voice_id:value,version}});version=result.version;note.textContent='已保存';}catch(e){note.textContent=e.message;}});}
-  input.addEventListener('change',save);provider.onchange=()=>{choices();input.value='';save();};choices();
+  const box=el('section',undefined,'voice-settings form');root.append(box);
+  const providers=connections.provider_connections.filter(c=>['elevenlabs','fish-audio'].includes(c.provider)&&c.enabled),note=el('p','','inline-status');let version=config.version,pending=Promise.resolve();
+  const current=providers.find(c=>c.id===config.connection_id);
+  const provider=window.YanlanSettings.choice(box,'语音提供商',[['elevenlabs','ElevenLabs'],['fish-audio','Fish Audio']],current?.provider||'elevenlabs');
+  const body=window.YanlanSettings.fold(box,'音色 ID'),label=el('label'),input=el('input');input.setAttribute('aria-label','音色 ID');input.value=config.voice_id||'';input.maxLength=160;input.autocomplete='off';label.append(input);body.append(label);box.append(note);
+  function save(){const value=input.value.trim(),items=providers.filter(c=>c.provider===provider.value),id=items.find(c=>c.id===config.connection_id)?.id||items[0]?.id;
+   if(value&&!id){note.textContent='请先在模型与链接添加对应语音连接';return;}
+   pending=pending.then(async()=>{try{const result=await api('/agents/'+encodeURIComponent(partner)+'/voice',{method:'PUT',body:{connection_id:id||null,voice_id:value,version}});version=result.version;config.connection_id=result.connection_id;note.textContent='已保存';}catch(e){note.textContent=e.message;}});
+  }
+  input.addEventListener('change',save);provider.onchange=()=>{input.value='';save();};
  }
  window.YanlanVoice={render,settings,stop,clear,configure(host){api=host.api;ui=host.ui;const next=ui.route().cid||null;if(scope!==next){stop();scope=next;}}};
  new MutationObserver(()=>{if(document.body?.dataset.nativeLocked==='true'){clear();return;}if(active&&!document.querySelector('[data-voice-id="'+CSS.escape(active)+'"]')?.getClientRects().length)stop();}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['data-native-locked','hidden']});

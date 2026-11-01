@@ -41,3 +41,11 @@
 .quota-unknown { opacity:.45; }
 .quota-row small { color:var(--muted, #77746e); font-size:.72rem; }
 @media (prefers-reduced-motion:reduce) { .quota-track > span { transition:none; } }
+
+/* Quiet disclosures share the same keyboard semantics without browser markers. */
+.paper-choice > summary,.paper-fold > summary{list-style:none}
+.paper-choice > summary::-webkit-details-marker,.paper-fold > summary::-webkit-details-marker{display:none}
+.voice-settings,.voice-settings .paper-fold-body,.voice-settings label{min-width:0;max-width:100%}
+.voice-settings input{box-sizing:border-box;width:100%;max-width:100%;min-width:0}
+.application-info{border-bottom:1px solid var(--rule);padding:0}
+.application-info > summary{padding:20px 2px}
