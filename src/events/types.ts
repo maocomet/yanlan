@@ -75,12 +75,15 @@ export interface MessageStartedPayload {
 }
 
 export interface TextDeltaPayload {
+  segments?:import('../tts/protocol.js').VoiceSegment[];
+  content?:string;
   generation_id: string;
   message_id: string;
   delta: string;
 }
 
 export interface MessageCompletedPayload {
+  segments?:import('../tts/protocol.js').VoiceSegment[];
   generation_id: string;
   message_id: string;
   role: 'assistant';

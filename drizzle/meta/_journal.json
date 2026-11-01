@@ -253,6 +253,13 @@
       "when": 1793458800000,
       "tag": "0035_rotation_new_message_default",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793538000000,
+      "tag": "0036_tts_voice_messages",
+      "breakpoints": true
     }
   ]
 }

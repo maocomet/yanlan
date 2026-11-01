@@ -1,3 +1,5 @@
+import {VoiceService,voiceLimits} from '../tts/service.js';
+import {registerVoiceRoutes} from '../tts/routes.js';
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
 import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js';
 import {ReadingRunner} from '../reading/runner.js';
@@ -619,7 +621,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tx,
       ccSessionBindingRepo,
     });
+    const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false'}):undefined;
+    if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test')voice.start();app.addHook('onClose',()=>voice.close());}
     registerMessageRoutes(app, {
+      voice,
       conversationRepo,
       messageRepo,
       revisionRepo,
@@ -1005,6 +1010,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.5（点 8）：启动水合 handle——从 enabled server cached_tools 恢复 MCP handler（无真实出站）。
       (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] = () => mcpDiscovery!.hydrateFromCache();
       lifecycle = new GenerationLifecycleService({
+        voice,
         tx,
         generationRepo,
         linkRepo,
@@ -1063,6 +1069,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
+      voice,
       beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,
       conversationRepo,

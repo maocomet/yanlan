@@ -1,3 +1,4 @@
+import {VOICE_PROMPT} from '../tts/service.js';
 import {hasPendingUserSend} from './pending-send.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
@@ -103,6 +104,7 @@ export interface GenerationCreateDeps {
   toolSetResolver?: (agentId: string) => Promise<RuntimeToolDeclaration[]>;
   /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
   memoryRecall?: {recall:(request:Parameters<MemoryRecallService['recall']>[0],client?:DbClient)=>ReturnType<MemoryRecallService['recall']>};
+  voice?:{freeze:(agent:string)=>Promise<import('../tts/provider.js').VoiceConfig|undefined>};
   contextClient?:DbClient;
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
@@ -402,6 +404,7 @@ export class GenerationCreateService {
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
+    const voice=!input.reading?await this.deps.voice?.freeze(conv.agentId):undefined;
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
@@ -412,7 +415,7 @@ export class GenerationCreateService {
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       ...(runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code' ? {unsupportedAttachments:'placeholder' as const} : {}),
       model: runtimeConfig.model,
-      tokenBudget:contextBudget.inputTokens,sourceGenerationId:generationId,
+      tokenBudget:contextBudget.inputTokens-(voice?256:0),sourceGenerationId:generationId,
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
@@ -452,6 +455,7 @@ export class GenerationCreateService {
       items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
       promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};
     if(memoryRecall?.promptSections)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
+    if(voice)assembled={...assembled,systemPrompt:assembled.systemPrompt+VOICE_PROMPT};
     const runtimeParams = (runtimeConfig.params ?? {}) as Record<string, unknown>;
     const isCcRuntime = runtimeConfig.runtimeType === 'external' && runtimeParams.adapter === 'claude-code';
     let ccPlan: FrozenCcSessionPlan | undefined;
@@ -503,6 +507,7 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    if(voice)runtimeSnapshot.voice=voice;
     if(input.wakeup){runtimeSnapshot.wakeup={...input.wakeup,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${input.wakeup.runId}`);}
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;

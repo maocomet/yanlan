@@ -42,7 +42,7 @@ interface Wire {
     generation_id: string;
 }
 let wires: Wire[], bridge: BridgeGenerationRegistry, coordinator: CcSessionCoordinator, failNext = false;
-let quietNext = false, legacyNoteDefault = false,sharedReading=false, readingUseMemory=false;
+let quietNext = false, legacyNoteDefault = false,sharedReading=false, readingUseMemory=false,voiceReply=false;
 let readingRecovery: 'describe'|'execute'|'corrected'|'limit'|'direct-corrected'|'direct-unresolved'|undefined;
 let hold: Promise<void> | undefined, releaseHold = () => { };
 beforeAll(async () => { t = await createTestDb(resolveTestDatabaseUrl()!); dir = await mkdtemp('/tmp/yanlan-reading-runtime-'); });
@@ -53,7 +53,7 @@ beforeEach(async () => {
     failNext = false;
     quietNext = false;
     legacyNoteDefault = false;
-    readingRecovery=undefined;sharedReading=false;readingUseMemory=false;
+    readingRecovery=undefined;sharedReading=false;readingUseMemory=false;voiceReply=false;
     hold = undefined;
     releaseHold = () => { };
     user = (await new UserAccountRepository(t.db).create({ username: 'fictional-reader-runtime', passwordHash: 'fixture' })).id;
@@ -134,7 +134,7 @@ beforeEach(async () => {
                     return response({ tool_calls: [{ index: 0, id: 'fictional-call-' + results.length, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, 'tool_calls');
                 return response({ content: '本轮阅读回应已通过工具保存。' }, 'stop');
             }
-            return response({ content: '正常主聊天回复。' }, 'stop');
+            return response({ content: voiceReply?'前[voice]虚构语音[/voice]后':'正常主聊天回复。',...(voiceReply?{reasoning_content:'[voice]虚构思考不能合成[/voice]'}:{}) }, 'stop');
         } })).register('external', () => new ExternalRuntimeChatRuntime({ baseUrl: 'http://fixture.invalid', serviceToken: 'fictional', onControl: async (e) => {
             if (e.type === 'session.captured')
                 await coordinator.capture(e.generationId, e.sessionId);
@@ -158,7 +158,7 @@ beforeEach(async () => {
                 const r=await privateTools.call({generationId:wire.generation_id,agentId:agent,externalToolCallId:'fictional-solo-reading-bridge',toolName:'reading_read',arguments:{book_id:book}});
                 expect(r.status).toBe('completed');
             }
-            const text = reading ? 'SUMMARY_ONLY：虚构共读子会话回应。' : '正常 Claude 主聊天。';
+            const text = reading ? 'SUMMARY_ONLY：虚构共读子会话回应。' : voiceReply?'前[voice]虚构语音[/voice]后':'正常 Claude 主聊天。';
             return new Response(frame('started', { cc_session_id: session }) + frame('message.started', { external_message_id: 'answer', seq_in_generation: 1 }) + frame('text.delta', { external_message_id: 'answer', delta: text }) + frame('message.completed', { external_message_id: 'answer', role: 'assistant', content: text, seq: 1 }) + frame('done', { external_message_ids: ['answer'], usage: {} }), { headers: { 'content-type': 'text/event-stream' } });
         } }));
     app = buildApp({ db: t.db, logger: false, bridgeRegistry: bridge, secretStore: new InMemorySecretStore(randomBytes(32).toString('base64')), runtimeRegistry: registry, config: loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', YANLAN_READING_ENABLED: 'true', YANLAN_ATTACHMENT_DIR: dir, AVATAR_DATA_DIR: dir + '/avatars' }) });
@@ -544,4 +544,21 @@ it('shared reading retains authorized resident memory tools without requiring a 
  await s.annotate(user,book,{room_id:room,paragraph_id:p.id,fingerprint:p.fingerprint,start:0,end:4,kind:'highlight',operation_key:'runtime-highlight-wake'});
  await t.pool.query("UPDATE reading_work_v1 SET available_at=now() WHERE status='queued' AND kind='annotation'");
  await runner.tick();expect(wires.at(-1)!.messages.some(m=>typeof m.content==='string'&&m.content.includes('"quote":"BOOK"'))).toBe(true);
+});
+
+it.each(['api','claudep'] as const)('TTS visible assistant protocol persists ordered segments and clean history through %s',async mode=>{
+ voiceReply=true;
+ if(mode==='claudep'){const external=await new ExternalRuntimeConfigRepository(t.db).create({name:'fictional-voice-worker',baseUrl:'http://fixture.invalid',authTokenRef:'fictional'});await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'external',external_runtime_config_id:external.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true,context_window_mode:'manual',context_window_tokens:200000}});}
+ const c=(await call('POST','/provider-connections',{provider:'elevenlabs',name:'fictional-voice',api_key:'fictional-tts-key'})).provider_connection;
+ await call('PUT',`/agents/${agent}/voice`,{version:0,connection_id:c.id,voice_id:'fictional-voice'});
+ const gid=await generate('虚构语音请求');
+ const outputs=(await t.pool.query("SELECT m.id,m.content,m.reasoning FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=$1 AND l.direction='output'",[gid])).rows;
+ expect(outputs).toHaveLength(1);expect(outputs[0].content).toBe('前虚构语音后');
+ const list=await call('GET',`/conversations/${conversation}/messages`),assistant=list.messages.find((m:{id:string})=>m.id===outputs[0].id);
+ expect(assistant.voice_segments.map((s:{kind:string})=>s.kind)).toEqual(['text','voice','text']);
+ expect((await t.pool.query('SELECT source_text,status FROM voice_job_v1')).rows).toEqual([{source_text:'虚构语音',status:'pending'}]);
+ const completed=await call('GET',`/generations/${gid}`);expect(completed.generation.runtime_snapshot.voice).toBeUndefined();
+ const next=await generate('再一轮虚构请求');
+ const links=(await t.pool.query("SELECT content_snapshot FROM generation_message_link WHERE generation_id=$1 AND direction='output'",[next])).rows;expect(links.every(l=>!l.content_snapshot.includes('[voice]'))).toBe(true);
+ const raw=await app.inject({method:'GET',url:'/api/v1/voice-media/'+'a'.repeat(64)});expect(raw.statusCode).toBe(401);
 });

@@ -2,6 +2,8 @@ import { normalizePublicBaseUrl } from './network/public-fetch.js';
 
 /** Strict v0.2 Provider endpoint policy. External runtimes are intentionally out of scope. */
 export const PROVIDER_CANONICAL_BASE_URLS = {
+  elevenlabs: 'https://api.elevenlabs.io/v1',
+  'fish-audio': 'https://api.fish.audio/v1',
   openrouter: 'https://openrouter.ai/api/v1',
   deepseek: 'https://api.deepseek.com',
   glm: 'https://open.bigmodel.cn/api/paas/v4',

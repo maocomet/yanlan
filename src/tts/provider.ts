@@ -1,0 +1,39 @@
+import {publicProviderFetch} from '../network/public-fetch.js';
+import {normalizeProviderBaseUrl} from '../provider-endpoint-policy.js';
+export interface VoiceConfig {provider:'elevenlabs'|'fish-audio';connection_id:string;key_ref:string;base_url:string;voice_id:string;model:string}
+/** Reject non-MP3/truncated data; sum actual MPEG frame durations, never invent text-based duration. */
+export function mp3Duration(data:Buffer):number{
+ let i=0,ms=0,frames=0;
+ if(data.subarray(0,3).toString()==='ID3'){if(data.length<10)throw Error('tts_invalid_audio');const size=((data[6]!&127)<<21)|((data[7]!&127)<<14)|((data[8]!&127)<<7)|(data[9]!&127);i=10+size+((data[5]!&16)?10:0);}
+ for(;i+4<=data.length;){
+  if(data.subarray(i,i+3).toString()==='TAG'&&data.length-i===128)break;
+  const a=data[i]!,b=data[i+1]!,c=data[i+2]!;
+  if(a!==255||(b&224)!==224)throw Error('tts_invalid_audio');
+  const ver=(b>>3)&3,layer=(b>>1)&3,rate=(c>>2)&3,bit=c>>4;
+  if(ver===1||layer!==1||rate===3||bit===0||bit===15)throw Error('tts_invalid_audio');
+  const hz=[44100,48000,32000][rate]!/(ver===3?1:ver===2?2:4),kb=(ver===3?[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]:[0,8,16,24,32,40,48,56,64,80,96,112,128,144,160])[bit]!;
+  const bytes=Math.floor((ver===3?144:72)*kb*1000/hz)+((c>>1)&1);
+  if(i+bytes>data.length)throw Error('tts_invalid_audio');
+  ms+=(ver===3?1152:576)*1000/hz;frames++;i+=bytes;
+ }
+ if(!frames||i<data.length&&data.length-i!==128)throw Error('tts_invalid_audio');return Math.round(ms);
+}
+export async function synthesize(config:VoiceConfig,text:string,key:string,options:{fetchImpl?:typeof fetch;maxBytes?:number;timeoutMs?:number}={}){
+ if(!['elevenlabs','fish-audio'].includes(config.provider)||! /^[A-Za-z0-9_-]{1,160}$/.test(config.voice_id))throw Error('tts_invalid_configuration');
+ const base=normalizeProviderBaseUrl(config.provider,config.base_url);let url:string,headers:Record<string,string>,body:unknown;
+ if(config.provider==='elevenlabs'){url=base+'/text-to-speech/'+encodeURIComponent(config.voice_id)+'/stream?output_format=mp3_44100_128';headers={'xi-api-key':key};body={text,model_id:config.model};}
+ else{url=base+'/tts';headers={Authorization:'Bearer '+key,model:config.model};body={text,reference_id:config.voice_id,format:'mp3',sample_rate:44100,mp3_bitrate:128};}
+ // The URL/query are built by this adapter, never supplied by a model. Public lookup blocks DNS rebinding.
+ const fetcher=options.fetchImpl??publicProviderFetch;
+ // publicProviderFetch forbids queries; ElevenLabs' default output is already mp3_44100_128.
+ if(!options.fetchImpl&&config.provider==='elevenlabs')url=url.split('?')[0]!;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),options.timeoutMs??30000);
+ try{
+  const r=await fetcher(url,{method:'POST',redirect:'error',signal:controller.signal,headers:{...headers,'content-type':'application/json',accept:'audio/mpeg'},body:JSON.stringify(body)});
+  if(!r.ok){await r.body?.cancel();throw Error('tts_http_'+r.status);}
+  if(!/^audio\/(mpeg|mp3)(;|$)/i.test(r.headers.get('content-type')??'')){await r.body?.cancel();throw Error('tts_invalid_audio');}
+  const chunks:Uint8Array[]=[];let bytes=0;const reader=r.body?.getReader();if(!reader)throw Error('tts_empty_audio');
+  for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.length;if(bytes>(options.maxBytes??8*1024*1024)){await reader.cancel();throw Error('tts_audio_too_large');}chunks.push(part.value);}
+  const audio=Buffer.concat(chunks);return{audio,mime:'audio/mpeg',durationMs:mp3Duration(audio)};
+ }finally{clearTimeout(timer);}
+}

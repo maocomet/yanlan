@@ -295,7 +295,7 @@ export const providerConnection = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
   (t) => [
-    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek','openai-compatible')`),
+    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek','openai-compatible','elevenlabs','fish-audio')`),
     check('provider_connection_status_check', sql`${t.status} in ('untested','ok','error')`),
     check('provider_connection_enabled_check', sql`${t.enabled} in (0,1)`),
   ],
@@ -354,7 +354,7 @@ export const runtimeConfig = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
-    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible')`),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible','elevenlabs','fish-audio')`),
   ],
 );
 
@@ -864,3 +864,17 @@ export const wakeupPlanV1=pgTable('wakeup_plan_v1',{id:text('id').primaryKey(),o
 export const wakeupRevisionV1=pgTable('wakeup_revision_v1',{planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),version:integer('version').notNull(),config:jsonb('config').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[primaryKey({columns:[t.planId,t.version]})]);
 export const wakeupRunV1=pgTable('wakeup_run_v1',{id:text('id').primaryKey(),planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),planVersion:integer('plan_version').notNull(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),source:text('source').notNull(),scheduledAt:timestamp('scheduled_at',{withTimezone:true}).notNull(),availableAt:timestamp('available_at',{withTimezone:true}).notNull(),deadline:timestamp('deadline',{withTimezone:true}).notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('queued'),cancelRequested:boolean('cancel_requested').notNull().default(false),testKey:text('test_key'),decision:text('decision'),reason:text('reason'),anchorUserSeq:integer('anchor_user_seq').notNull().default(0),generationId:text('generation_id').references(()=>generation.id,{onDelete:'set null'}),epochId:text('epoch_id'),leaseToken:text('lease_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),outboundStartedAt:timestamp('outbound_started_at',{withTimezone:true}),startedAt:timestamp('started_at',{withTimezone:true}),finishedAt:timestamp('finished_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()});
 export const wakeupConversationV1=pgTable('wakeup_conversation_v1',{conversationId:text('conversation_id').primaryKey(),pauseUntil:timestamp('pause_until',{withTimezone:true}),lastStartedAt:timestamp('last_started_at',{withTimezone:true})});
+
+// TTS annotates existing assistant messages, never a second conversation/message store.
+export const agentVoiceV1=pgTable('agent_voice_v1',{
+ agentId:text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'cascade'}),connectionId:text('connection_id').references(()=>providerConnection.id),voiceId:text('voice_id').notNull().default(''),version:integer('version').notNull().default(1),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+});
+export const voiceMessageV1=pgTable('voice_message_v1',{
+ messageId:text('message_id').primaryKey().references(()=>message.id,{onDelete:'cascade'}),generationId:text('generation_id').notNull().references(()=>generation.id),rawText:text('raw_text').notNull().default(''),plainText:text('plain_text').notNull().default(''),segments:jsonb('segments').notNull().default([]),config:jsonb('config'),final:boolean('final').notNull().default(false),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+});
+export const voiceJobV1=pgTable('voice_job_v1',{
+ id:text('id').primaryKey(),messageId:text('message_id').notNull().references(()=>voiceMessageV1.messageId,{onDelete:'cascade'}),segmentIndex:integer('segment_index').notNull(),sourceText:text('source_text').notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('pending'),errorCode:text('error_code'),durationMs:integer('duration_ms'),sizeBytes:integer('size_bytes'),claimedAt:timestamp('claimed_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),finishedAt:timestamp('finished_at',{withTimezone:true}),
+},t=>[check('voice_job_v1_status_check',sql`${t.status} IN ('pending','processing','ready','failed')`),index('voice_job_pending_idx').on(t.status,t.createdAt)]);
+export const voicePreferencesV1=pgTable('voice_preferences_v1',{
+ ownerId:text('owner_id').primaryKey().references(()=>userAccount.id,{onDelete:'cascade'}),selection:jsonb('selection'),version:integer('version').notNull().default(0),
+});

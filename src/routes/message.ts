@@ -18,6 +18,7 @@ import { guardCursor, parseIntQuery, toMessageDto, toRevisionDto } from './dto.j
 import { requireSession } from './session-guard.js';
 
 export interface MessageRouteDeps {
+  voice?:import('../tts/service.js').VoiceService;
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   revisionRepo: MessageRevisionRepository;
@@ -303,8 +304,9 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     });
     const attachments = await loadAttachmentsByMessages(deps, page.items);
     const usage = await deps.messageRepo.usageForMessages(page.items.map(m=>m.id));
+    const voices=await deps.voice?.views(page.items.map(m=>m.id));
     return {
-      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id)})),
+      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id),...(voices?.has(m.id)?{voice_segments:voices.get(m.id)}:{})})),
       next_cursor: page.next_cursor,
     };
   });
