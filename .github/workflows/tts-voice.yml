@@ -44,6 +44,6 @@ jobs:
       - name: Protocol, adapters, durable queue and API/Claude mock regression
         run: >-
           npx vitest run tests/tts-protocol.test.ts tests/tts.db.test.ts tests/reading-runtime.db.test.ts --retry=0
-          -t 'voice protocol|bounded official|persists a closed|failures fall back|uses config CAS|concurrent claimers|bounds parser state|TTS visible|shared API co-reading|shared Claude co-reading|retains authorized resident'
+          -t 'voice protocol|bounded official|persists a closed|failures fall back|uses config CAS|concurrent claimers|bounds parser state|feature-off rollback|TTS visible|shared API co-reading|shared Claude co-reading|retains authorized resident'
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser/tts.browser.mjs

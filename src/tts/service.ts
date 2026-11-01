@@ -80,7 +80,7 @@ export class VoiceService{
  }
  start(){if(this.timer||this.options.enabled===false)return;this.timer=setInterval(()=>{if(!this.busy)this.pending=this.tick().catch(()=>{});},500);this.timer.unref();}
  async close(){if(this.timer)clearInterval(this.timer);await this.pending;}
- async tick(){if(this.busy)return;this.busy=true;try{
+ async tick(){if(this.busy||this.options.enabled===false)return;this.busy=true;try{
   // An uncertain previous paid request is never automatically issued again.
   if(Date.now()-this.lastCleanup>3600000){await this.cleanup();this.lastCleanup=Date.now();}
   const expired=(await this.db.execute(sql`UPDATE voice_job_v1 SET status='failed',error_code='tts_outcome_unknown',finished_at=now() WHERE status='processing' AND claimed_at<now()-interval '2 minutes' RETURNING message_id`)).rows;
