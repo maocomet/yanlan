@@ -468,6 +468,7 @@ it('shared API co-reading replays its real tools in the parent but counts one fi
 });
 it('shared Claude co-reading resumes the parent Session without Fork or a separate conversation',async()=>{
  sharedReading=true;
+ const ttsConnection=(await call('POST','/provider-connections',{provider:'elevenlabs',name:'fictional-shared-voice',api_key:'fictional-key'})).provider_connection;await call('PUT',`/agents/${agent}/voice`,{connection_id:ttsConnection.id,voice_id:'fictional-voice',version:0});
  const config=await new ExternalRuntimeConfigRepository(t.db).create({name:'fictional-shared-worker',baseUrl:'http://fixture.invalid',authTokenRef:'fictional'});
  await call('PUT',`/agents/${agent}/runtime`,{runtime_type:'external',external_runtime_config_id:config.id,model:'claude-opus-5-5',params:{adapter:'claude-code'},capabilities:{tools:true,context_window_mode:'manual',context_window_tokens:200000}});
  await generate('原 Claude 共享聊天');

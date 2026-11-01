@@ -9,7 +9,7 @@ import type {ProviderConnectionSecretService} from '../secret/index.js';
 import {ManagedMemoryService} from '../managed-memory/service.js';
 import {parseVoice,type VoiceSegment} from './protocol.js';
 import {synthesize,type VoiceConfig} from './provider.js';
-export const VOICE_PROMPT='\n[可选语音消息格式]\n你可以自行选择将少量想用语音说的话写成[voice]文字[/voice]，其余文字照常输出。只写文字内容，不指定供应商、音色或URL，不调用额外工具；不必每轮使用语音。代码和引用示例不算语音消息。\n';
+export const VOICE_PROMPT='\n[可选语音消息格式]\n你可以自行选择将少量想用语音说的话写成[voice]文字[/voice]，其余文字照常输出。只写文字内容，不指定供应商、音色或URL，不调用额外工具；不必每轮使用语音。代码和引用示例不算语音消息。此格式仅用于普通聊天正文，共读事件、工具参数和后台维护仍用纯文字。\n';
 export interface VoiceLimits{maxChars:number;maxSegments:number;maxBytes:number;storageBytes:number;dailyChars:number;concurrency:number;timeoutMs:number}
 export const DEFAULT_VOICE_LIMITS:VoiceLimits={maxChars:300,maxSegments:8,maxBytes:8*1024*1024,storageBytes:512*1024*1024,dailyChars:20000,concurrency:2,timeoutMs:30000};
 export function voiceLimits(env:NodeJS.ProcessEnv=process.env):Partial<VoiceLimits>{
