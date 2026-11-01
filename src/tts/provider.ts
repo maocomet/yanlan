@@ -1,6 +1,6 @@
 import {publicProviderFetch} from '../network/public-fetch.js';
 import {normalizeProviderBaseUrl} from '../provider-endpoint-policy.js';
-export interface VoiceConfig {provider:'elevenlabs'|'fish-audio';connection_id:string;key_ref:string;base_url:string;voice_id:string;model:string}
+export interface VoiceConfig {provider:'elevenlabs'|'fish-audio';connection_id:string;key_ref:string;base_url:string;voice_id:string;model:string;synthesis_version?:1;format?:'mp3';sample_rate?:44100;bitrate?:128}
 /** Reject non-MP3/truncated data; sum actual MPEG frame durations, never invent text-based duration. */
 export function mp3Duration(data:Buffer):number{
  let i=0,ms=0,frames=0;
@@ -19,10 +19,10 @@ export function mp3Duration(data:Buffer):number{
  if(!frames||i<data.length&&data.length-i!==128)throw Error('tts_invalid_audio');return Math.round(ms);
 }
 export async function synthesize(config:VoiceConfig,text:string,key:string,options:{fetchImpl?:typeof fetch;maxBytes?:number;timeoutMs?:number}={}){
- if(!['elevenlabs','fish-audio'].includes(config.provider)||! /^[A-Za-z0-9_-]{1,160}$/.test(config.voice_id))throw Error('tts_invalid_configuration');
+ if(!['elevenlabs','fish-audio'].includes(config.provider)||config.synthesis_version!==undefined&&config.synthesis_version!==1||config.format!==undefined&&config.format!=='mp3'||config.sample_rate!==undefined&&config.sample_rate!==44100||config.bitrate!==undefined&&config.bitrate!==128||! /^[A-Za-z0-9_-]{1,160}$/.test(config.voice_id))throw Error('tts_invalid_configuration');
  const base=normalizeProviderBaseUrl(config.provider,config.base_url);let url:string,headers:Record<string,string>,body:unknown;
  if(config.provider==='elevenlabs'){url=base+'/text-to-speech/'+encodeURIComponent(config.voice_id)+'/stream?output_format=mp3_44100_128';headers={'xi-api-key':key};body={text,model_id:config.model};}
- else{url=base+'/tts';headers={Authorization:'Bearer '+key,model:config.model};body={text,reference_id:config.voice_id,format:'mp3',sample_rate:44100,mp3_bitrate:128};}
+ else{url=base+'/tts';headers={Authorization:'Bearer '+key,model:config.model};body={text,reference_id:config.voice_id,format:config.format??'mp3',sample_rate:config.sample_rate??44100,mp3_bitrate:config.bitrate??128};}
  // The URL/query are built by this adapter, never supplied by a model. Public lookup blocks DNS rebinding.
  const fetcher=options.fetchImpl??publicProviderFetch;
  // publicProviderFetch forbids queries; ElevenLabs' default output is already mp3_44100_128.

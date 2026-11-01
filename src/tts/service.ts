@@ -40,13 +40,23 @@ export class VoiceService{
   if(this.options.enabled===false)return;
   const s=await this.settings(agent);if(!s.voice_id||!s.connection_id)return;
   try{const c=await this.connections.findById(String(s.connection_id));if(!c||!c.keyRef||!c.enabled||!['elevenlabs','fish-audio'].includes(c.provider))return;
-   return{provider:c.provider as VoiceConfig['provider'],connection_id:c.id,key_ref:c.keyRef,base_url:c.baseUrl!,voice_id:String(s.voice_id),model:c.provider==='elevenlabs'?'eleven_multilingual_v2':'s2.1-pro'};
+   return{provider:c.provider as VoiceConfig['provider'],connection_id:c.id,key_ref:c.keyRef,base_url:c.baseUrl!,voice_id:String(s.voice_id),synthesis_version:1,format:'mp3',sample_rate:44100,bitrate:128,model:c.provider==='elevenlabs'?'eleven_multilingual_v2':'s2.1-pro'};
   }catch{return;}
  }
  /** Same transaction as durable assistant text. No provider network call occurs here. */
  async write(db:DbClient,generation:string,message:string,snapshot:RuntimeSnapshot,delta:string,final=false){
-  const old=(await db.execute(sql`SELECT raw_text,plain_text FROM voice_message_v1 WHERE message_id=${message} FOR UPDATE`)).rows[0];
-  const raw=final?delta:String(old?.raw_text??'')+delta;
+  const old=(await db.execute(sql`SELECT raw_text,plain_text,config FROM voice_message_v1 WHERE message_id=${message} FOR UPDATE`)).rows[0];
+  const state=old?.config as {parser_overflow?:boolean;tail?:string}|undefined;
+  const raw=final?delta:String(state?.parser_overflow?state.tail??'':old?.raw_text??'')+delta;
+  if(state?.parser_overflow||raw.length>262144){
+   // Keep bounded parser state; the complete human-readable content remains on the original message.
+   const suffix=!final?['[voice]','[/voice]'].flatMap(t=>Array.from({length:t.length-1},(_,i)=>t.slice(0,i+1))).filter(t=>raw.endsWith(t)).sort((a,b)=>b.length-a.length)[0]??'':'';
+   const visible=suffix?raw.slice(0,-suffix.length):raw;
+   const content=state?.parser_overflow&&!final?String(old?.plain_text??'')+visible.replace(/\[\/?voice\]/g,''):parseVoice(visible,true,false).content;
+   const segments:VoiceSegment[]=content?[{index:0,kind:'text',text:content}]:[];
+   await db.execute(sql`INSERT INTO voice_message_v1(message_id,generation_id,raw_text,plain_text,segments,config,final) VALUES(${message},${generation},'',${content},${JSON.stringify(segments)}::jsonb,${JSON.stringify({parser_overflow:true,tail:suffix})}::jsonb,${final}) ON CONFLICT(message_id) DO UPDATE SET raw_text='',plain_text=excluded.plain_text,segments=excluded.segments,config=excluded.config,final=excluded.final,updated_at=now()`);
+   const before=String(old?.plain_text??'');return{content,segments,delta:content.startsWith(before)?content.slice(before.length):''};
+  }
   const config=this.options.enabled===false?undefined:snapshot.voice;
   const parsed=parseVoice(raw,final,!!config&&raw.length<=262144,this.limits.maxChars,this.limits.maxSegments);
   await db.execute(sql`INSERT INTO voice_message_v1(message_id,generation_id,raw_text,plain_text,segments,config,final) VALUES(${message},${generation},${raw},${parsed.content},'[]',${config?JSON.stringify(config):null}::jsonb,${final}) ON CONFLICT(message_id) DO UPDATE SET raw_text=excluded.raw_text,plain_text=excluded.plain_text,final=excluded.final,updated_at=now()`);
