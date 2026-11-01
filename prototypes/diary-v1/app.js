@@ -590,7 +590,8 @@
   const expandedThoughts = new Set();
   let chatFollow = true;
   const thoughtObservers = [];
-  function renderChatText(element, raw, streaming = false) {
+  function renderChatText(element, raw, streaming = false, segments, messageId) {
+    if(segments?.length&&window.YanlanVoice)return window.YanlanVoice.render(element,raw,segments,streaming,renderChatText,messageId);
     if(element?._reasoningElement)element=element._reasoningElement;
     if (window.YanlanPaperStream)
       return window.YanlanPaperStream.render(element, raw, streaming);
@@ -674,7 +675,7 @@
     app.querySelectorAll(".message.assistant").forEach((article) => {
       const m = c.messages[Number(article.dataset.index)];
       if (!m) return;
-      renderChatText(article.querySelector(".message-text"), m.text);
+      renderChatText(article.querySelector(".message-text"), m.text, false, m.voiceSegments, m.id);
       const shell = article.querySelector(".thought-shell");
       if (shell) {
         const content = shell.querySelector(".thought");
@@ -1191,7 +1192,7 @@
     return page(
       "基础信息",
       "",
-      `<div class="basic-avatar"><button data-action="choose-avatar" data-target="partner" aria-label="修改伙伴头像">${av(p, true)}</button></div><form class="form basic-form" data-form="basic"><label class="sr-only" for="partner-name">助手名字</label><div class="sketch-field"><input id="partner-name" name="partner-name" data-inline-save="partner-name" maxlength="60" autocomplete="off" value="${esc(p.name)}" aria-describedby="basic-status"></div><span id="basic-status" class="inline-status" role="status">直接编辑名字</span></form>${picker("provider", "提供商", r?.name, state.providers.map((item) => `<button class="picker-option" data-action="choose-provider" data-id="${esc(item.id)}" aria-pressed="${r?.id === item.id}" ${item.enabled ? "" : "disabled"}><span>${esc(item.name)}</span><small>${item.enabled ? "" : "全局已停用"}</small></button>`).join(""))}${picker("model", "聊天模型", p.model, models.map((m) => `<button class="picker-option" data-action="choose-model" data-id="${esc(m.id)}" aria-pressed="${p.model === m.name || p.modelId === m.id}" ${r?.enabled && m.available !== false ? "" : "disabled"}><span>${esc(m.name)}</span><small>${m.status}</small></button>`).join(""))}`,
+      `<div class="basic-avatar"><button data-action="choose-avatar" data-target="partner" aria-label="修改伙伴头像">${av(p, true)}</button></div><form class="form basic-form" data-form="basic"><label class="sr-only" for="partner-name">助手名字</label><div class="sketch-field"><input id="partner-name" name="partner-name" data-inline-save="partner-name" maxlength="60" autocomplete="off" value="${esc(p.name)}" aria-describedby="basic-status"></div><span id="basic-status" class="inline-status" role="status">直接编辑名字</span></form>${picker("provider", "提供商", r?.name, state.providers.filter(item=>!['elevenlabs','fish-audio'].includes(item.kind)).map((item) => `<button class="picker-option" data-action="choose-provider" data-id="${esc(item.id)}" aria-pressed="${r?.id === item.id}" ${item.enabled ? "" : "disabled"}><span>${esc(item.name)}</span><small>${item.enabled ? "" : "全局已停用"}</small></button>`).join(""))}${picker("model", "聊天模型", p.model, models.map((m) => `<button class="picker-option" data-action="choose-model" data-id="${esc(m.id)}" aria-pressed="${p.model === m.name || p.modelId === m.id}" ${r?.enabled && m.available !== false ? "" : "disabled"}><span>${esc(m.name)}</span><small>${m.status}</small></button>`).join(""))}`,
     );
   }
   function prompt() {
@@ -2510,6 +2511,8 @@
                 article.querySelector(".message-text"),
                 m.text,
                 true,
+                m.voiceSegments,
+                m.id,
               );
             const thought = article.querySelector(".thought");
             if (thought) {

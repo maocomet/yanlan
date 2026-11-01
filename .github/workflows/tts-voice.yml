@@ -1,0 +1,49 @@
+name: TTS voice messages v1
+on:
+  push:
+    branches: ['codex/yanlan-tts-voice-messages-v1']
+    paths: ['src/**','drizzle/**','tests/**','ui/**','prototypes/diary-v1/**','scripts/**','.github/workflows/tts-voice.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tts-voice-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolated-voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_tts_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_tts_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_tts_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_tts_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - name: Migrate and verify compatible upgrades with fictional data only
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/migrate.js
+          DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - name: Protocol, adapters, durable queue and API/Claude mock regression
+        run: >-
+          npx vitest run tests/tts-protocol.test.ts tests/tts.db.test.ts tests/reading-runtime.db.test.ts --retry=0
+          -t 'voice protocol|bounded official|persists a closed|failures fall back|uses config CAS|concurrent claimers|TTS visible|shared API co-reading|shared Claude co-reading|retains authorized resident'
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/tts.browser.mjs

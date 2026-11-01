@@ -83,6 +83,7 @@
     turns.clear();
     authenticated = false;
     window.YanlanReading?.clearPrivateState();
+    window.YanlanVoice?.clear();
     sessionEpoch++;
     preferences = null;
     remembered = "";
@@ -508,6 +509,7 @@
       createdAt: m.created_at || null,
       generationId: m.generation_id,
       attachments: m.attachments || [],
+      voiceSegments:m.voice_segments,
       seq: m.conversation_seq,
     };
   }
@@ -1168,12 +1170,10 @@
         ),
       );
     if (a === "new-provider")
-      return handled(() =>
-        ui.showSheet(
-          "添加 API 兼容提供商",
-          '<form class="form" data-form="live-provider"><label>名称<input name="name" required></label><label>Base URL<input name="url" type="url" placeholder="https://api.example.com/v1" required></label><label>API Key<input name="key" type="password" autocomplete="off" required></label><button class="primary">加密保存到服务器</button></form>',
-        ),
-      );
+      return handled(() => {
+        ui.showSheet("添加连接", '<form class="form" data-form="live-provider"><div data-connection-kind></div><label>名称<input name="name" required></label><label>Base URL<input name="url" type="url" placeholder="https://api.example.com/v1" required></label><label>API Key<input name="key" type="password" autocomplete="off" required></label><button class="primary">加密保存到服务器</button></form>');
+        const form=document.querySelector('[data-form="live-provider"]'),choice=window.YanlanSettings.choice(form.querySelector('[data-connection-kind]'),'类型',[['','聊天 API'],['elevenlabs','ElevenLabs'],['fish-audio','Fish Audio']],'');const selected=document.createElement('input');selected.type='hidden';selected.name='tts_provider';selected.value='';form.append(selected);choice.onchange=()=>{selected.value=choice.value;form.elements.url.value=choice.value==='elevenlabs'?'https://api.elevenlabs.io/v1':choice.value==='fish-audio'?'https://api.fish.audio/v1':'';};
+      });
     if (
       a === "zone" ||
       a === "new-memory" ||
@@ -1266,6 +1266,7 @@
       });
     if (a === "live-logout")
       return handled(async () => {
+        window.YanlanVoice?.clear();
         await api("/auth/logout", { method: "POST", body: {} });
         privateClear();
         location.reload();
@@ -1447,7 +1448,7 @@
             await api("/provider-connections", {
               method: "POST",
               body: {
-                provider: "openai-compatible",
+                provider: get("tts_provider") || "openai-compatible",
                 name: get("name"),
                 base_url: get("url"),
                 api_key: get("key"),
@@ -1817,10 +1818,11 @@
         m = { id: data.message_id, role: "assistant", text: "", thought: "", generationId:f.id };
         c.messages.push(m);
       }
+      if(data.segments)m.voiceSegments=data.segments;
       if (event === "text.delta") {
         f.texts ??= {};
         f.texts[data.message_id] =
-          (f.texts[data.message_id] || "") + (data.delta || "");
+          typeof data.content === "string"?data.content:(f.texts[data.message_id] || "") + (data.delta || "");
         m.text = f.texts[data.message_id];
       }
       if (event === "reasoning.delta") {
@@ -2114,6 +2116,8 @@
       await window.YanlanDiaryResources[route.page](editor, item, host);
     }
 
+    window.YanlanVoice?.configure({api,ui});
+    if(route.page==='basic')await window.YanlanVoice?.settings(root,route.pid);
     if(route.page==="function-models")await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui});
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 

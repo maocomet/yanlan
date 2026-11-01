@@ -184,11 +184,11 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         .replace('</head>', '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/pwa/icon-192.png"><script src="/pwa/install.js" defer></script></head>')
         .replace(
           '<link rel="stylesheet" href="style.css" />',
-          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><script src="/splash.js" defer></script>',
+          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/voice.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><script src="/splash.js" defer></script>',
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
@@ -214,6 +214,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       [
         "/live.js",
         "/skills.js",
+        "/voice.js",
+        "/voice.css",
         "/reading.js",
         "/reading.css",
         "/rotation.js",

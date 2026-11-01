@@ -99,6 +99,10 @@
   async function provider(root, item, host) {
     const { api } = host;
     const path = "/provider-connections/" + enc(item._raw.id);
+    if(['elevenlabs','fish-audio'].includes(item.kind)){
+      root.innerHTML=`<form class="form" data-edit-provider>${field("名称","name",item.name)}${field("Base URL","url",item.url,"url")}<button class="primary">保存连接</button></form><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled?'checked':''}></label>${status}`;
+      const c=context(root,host);c.toggle(item,path);c.bind(root.querySelector('form'),'submit',async(_,fd)=>{await api(path,{method:'PATCH',body:{name:String(fd.get('name')),base_url:String(fd.get('url'))}});});return;
+    }
     if (item.id.startsWith("e:")) {
       root.innerHTML = '<div data-model-list></div><section class="subscription-quota" aria-label="Claude 订阅额度"><div class="quota-heading"><span>订阅额度 · 已用</span><button type="button" data-quota-refresh>刷新</button></div><div data-quota-rows></div><p class="fineprint" role="status" aria-live="polite" data-quota-status>正在读取额度…</p></section>';
       const rows = root.querySelector("[data-quota-rows]"),
@@ -406,6 +410,12 @@
       models.addEventListener('change',()=>{model=models.value;if(!model){connection='';providers.value='';renderModels();}autoSave();});
     }
     providers.addEventListener('change',()=>{connection=providers.value;model='';renderModels();if(!connection)autoSave();});renderModels();
+    let stt=await api('/function-models/stt');const future=window.YanlanSettings.fold(root,'语音转文字模型');
+    const label=document.createElement('p');label.className='fineprint';label.textContent='仅保存配置，语音识别尚未接线';future.append(label);
+    const cp=window.YanlanSettings.choice(future,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],stt.selection?.connection_id||'');const mr=document.createElement('div');future.append(mr);let save=Promise.resolve();
+    function sttModels(){mr.replaceChildren();const m=window.YanlanSettings.choice(mr,'模型',[['','未选择'],...(data.connections.find(c=>c.id===cp.value)?.models||[]).map(m=>[m.id,m.name])],stt.selection?.model||'');m.onchange=()=>{const selection=cp.value&&m.value?{connection_id:cp.value,model:m.value}:null;save=save.then(async()=>{try{stt=await api('/function-models/stt',{method:'PUT',body:{selection,version:stt.version}});}catch(e){ui.notice(e.message);stt=await api('/function-models/stt');cp.value=stt.selection?.connection_id||'';sttModels();}});};}
+    cp.onchange=()=>{sttModels();};sttModels();
+
   }
   window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels };
 })();
