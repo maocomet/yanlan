@@ -35,5 +35,5 @@ export async function synthesize(config:VoiceConfig,text:string,key:string,optio
   const chunks:Uint8Array[]=[];let bytes=0;const reader=r.body?.getReader();if(!reader)throw Error('tts_empty_audio');
   for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.length;if(bytes>(options.maxBytes??8*1024*1024)){await reader.cancel();throw Error('tts_audio_too_large');}chunks.push(part.value);}
   const audio=Buffer.concat(chunks);return{audio,mime:'audio/mpeg',durationMs:mp3Duration(audio)};
- }finally{clearTimeout(timer);}
+ }catch(error){if(controller.signal.aborted)throw Error('tts_timeout');throw error;}finally{clearTimeout(timer);}
 }

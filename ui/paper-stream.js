@@ -83,5 +83,5 @@
     reconcile(element, draft, animate);
     sources.set(element, source);
   }
-  window.YanlanPaperStream = Object.freeze({ render });
+  window.YanlanPaperStream = Object.freeze({ render, reset(element) { sources.delete(element); } });
 })();
