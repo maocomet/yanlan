@@ -124,7 +124,7 @@ it('mobile shared UI saves accordion model choice, yellow tool mode, disabled gr
   await p.locator('[data-function-models] .paper-choice summary').first().tap();await p.getByRole('radio',{name:'fictional provider',exact:true}).tap();
   await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radio',{name:'fictional-model',exact:true}).tap();
   await expect.poll(async()=>(await api('GET','/function-models')).selection?.model).toBe('fictional-model');
-  expect(await p.locator('[data-function-models] > details').first().locator('[data-save-state], .fineprint').count()).toBe(0);expect(await p.locator('[data-function-models] > details').nth(1).innerText()).toContain('语音识别尚未接线');expect(await p.getByRole('button',{name:'保存',exact:true}).count()).toBe(0);
+  expect(await p.locator('[data-function-models] > details').first().locator('[data-save-state], .fineprint').count()).toBe(0);expect(await p.locator('[data-function-models] > details').nth(1).textContent()).toContain('语音识别尚未接线');expect(await p.getByRole('button',{name:'保存',exact:true}).count()).toBe(0);
   await p.route('**/api/v1/function-models',async route=>{if(route.request().method()==='PUT')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:{code:'database_error',user_message:'fictional save failure'}})});return route.fallback();});
   await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radiogroup',{name:'模型',exact:true}).getByRole('radio',{name:'未选择',exact:true}).tap();
   await expect.poll(()=>p.locator('[data-function-models] .paper-choice summary').nth(1).innerText()).toContain('fictional-model');
