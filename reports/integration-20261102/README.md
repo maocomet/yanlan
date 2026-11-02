@@ -33,6 +33,23 @@ README和维护规则改为当前架构及真实发布状态：轮换默认新�
 
 `19b2929` 的综合 [41418411664](https://github.com/maocomet/yanlan/actions/runs/41418411664) 在既有安全门禁失败：当次扫描生产6 moderate、全部22 moderate，high/critical均0，后续业务步骤未执行。不能把这些步骤记为通过。Android Debug独立运行 [41418411678](https://github.com/maocomet/yanlan/actions/runs/41418411678)。
 
-只读复核发现 npm advisory 当前还在传播更新，本机显式npmjs扫描列出两个底层问题，沿Firebase可选Firestore依赖传播，不是每个受影响包都对应一项独立漏洞：`glob` GHSA-3g3m-2fjr-6pw4（修复14.0.2）及 `minimatch` GHSA-g3hv-75wg-m249（修复11.0.1）。路径为firebase-admin→Firestore→google-gax/gaxios→rimraf5→glob10→minimatch9。檐岚业务仅导入firebase-admin/app、messaging，没有发现Firestore或用户可控glob表达式的业务调用，但这不等于全依赖无风险。不得为清理分支盲目跨大版本override。
+只读复核发现 不同扫描时刻的告警计数不一致，具体原因未证实；本机显式npmjs扫描列出两个底层问题，沿Firebase可选Firestore依赖传播，不是每个受影响包都对应一项独立漏洞：`glob` GHSA-3g3m-2fjr-6pw4（修复14.0.2）及 `minimatch` GHSA-g3hv-75wg-m249（修复11.0.1）。路径为firebase-admin→Firestore→google-gax/gaxios→rimraf5→glob10→minimatch9。檐岚业务仅导入firebase-admin/app、messaging，没有发现Firestore或用户可控glob表达式的业务调用，但这不等于全依赖无风险。不得为清理分支盲目跨大版本override。
 
-为避免安全扫描先失败掩盖业务验证，将原安全检查拆为独立必需job，规则未改、失败仍令整个工作流失败；并行继续静态/数据库/浏览器回归。安全问题未解决前不建议合入dev；不自动豁免门禁。当前完整告警证据见security目录，计数取决于扫描时间，不把不同次结果混为同一快照。
+为避免安全扫描先失败掩盖业务验证，将原安全检查拆为独立安全job，规则未改、失败仍令整个工作流失败；并行继续静态/数据库/浏览器回归。安全问题未解决前不建议合入dev；不自动豁免门禁。当前完整告警证据见security目录，计数取决于扫描时间，不把不同次结果混为同一快照。
+
+## 审核文件范围
+
+GitHub网页/单次PR diff接口因超过300文件限制不能完整显示本次累积差异。`6ce40d0` 快照相对dev实际1390文件，不将API的406错误误记为0文件。可用[本地Git生成的完整增删统计](files-vs-dev.tsv)分组审核；与已发布来源功能线相比仅[本轮整合差异](changes-vs-source.tsv)，并非重写1390个文件。清单不包含源码正文或任何用户数据。
+
+Android签名环境的只读分支策略仍为 `codex/yanlan-android-preview-phase2`，没有扩大权限。CI只构建独立Debug，不能用其签名或产物替代长期Preview。
+
+## 新快照当前已验证
+
+`6ce40d0` 对应PR模拟merge提交 `3f2417dff73cf4f8b7b3d19f1a244e12a9ae9e61`，两者Git tree均为 `530a4a7117734177c8dbdf7e00ddd1ddcad3823b`，确认CI检查的是本次整合后的同一份代码，而非旧PR。
+
+[Android Debug 41418945067](https://github.com/maocomet/yanlan/actions/runs/41418945067) 编译、JVM、Lint、Debug包身份验证通过，本次Artifact上传亦成功（独立debug-only产物）。客户端Node8项、Python6项通过；未使用Preview签名，不等于手机或覆盖升级验收。此前 `19b2929` 的Android任务被新提交并发策略取消，不将其写成通过。
+
+[综合检查41418945076](https://github.com/maocomet/yanlan/actions/runs/41418945076) 已通过类型/Lint/构建、37条迁移重入、旧库升级、虚构资料备份实际恢复与应用角色权限、独立额度续期夹具；完整业务测试结果为181文件中178通过/3失败、1801用例中1798通过/3失败，后续浏览器步骤因业务失败未执行。其独立安全job仍因生产6 moderate/全部22 moderate失败（high/critical 0），总体不得标绿。
+
+
+三个失败均为历史断言未更新：轮换默认应为130（保留30+新增100）而非230；Drizzle导出新增TTS四表后应为60（与实际SQL74表不同）；工具箱页面的“无多余说明”检查应只限制工具搜索区域，STT必须保留未接线说明。相应测试修正保留版本/CAS、配置持久化、失败回滚和工具权限断言，并新增核验STT说明，未修改业务实现或跳过用例。下一轮CI仍必须通过本次快照验证；安全门禁继续独立失败，不能自动合入。

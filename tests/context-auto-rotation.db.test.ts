@@ -267,7 +267,7 @@ it('keeps thirty visible messages as the next-cycle baseline, then counts only a
  const originalCount=(await t.pool.query('SELECT count(*)::int n FROM message WHERE conversation_id=$1',[cid])).rows[0].n;expect(originalCount).toBe(34);
 });
 it('saves a custom interval, rejects an interval no larger than retained history and preserves the setting across reads',async()=>{
- expect((await service.config(agent)).message_interval).toBe(230);
+ expect((await service.config(agent)).message_interval).toBe(130);
  await service.save(agent,{message_interval:300});expect((await service.settings(agent,uid)).config.message_interval).toBe(300);
  for(const value of [30,0,1.5,10001,'230'])await expect(service.save(agent,{message_interval:value})).rejects.toMatchObject({code:'validation_error'});
  expect((await service.config(agent)).message_interval).toBe(300);
