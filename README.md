@@ -17,7 +17,7 @@
 | Android Preview 3 | `im.maomao.yanlan.preview`、versionCode 3、固定签名，来源 `52fc6f7` | 用户此前确认覆盖安装和资料保留；不包含后来网页全部新资源，本轮不重签 Preview |
 | ClaudeP 额度 / FCM | 独立同账号额度授权、设备注册、通知 outbox、已读/回执及重试 | 已有上线与手机测试记录；认证、网络、省电与权限仍可能影响可用性，不保证实时投递 |
 
-**整合验收**：整合 PR #8 正追加已发布的 Eleven v4/Turbo 与依赖安全修复。历史1801项测试不作为本次最终快照的绿灯；须以新提交的安全门禁、业务和 Android Debug CI 结果为准，验证结束前保持 Draft。默认 dev 尚未合并，旧分支仍全部保留。
+**整合验收**：整合 PR #8 已纳入已发布的 Eleven v4/Turbo 与依赖安全修复；本地扫描生产告警为0，开发侧17项moderate仍公开记录。历史1801项测试不作为本次最终快照的绿灯；须以新提交的安全门禁、业务和 Android Debug CI 结果为准，验证结束前保持 Draft。默认 dev 尚未合并，旧分支仍全部保留。
 
 本轮验证、分支完整 SHA、候选归档和 PR 边界见 [11 月 2 日原整合报告](reports/integration-20261102/README.md) 和 [最新依赖/整合验证](reports/dependency-integration-20261102/README.md)。[10 月 29 日](reports/integration-20261029/README.md)及更早报告是当时证据，不作为本次新快照的绿灯。
 
