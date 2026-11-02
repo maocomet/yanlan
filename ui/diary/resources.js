@@ -102,7 +102,7 @@
     if(['elevenlabs','fish-audio'].includes(item.kind)){
       const pref=(await api('/me/preferences')).preferences;
       root.innerHTML=`<form class="form" data-edit-provider>${field("名称","name",item.name)}${field("Base URL","url",item.url,"url")}<div data-tts-model></div><button class="primary">保存连接</button></form><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled?'checked':''}></label>${status}`;
-      const models=item.kind==='elevenlabs'?[['eleven_multilingual_v2','Multilingual v2'],['eleven_flash_v2_5','Flash v2.5'],['eleven_turbo_v2_5','Turbo v2.5'],['eleven_v3','Eleven v3']]:[['s2.1-pro','S2.1 Pro'],['s2.1-pro-free','S2.1 Pro Free'],['s2-pro','S2 Pro'],['drama-3','Drama 3'],['s1','S1（旧版）']];
+      const models=item.kind==='elevenlabs'?[['eleven_multilingual_v2','Multilingual v2'],['eleven_flash_v2_5','Flash v2.5'],['eleven_turbo_v2_5','Turbo v2.5'],['eleven_v3','Eleven v3'],['eleven_v4','Eleven v4'],['eleven_v4_turbo','Eleven v4 Turbo']]:[['s2.1-pro','S2.1 Pro'],['s2.1-pro-free','S2.1 Pro Free'],['s2-pro','S2 Pro'],['drama-3','Drama 3'],['s1','S1（旧版）']];
       const model=window.YanlanSettings.choice(root.querySelector('[data-tts-model]'),'启用模型',models,pref?.data?.tts_models?.[item._raw.id]||models[0][0]);
       let preferences=pref;
       const c=context(root,host);c.toggle(item,path);c.bind(root.querySelector('form'),'submit',async(_,fd)=>{
