@@ -1,0 +1,15 @@
+{
+  "head": "e61f2348eb815274f638ca3b92b6cacd8816f2b4",
+  "merge_sha": "0395ada37e826c48924767443d930cde3b7d066c",
+  "comprehensive_run": 41511844295,
+  "overall": "failure",
+  "dependency_security": "success",
+  "android_run": 41511844312,
+  "android": "success",
+  "business_files": 182,
+  "business_tests": 1824,
+  "failure": "Reading animation check ran after synchronous page index update but before requestAnimationFrame installed 220ms transition",
+  "fixed_by": "Await actual computed transition duration before unchanged original assertion; no product code changes",
+  "production_changed": false,
+  "branches_deleted": false
+}

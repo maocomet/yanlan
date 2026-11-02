@@ -68,6 +68,7 @@ try{
  const beforePage=Number(await root.getAttribute('data-reading-page'));await touch('touchStart',300,380);await touch('touchMove',230,380);
  pass('page follows the finger before release',await page.locator('.reading-text').evaluate(el=>new DOMMatrix(getComputedStyle(el).transform).m41)<-beforePage*390-30);
  await touch('touchMove',130,380);await touch('touchEnd');await page.waitForFunction(previous=>Number(document.querySelector('.reading-reader').dataset.readingPage)>previous,beforePage);
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.reading-text')).transitionDuration==='0.22s');
  pass('normal-motion release uses the gentle page transition',await page.locator('.reading-text').evaluate(el=>getComputedStyle(el).transitionDuration==='0.22s'));await page.waitForTimeout(250);
  const touchPage=await root.getAttribute('data-reading-page');await touch('touchStart',10,360);await touch('touchMove',130,360);await touch('touchEnd');pass('system-back edge is not captured',await root.getAttribute('data-reading-page')===touchPage);
  const heldPage=await root.getAttribute('data-reading-page');await touch('touchStart',280,380);await touch('touchMove',240,380);await touch('touchEnd');await page.waitForTimeout(250);pass('short swipe rebounds without changing page',await root.getAttribute('data-reading-page')===heldPage);

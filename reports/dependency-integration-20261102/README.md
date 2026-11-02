@@ -66,3 +66,5 @@
 `reading.browser.mjs`当时在setViewportSize返回后立即读取popover，但阅读器高度由visualViewport resize事件更新；现在等待实际reading-reader高度与实际可视高度一致，再执行完全相同的边界/44px断言。不改CSS或用户UI，不用固定sleep假装稳定。修正后本地书房62、TTS29项真实浏览器检查通过；局部Android资源/桥测试在隔离工作区执行。第一次本地Android依赖安装因默认npm缓存目录不可写失败，改为可写独立/tmp缓存后重试，不修改锁或跳过完整性校验。
 
 本次修正再次触发PR最终候选的完整CI；在该次结果完成之前，不能将`6f299aa`业务测试全过或Android绿灯记作最终整体通过。全部旧分支/PR/tag、正式服务和签名材料保持不变。
+
+后续head `e61f234`的安全门禁、Android Debug、1824项业务测试及前序浏览器步骤同样通过，但书房手势检查仍因另一个时序点失败：`turn()`先更新readingPage，再在requestAnimationFrame设置220ms过渡；只等页码变化不等于动画已经开始。现在等待真实computed transitionDuration为0.22s后，保留原值断言和后续翻页/回弹检查。不改产品动画，不增大动效时长，也不删除测试。此次整体仍记录FAIL（41511844295），新修正继续验证最终提交。
