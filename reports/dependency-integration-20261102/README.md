@@ -58,3 +58,11 @@
 ## 最终候选
 
 依赖独立提交`fb19a40`，文档/清单提交`a84488c`；原整合分支以fast-forward继承这两项和TTS全部提交，不重写历史。最新README、报告、37条迁移及Android签名流程均保留。提交本节后触发PR #8的新综合/Android Debug验证，最终head SHA、GitHub生成的合并SHA、运行地址和结论以PR正文为准；不以文档提交前的专项通过替代最终整合CI。
+
+## 本轮首次完整CI与修正
+
+整合head `6f299aa` / GitHub merge `59b21d4`：安全job PASS，生产0、开发17moderate/high0/critical0；Android baseline PASS。综合CI在182文件/1824业务测试及静态/迁移/恢复/权限、聊天等浏览器步骤全通过后，书房390x460视口采样失败，整体仍FAIL，未混用旧PR绿灯。
+
+`reading.browser.mjs`当时在setViewportSize返回后立即读取popover，但阅读器高度由visualViewport resize事件更新；现在等待实际reading-reader高度与实际可视高度一致，再执行完全相同的边界/44px断言。不改CSS或用户UI，不用固定sleep假装稳定。修正后本地书房62、TTS29项真实浏览器检查通过；局部Android资源/桥测试在隔离工作区执行。第一次本地Android依赖安装因默认npm缓存目录不可写失败，改为可写独立/tmp缓存后重试，不修改锁或跳过完整性校验。
+
+本次修正再次触发PR最终候选的完整CI；在该次结果完成之前，不能将`6f299aa`业务测试全过或Android绿灯记作最终整体通过。全部旧分支/PR/tag、正式服务和签名材料保持不变。
