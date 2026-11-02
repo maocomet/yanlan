@@ -1,0 +1,117 @@
+[
+  {
+    "path": "node_modules/@isaacs/cliui",
+    "from": "8.0.2",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/ansi-regex",
+    "from": "6.4.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/ansi-styles",
+    "from": "6.2.3",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/emoji-regex",
+    "from": "9.2.2",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/string-width",
+    "from": "5.1.2",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/strip-ansi",
+    "from": "7.2.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/cliui/node_modules/wrap-ansi",
+    "from": "8.1.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/@pkgjs/parseargs",
+    "from": "0.11.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/eastasianwidth",
+    "from": "0.2.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/foreground-child",
+    "from": "3.3.1",
+    "to": null
+  },
+  {
+    "path": "node_modules/glob",
+    "from": "10.5.0",
+    "to": "14.0.2"
+  },
+  {
+    "path": "node_modules/glob/node_modules/brace-expansion",
+    "from": "2.1.7",
+    "to": "5.0.12"
+  },
+  {
+    "path": "node_modules/glob/node_modules/minimatch",
+    "from": "9.0.9",
+    "to": "11.0.4"
+  },
+  {
+    "path": "node_modules/jackspeak",
+    "from": "3.4.3",
+    "to": null
+  },
+  {
+    "path": "node_modules/package-json-from-dist",
+    "from": "1.0.1",
+    "to": null
+  },
+  {
+    "path": "node_modules/path-scurry",
+    "from": "1.11.1",
+    "to": "3.0.0"
+  },
+  {
+    "path": "node_modules/path-scurry/node_modules/lru-cache",
+    "from": "10.4.3",
+    "to": null
+  },
+  {
+    "path": "node_modules/signal-exit",
+    "from": "4.1.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/string-width-cjs",
+    "from": "4.2.3",
+    "to": null
+  },
+  {
+    "path": "node_modules/strip-ansi-cjs",
+    "from": "6.0.1",
+    "to": null
+  },
+  {
+    "path": "node_modules/wrap-ansi-cjs",
+    "from": "7.0.0",
+    "to": null
+  },
+  {
+    "path": "node_modules/@isaacs/nonrecursive-glob-match",
+    "from": null,
+    "to": "1.0.3"
+  },
+  {
+    "path": "node_modules/glob/node_modules/balanced-match",
+    "from": null,
+    "to": "4.0.4"
+  }
+]

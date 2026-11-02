@@ -1,0 +1,84 @@
+[
+  {
+    "package": "@vitest/mocker",
+    "severity": "moderate",
+    "nodes": [
+      "node_modules/@vitest/mocker"
+    ],
+    "advisories": [
+      {
+        "title": "Vitest: Path Traversal / Arbitrary File Read via @vitest/mocker Redirect Mock",
+        "url": "https://github.com/advisories/GHSA-82fw-gwwq-j7x9",
+        "range": ">=2.1.0 <4.1.11"
+      },
+      {
+        "title": "Vitest: Code injection via unauthenticated manual mock registration",
+        "url": "https://github.com/advisories/GHSA-qxg6-89mg-rqv8",
+        "range": ">=2.1.0-beta.7 <4.1.12"
+      }
+    ],
+    "fix": {
+      "name": "vitest",
+      "version": "5.0.5",
+      "isSemVerMajor": true
+    }
+  },
+  {
+    "package": "esbuild",
+    "severity": "moderate",
+    "nodes": [
+      "node_modules/@esbuild-kit/core-utils/node_modules/esbuild"
+    ],
+    "advisories": [
+      {
+        "title": "esbuild enables any website to send any requests to the development server and read the response",
+        "url": "https://github.com/advisories/GHSA-67mh-4wv8-2f99",
+        "range": "<=0.24.2"
+      }
+    ],
+    "fix": {
+      "name": "drizzle-kit",
+      "version": "0.18.1",
+      "isSemVerMajor": true
+    }
+  },
+  {
+    "package": "minimatch",
+    "severity": "moderate",
+    "nodes": [
+      "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch",
+      "node_modules/minimatch"
+    ],
+    "advisories": [
+      {
+        "title": "minimatch has potential denial of service via globparts amplification",
+        "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+        "range": "<11.0.1"
+      }
+    ],
+    "fix": {
+      "name": "eslint",
+      "version": "4.0.0",
+      "isSemVerMajor": true
+    }
+  },
+  {
+    "package": "vitest",
+    "severity": "moderate",
+    "nodes": [
+      "node_modules/vitest"
+    ],
+    "advisories": [
+      {
+        "title": "Vitest: Path Traversal / Arbitrary File Read via @vitest/mocker Redirect Mock",
+        "url": "https://github.com/advisories/GHSA-82fw-gwwq-j7x9",
+        "range": ">=2.1.0 <4.1.11"
+      }
+    ],
+    "fix": {
+      "name": "vitest",
+      "version": "5.0.5",
+      "isSemVerMajor": true
+    }
+  }
+]

@@ -1,0 +1,568 @@
+{
+  "observed_at": "2026-11-02T11:41:02.870761+00:00",
+  "default_dev": "b8da086774a328d644e59bfe3a03ba55c3bad341",
+  "current_production_frontend_backend": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+  "latest_functional_source": "1738f96",
+  "branches": [
+    {
+      "branch": "backup/yanlan-v0.2-local-20261004",
+      "sha": "5a2210962f590d15a030d3db49e4678196e7fbea",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-agent-delete-error-diagnostics",
+      "sha": "7ae472099d11e06674fa1f44a1426853a1f56c24",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-android-local-first",
+      "sha": "68ad30d2e9f34b02f3a42f3d635a3161cf19fb28",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-android-preview-phase2",
+      "sha": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-api-history-reliability",
+      "sha": "0e1d41caf7e423702979b4ddb5b5e6858d5fc7df",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-api-stability-rotation-binding-v1",
+      "sha": "4023cf1ba683b4ddc5391c42783e845ade8671a1",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-button-network-audit",
+      "sha": "6f6cad947df8ade72b9cde3f88121906fc00e888",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-cancelled-send-background-guard",
+      "sha": "db3f3f3535cbac028d4fffa3ffb50498e2d16b2a",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-cc-worker-timeout-cleanup",
+      "sha": "3eb9d6f987829200b6e949676337c6e5b0ef5af3",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-chat-memory-polish",
+      "sha": "cf0989898a415852a395f86d13823057c80b17da",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-chat-upload-acceptance",
+      "sha": "354e950834a64e242a2c519f6c8f787aa12e066c",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-claude-thinking-summary-fix",
+      "sha": "b968c139b1a95786574368c072f31194c547727f",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-claudep-attachments",
+      "sha": "de1600fd7a81d000165d94db73035c38fc5e6ef6",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-compatible-image-capability-fix",
+      "sha": "6e77484ac1f74824702449651d1eaa9db6de3627",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-connection-diagnostics",
+      "sha": "3f1db7fb7cabda2192ddbc605733c459ebf16558",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-context-auto-rotation-v1",
+      "sha": "788824107b5aec159c7a7fc4838581cdefa8c65d",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-context-rotation-review-v1",
+      "sha": "b28e3a5ebcb09aac0e524d49c530eae0c7efa70f",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-controlled-memory-release",
+      "sha": "7abae0035eea140d3c38ba49b28f7c5134326184",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-conversation-context-integrity",
+      "sha": "a97e7ad7a80acc12eaf817e730f1e77230d8bd26",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-deepseek-vision-attachments",
+      "sha": "0b212522362661abe14c644bc4d3e4ec9740b158",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-dev-baseline-integration",
+      "sha": "686bb4c30a3e9db848fc3e38be8b21e309f085e0",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-dev-integration-20261029",
+      "sha": "cff337911d35212ba613c0ef2979c0b13dd07355",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-dev-integration-20261102",
+      "sha": "fb3e772ffb94ef54ed96b55a12e419a1a2a05810",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diagnostic-details-v1",
+      "sha": "b6e4c7717680e20fd49c3030e8162bab59926e2e",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diagnostics-accordion",
+      "sha": "d5d286b6a4188f2dbb8102ba909f7286ae15a5df",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diagnostics-center",
+      "sha": "cc69cbe8cb8b54be08f39210977a5d8779eaef8c",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diagnostics-version-fix",
+      "sha": "e8389c3231a9592067ae1eb88aa08e864ee91e6b",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diary-live-v1",
+      "sha": "b2048f9b0ef512f704b6789c38828d5ca7283300",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-diary-prototype-v1",
+      "sha": "e296552860d146637f9fe4b2422a0ba42fe11cae",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-edge-protocol-diagnostics",
+      "sha": "07af9cf956dd3569625a5e3198bac5cefbf7c361",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-effective-recall-dedup",
+      "sha": "7228cf16fcf17c181a91759973cb7574782f0089",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-eleven-v4-tts",
+      "sha": "1738f967cd549f82600fbad126ea4556007aa6ca",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-maintenance-budget-headroom-audit",
+      "sha": "2be3809503ac15386866e1f5ec5c0d17bd2a4cea",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-maintenance-output-budget-fix",
+      "sha": "0981a4c512834aeee395123ea37445654ac63961",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-maintenance-skill-read-guard",
+      "sha": "bf04a5d9ed7f997fc34dde780c5f79e893bb3118",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-mcp-oauth-discovery",
+      "sha": "522346147a7d13ecb4c6f5623f27730aafbc2935",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-memory-body-revisions",
+      "sha": "09659886b9200f0c96fe8bff795a7149d27ffd11",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-memory-integrity-recall",
+      "sha": "bb40ee51b02b8de1552f09ba5f3829103999aca6",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-memory-release-preflight",
+      "sha": "dd26bc48047f0fa948cd0be7eece9fd307f4dc7e",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-message-rotation-reading-fixes",
+      "sha": "d89188c587b2548072297c03311d56a202e70555",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-navigation-performance",
+      "sha": "c542202d9c194edd05c4dc0d14155c292da38871",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-network-recovery",
+      "sha": "082096744f957c05eb5ff3a1a15c90b8728c78f9",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-paper-pwa",
+      "sha": "9fa9e7077e2a44d274fec96ce4ab5da293b06f75",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-paper-settings-splash-ui",
+      "sha": "b301162b6a5f0168291b3f2df4eff7e6db4eba1b",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-paper-splash",
+      "sha": "b4b19ea726a37ccee8629da69b656abccf883ebf",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-paper-stream-memory-ui",
+      "sha": "83030ccad49cab5821b734c53580cd3f2b53e000",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-preferences-navigation-fix",
+      "sha": "d4da513b82d6db23de0cb7842a3d8bf7890560a8",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-preview3-joint-update",
+      "sha": "5f12ee24d40548805c6fb0ab47408b45633faceb",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-quota-fcm-integration",
+      "sha": "dc9dd4b63db780fd1b740a5010dd48f1ddaabf12",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-binding-ui-refinement",
+      "sha": "874a5f8d644e42db2e13d42573b5a6345cc9f4c1",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-companion-avatar",
+      "sha": "fa0f7410e3454da5d0b88a646a27003c6a3515de",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-immersive-pages",
+      "sha": "50b3ea9786a390efe3bc2d5439cb409d3a206881",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-invitation-cards",
+      "sha": "b89ae3f61e1b54b24fa9709f31ecf69c745c7902",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-notes-interaction",
+      "sha": "97589895e42b57a404fd5c4ccb78fdb8eccdc5a8",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-room-v1",
+      "sha": "94c39d414b407b850ebc4ec97067cf641d3146ca",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-shelf-settings-polish",
+      "sha": "e9753a11fe10f125888985aefa81b38d1f1efec2",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-tool-descriptions-notes",
+      "sha": "4fd10932821881e1191b9be2480c8f93a0362698",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-toolbox-resilience",
+      "sha": "b98a2f9a0db9cc2163f71f7379f0b878b6ea1e75",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-reading-upload-local-tools-fix",
+      "sha": "cff337911d35212ba613c0ef2979c0b13dd07355",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-resource-navigation-fix",
+      "sha": "abe68084b52b967e68714719465b9ec037c97353",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-rotation-100k-opus55",
+      "sha": "11d2b25183c6d323b8f5e57b2dea5240c212a370",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-rotation-context-measurement-fix",
+      "sha": "4d7c45a0f78c96885d924f8d6e3e620b1bc30066",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-rotation-prompt-simplify",
+      "sha": "d5ae8613ae2846770ba6e34097b314339eb4c24e",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-scheduled-wakeup-v1",
+      "sha": "656b5f3ed564dfeb05410f556622f1099431d95a",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-stream-usage-ocean-swipe",
+      "sha": "2c9a331015cb50943222c94492c9a77c35d41e4c",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-toolbox-ui-polish",
+      "sha": "6f27d476fc1314442270e56da6d81b6578dbcf0d",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-toolbox-v1",
+      "sha": "efae6ae8cc03baaaeb73f50b116d7eaa43f91f0b",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-tts-voice-messages-v1",
+      "sha": "bafbaec8a1a8345f822222d259f9c0db698e294b",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-unified-skills-v1",
+      "sha": "c2bc3f6ee5981bafc80ee98839c73d4cf8bd02d9",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-upload-mcp-chat-delete-fix",
+      "sha": "519db14266ace63e7764065800c539d985c0a7af",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-upload-mcp-chat-polish",
+      "sha": "8618db124f21d1431bc3597e0b64f767f1c395b3",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-usage-avatar-last-turn-v1",
+      "sha": "f262b15a433bef547d3f2940b1d97490beb78d9c",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-user-opinions-direct-write",
+      "sha": "e4d9125d9551e9617cb058358514c8ec7d0e7e96",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-v0.3",
+      "sha": "8d818e8d0615d66e94d932b433150ca6a4628831",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-voice-ui-refinement",
+      "sha": "4aec278de71e45b0bd3a78bdf4a7f7cb858118fe",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-wakeup-isolation-subscription-quota",
+      "sha": "8757329a590669a1694b0e61306bbe35faff8feb",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-wakeup-mode-first-ui",
+      "sha": "bb0f9acd1238db2d02cd390d66413a4ec4508add",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "codex/yanlan-wakeup-stable-control-tool",
+      "sha": "5322a9d9e9e9d0e05318002832d9958698a1583f",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "archive_candidate_only_after_dev_merge_confirmation",
+      "deleted": false
+    },
+    {
+      "branch": "dev",
+      "sha": "b8da086774a328d644e59bfe3a03ba55c3bad341",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    },
+    {
+      "branch": "release/yanlan-v0.3",
+      "sha": "241f611d544acd87cda0b25f1310f4e7a3113a17",
+      "inherited_by_latest_tts_1738f96": true,
+      "decision": "keep",
+      "deleted": false
+    }
+  ]
+}
