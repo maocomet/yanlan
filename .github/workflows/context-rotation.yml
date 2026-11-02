@@ -65,6 +65,8 @@ jobs:
         run: node tests/browser/skills.browser.mjs && node tests/browser/wakeup.browser.mjs && node tests/wakeup-permissions.mjs
       - name: Existing chat, diagnostics and splash regression
         run: node tests/browser/preview3-status.browser.mjs && node tests/browser/subscription-quota.browser.mjs && node ui/diary/browser.test.mjs && node ui/diary/diagnostics-browser.test.mjs && node ui/diary/splash-browser.test.mjs
+      - name: Current reading and voice browser acceptance
+        run: node tests/browser/reading.browser.mjs && node tests/browser/tts.browser.mjs
       - name: Check Android bundled resources and JS bridge policy without building or publishing an APK
         run: npm ci --ignore-scripts && npm run assets && npm test
         working-directory: apps/android-client
