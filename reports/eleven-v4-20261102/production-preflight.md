@@ -1,5 +1,7 @@
 # 正式发布前检查：尚未切换
 
+> 后续正式发布已完成，当前状态见 [production-release.md](production-release.md)；下文保留为当时的检查记录。
+
 2026-11-02，用户已授权正式发布ElevenLabs v4适配。本次执行只读预检及真实依赖安全门禁后，在切换之前停止。
 
 - 当前正式前后端：`2e8a11779e4c2b48368f25004a5adf4c5b6ce2f9`，两服务均active。

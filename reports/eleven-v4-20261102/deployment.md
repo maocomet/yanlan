@@ -1,5 +1,7 @@
 # 隔离验收部署证据
 
+> 后续正式发布已完成，当前状态见 [production-release.md](production-release.md)；下文保留为当时的检查记录。
+
 - 实际运行构建：`636354746d2933930890cac81ff1416de8af585c`。
 - 分支：`codex/yanlan-eleven-v4-tts`，已推送；dev和PR#8均未合并。
 - 验收入口：https://phrases-cognitive-xbox-montgomery.trycloudflare.com/tts-v4
