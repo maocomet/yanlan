@@ -166,6 +166,10 @@ const backend = http.createServer(async (req, res) => {
     return answer(res, 200, {});
   }
   if(path==="/function-models" && req.method==="GET")return answer(res,200,{selection:null,version:0,connections:[]});
+  // Current shared UI loads these read-only preferences after the existing auth guard.
+  if(path==='/function-models/stt' && req.method==='GET')return answer(res,200,{selection:null,version:0});
+  if(/^\/agents\/[^/]+\/voice$/.test(path) && req.method==='GET')return answer(res,200,{connection_id:null,voice_id:'',version:0});
+  if(/^\/messages\/[^/]+\/voice$/.test(path) && req.method==='GET')return answer(res,200,{segments:[]});
   const recallRoute=path.match(/^\/conversations\/([^/]+)\/generations\/([^/]+)\/memory-snapshot$/);
   if(recallRoute){
     const g=data.generations.get(recallRoute[2]);if(!g||g.cid!==recallRoute[1])return answer(res,404,{error:{code:'not_found'}});
