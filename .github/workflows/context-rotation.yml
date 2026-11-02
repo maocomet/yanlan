@@ -11,6 +11,16 @@ concurrency:
   group: context-rotation-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  dependency-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Auditable production and tooling dependency gate
+        run: npm run audit:release
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -37,8 +47,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Auditable production and tooling dependency gate
-        run: npm run audit:release
       - run: npm run lint && npm run typecheck && npm run build && npm run build:scripts
       - name: Verify isolated migration and reapplication
         run: |

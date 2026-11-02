@@ -28,3 +28,11 @@ README和维护规则改为当前架构及真实发布状态：轮换默认新�
 ## 等待确认
 
 目标dev的整合PR通过当前提交验证后，等待用户明确确认merge。原PR #1/#2/#3/#4/#7、全部分支、Tag、Release与Draft暂时保留。branches.json中candidate只表示全部提交继承，仍须合入dev并核实外部引用后另行批准归档；Android两开发分支和Preview3来源不在删除候选中，release/backup及当前生产来源继续保留。
+
+## 首轮 CI 与独立安全阻断
+
+`19b2929` 的综合 [41418411664](https://github.com/maocomet/yanlan/actions/runs/41418411664) 在既有安全门禁失败：当次扫描生产6 moderate、全部22 moderate，high/critical均0，后续业务步骤未执行。不能把这些步骤记为通过。Android Debug独立运行 [41418411678](https://github.com/maocomet/yanlan/actions/runs/41418411678)。
+
+只读复核发现 npm advisory 当前还在传播更新，本机显式npmjs扫描列出两个底层问题，沿Firebase可选Firestore依赖传播，不是每个受影响包都对应一项独立漏洞：`glob` GHSA-3g3m-2fjr-6pw4（修复14.0.2）及 `minimatch` GHSA-g3hv-75wg-m249（修复11.0.1）。路径为firebase-admin→Firestore→google-gax/gaxios→rimraf5→glob10→minimatch9。檐岚业务仅导入firebase-admin/app、messaging，没有发现Firestore或用户可控glob表达式的业务调用，但这不等于全依赖无风险。不得为清理分支盲目跨大版本override。
+
+为避免安全扫描先失败掩盖业务验证，将原安全检查拆为独立必需job，规则未改、失败仍令整个工作流失败；并行继续静态/数据库/浏览器回归。安全问题未解决前不建议合入dev；不自动豁免门禁。当前完整告警证据见security目录，计数取决于扫描时间，不把不同次结果混为同一快照。
