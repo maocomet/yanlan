@@ -1,0 +1,67 @@
+{
+  "tested_application_head": "2536019afdd87f4d5bc021dfff2d73fa77dac1b7",
+  "tested_pr_merge": "502dcaef31897ed23eae634530873f67ac5f631f",
+  "ci_run": 41421316499,
+  "business": {
+    "files_passed": 181,
+    "tests_passed": 1801,
+    "failed": 0,
+    "skipped": 0
+  },
+  "node_diagnostics_cache_tests": 15,
+  "ci_overall": "failure: dependency security; rotation UI fixture race occurred after successful business tests",
+  "incremental_validation": {
+    "rotation": {
+      "passed": 28,
+      "mode": "isolated real browser/backend or explicit mocks; no paid calls"
+    },
+    "skills": {
+      "passed": 15,
+      "mode": "isolated real browser/backend or explicit mocks; no paid calls"
+    },
+    "wakeup": {
+      "passed": 20,
+      "mode": "isolated real browser/backend or explicit mocks; no paid calls"
+    },
+    "reading": {
+      "passed": 62,
+      "mode": "isolated real browser/backend or explicit mocks; no paid calls"
+    },
+    "voice": {
+      "passed": 27,
+      "mode": "isolated real browser/backend or explicit mocks; no paid calls"
+    },
+    "chat": {
+      "passed": 174
+    },
+    "status": {
+      "passed": 39
+    },
+    "quota": {
+      "passed": 33
+    },
+    "diagnostics": {
+      "result": "passed"
+    },
+    "splash": {
+      "result": "passed"
+    },
+    "android_offline_bridge": {
+      "result": "passed"
+    },
+    "android_notification_bridge": {
+      "result": "passed, simulated, not real FCM delivery"
+    }
+  },
+  "android_debug": {
+    "run": 41421316418,
+    "result": "success; debug artifact delivered; no Preview signing"
+  },
+  "incremental_test_hashes": {
+    "tests/browser/rotation.browser.mjs": "92013d189904e65ba299dcd43eac941eb702c7d1fc6bf9b5abebe8bfc8452b69",
+    "tests/browser/reading.browser.mjs": "60b5f71ce531e1fd070173f944d383e5ef8ceeef1a9109b17a49a1954702ffb8"
+  },
+  "production_changed": false,
+  "dev_merged": false,
+  "branches_deleted": false
+}
