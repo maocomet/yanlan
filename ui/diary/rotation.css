@@ -10,3 +10,10 @@
 .rotation-task-row{gap:0;padding:0;align-items:stretch}.rotation-task-row .resource-name{padding:22px 2px}.rotation-task-row .switch{flex:0 0 72px;align-self:center}
 
 .paper-settings .rotation-form label.rotation-interval{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:56px}.rotation-interval>span{display:flex;align-items:center;gap:8px}.paper-settings .rotation-form label.rotation-interval input[type=number]{width:76px;min-height:44px;text-align:right;padding:6px 4px;font:inherit;color:var(--ink);background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0}
+
+/* Lake shares the paper sky, without the old enclosing pool silhouette. */
+.memory-lake{border-radius:0;background:radial-gradient(ellipse at 35% 20%,#dfe9f344,transparent 66%),linear-gradient(180deg,transparent,#d9e8e626);isolation:isolate}
+.memory-lake:before,.memory-lake:after{inset:auto 6% 18%;height:10px;border:0;border-top:1px solid #afc9d429;border-radius:50%;transform:none;animation:lake-paper-ripple 10s ease-in-out infinite}
+.memory-lake:after{bottom:10%;inset-inline:20%;animation-delay:-4s}.lake-list .row{display:block;min-height:44px;text-align:left;width:100%;overflow-wrap:anywhere}.lake-point{width:48px;height:48px;font-size:24px;text-shadow:0 0 9px #b4cad44d}.lake-card summary{padding:12px 0;cursor:pointer}.lake-card textarea{min-height:100px}.lake-card{border-radius:12px 18px 14px 9px}
+@keyframes lake-paper-ripple{50%{opacity:.4;transform:translateY(3px)}}
+@media(prefers-reduced-motion:reduce){.memory-lake:before,.memory-lake:after{animation:none}}

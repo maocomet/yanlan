@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '@playwright/test';
-const files=new Map([['/scene.js','ui/memory-scene.js'],['/save.js','ui/star-save.js'],['/memory.css','ui/diary/memory.css']]);
+const files=new Map([['/scene.js','ui/memory-scene.js'],['/save.js','ui/star-save.js'],['/memory.css','ui/diary/memory.css'],['/layout.js','ui/memory-layout.js']]);
 const server=http.createServer(async(req,res)=>{
  if(files.has(req.url)){res.setHeader('Content-Type',req.url.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');res.end(await readFile(files.get(req.url)));return;}
- res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/memory.css"><script src="/save.js"></script><script src="/scene.js" defer></script>');
+ res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/memory.css"><script src="/save.js"></script><script src="/layout.js"></script><script src="/scene.js" defer></script>');
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const browser=await chromium.launch({headless:true});
@@ -19,6 +19,7 @@ try{
   memories.push({id:'ordinary',agent_id:'fixture',section:'AGREEMENTS',type:'NORMAL',title:'fictional agreement',content:'fixture',version:1,fixed_slot:null,keywords:[],read_policy:'ALWAYS',appends:[],revisions});
   window.fixtureWrites=[];
   window.YanlanV03Host={api:async(path,options={})=>{
+   if(path.endsWith('/memory-relations'))return {relations:[]};
    if(path.endsWith('/settings'))return {settings:{memory:'managed',tools:{}}};
    if(path.includes('/memories?'))return {memories};
    if(path.endsWith('/anchors'))return {memories:memories.slice(0,4)};
@@ -46,7 +47,7 @@ try{
   await page.keyboard.press('Escape');
  }
  await page.getByRole('button',{name:'fictional agreement'}).click();
- await page.locator('.memory-card-actions summary').click();assert.equal(await page.locator('[data-append]').count(),1);
+ await page.locator('.memory-card-actions summary').filter({hasText:'记录与历史'}).click();assert.equal(await page.locator('[data-append]').count(),1);
  assert.deepEqual(errors,[]);
  console.log('PASS mobile: all four fixed cards edit original text, CAS version retained, no append entry, three body-revision labels, ordinary append preserved');
 }finally{await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
