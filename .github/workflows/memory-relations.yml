@@ -1,0 +1,48 @@
+name: Memory relations phase 4
+on:
+  push:
+    branches: [codex/yanlan-memory-relations-v2]
+  pull_request:
+    branches: [codex/yanlan-memory-hybrid-recall-v2]
+permissions:
+  contents: read
+concurrency:
+  group: memory-relations-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_memory_relations_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_relations_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_memory_relations_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_relations_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - name: Apply and reapply isolated migrations
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const p=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - run: node tests/memory-vector-migration.mjs && node tests/memory-relations-migration.mjs
+      - run: npm test -- tests/memory-relations.db.test.ts tests/memory-layout.test.ts tests/memory-declarations.test.ts tests/memory-integrity.db.test.ts tests/memory-hybrid.db.test.ts tests/recall-dedup.test.ts tests/context-auto-rotation.db.test.ts tests/context-auto-rotation-cc.db.test.ts tests/cc-recall-dedup.db.test.ts --retry 0
+      - run: node reports/memory-vector-shadow-20261103/restore-rehearsal.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/memory-relations.browser.mjs && node tests/browser/memory-body-revisions.browser.mjs

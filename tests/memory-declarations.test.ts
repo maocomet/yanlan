@@ -1,10 +1,10 @@
 import {it,expect} from 'vitest';
 import {MEMORY_DECLARATIONS,validateMemoryArguments} from '../src/managed-memory/declarations.js';
-it('declares exactly the existing 8 memory and 9 social tools with independent closed schemas',()=>{
- expect(MEMORY_DECLARATIONS).toHaveLength(17);
- expect(MEMORY_DECLARATIONS.filter(t=>t.name.startsWith('memory_'))).toHaveLength(8);
+it('declares the existing 8 memory and 9 social tools plus three relation tools with independent closed schemas',()=>{
+ expect(MEMORY_DECLARATIONS).toHaveLength(20);
+ expect(MEMORY_DECLARATIONS.filter(t=>t.name.startsWith('memory_'))).toHaveLength(11);
  const schemas=MEMORY_DECLARATIONS.map(t=>t.parameters as {properties:Record<string,unknown>;additionalProperties:boolean});
- expect(new Set(schemas.map(s=>s.properties)).size).toBe(17);
+ expect(new Set(schemas.map(s=>s.properties)).size).toBe(20);
  for(const s of schemas)expect(s.additionalProperties).toBe(false);
  expect(()=>validateMemoryArguments('memory_get',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'wrong tool'})).toThrow();
  expect(()=>validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'missing version'})).toThrow();
@@ -12,7 +12,7 @@ it('declares exactly the existing 8 memory and 9 social tools with independent c
  expect(()=>validateMemoryArguments('memory_search',{limit:51})).toThrow();
  expect(validateMemoryArguments('memory_search',{limit:20,space:'LINK'})).toEqual({limit:20,space:'LINK'});
 });
-it('keeps all seventeen independent schemas in the actual Provider wire request',async()=>{
+it('keeps all twenty independent schemas in the actual Provider wire request',async()=>{
  const {OpenRouterRuntime}=await import('../src/runtime/index.js');
  let sent:Record<string,unknown>={};
  const runtime=new OpenRouterRuntime({apiKey:'fictional-only',model:'fixture',fetchImpl:async(_url,init)=>{
@@ -20,5 +20,5 @@ it('keeps all seventeen independent schemas in the actual Provider wire request'
  }});
  await runtime.stream({requestId:'fixture',generationId:'fixture',conversationId:'fixture',agentId:'fixture',model:'fixture',systemPrompt:'',messages:[{messageId:'fixture',role:'user',content:'fictional'}],tools:MEMORY_DECLARATIONS},{sink:async()=>{},toolExecutor:{execute:async()=>({status:'completed'})}});
  const tools=sent.tools as Array<{function:{name:string;parameters:unknown}}>;
- expect(tools).toHaveLength(17);for(const t of tools)expect(t.function.parameters).toEqual(MEMORY_DECLARATIONS.find(d=>d.name===t.function.name)!.parameters);
+ expect(tools).toHaveLength(20);for(const t of tools)expect(t.function.parameters).toEqual(MEMORY_DECLARATIONS.find(d=>d.name===t.function.name)!.parameters);
 });

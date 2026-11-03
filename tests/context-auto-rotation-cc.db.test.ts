@@ -26,6 +26,9 @@ it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance iso
   const frame=(type:string,data:unknown)=>`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;let events=frame('started',{cc_session_id:session});
   if(wire.system_prompt.includes('[后台上下文轮换权限]')){
    const result=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-review-write',toolName:'memory_create',arguments:{section:'DAILY',title:'fictional native fork memory',content:'fictional only',read_policy:'MANUAL'}});expect(result.status).toBe('completed');
+   const pins=await memory.anchors(actor.id),source=await memory.get(actor.id,pins[0]!.id),other=await memory.get(actor.id,pins[1]!.id);
+   const linked=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-review-relation',toolName:'memory_link',arguments:{operation_key:'fictional-native-link',reason:'仅建立虚构关系，不改固定资料',from_id:source.id,from_version:source.version,to_id:other.id,to_version:other.version,kind:'same_topic'}});expect(linked.status).toBe('completed');expect(await memory.relations(actor.id)).toEqual([]);
+
   }
   if(round===1)events+=frame('tool.call',{external_tool_call_id:'virtual-get',tool_name:'memory_get',arguments:{id:anchor.id}});
   events+=frame('message.started',{external_message_id:'answer-'+round,seq_in_generation:1})+frame('text.delta',{external_message_id:'answer-'+round,delta:'fictional reply '+round})+frame('message.completed',{external_message_id:'answer-'+round,content:'fictional reply '+round,role:'assistant',seq:1})+frame('done',{external_message_ids:['answer-'+round],usage:{}});
@@ -62,7 +65,7 @@ it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance iso
   expect(prompt.some(m=>String(m.content).includes('fictional-later-chat-outside-frozen-range'))).toBe(false);
   expect(prompt.at(-1)?.content).toContain('无需再次询问猫猫是否开始');expect(prompt.at(-1)?.content).toContain('可以零提案正常结束');expect(prompt.at(-1)?.content).toContain('fictional skill core');
   expect(await skills.resource(user.id,skill.id,'SKILL.md')).toBe(originalSkill);
-  const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(1);expect(reviews[0].status).toBe('pending');
+  const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1',[task.id])).rows;expect(reviews).toHaveLength(2);expect(reviews[0].status).toBe('pending');
   await generate('next normal message in same conversation');expect(wires.at(-1)!.params.cc_session.mode).toBe('new');
   await generate('stable epoch');expect(wires.at(-1)!.params.cc_session.mode).toBe('resume');
  }finally{await app.close();await t.pool.end();await rm(dir,{recursive:true,force:true});}

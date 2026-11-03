@@ -311,3 +311,13 @@ it('retained thirty do not count as new: ninety-nine waits and one hundred trigg
  expect((await t.pool.query("SELECT count(*)::int n FROM rotation_task_v1 WHERE status='queued'")).rows[0].n).toBe(0);
  await t.pool.query('UPDATE message SET hidden=false WHERE id=$1',[ai]);await observeCompleted(service,latest);expect((await task()).status).toBe('queued');expect(await measureContext(service,cid)).toMatchObject({message_count:130,new_message_count:100});
 });
+
+it('native split from actual API maintenance stages one atomic proposal and approval alone changes formal sources',async()=>{
+ const src=record(await memory.mutate(agent,'create',{section:'DAILY',title:'虚构待拆',content:'章节一和章节二',read_policy:'MANUAL'},'user:fixture'));
+ const part=(title:string)=>({title,content:title+'的虚构正文',keywords:[],read_policy:'MANUAL'});
+ plans=[async()=>({name:'memory_split',args:{operation_key:'fictional-maintenance-split',reason:'虚构的两个独立主题',id:src.id,expected_version:src.version,parts:[part('一'),part('二')],retain_sources:false}})];
+ const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('completed');
+ expect((await memory.get(agent,String(src.id))).lifecycle_state).toBe('active');expect(await memory.relations(agent)).toEqual([]);
+ const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(1);expect(pending[0]!.payload).toMatchObject({entity:'memory_relation',operation:'split'});
+ await review.decide(agent,String(pending[0]!.id),{expected_version:1},uid,true);expect(await memory.relations(agent)).toHaveLength(2);expect((await memory.get(agent,String(src.id))).lifecycle_state).toBe('superseded');
+});

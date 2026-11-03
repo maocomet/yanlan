@@ -1,3 +1,4 @@
+import {MemoryRelationService} from './relations.js';
 import { buildAlwaysMemoryPrompt, buildRecallMemoryPrompt, type RecallPromptEntry } from "./prompts.js";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -40,6 +41,7 @@ export interface MemoryRecord {
   read_policy: string;
   fixed_slot: string | null;
   append_epoch: number;
+  lifecycle_state:'active'|'superseded';
   version: number;
   important?: boolean;
   stored_read_policy?: string;
@@ -85,6 +87,13 @@ function space(section: string): string {
     : section === "DAILY"
       ? "DAILY"
       : "EXISTENCE";
+}
+/** Historical sources are immutable until the owner explicitly restores a complete version. */
+export function assertActiveMemory(m:Pick<MemoryRecord,'lifecycle_state'>):void {
+  if(m.lifecycle_state==='superseded')throw new AppError('invalid_state',{
+    message:'被取代的历史记忆只读，请先在完整历史中明确恢复版本',
+    userMessage:'这条记忆已被取代，只能查看历史；如需修改，请先恢复历史版本',
+  });
 }
 export function isImportantMemory(m:Pick<MemoryRecord,'fixed_slot'|'section'|'keywords'>):boolean {
   return !!m.fixed_slot || (m.section==='INTIMACY'&&m.keywords.includes('__yanlan_intimacy_preferences'));
@@ -178,17 +187,18 @@ export class ManagedMemoryService {
     if (query.length > 200) fail("查询过长");
     const needle = query.toLowerCase();
     const r = await this.db.execute(
-      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND (${includeDeleted} OR m.deleted_at IS NULL) AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
+      sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND (${includeDeleted} OR m.lifecycle_state='active') AND (${includeDeleted} OR m.deleted_at IS NULL) AND (${needle}='' OR position(${needle} in lower(m.title||' '||m.content))>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.keywords) k WHERE position(${needle} in lower(k))>0) OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} AND position(${needle} in lower(a.content))>0)) ORDER BY m.updated_at DESC,m.id LIMIT 500`,
     );
     return (r.rows as unknown as MemoryRecord[]).map(memoryView);
   }
 
 
+  async relations(agentId:string,ids?:string[]){return new MemoryRelationService(this.db).list(agentId,ids);}
   async search(agentId:string,raw:unknown):Promise<unknown[]> {
     await this.agent(agentId);
     const o=object(raw),limit=this.resultLimit(o.limit),q=optionalText(o.query,200).toLowerCase();
     return (await this.db.execute(sql`SELECT id,title,space,section,left(content,180) AS snippet,updated_at FROM managed_memory m
-      WHERE agent_id=${agentId} AND deleted_at IS NULL
+      WHERE agent_id=${agentId} AND deleted_at IS NULL AND lifecycle_state='active'
       AND (${o.space===undefined} OR space=${String(o.space??'')}) AND (${o.section===undefined} OR section=${String(o.section??'')})
       AND (${q}='' OR position(${q} in lower(title||' '||content||' '||keywords::text))>0
         OR EXISTS(SELECT 1 FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} AND position(${q} in lower(a.content))>0))
@@ -310,7 +320,7 @@ export class ManagedMemoryService {
       if(o.before)fail('模型仅可读取最近三次正文修订；更早历史由用户查看');
       return {current_version:current.version,items:(current.revisions??[]).slice(0,Math.min(3,this.resultLimit(o.limit))),next_cursor:null};
     }
-    return modelMemoryResult(current);
+    return {...modelMemoryResult(current) as object,related_memories:(await this.relations(agentId,[id])).map(r=>({id:r.from_memory_id===id?r.to_memory_id:r.from_memory_id,title:r.from_memory_id===id?r.to_title:r.from_title,kind:r.kind,memory_version:r.from_memory_id===id?r.to_current_version:r.from_current_version,relation_id:r.id,relation_version:r.version,direction:r.from_memory_id===id?'outgoing':'incoming',lifecycle_state:r.from_memory_id===id?r.to_state:r.from_state}))};
   }
   private async checkpoint(agentId:string,id:string,db:DbClient,includeDeleted=false) {
     const memory=await this.get(agentId,id,db,true,includeDeleted);
@@ -352,6 +362,7 @@ export class ManagedMemoryService {
   async mutate(agentId:string,action:string,raw:unknown,source='tool'):Promise<unknown> {
     await this.agent(agentId);
     const o=object(raw);
+    if(['link','split','merge'].includes(action)||action==='create'&&Object.hasOwn(o,'related_to'))return new MemoryRelationService(this.db).mutate(agentId,action==='create'?'create_related':action,o,source);
     const result=await this.db.transaction(db=>this.mutateLocked(db,agentId,action,o,source));
     return source.startsWith('user:')?result:modelMemoryResult(result);
   }
@@ -370,6 +381,8 @@ export class ManagedMemoryService {
     const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
     if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
+    if(action!=='restore')assertActiveMemory(old);
+    else if(!source.startsWith('user:'))throw new AppError('forbidden',{message:'历史恢复需要用户明确操作'});
     let reason=typeof o.reason==='string'?o.reason:'';
     if(action==='append'){
       if(isImportantMemory(old))fail('固定资料不支持追加记录，请使用 memory_update 编辑完整原文');
@@ -404,8 +417,9 @@ export class ManagedMemoryService {
       const target=((o.side??(h.operation==='delete'?'before':'after'))==='before'?h.before:h.after) as Record<string,unknown>|null;
       if(h.legacy||!target||target.deleted_at||!Array.isArray(target.appends))fail('旧记录未保存完整快照，不能伪造历史恢复');
       reason=text(o.reason??'用户恢复历史版本',2000);
+      // Explicit restore reactivates the selected body, not its historical lifecycle state.
       // Never reactivate old append rows: a new epoch preserves both the original and restore audit.
-      await db.execute(sql`UPDATE managed_memory SET deleted_at=NULL,section=${isImportantMemory(old)?old.section:String(target!.section)},space=${isImportantMemory(old)?old.space:String(target!.space)},type=${isImportantMemory(old)?old.type:String(target!.type)},content=${String(target!.content)},title=${isImportantMemory(old)?old.title:String(target!.title)},keywords=${JSON.stringify(isImportantMemory(old)?old.keywords:target!.keywords)}::jsonb,read_policy=${isImportantMemory(old)?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
+      await db.execute(sql`UPDATE managed_memory SET deleted_at=NULL,lifecycle_state='active',section=${isImportantMemory(old)?old.section:String(target!.section)},space=${isImportantMemory(old)?old.space:String(target!.space)},type=${isImportantMemory(old)?old.type:String(target!.type)},content=${String(target!.content)},title=${isImportantMemory(old)?old.title:String(target!.title)},keywords=${JSON.stringify(isImportantMemory(old)?old.keywords:target!.keywords)}::jsonb,read_policy=${isImportantMemory(old)?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
       for(const item of target!.appends as Array<Record<string,unknown>>)
         await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at) VALUES(${ulid()},${id},${String(item.content)},${old.append_epoch+1},${new Date(String(item.created_at))})`);
       if(old.type==='OPINION'&&old.content!==String(target!.content))await db.execute(sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${String(target!.content)},${reason},${source+':restore'})`);
@@ -547,7 +561,7 @@ export class ManagedMemoryService {
     };
     if (config.memory !== "managed") return snapshot;
     if(req.includeAlways!==false)await this.ensureFixed(req.agentId);
-    const recallRows = await this.db.execute(v2?sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND (id IN (SELECT id FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND read_policy='RECALL' AND (position(lower(id) in lower(${q}))>0 OR (title<>'' AND position(lower(title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY id LIMIT 20) OR id IN (SELECT jsonb_array_elements_text(${JSON.stringify(v2.vectorIds.slice(0,20))}::jsonb))))) ORDER BY id`:sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
+    const recallRows = await this.db.execute(v2?sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND (id IN (SELECT id FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND read_policy='RECALL' AND (position(lower(id) in lower(${q}))>0 OR (title<>'' AND position(lower(title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY id LIMIT 20) OR id IN (SELECT jsonb_array_elements_text(${JSON.stringify(v2.vectorIds.slice(0,20))}::jsonb))))) ORDER BY id`:sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
