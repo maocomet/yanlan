@@ -3,7 +3,7 @@ import type {DbClient} from '../db/db.js';
 import {AppError} from '../errors/AppError.js';
 import {ulid} from '../types/ulid.js';
 import {digest} from '../memory-retrieval/projection.js';
-import {ManagedMemoryService,isImportantMemory} from './service.js';
+import {ManagedMemoryService,isImportantMemory,assertActiveMemory} from './service.js';
 import {validateMemoryArguments} from './declarations.js';
 
 export const RELATION_KINDS=['same_topic','continues','revises','split_from'] as const;
@@ -34,7 +34,7 @@ export class MemoryRelationService{
   for(const ref of [...refs].sort((a,b)=>String(a.id).localeCompare(String(b.id)))){
    const row=await memory.get(agent,String(ref.id),db,true);if(row.version!==ref.expected_version)conflict();
    if(action!=='link'&&isImportantMemory(row))bad('固定资料不可拆分、合并或作为关联新建的改写来源；可单独建立关系');
-   if(action!=='link'&&row.lifecycle_state!=='active')bad('来源已被取代，请先查看当前记忆');
+   assertActiveMemory(row);
    rows.push(await memory.get(agent,row.id,db));
   }
   if(action==='link'&&args.from_id===args.to_id)bad('不能关联自身');

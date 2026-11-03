@@ -3,7 +3,7 @@ import{validateMemoryArguments}from'../managed-memory/declarations.js';
 import{socialEntity,validateSocial,socialBase,socialBody,socialPreview,applySocial}from'./social-review.js';
 import{sql}from'drizzle-orm';
 import type{DbClient}from'../db/db.js';
-import{ManagedMemoryService,isImportantMemory,SECTIONS}from'../managed-memory/service.js';
+import{ManagedMemoryService,isImportantMemory,assertActiveMemory,SECTIONS}from'../managed-memory/service.js';
 import{AppError}from'../errors/AppError.js';
 import{ulid}from'../types/ulid.js';
 import{computeCcConfigHash}from'../cc-worker/session-coordinator.js';
@@ -54,6 +54,7 @@ export class MemoryReviewService{
    if(payload.entity==='memory_relation'){const sources=await new MemoryRelationService(db).inspect(String(t.agent_id),String(payload.operation),record(payload.request),db);base={section:sources[0]!.section,sources};target=sources[0]!.id;version=sources[0]!.version;}else if(kind!=='create'){
     target=boundedText(o.target_id,100);base={...await (socialEntity(payload)?socialBase(db,String(t.agent_id),target,socialEntity(payload)!):memory.get(String(t.agent_id),target))};version=Number(base.version);
     if(o.target_version!==version)throw new AppError('version_conflict',{message:'目标记忆已更新，请重新读取'});
+    if(!socialEntity(payload))assertActiveMemory(base as never);
     if(payload.clear_current&&!isImportantMemory(base as never))fail('只有固定资料可清空');
     if(kind==='delete'&&isImportantMemory(base as never))fail('固定资料不能提交删除建议');
     if(kind==='append'&&!socialEntity(payload)&&isImportantMemory(base as never))fail('固定资料不支持追加记录，请提交修改完整原文的建议');

@@ -88,6 +88,13 @@ function space(section: string): string {
       ? "DAILY"
       : "EXISTENCE";
 }
+/** Historical sources are immutable until the owner explicitly restores a complete version. */
+export function assertActiveMemory(m:Pick<MemoryRecord,'lifecycle_state'>):void {
+  if(m.lifecycle_state==='superseded')throw new AppError('invalid_state',{
+    message:'被取代的历史记忆只读，请先在完整历史中明确恢复版本',
+    userMessage:'这条记忆已被取代，只能查看历史；如需修改，请先恢复历史版本',
+  });
+}
 export function isImportantMemory(m:Pick<MemoryRecord,'fixed_slot'|'section'|'keywords'>):boolean {
   return !!m.fixed_slot || (m.section==='INTIMACY'&&m.keywords.includes('__yanlan_intimacy_preferences'));
 }
@@ -374,6 +381,8 @@ export class ManagedMemoryService {
     const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
     if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
+    if(action!=='restore')assertActiveMemory(old);
+    else if(!source.startsWith('user:'))throw new AppError('forbidden',{message:'历史恢复需要用户明确操作'});
     let reason=typeof o.reason==='string'?o.reason:'';
     if(action==='append'){
       if(isImportantMemory(old))fail('固定资料不支持追加记录，请使用 memory_update 编辑完整原文');
@@ -408,8 +417,9 @@ export class ManagedMemoryService {
       const target=((o.side??(h.operation==='delete'?'before':'after'))==='before'?h.before:h.after) as Record<string,unknown>|null;
       if(h.legacy||!target||target.deleted_at||!Array.isArray(target.appends))fail('旧记录未保存完整快照，不能伪造历史恢复');
       reason=text(o.reason??'用户恢复历史版本',2000);
+      // Explicit restore reactivates the selected body, not its historical lifecycle state.
       // Never reactivate old append rows: a new epoch preserves both the original and restore audit.
-      await db.execute(sql`UPDATE managed_memory SET deleted_at=NULL,lifecycle_state=${String(target!.lifecycle_state??'active')},section=${isImportantMemory(old)?old.section:String(target!.section)},space=${isImportantMemory(old)?old.space:String(target!.space)},type=${isImportantMemory(old)?old.type:String(target!.type)},content=${String(target!.content)},title=${isImportantMemory(old)?old.title:String(target!.title)},keywords=${JSON.stringify(isImportantMemory(old)?old.keywords:target!.keywords)}::jsonb,read_policy=${isImportantMemory(old)?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
+      await db.execute(sql`UPDATE managed_memory SET deleted_at=NULL,lifecycle_state='active',section=${isImportantMemory(old)?old.section:String(target!.section)},space=${isImportantMemory(old)?old.space:String(target!.space)},type=${isImportantMemory(old)?old.type:String(target!.type)},content=${String(target!.content)},title=${isImportantMemory(old)?old.title:String(target!.title)},keywords=${JSON.stringify(isImportantMemory(old)?old.keywords:target!.keywords)}::jsonb,read_policy=${isImportantMemory(old)?'ALWAYS':String(target!.read_policy)},append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
       for(const item of target!.appends as Array<Record<string,unknown>>)
         await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at) VALUES(${ulid()},${id},${String(item.content)},${old.append_epoch+1},${new Date(String(item.created_at))})`);
       if(old.type==='OPINION'&&old.content!==String(target!.content))await db.execute(sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${String(target!.content)},${reason},${source+':restore'})`);

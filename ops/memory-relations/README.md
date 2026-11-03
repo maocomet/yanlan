@@ -14,7 +14,7 @@
 ## 数据安全降级
 
 - **不可直接退回不识别lifecycle_state的旧后端**；它会把已被取代来源当作当前内容，导致双重召回。
-- 使用本轮兼容安全后端（保留lifecycle筛选、CAS、append_epoch、历史、审核及私有DTO），可回用阶段3静态前端；针对每位伙伴禁用`memory_link`/`memory_split`/`memory_merge`。memory_create的related_to也受memory_link禁用控制，旧普通create行为保留。
+- 使用本轮兼容安全后端（保留lifecycle筛选、superseded普通写入/关系变更门禁、明确恢复激活与CAS、append_epoch、历史、审核及私有DTO），可回用阶段3静态前端；针对每位伙伴禁用`memory_link`/`memory_split`/`memory_merge`。memory_create的related_to也受memory_link禁用控制，旧普通create行为保留。
 - 新代码不再提供自动结构操作，用户仍能读取/编辑合法当前记忆；所有关系/新版本/来源与追加继续保存。降级不drop列/表、不批量改状态、不清历史、不恢复旧生产库覆盖新数据。若必须完全冻结结构写入，应在受控维护边界暂停对应新入口，再核对在途Generation工具声明。
 - 旧前端没有关联管理入口；如需要保留新版UI，应禁用关联操作区，并明确不可操作，不能只藏按钮当作权限。
 - 独立演练`tests/memory-relations-migration.mjs`实际验证pre0039升级、pg_dump/restore、来源/追加/关系/幂等恢复、兼容读路径、降级期间新写入及再升级不丢数据。它不等于已生成/部署生产回退构建产物；正式发布前仍要冻结并验证实际产物。

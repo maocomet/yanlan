@@ -34,6 +34,48 @@ it('split retains originals/appends/full history, supersedes only after success,
  const h=(await m.history(a,one.id)).items.find(x=>x.operation==='supersede')!;expect(h.before).toMatchObject({content:one.content,version:2});
  await m.mutate(a,'restore',{id:one.id,expected_version:3,history_id:h.id,side:'before'},'user:fixture');expect((await m.get(a,one.id)).lifecycle_state).toBe('active');expect((await m.get(a,one.id)).appends).toHaveLength(1);
 });
+it('superseded sources reject every ordinary write and relation mutation without changing body, append epoch, audits or provenance',async()=>{
+ const one=await memory();await m.mutate(a,'append',{id:one.id,expected_version:1,content:'历史补充不可改写'});
+ const args=split({...one,version:2}),result=await r.mutate(a,'split',args),old=await m.get(a,one.id),child=(result.created as {id:string}[])[0]!;
+ const snapshot=async()=>({memory:await m.get(a,one.id),relations:await r.list(a),counts:(await t.pool.query('SELECT (SELECT count(*) FROM managed_memory) AS memories,(SELECT count(*) FROM memory_append_v03) AS appends,(SELECT count(*) FROM memory_mutation_v03) AS audits,(SELECT count(*) FROM memory_revision_v03) AS revisions')).rows});
+ const before=await snapshot();
+ for(const source of['tool:fixture','user:fixture'])for(const [action,extra]of[
+  ['append',{content:'不应追加'}],['update',{content:'不应改写',title:'不应改标题',read_policy:'ALWAYS',keywords:['不应改关键词']}],
+  ['delete',{}],['clear',{}],['change_opinion',{change_kind:'change',new_content:'不应修订',reason:'虚构原因'}],
+ ]as const)await expect(m.mutate(a,action,{id:one.id,expected_version:old.version,...extra},source)).rejects.toMatchObject({code:'invalid_state'});
+ await expect(m.mutate(a,'update',{id:one.id,expected_version:2,content:'过期写入'})).rejects.toMatchObject({code:'conflict'});
+ await expect(r.mutate(a,'split',split(old))).rejects.toMatchObject({code:'invalid_state'});
+ await expect(r.mutate(a,'merge',{...base(),sources:[{id:one.id,expected_version:old.version},{id:child.id,expected_version:1}],result:spec(),retain_sources:false})).rejects.toMatchObject({code:'invalid_state'});
+ await expect(m.mutate(a,'create',{section:'DAILY',...spec(),related_to:[{id:one.id,expected_version:old.version,kind:'continues'}]})).rejects.toMatchObject({code:'invalid_state'});
+ const relation=(await r.list(a))[0]!;
+ for(const remove of[false,true])await expect(r.mutate(a,'link',{...base(),from_id:relation.from_memory_id,to_id:relation.to_memory_id,from_version:relation.from_current_version,to_version:relation.to_current_version,kind:relation.kind,remove,...(remove?{relation_version:relation.version}:{})})).rejects.toMatchObject({code:'invalid_state'});
+ expect(await snapshot()).toEqual(before);expect(await r.mutate(a,'split',args)).toEqual(result);expect(await snapshot()).toEqual(before);
+ const registry=new ToolRegistry();registerMemoryTools(registry,m);await expect(registry.resolve('memory_append')!.handler({toolName:'memory_append',arguments:{id:one.id,expected_version:old.version,content:'模型也不可写'}},{agentId:a,toolCallId:ulid()})).rejects.toMatchObject({code:'invalid_state'});
+ const opinion=await memory('被取代观点','AI_OPINIONS');await r.mutate(a,'split',split(opinion));await expect(m.mutate(a,'change_opinion',{id:opinion.id,expected_version:2,new_content:'新观点',change_kind:'change',reason:'原因'})).rejects.toMatchObject({code:'invalid_state'});expect((await m.get(a,opinion.id)).content).toBe(opinion.content);
+});
+it('explicit restore reactivates either complete snapshot with CAS, preserves append/history/relations and permits subsequent edits',async()=>{
+ for(const side of['before','after']){
+  const one=await memory('恢复测试'+side);await m.mutate(a,'append',{id:one.id,expected_version:1,content:'恢复补充'});await r.mutate(a,'split',split({...one,version:2}));
+  const old=await m.get(a,one.id),history=await m.history(a,one.id),h=history.items.find(x=>x.operation==='supersede')!,links=await r.list(a);
+  const restore={id:one.id,expected_version:old.version,history_id:h.id,side};
+  await expect(m.mutate(a,'restore',restore,'tool:fixture')).rejects.toMatchObject({code:'forbidden'});
+  await expect(m.mutate(a,'restore',{...restore,expected_version:2},'user:fixture')).rejects.toMatchObject({code:'conflict'});
+  const other=await memory('不相关记忆');await expect(m.mutate(a,'restore',{...restore,history_id:(await m.history(a,other.id)).items[0]!.id},'user:fixture')).rejects.toThrow();
+  const restored=await Promise.allSettled([m.mutate(a,'restore',restore,'user:fixture'),m.mutate(a,'restore',restore,'user:fixture')]);expect(restored.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(restored.find(x=>x.status==='rejected')).toMatchObject({reason:{code:'conflict'}});
+  const current=await m.get(a,one.id);expect(current).toMatchObject({lifecycle_state:'active',content:one.content,version:4,append_epoch:old.append_epoch+1});expect(current.appends).toHaveLength(1);expect(current.appends![0]).toMatchObject({content:'恢复补充'});
+  const after=await m.history(a,one.id);expect(after.items).toHaveLength(history.items.length+1);expect(after.items[0]).toMatchObject({operation:'restore',before:{lifecycle_state:'superseded'},after:{lifecycle_state:'active'}});expect((await m.appendHistory(a,one.id)).items).toHaveLength(2);
+  expect((await r.list(a)).map(x=>x.id)).toEqual(links.map(x=>x.id));expect((await m.list(a)).some(x=>x.id===one.id)).toBe(true);
+  await m.mutate(a,'update',{id:one.id,expected_version:4,content:'明确恢复之后可编辑'},'user:fixture');expect((await m.get(a,one.id)).version).toBe(5);
+ }
+});
+it('pending proposals cannot bypass superseded protection through approval or refreshed CAS; rejecting remains safe',async()=>{
+ const one=await memory(),review=new MemoryReviewService(t.db),tid=await task();
+ const p=await review.stage(tid,{kind:'modify',target_id:one.id,target_version:1,payload:{content:'尚未审核的新内容'}});await t.pool.query("UPDATE memory_review_v1 SET status='pending' WHERE id=$1",[p.id]);
+ await r.mutate(a,'split',split(one));await expect(review.decide(a,p.id!,{expected_version:1},'fixture',true)).rejects.toMatchObject({code:'conflict'});
+ await review.edit(a,p.id!,{expected_version:1,payload:{content:'尚未审核的新内容'},refresh_base:true},'fixture');await expect(review.decide(a,p.id!,{expected_version:2},'fixture',true)).rejects.toMatchObject({code:'invalid_state'});
+ for(const kind of['append','modify','delete'])await expect(review.stage(tid,{kind,target_id:one.id,target_version:2,payload:kind==='delete'?{}:{content:'不可新增草稿'}})).rejects.toMatchObject({code:'invalid_state'});
+ await review.decide(a,p.id!,{expected_version:2},'fixture',false);expect((await m.get(a,one.id))).toMatchObject({content:one.content,version:2,lifecycle_state:'superseded'});
+});
 it('invalid later split parts roll back earlier creations, links, versions and index invalidation',async()=>{
  const one=await memory(),args=split(one);args.parts[1]!.content='';await expect(r.mutate(a,'split',args)).rejects.toThrow();expect((await m.list(a)).filter(x=>x.section==='DAILY')).toHaveLength(1);expect(await r.list(a)).toEqual([]);expect((await m.get(a,one.id)).version).toBe(1);
 });

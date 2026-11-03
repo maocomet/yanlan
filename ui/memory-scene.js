@@ -361,31 +361,34 @@
         : m.title,
       { plain: !!anchor },
     );
-    body.innerHTML = `${!anchor ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" tabindex="0" role="button" aria-label="双击编辑记忆"></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor?'<button type="button" data-edit>编辑</button><button type="button" data-append>追加</button>':''}<button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button><button type="button" data-history>完整历史</button></details>`}<div data-revisions></div><div data-relations></div>`;
+    const historical = m.lifecycle_state === "superseded";
+    body.innerHTML = `${!anchor && !historical ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" ${historical ? 'data-readonly="true"' : 'tabindex="0" role="button" aria-label="双击编辑记忆"'}></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor&&!historical?'<button type="button" data-edit>编辑</button><button type="button" data-append>追加</button>':''}${historical?"":`<button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button>`}<button type="button" data-history>完整历史</button></details>`}<div data-revisions></div><div data-relations></div>`;
     await relationDetails(body,m);
     body.querySelector("[data-history]").onclick=()=>void memoryHistory(m.id);
     const text = body.querySelector(".memory-text");
-    text.textContent = m.content || "双击开始记录";
-    text.ondblclick = () => editMemory(body, m);
-    let touch = null;
-    text.onpointerup = (e) => {
-      if (e.pointerType !== "touch") return;
-      const now = performance.now();
-      if (
-        touch &&
-        now - touch.time < 350 &&
-        Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < 20
-      ) {
-        touch = null;
-        editMemory(body, m);
-      } else touch = { time: now, x: e.clientX, y: e.clientY };
-    };
-    text.onkeydown = (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        editMemory(body, m);
-      }
-    };
+    text.textContent = m.content || (historical ? "（空）" : "双击开始记录");
+    if (!historical) {
+      text.ondblclick = () => editMemory(body, m);
+      let touch = null;
+      text.onpointerup = (e) => {
+        if (e.pointerType !== "touch") return;
+        const now = performance.now();
+        if (
+          touch &&
+          now - touch.time < 350 &&
+          Math.hypot(e.clientX - touch.x, e.clientY - touch.y) < 20
+        ) {
+          touch = null;
+          editMemory(body, m);
+        } else touch = { time: now, x: e.clientX, y: e.clientY };
+      };
+      text.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          editMemory(body, m);
+        }
+      };
+    }
     body
       .querySelector("[data-edit]")
       ?.addEventListener("click", () => editMemory(body, m));
@@ -468,14 +471,15 @@
     const fold=document.createElement('details');fold.className='memory-card-actions';fold.innerHTML='<summary>关联记忆'+(links.length?' · '+links.length:'')+'</summary>';root.append(fold);
     for(const r of links){const other=r.from_memory_id===m.id?r.to_memory_id:r.from_memory_id,title=r.from_memory_id===m.id?r.to_title:r.from_title;
       const row=document.createElement('div'),b=document.createElement('button');b.type='button';b.textContent=relationLabels[r.kind]+' · '+title;b.onclick=async()=>{const target=allMemories.find(n=>n.id===other)||anchors.find(n=>n.id===other);if(target){zone=['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(target.section)?'sky':'stars';await render();}void memoryCard(other);};row.append(b);
-      const remove=document.createElement('button');remove.type='button';remove.textContent='解除';remove.setAttribute('aria-label','解除与'+title+'的关联');remove.onclick=()=>void write(()=>api(base()+'/memories/link',{method:'POST',body:{operation_key:crypto.randomUUID(),reason:'用户解除关系',from_id:r.from_memory_id,to_id:r.to_memory_id,from_version:(r.from_memory_id===m.id?m.version:r.from_current_version),to_version:(r.to_memory_id===m.id?m.version:r.to_current_version),kind:r.kind,remove:true,relation_version:r.version}}));row.append(remove);const note=document.createElement('small');note.textContent=(r.reason||'')+' · '+new Date(r.created_at).toLocaleDateString();row.append(note);fold.append(row);
+      if(m.lifecycle_state!=='superseded'&&r.from_state!=='superseded'&&r.to_state!=='superseded'){const remove=document.createElement('button');remove.type='button';remove.textContent='解除';remove.setAttribute('aria-label','解除与'+title+'的关联');remove.onclick=()=>void write(()=>api(base()+'/memories/link',{method:'POST',body:{operation_key:crypto.randomUUID(),reason:'用户解除关系',from_id:r.from_memory_id,to_id:r.to_memory_id,from_version:(r.from_memory_id===m.id?m.version:r.from_current_version),to_version:(r.to_memory_id===m.id?m.version:r.to_current_version),kind:r.kind,remove:true,relation_version:r.version}}));row.append(remove);}const note=document.createElement('small');note.textContent=(r.reason||'')+' · '+new Date(r.created_at).toLocaleDateString();row.append(note);fold.append(row);
     }
     for(const [action,label]of [['link','建立关联'],['create_related','新建关联记忆'],['split','拆分'],['merge','合并']]){
-      if(m.important&&action!=='link')continue;const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>relationForm(m,action);fold.append(b);
+      if(m.lifecycle_state==='superseded'||m.important&&action!=='link')continue;const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>relationForm(m,action);fold.append(b);
     }
-    if(m.lifecycle_state==='superseded'){const note=document.createElement('p');note.textContent='已被取代；原文与历史保留，不参与当前自动召回。';root.prepend(note);}
+    if(m.lifecycle_state==='superseded'){const note=document.createElement('p');note.textContent='已被取代 · 只读。可在完整历史中恢复版本。';root.prepend(note);}
   }
   function relationForm(m,action){
+    if(m.lifecycle_state==='superseded')return;
     const body=showCard({link:'建立关联',create_related:'新建关联记忆',split:'拆分记忆',merge:'合并记忆'}[action]),available=allMemories.filter(n=>n.id!==m.id&&(!['merge'].includes(action)||n.section===m.section&&!n.important));
     const selection=available.map(n=>`<label><input type="${action==='merge'?'checkbox':'radio'}" name="target" value="${esc(n.id)}">${esc(n.title)}</label>`).join('');
     body.innerHTML=`<form class="memory-relation-form">${['link','merge'].includes(action)?'<details open><summary>选择记忆</summary>'+selection+'</details>':''}${action==='link'?'<details open><summary>关系</summary>'+Object.entries(relationLabels).map(([k,v])=>`<label><input type="radio" name="kind" value="${k}" ${k==='same_topic'?'checked':''}>${v}</label>`).join('')+'</details>':''}${action==='split'?'<div data-parts>'+[0,1].map(n=>field('标题 '+(n+1),'title'+n)+area('正文 '+(n+1),'content'+n)).join('')+'</div><button type="button" data-more-part>再加一条</button>':action!=='link'?field('标题','title')+area('正文','content'):''}${['split','merge'].includes(action)?'<label><input type="checkbox" name="retain" checked>同时保留来源为当前有效记忆</label>':''}${field('原因','reason')}<button type="submit">保存</button></form>`;
@@ -505,7 +509,7 @@
           const meta=document.createElement('small');meta.textContent=(String(h.source).startsWith('user:')?'用户操作':String(h.source).startsWith('tool')?'模型工具':h.source)+' · '+({fact_update:'事实更新',correction:'文字修正',change:'观点改变',withdrawal:'观点撤回'}[h.change_kind]||'')+' '+(h.reason||'');entry.append(meta);
           for(const [side,label]of [['before','修改前'],['after','修改后']])if(h[side]){
             const text=document.createElement('p');text.className='memory-history-text';text.textContent=label+'：'+(h[side].content||'（空）')+'\n'+(h[side].appends||[]).map(a=>'[追加] '+a.content).join('\n');entry.append(text);
-            if(!h.legacy&&!h[side].deleted_at){const restore=document.createElement('button');restore.type='button';restore.textContent='恢复'+label+'版本';restore.onclick=()=>void write(()=>api(base()+'/memories/'+enc(memoryId)+'/restore',{method:'POST',body:{history_id:h.id,side,expected_version:version,reason:'用户在历史页明确选择恢复'}}),()=>memoryCard(memoryId));entry.append(restore);}
+            if(!h.legacy&&!h[side].deleted_at){const restore=document.createElement('button');restore.type='button';restore.textContent='恢复'+label+'版本为当前记忆';restore.onclick=()=>void write(()=>api(base()+'/memories/'+enc(memoryId)+'/restore',{method:'POST',body:{history_id:h.id,side,expected_version:version,reason:'用户在历史页明确选择恢复'}}),()=>memoryCard(memoryId));entry.append(restore);}
           }
           if(h.legacy){const hint=document.createElement('small');hint.textContent='旧格式历史不完整，仅供查看，不推测缺失内容。';entry.append(hint);}
           list.append(entry);
@@ -565,6 +569,7 @@
       ? "ALWAYS"
       : m.read_policy,
   ) {
+    if(m.lifecycle_state==="superseded")return;
     const anchor =
       !!m.fixed_slot || m.keywords.includes("__yanlan_intimacy_preferences");
     body.innerHTML = anchor
