@@ -19,6 +19,7 @@ async function memory(title='虚构章节',section='DAILY'){return await m.mutat
 const base=()=>({operation_key:ulid(),reason:'虚构主题分离，保留来源'});
 const split=(x:{id:string;version:number})=>({...base(),id:x.id,expected_version:x.version,parts:[spec('第一章'),spec('第二章','虚构书中的第二章')],retain_sources:false});
 it('direct related creation and >850 Unicode append are optional, atomic, and do not expand all chapters on recall',async()=>{
+ for(const related_to of[null,false,[]])await expect(m.mutate(a,'create',{section:'DAILY',...spec('无效关系不应创建'),related_to})).rejects.toThrow();expect(await m.search(a,{query:'无效关系不应创建'})).toEqual([]);
  const one=await memory();await m.mutate(a,'append',{id:one.id,expected_version:1,content:'虚构🐱'.repeat(900)});
  const made=await m.mutate(a,'create',{section:'DAILY',...spec('第二章','第二章独立内容'),keywords:['第二章'],related_to:[{id:one.id,expected_version:2,kind:'continues'}]})as{created:{id:string}[]};
  expect(await r.list(a)).toHaveLength(1);expect((await m.get(a,one.id)).appends).toHaveLength(1);

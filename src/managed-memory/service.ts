@@ -355,7 +355,7 @@ export class ManagedMemoryService {
   async mutate(agentId:string,action:string,raw:unknown,source='tool'):Promise<unknown> {
     await this.agent(agentId);
     const o=object(raw);
-    if(['link','split','merge'].includes(action)||action==='create'&&o.related_to)return new MemoryRelationService(this.db).mutate(agentId,action==='create'?'create_related':action,o,source);
+    if(['link','split','merge'].includes(action)||action==='create'&&Object.hasOwn(o,'related_to'))return new MemoryRelationService(this.db).mutate(agentId,action==='create'?'create_related':action,o,source);
     const result=await this.db.transaction(db=>this.mutateLocked(db,agentId,action,o,source));
     return source.startsWith('user:')?result:modelMemoryResult(result);
   }
