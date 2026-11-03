@@ -2059,7 +2059,9 @@
       root.innerHTML=window.YanlanNative?'<p>檐岚 Android Preview</p><button class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供。</p>':'<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><button class="quiet" data-pwa-install>安装 PWA</button><p data-pwa-status class="fineprint"></p></section>';window.YanlanInstall?.refresh();
     }
     window.YanlanStatus?.paint();
+    if(route.page==='memory-retrieval')await window.YanlanDiaryResources.memorySettings(root.querySelector('[data-memory-retrieval]'),route.pid,{api,ui});
     if (route.page === "memory") {
+      const settingsButton=document.createElement('button');settingsButton.type='button';settingsButton.className='row';settingsButton.textContent='记忆设置';settingsButton.onclick=()=>ui.go('memory-retrieval',{pid:route.pid});root.append(settingsButton);
       root
         .querySelectorAll(".memory-dots,.memory-pins,.social-graph,.muted")
         .forEach((n) => n.remove());

@@ -1,3 +1,6 @@
+import {MemoryRetrievalService} from '../memory-retrieval/service.js';
+import {MemoryRetrievalWorker} from '../memory-retrieval/worker.js';
+import {registerMemoryRetrievalRoutes} from '../memory-retrieval/routes.js';
 import {VoiceService,voiceLimits} from '../tts/service.js';
 import {registerVoiceRoutes} from '../tts/routes.js';
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
@@ -425,6 +428,7 @@ export interface BuildAppOptions {
    * 生产不提供。
    */
   skillFetch?: import('../skills/github.js').SkillFetch;
+  memoryEmbeddingFetch?: typeof fetch;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
   /** Gate 7 R4：OAuth 本地事务 commit 前失败注入，仅供隔离 DB 路由测试。 */
   mcpOauthTestHooks?: { beforeCommit?: (event: 'authorized' | 'revoked' | 'invalid_grant') => Promise<void> };
@@ -679,6 +683,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerSkillRoutes(app, skills, { sync: syncNotifier, fetcher: opts.skillFetch });
     const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
+    const memoryRetrieval=new MemoryRetrievalService(opts.db,opts.secretStore,opts.memoryEmbeddingFetch);
+    registerMemoryRetrievalRoutes(app,memoryRetrieval);
+    const memoryVectorWorker=new MemoryRetrievalWorker(memoryRetrieval);
+    if(config.nodeEnv!=='test'&&!config.readOnlyMode)memoryVectorWorker.start();
+    app.addHook('onClose',()=>memoryVectorWorker.close());
     const rotation=new RotationService(opts.db,skills,managedMemory);
     let rotationRunner:RotationRunner|undefined;
     let push:AndroidPushService|undefined;
@@ -1040,6 +1049,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         onCompletedInTransaction:async(db,id)=>{await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
         beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{
+          if(status==='completed'&&!config.readOnlyMode)try{await memoryRetrieval.enqueueShadow(generationId);}catch{app.log.warn('memory shadow enqueue unavailable; chat completion preserved');}
           const terminal=await generationRepo.findById(generationId);
           if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&status!=='completed'){
             try{await cancelWakeupNative(generationId);}catch{app.log.warn('wakeup native cancellation unconfirmed; binding retained');}

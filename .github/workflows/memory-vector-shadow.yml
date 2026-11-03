@@ -1,0 +1,49 @@
+name: Memory vector shadow phase 2
+on:
+  push:
+    branches: [codex/yanlan-memory-vector-shadow-v2]
+  pull_request:
+    branches: [dev, codex/yanlan-smart-memory-v2-audit-20261103]
+    paths: ['src/memory-retrieval/**', 'src/server/app.ts', 'src/db/schema/**', 'drizzle/**', 'tests/memory-vector*', 'tests/browser/memory-vector*', 'ui/diary/resources.js', 'ui/diary/live.js', 'ops/memory-vector/**', '.github/workflows/memory-vector-shadow.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-vector-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_memory_vector_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_vector_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_memory_vector_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_vector_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - name: Apply and reapply optional-independent core migrations
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const p=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - run: node tests/memory-vector-migration.mjs
+      - run: npm test -- tests/memory-vector.unit.test.ts tests/memory-vector.db.test.ts tests/memory-integrity.db.test.ts tests/recall-dedup.test.ts tests/cc-session-coordinator.test.ts tests/cc-recall-dedup.db.test.ts tests/wakeup-recall-dedup-cc.db.test.ts
+      - run: node reports/memory-vector-shadow-20261103/restore-rehearsal.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/memory-vector.browser.mjs

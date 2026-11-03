@@ -1,0 +1,12 @@
+import {it,expect}from'vitest';
+import{embed,validateVector}from'../src/memory-retrieval/embedding.js';
+import{fuse}from'../src/memory-retrieval/projection.js';
+const request={baseUrl:'https://fictional.example/v1',key:'fictional-private-key',selection:{connection_id:'fictional',model:'fixture-embedding'},text:'虚构中文🐱'};
+it('sends actual embeddings protocol without unsupported dimensions or chat parameters',async()=>{
+ let body:Record<string,unknown>={};const result=await embed(request,async(url,init)=>{expect(url).toBe(request.baseUrl+'/embeddings');body=JSON.parse(String(init?.body));expect(init?.redirect).toBe('error');return Response.json({data:[{index:0,embedding:[1,.5]}],usage:{total_tokens:7}});});expect(body).toEqual({input:request.text,model:'fixture-embedding',encoding_format:'float'});expect(result).toEqual({vector:[1,.5],tokens:7});
+});
+it('validates dimensions, finite nonzero vectors and response order',async()=>{for(const v of[[],[0,0],[NaN],[Infinity],['text'],[1e39]])expect(()=>validateVector(v)).toThrow();expect(()=>validateVector([1,2],3)).toThrow();await expect(embed(request,async()=>Response.json({data:[{index:1,embedding:[1]}]}))).rejects.toThrow('embedding_invalid_response');});
+it('does not leak upstream error text, keys or input in failures and does not retry',async()=>{let calls=0;await expect(embed(request,async()=>{calls++;return new Response('fictional-private-key '+request.text,{status:429});})).rejects.toThrow('embedding_http_429');expect(calls).toBe(1);});
+it('bounds response and rejects malformed JSON without private error details',async()=>{await expect(embed(request,async()=>new Response('{private-broken'))).rejects.toThrow('embedding_transport_error');await expect(embed(request,async()=>new Response('x'.repeat(513000)))).rejects.toThrow('embedding_response_limit');});
+it('honors cancellation and finite input limit',async()=>{const c=new AbortController();c.abort();await expect(embed({...request,signal:c.signal},async(_u,init)=>{init?.signal?.throwIfAborted();return Response.json({});})).rejects.toThrow('embedding_timeout_or_cancelled');await expect(embed({...request,text:'猫'.repeat(9000)})).rejects.toThrow('embedding_input_limit');});
+it('RRF is deterministic, bounded and permits no candidates',()=>{expect(fuse([],[])).toEqual([]);expect(fuse(['a','b'],['b','c'])).toEqual(['b','a','c']);expect(fuse(['1','2','3','4','5'],[])).toHaveLength(4);});
