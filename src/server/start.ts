@@ -48,6 +48,11 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
   const secretStore =
     opts.secretStore ?? (config.secretMasterKey !== undefined ? createSecretStore(config.secretMasterKey) : undefined);
 
+  const checkPools:pg.Pool[]=[];
+  if(!!config.memoryCheckReaderDatabaseUrl!==!!config.memoryCheckWorkerDatabaseUrl)throw new Error('Memory checkup requires both restricted database connections');
+  const checkDb=(url:string)=>{const p=new pg.Pool({connectionString:url,max:2,connectionTimeoutMillis:3000});checkPools.push(p);return createDb(p);};
+  const checkDbs=config.memoryCheckReaderDatabaseUrl&&config.memoryCheckWorkerDatabaseUrl?{reader:checkDb(config.memoryCheckReaderDatabaseUrl),writer:checkDb(config.memoryCheckWorkerDatabaseUrl),close:async()=>{for(const p of checkPools)await p.end();}}:undefined;
+  // Keep pool handles for lifecycle cleanup; never log connection strings.
   const bridgeRegistry = new BridgeGenerationRegistry();
   const app = buildApp({
     config,
@@ -55,6 +60,7 @@ export async function startApp(opts: StartAppOptions = {}): Promise<FastifyInsta
     db,
     secretStore,
     bridgeRegistry,
+    memoryCheckDatabases:checkDbs,
   });
   if (pool !== null) {
     app.addHook('onClose', async () => {

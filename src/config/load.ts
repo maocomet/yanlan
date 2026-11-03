@@ -110,6 +110,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authTokenPrevious: nonEmpty(env.AUTH_TOKEN_PREVIOUS),
     secretMasterKey: nonEmpty(env.SECRET_MASTER_KEY),
     databaseUrl: nonEmpty(env.DATABASE_URL),
+    memoryCheckReaderDatabaseUrl:nonEmpty(env.MEMORY_CHECK_READER_DATABASE_URL),
+    memoryCheckWorkerDatabaseUrl:nonEmpty(env.MEMORY_CHECK_WORKER_DATABASE_URL),
     // 7.1：头像本地磁盘存储目录；缺省 `./data/avatars`（§16 确认 §12 ①）。
     avatarDataDir: nonEmpty(env.AVATAR_DATA_DIR) ?? DEFAULT_AVATAR_DATA_DIR,
     // 8.0（8-2）：rate limit 参数化。**缺省关闭**（不影响既有测试 / 部署探测；生产部署显式开启，

@@ -24,6 +24,8 @@ export interface AppConfig {
   secretMasterKey?: string;
   /** DATABASE_URL（PostgreSQL，4.4 起接入） */
   databaseUrl?: string;
+  memoryCheckReaderDatabaseUrl?:string;
+  memoryCheckWorkerDatabaseUrl?:string;
   /**
    * AVATAR_DATA_DIR（7.1）：头像本地磁盘存储根目录（§12 ①默认 `./data/avatars`）。
    * 可选字段——`buildApp` 缺省用 `DEFAULT_AVATAR_DATA_DIR`，避免既有测试 testConfig 字面量改动。
