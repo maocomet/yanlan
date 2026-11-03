@@ -22,12 +22,149 @@ export type AdapterEventSink = <T extends ChatEventType>(
   payload: ChatEventPayloadMap[T],
 ) => void | Promise<void>;
 
+/**
+ * Gate 4a §5.2：所选模型的附件输入能力（归一化，Chat Core 层消费）。
+ * 首选 `provider_model.input_modalities`；Provider adapter 可保守覆盖（只缩不扩）；未知按不支持。
+ */
+export interface AttachmentCapabilities {
+  /** 是否接受原生 image 输入。 */
+  image: boolean;
+  /** 是否接受原生 file 输入（PDF/文档）。 */
+  file: boolean;
+  /** 是否接受原生 audio 输入。 */
+  audio: boolean;
+}
+
+/**
+ * Gate 4a 归一化内容 part（§5.1 统一消息内容结构）。有序 content parts 的载体：
+ * - 纯文本消息继续用 `NormalizedInputMessage.content: string`（向后兼容，旧 messages 仍当纯 text）；
+ * - 附件消息在 `content`（文字部分，可为 ''）之外，以 `parts` 承载**有序非文本 content parts**；
+ * - **Chat Core 层定义**，不含 Provider 私有 wire 形态（image_url / input_audio / base64 等
+ *   出站映射归 Gate 4b）；`attachmentId` 为本地 canonical 附件 ID，字节永远经受鉴权 content 端点读取。
+ */
+export type NormalizedContentPart =
+  | { type: 'text'; text: string }
+  | {
+      type: 'image';
+      attachmentId: string;
+      mimeType: string;
+      filename?: string;
+      /** 完整性校验和（快照冻结用；Gate 4b 执行期校验「历史快照与磁盘一致」）。 */
+      sha256?: string;
+      metadata?: Record<string, unknown>;
+      /**
+       * Gate 4b：附件字节数（`attachment_asset.size_bytes`）。SSE 附件元数据
+       * `size_bytes` 用（`generation.started.input_attachments`）；冻结进快照（加法字段）。
+       */
+      sizeBytes?: number;
+      /**
+       * Gate 4b：出站 wire 内容（data URL，如 `data:image/png;base64,...`）。
+       * **仅生命周期执行期瞬态填充**（image/file/audio 需要真实字节时从附件存储临时编码）；
+       * 绝不落库 / 日志 / SSE——`generation_attachment_link.snapshot.content_part` 冻结时缺省。
+       */
+      dataUrl?: string;
+    }
+  | {
+      type: 'file';
+      attachmentId: string;
+      mimeType: string;
+      filename: string;
+      sha256?: string;
+      metadata?: Record<string, unknown>;
+      sizeBytes?: number;
+      dataUrl?: string;
+    }
+  | {
+      type: 'audio';
+      attachmentId: string;
+      mimeType: string;
+      filename?: string;
+      sha256?: string;
+      metadata?: Record<string, unknown>;
+      sizeBytes?: number;
+      dataUrl?: string;
+    }
+  | {
+      type: 'derived_text';
+      attachmentId: string;
+      source: 'pdf' | 'audio' | 'placeholder' | 'text_file';
+      /** Private immutable extracted source when wire text is an explicit reference. */
+      sourceText?:string;
+      text: string;
+      sha256?: string;
+      /** 展示名（original_name，已清洗；SSE 附件元数据用）。 */
+      filename?: string;
+      /** 附件字节数（`attachment_asset.size_bytes`；SSE 附件元数据用）。 */
+      sizeBytes?: number;
+      /** 所用派生文本版本（快照冻结：`attachment_derivative.id`；retry 不重读最新派生结果）。 */
+      derivativeId?: string;
+      /**
+       * §5.2：采用派生文本降级时的显式标记（响应/消息元数据可据此提示用户）——**不静默、不冒充原生能力**。
+       * 冻结进 `generation_attachment_link.snapshot.content_part`，retry 后仍可审计。
+       */
+      processing_mode: 'derived_text';
+      metadata?: Record<string, unknown>;
+    };
+
+/** 是否附件引用类 content part（text 除外——text part 不进 `parts`，见 NormalizedInputMessage 注释）。 */
+export function isAttachmentContentPart(
+  part: NormalizedContentPart,
+): part is Exclude<NormalizedContentPart, { type: 'text'; text: string }> {
+  return part.type !== 'text';
+}
+
+/**
+ * Gate 4a 文本化兜底：把有序 content parts 序列化为纯文本（**不是 Provider wire 映射**——那归 Gate 4b）。
+ * 用途：
+ * - 各 Runtime `buildMessages` 对**不消费 parts 的旧路径**保证「附件不被静默丢弃、内容不为空」：
+ *   derived_text → 提取文本原样进文字；image/file/audio → 稳定占位标记（不伪造原生能力）；
+ * - Gate 4b 将用真正的多模态 wire content parts 替换本函数在 runtime 中的使用。
+ * 返回 undefined（纯文本消息 → 调用方用 `m.content`）。
+ */
+export function contentPartsToText(m: NormalizedInputMessage): string | undefined {
+  if (m.parts === undefined || m.parts.length === 0) return undefined;
+  const lines: string[] = [];
+  if (m.content !== '') lines.push(m.content);
+  for (const p of m.parts) {
+    switch (p.type) {
+      case 'derived_text':
+        if (p.text !== '') lines.push(p.text);
+        break;
+      case 'image':
+        lines.push(`[image:${p.filename ?? p.attachmentId}]`);
+        break;
+      case 'file':
+        lines.push(`[file:${p.filename}]`);
+        break;
+      case 'audio':
+        lines.push(`[audio:${p.filename ?? p.attachmentId}]`);
+        break;
+      case 'text':
+        lines.push(p.text);
+        break;
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 消息有效文本（Gate 4a runtime 兜底：parts 存在 → 文本化；否则原 content）。 */
+export function messageTextContent(m: NormalizedInputMessage): string {
+  return contentPartsToText(m) ?? m.content;
+}
+
 /** 输入：ContextAssembler 产出的完整 Model Context（因果顺序）。 */
 export interface NormalizedInputMessage {
+  /** Private provenance for already-rendered recall; wire adapters do not transmit this metadata. */
+  recallReferences?: import('../context/recall-dedup.js').RecallContextEntry[];
+  /** Frozen chronological output/tool frames belonging to this historical user turn. */
+  historyAfter?: NormalizedToolContextMessage[];
   /** 本地 canonical message_id（Backend 所有；透传至 wire `message_id`）。 */
   messageId: string;
   role: 'user' | 'assistant' | 'system';
+  /** 纯文本内容（纯文本消息的唯一内容；附件消息为文字部分，可为 ''）。向后兼容。 */
   content: string;
+  /** Gate 4a：有序内容 parts（非文本附件）。纯文本消息缺省（undefined = 旧行为）。 */
+  parts?: NormalizedContentPart[];
   isTrigger?: boolean;
 }
 
@@ -59,6 +196,10 @@ export type NormalizedToolContextMessage =
 
 /** Tool 声明（仅声明；执行归 Chat Backend Tool Runtime，第六关）。与 wire ExternalToolDeclaration 同构。 */
 export interface RuntimeToolDeclaration {
+  /** Private frozen toolbox grants; never expose in Provider/CLI/public declarations. */
+  toolbox_catalog?: RuntimeToolDeclaration[];
+  /** Internal immutable per-Generation Skill grants; never sent as Provider schema or CLI files. */
+  skill_catalog?: import('../skills/service.js').SkillGrant[];
   name: string;
   description?: string;
   parameters?: unknown;
@@ -80,7 +221,13 @@ export interface RuntimeToolDeclaration {
 }
 
 export interface NormalizedGenerateRequest {
+  /** Trusted isolated reading context may deliberately finish silently with a reliable stop. */
+  backgroundReading?:boolean;
+  maintenanceTask?:boolean;
   requestId?: string;
+  contextTokenBudget?:number;
+  /** Local input-planning reserve; not a default wire output ceiling for normal API chat. */
+  outputTokenReserve?:number;
   /** 本地 canonical generation_id（Backend 所有）。 */
   generationId: string;
   conversationId: string;
@@ -120,6 +267,11 @@ export interface NormalizedQuota {
   remaining?: number | null;
   limit?: number | null;
   resetAt?: string | null;
+  /** Gate 7 generic quota windows; opaque additive vendor fields are preserved. */
+  windows?: Array<Record<string, unknown>>;
+  stale?: boolean;
+  observedAt?: string;
+  source?: string;
   reason?: string;
 }
 
@@ -131,6 +283,8 @@ export interface NormalizedGenerateResult {
   /** 本地 canonical message_id（Runtime/Adapter 代表 Backend 分配；Provider/External 只拥有 external id）。 */
   messageId: string;
   content: string;
+  /** Public provider reasoning/summary, separate from the final answer. */
+  reasoning?: string;
   usage: NormalizedUsage;
 }
 

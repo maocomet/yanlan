@@ -1,5 +1,12 @@
+import {toolboxHistory} from '../toolbox/core.js';
+import{captureDiagnostic,safeDiagnostic}from'../errors/diagnostic.js';
+import{safeCompletionDiagnostics}from'../runtime/completion-diagnostics.js';
+import{modelToolResult,freezeToolTranscript}from'../context/tool-transcript.js';
+import {withMemoryReference} from '../context/memory-reference.js';
 import { sql } from 'drizzle-orm';
+import { buildPartsFromFrozenLinks } from '../context/index.js';
 import type {
+  AttachmentMetadataDto,
   ChatEventPayloadMap,
   ChatEventType,
   GenerationAbortedPayload,
@@ -10,6 +17,7 @@ import type {
   MessageStartedPayload,
   TextDeltaPayload,
   ToolCompletedPayload,
+  ToolApprovalRequiredPayload,
   ToolStartedPayload,
 } from '../events/types.js';
 import { isPgForeignKeyViolation } from '../db/pg-errors.js';
@@ -22,6 +30,8 @@ import {
   GenerationUsageRepository,
   MessageRepository,
   ToolCallRepository,
+  type AttachmentAssetRepository,
+  type GenerationAttachmentLinkRepository,
   type GenerationRow,
   type GenerationUsageNew,
   type MessageRow,
@@ -33,6 +43,7 @@ import type { ChatRuntime } from '../runtime/interface.js';
 import type { RuntimeRegistry } from '../runtime/registry.js';
 import type {
   AdapterEventSink,
+  NormalizedContentPart,
   NormalizedGenerateRequest,
   NormalizedInputMessage,
   NormalizedToolContextMessage,
@@ -49,6 +60,7 @@ import type { TransactionManager } from '../db/db.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { GenerationRunRegistry } from './run-registry.js';
 import type { RuntimeSnapshot } from './types.js';
+import type { BridgeGenerationRegistry } from '../mcp-bridge/generation-registry.js';
 
 /**
  * 5.4 Generation 生命周期编排（顺序书 §5.4）：pending → running → streaming → 终态。
@@ -78,6 +90,9 @@ export interface LifecycleLogger {
 }
 
 export interface GenerationLifecycleDeps {
+  voice?:import('../tts/service.js').VoiceService;
+  beforeExecute?:(generationId:string)=>Promise<void>;
+  onCompletedInTransaction?:(client:import('../db/db.js').DbClient,generationId:string)=>Promise<void>;
   tx: TransactionManager;
   generationRepo: GenerationRepository;
   linkRepo: GenerationMessageLinkRepository;
@@ -92,6 +107,9 @@ export interface GenerationLifecycleDeps {
    * abort 经同一实例取消；**必须与 GenerationAbortService 共享同一 registry**。
    */
   runRegistry: GenerationRunRegistry;
+  /** Gate 7: mirror boot-recovered terminal state into CC audit/binding tables. */
+  onOrphanRecovered?: (generationId: string) => Promise<void>;
+  onRunTerminated?: (generationId:string,status:'completed'|'failed'|'aborted',errorCode?:string)=>Promise<void>;
   /**
    * 6.1 ToolCallRepository（tool_call 行生命周期 / retry 工具结果上下文）。
    * 缺省未提供 → tool 事件保持 5.x 透传持久化（不写行）、retry child 不带工具上下文
@@ -105,11 +123,36 @@ export interface GenerationLifecycleDeps {
    * （工具执行返回 tool_error，fail-closed；5.x 无工具路径零影响）。
    */
   toolExecutor?: ToolExecutor;
+  /** Gate 7 R2: active Generation capability registry consumed only by the private Unix-socket MCP Bridge. */
+  bridgeRegistry?: BridgeGenerationRegistry;
+  /**
+   * Gate 4a：`generation_attachment_link`（每 Generation 附件快照）。提供时按冻结
+   * `snapshot.content_part` 重建消息附件 parts（历史快照不被当前附件状态/软删悄悄改写，
+   * retry 复用同一快照）；未提供 → 纯文本请求（5.x 行为不变）。
+   */
+  attachmentLinkRepo?: Pick<GenerationAttachmentLinkRepository, 'listByGeneration'>;
+  /**
+   * Gate 4a：附件资源存在性校验（历史快照与磁盘一致）。提供时执行期校验冻结 parts 引用的
+   * attachment_asset 仍存在；资源已物理缺失 → `attachment_integrity_error`（不向上游发请求）。
+   * 未提供 → 跳过校验（防御性；FK restrict 下正常路径不会物理缺失）。
+   */
+  assetRepo?: Pick<AttachmentAssetRepository, 'listByIds'>;
+  /**
+   * Gate 4b：附件字节 → data URL 解析回调（image/file/audio 出站 wire 映射需要真实字节）。
+   * 提供时：执行期把冻结 parts 引用的附件字节临时编码为 data URL，瞬态挂到 part.dataUrl
+   * （仅内存请求体，**不落库 / 日志 / SSE**）；字节缺失（磁盘文件丢失）→ `attachment_integrity_error`。
+   * 未提供 → image/file/audio part 保持 attachmentId-only（runtime 对无 wire 内容快速失败——不伪造）。
+   */
+  loadAttachmentDataUrl?: (attachmentId: string) => Promise<string>;
+  /** v0.2 Gate 6 §8.4：Generation 产出消息 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: { bump(wall?: string): void };
   log?: Partial<LifecycleLogger>;
 }
 
 /** sink 依赖（gen 行 + 组装好的请求 + 事务/仓储/bus）。 */
 interface SinkDeps {
+  voice?:import('../tts/service.js').VoiceService;
+  onCompletedInTransaction?:GenerationLifecycleDeps['onCompletedInTransaction'];
   tx: TransactionManager;
   generationRepo: GenerationRepository;
   linkRepo: GenerationMessageLinkRepository;
@@ -121,6 +164,8 @@ interface SinkDeps {
   request: NormalizedGenerateRequest;
   /** 6.1 tool_call 行生命周期（见 GenerationLifecycleDeps.toolCallRepo）。 */
   toolCallRepo?: ToolCallRepository;
+  /** v0.2 Gate 6 §8.4：Generation 产出消息 → sync.updated SSE 失效通知。 */
+  syncNotifier?: { bump(wall?: string): void };
   log?: Partial<LifecycleLogger>;
 }
 
@@ -161,6 +206,16 @@ function extractToolErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** Gate 4b：content part → 附件资源类别（SSE 附件元数据 `kind` 用；derived_text 按 source）。 */
+function partKind(p: NormalizedContentPart): string {
+  if (p.type === 'derived_text' && p.source !== 'placeholder') return p.source === 'audio' ? 'audio' : 'pdf';
+  const mime = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : String('metadata' in p ? p.metadata?.original_mime_type || '' : '');
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime === 'application/pdf') return 'pdf';
+  return 'file';
+}
+
 /**
  * GenerationLifecycleSink：把 runtime 归一化 9 业务 ChatEvent 转为
  * "持久化（generation_event，先 INSERT 再 emit）+ 业务状态落库 + bus 广播"。
@@ -170,6 +225,22 @@ function extractToolErrorCode(error: unknown): string | undefined {
  * - `terminalHandled` guard：终态只处理一次（CAS 失败 → 不产生双终态）。
  */
 export class GenerationLifecycleSink {
+  private publishedWakeSeq=0;
+  private async publish(generationId:string,event:Parameters<GenerationEventBus['publish']>[1]){
+    const wake=(this.deps.gen.runtimeSnapshot as RuntimeSnapshot).wakeup;
+    if(!wake){this.deps.bus.publish(generationId,event);return;}
+    const allowed=await this.deps.tx.tx(async db=>(await db.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${wake.runId} AND decision='send' AND status IN ('running','sent') AND NOT cancel_requested`)).rows.length>0);
+    if(!allowed)return;
+    const events=await this.deps.tx.tx(db=>new GenerationEventRepository(db).listAfter(generationId,this.publishedWakeSeq));
+    for(const e of events){this.deps.bus.publish(generationId,{id:e.seq,event:e.eventType as ChatEventType,data:e.payload as ChatEventPayloadMap[ChatEventType]});this.publishedWakeSeq=e.seq;}
+  }
+  private async wakeFields(client:import('../db/db.js').DbClient){
+    const snapshot=this.deps.gen.runtimeSnapshot as RuntimeSnapshot;
+    if(snapshot.reading?.sharedConversation)return{hidden:true,sourceEvent:{kind:'reading_internal',task_id:snapshot.reading.taskId}};
+    const wake=snapshot.wakeup;if(!wake)return{};
+    const r=(await client.execute(sql`SELECT decision,status,cancel_requested FROM wakeup_run_v1 WHERE id=${wake.runId}`)).rows[0];
+    return{hidden:r?.decision!=='send'||r.cancel_requested===true,sourceEvent:{kind:'wakeup_trigger',wakeup_run_id:wake.runId,name:wake.name}};
+  }
   private readonly genId: string;
   private readonly deltaCoalescer: DeltaCoalescer;
   private readonly createdMessageIds: string[] = [];
@@ -186,7 +257,7 @@ export class GenerationLifecycleSink {
     this.deltaCoalescer = new DeltaCoalescer({
       windowMs: 100,
       write: async (p) => {
-        await this.persistAndPublish('text.delta', p);
+        await this.persistTextDelta(p);
       },
     });
   }
@@ -194,11 +265,16 @@ export class GenerationLifecycleSink {
   /** runtime AdapterEventSink 实现。 */
   readonly handle: AdapterEventSink = async <T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<void> => {
     switch (type) {
-      case 'generation.started':
-        await this.persistAndPublish('generation.started', payload as GenerationStartedPayload);
+      case 'generation.started': {
+        // Gate 4b §5.4：只发附件元数据（含 content_url），**不发 base64/字节**；additive 字段，
+        // 旧前端忽略，不改坏 event id / replay。纯文本 Generation → payload 原样透传。
+        const started = payload as GenerationStartedPayload;
+        const enriched = this.enrichInputAttachments(started);
+        await this.persistAndPublish('generation.started', enriched);
         // 5.5 竞态防护：abort 已赢得 CAS 时不得把 terminal 回退成 running。
         await this.deps.generationRepo.updateStatusIfActive(this.genId, 'running', { startedAt: new Date() });
         return;
+      }
       case 'message.started': {
         const started = payload as MessageStartedPayload;
         const row = await this.ensureMessageRow(started);
@@ -206,6 +282,22 @@ export class GenerationLifecycleSink {
         if (row === undefined) return;
         await this.deps.generationRepo.updateStatusIfActive(this.genId, 'streaming');
         await this.persistAndPublish('message.started', started);
+        return;
+      }
+      case 'reasoning.delta': {
+        const p = payload as TextDeltaPayload;
+        const seq = await this.deps.tx.tx(async (client) => {
+          const gen = await new GenerationRepository(client).lockById(this.genId);
+          if (!gen || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return null;
+          const delta = p.delta.slice(0, 32_768);
+          const previous = await client.execute(sql`SELECT length(reasoning) AS length FROM message WHERE id=${p.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming'`);
+          const bounded = delta.slice(0, Math.max(0, 262144 - Number(previous.rows[0]?.length ?? 262144)));
+          if (!bounded) return null;
+          const row = await client.execute(sql`UPDATE message SET reasoning = reasoning || ${bounded} WHERE id = ${p.message_id} AND conversation_id = ${this.deps.gen.conversationId} AND status = 'streaming' RETURNING id`);
+          if (row.rowCount !== 1) return null;
+          return {seq:(await new GenerationEventRepository(client).appendNext(this.genId, 'reasoning.delta', { ...p, delta: bounded })).seq,delta:bounded};
+        });
+        if (seq !== null) await this.publish(this.genId, { id: seq.seq, event: 'reasoning.delta', data: { ...p, delta: seq.delta } });
         return;
       }
       case 'text.delta':
@@ -216,10 +308,15 @@ export class GenerationLifecycleSink {
         await this.completeMessage(payload as MessageCompletedPayload);
         return;
       case 'tool.started':
+        await this.deltaCoalescer.flush();
         await this.handleToolStarted(payload as ToolStartedPayload);
         return;
       case 'tool.completed':
+        await this.deltaCoalescer.flush();
         await this.handleToolCompleted(payload as ToolCompletedPayload);
+        return;
+      case 'tool.approval_required':
+        await this.persistAndPublish('tool.approval_required', payload as ToolApprovalRequiredPayload);
         return;
       case 'generation.completed':
         await this.deltaCoalescer.flush();
@@ -234,14 +331,68 @@ export class GenerationLifecycleSink {
         await this.handleError(
           (payload as GenerationErrorPayload).error.code,
           (payload as GenerationErrorPayload).error.message ?? '',
+          payload as GenerationErrorPayload,
         );
         return;
     }
   };
 
+  /**
+   * Gate 4b §5.4：`generation.started` 载荷补充 `input_attachments`（additive；纯文本 → 原样）。
+   * 附件元数据从 `deps.request.messages` 的冻结 parts 构建——只含 attachment_id / filename /
+   * mime_type / kind / processing_mode / content_url / size_bytes / sha256，**不含 base64/字节**
+   * （字节永远经受鉴权 content 端点读取）。
+   */
+  private enrichInputAttachments(payload: GenerationStartedPayload): GenerationStartedPayload {
+    const attachments = this.inputAttachmentMetadata();
+    if (attachments.length === 0) return payload;
+    return { ...payload, input_attachments: attachments };
+  }
+
+  /** 本代输入全部附件元数据（按消息序 + part 序；按 message_id:attachment_id 去重）。 */
+  private inputAttachmentMetadata(): AttachmentMetadataDto[] {
+    const out: AttachmentMetadataDto[] = [];
+    const seen = new Set<string>();
+    for (const m of this.deps.request.messages) {
+      if (m.parts === undefined) continue;
+      for (const p of m.parts) {
+        if (p.type === 'text') continue;
+        const key = `${m.messageId}:${p.attachmentId}:${p.type}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(this.partToMetadata(p));
+      }
+    }
+    return out;
+  }
+
+  /** 单 content part → SSE 附件元数据（不含字节；content_url 为受鉴权相对端点）。 */
+  private partToMetadata(p: NormalizedContentPart): AttachmentMetadataDto {
+    if (p.type === 'text') {
+      // 防御：text part 不进 parts（见 NormalizedInputMessage 注释），此处兜底不产出附件元数据。
+      return { attachment_id: '', filename: '', mime_type: 'text/plain', kind: 'file', processing_mode: 'native', content_url: '' };
+    }
+    const mimeType = 'mimeType' in p && typeof p.mimeType === 'string' ? p.mimeType : String(p.metadata?.original_mime_type || '');
+    const filename = 'filename' in p && typeof p.filename === 'string' ? p.filename : p.attachmentId;
+    const sizeBytes = 'sizeBytes' in p && typeof p.sizeBytes === 'number' ? p.sizeBytes : undefined;
+    const sha256 = 'sha256' in p && typeof p.sha256 === 'string' ? p.sha256 : undefined;
+    const meta: AttachmentMetadataDto = {
+      attachment_id: p.attachmentId,
+      filename,
+      mime_type: mimeType,
+      kind: partKind(p),
+      processing_mode: p.type === 'derived_text' ? p.source==='placeholder'?'placeholder':'derived_text' : 'native',
+      content_url: `/api/v1/attachments/${p.attachmentId}/content`,
+    };
+    if (sizeBytes !== undefined) meta.size_bytes = sizeBytes;
+    if (sha256 !== undefined) meta.sha256 = sha256;
+    return meta;
+  }
+
   /** 连接阶段失败 / 终态兜底入口（外部调用：resolveRuntime 失败、stream 异常、EOF 无终态）。 */
-  async handleError(code: string, message: string): Promise<void> {
+  async handleError(code: string, message: string,observation?:Pick<GenerationErrorPayload,'completion_diagnostics'|'usage'|'diagnostic'>): Promise<void> {
     if (this.terminalHandled) return;
+    await this.deltaCoalescer.flush();
     const finishedAt = new Date().toISOString();
     // 8.1（8-4）：generation.error 信封补齐 user_message / technical_details（加法，不改 code/message 语义；
     // 静态脱敏字段，Secret 零泄漏）。technical_details 经脱敏后再进持久化事件（防御双保险）。
@@ -251,7 +402,12 @@ export class GenerationLifecycleSink {
     if (def.technicalDetails !== undefined) {
       errorEnvelope.technical_details = redactDeep(def.technicalDetails);
     }
+    const diagnostic=safeCompletionDiagnostics(observation?.completion_diagnostics);
+    const detail=safeDiagnostic(observation?.diagnostic)??safeDiagnostic({version:1,release:process.env.BUILD_ID});
     const payload: GenerationErrorPayload = {
+      ...(detail?{diagnostic:detail}:{}),
+      ...(diagnostic?{completion_diagnostics:diagnostic}:{}),
+      ...(observation?.usage?{usage:observation.usage}:{}),
       generation_id: this.genId,
       status: 'failed',
       error: errorEnvelope,
@@ -259,7 +415,7 @@ export class GenerationLifecycleSink {
     };
     // 8.1（增量⑤）：结构化日志行按 generation_id 过滤（child logger 已注入 generation_id 字段）。
     this.deps.log?.warn?.(
-      `[lifecycle] generation ${this.genId} terminal error: ${code} ${message}`,
+      `[lifecycle] generation ${this.genId} terminal error: ${code}`,
     );
     const seq = await this.casTerminalWithEvent('failed', finishedAt, code, 'generation.error', payload, true);
     if (seq === null) {
@@ -267,7 +423,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.error', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.error', data: payload });
   }
 
   /** aborted 终态（5.5 前防御；adapter 可能在流中自中止）。 */
@@ -280,7 +436,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.aborted', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.aborted', data: payload });
   }
 
   /**
@@ -291,7 +447,19 @@ export class GenerationLifecycleSink {
   private async persistAndPublish<T extends ChatEventType>(type: T, payload: ChatEventPayloadMap[T]): Promise<void> {
     if (!(await this.isGenerationActive())) return;
     const row = await this.deps.eventRepo.appendNext(this.genId, type, payload);
-    this.deps.bus.publish(this.genId, { id: row.seq, event: type, data: payload });
+    await this.publish(this.genId, { id: row.seq, event: type, data: payload });
+  }
+
+  private async persistTextDelta(payload:TextDeltaPayload):Promise<void>{
+    const event=await this.deps.tx.tx(async client=>{
+      const gen=await new GenerationRepository(client).lockById(this.genId);
+      if(!gen||!ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus))return null;
+      if(this.deps.voice){if(!(await client.execute(sql`SELECT id FROM message WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming'`)).rows.length)return null;const parsed=await this.deps.voice.write(client,this.genId,payload.message_id,this.deps.gen.runtimeSnapshot as RuntimeSnapshot,payload.delta);payload={...payload,delta:parsed.delta,content:parsed.content,segments:parsed.segments} as TextDeltaPayload;}
+      const updated=await client.execute(sql`UPDATE message SET content=CASE WHEN ${this.deps.voice!==undefined} THEN ${(payload as TextDeltaPayload&{content?:string}).content??''} ELSE content||${payload.delta} END WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming' RETURNING id`);
+      if(updated.rowCount!==1)return null;
+      return new GenerationEventRepository(client).appendNext(this.genId,'text.delta',payload);
+    });
+    if(event)await this.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
   }
 
   /** Generation 是否仍 active（非终态）。5.5 abort/complete 竞态下，终态后流事件不得再持久化。 */
@@ -370,7 +538,7 @@ export class GenerationLifecycleSink {
       return { seq: row.seq, payload: evtPayload };
     });
     if (seq === null || seq.seq === -1) return;
-    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.started', data: seq.payload });
+    await this.publish(this.genId, { id: seq.seq, event: 'tool.started', data: seq.payload });
   }
 
   /**
@@ -401,6 +569,7 @@ export class GenerationLifecycleSink {
         isCompleted ? 'completed' : 'failed',
         {
           result: fullResult,
+          modelResult:p.model_result??modelToolResult(isCompleted?fullResult:errorDetail,p.tool_call_id,p.status),
           errorCode,
           errorDetail,
           finishedAt: new Date(),
@@ -419,7 +588,7 @@ export class GenerationLifecycleSink {
       return { seq: row.seq, payload: evtPayload };
     });
     if (seq === null) return;
-    this.deps.bus.publish(this.genId, { id: seq.seq, event: 'tool.completed', data: seq.payload });
+    await this.publish(this.genId, { id: seq.seq, event: 'tool.completed', data: seq.payload });
   }
 
   /**
@@ -440,6 +609,7 @@ export class GenerationLifecycleSink {
         id: payload.message_id,
         conversationId: this.deps.gen.conversationId,
         conversationSeq: cseq,
+        ...(await this.wakeFields(client)),
         authorKind: 'ai',
         agentId: this.deps.gen.agentId,
         role: 'assistant',
@@ -474,7 +644,8 @@ export class GenerationLifecycleSink {
           id: payload.message_id,
           conversationId: this.deps.gen.conversationId,
           conversationSeq: cseq,
-          authorKind: 'ai',
+          ...(await this.wakeFields(client)),
+        authorKind: 'ai',
           agentId: this.deps.gen.agentId,
           role: 'assistant',
           contentType: 'text',
@@ -483,6 +654,7 @@ export class GenerationLifecycleSink {
           createdAt: new Date(),
         });
       }
+      if(this.deps.voice){const parsed=await this.deps.voice.write(client,this.genId,payload.message_id,this.deps.gen.runtimeSnapshot as RuntimeSnapshot,payload.content,true);payload={...payload,content:parsed.content,segments:parsed.segments} as MessageCompletedPayload;await msgRepo.update(payload.message_id,{content:parsed.content});}
       await new GenerationMessageLinkRepository(client).create({
         id: ulid(),
         generationId: this.genId,
@@ -495,10 +667,16 @@ export class GenerationLifecycleSink {
       });
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(this.genId, 'message.completed', payload);
+      // v0.2 Gate 6 §8.4：assistant 消息与 message.completed **同一 client（事务）**内推进会话
+      // updated_at（另一设备 sync/changes 依赖 conversation.updated_at 感知新助手消息）。
+      // Codex 复审 P0-2：必须用 tx client 构造 repository——若用外层连接更新当前事务已锁定的
+      // conversation 行会等待本事务提交 → 自锁/死锁（实测 generation-lifecycle 4/16 失败）。
+      if (!updated.hidden) await new ConversationRepository(client).touch(this.deps.gen.conversationId);
       return row.seq;
     });
     if (seq === null) return;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'message.completed', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'message.completed', data: payload });
+    this.deps.syncNotifier?.bump();
   }
 
   /** generation.completed：terminal CAS + usage 落库 + `generation.completed` 事件同事务（先 durable 再 emit）。 */
@@ -516,6 +694,7 @@ export class GenerationLifecycleSink {
       }
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(this.genId, 'generation.completed', payload);
+      await this.deps.onCompletedInTransaction?.(client,this.genId);
       return row.seq;
     });
     if (seq === null) {
@@ -523,7 +702,7 @@ export class GenerationLifecycleSink {
       return;
     }
     this.terminalHandled = true;
-    this.deps.bus.publish(this.genId, { id: seq, event: 'generation.completed', data: payload });
+    await this.publish(this.genId, { id: seq, event: 'generation.completed', data: payload });
   }
 
   /**
@@ -543,6 +722,7 @@ export class GenerationLifecycleSink {
       const genRepo = new GenerationRepository(client);
       const updated = await genRepo.casTerminal(this.genId, status, new Date(finishedAtIso), errorCode);
       if (updated === undefined) return null;
+      if(eventType==='generation.error'){const u=usageToRow((payload as GenerationErrorPayload).usage as NormalizedUsage|undefined,this.genId);if(u)await new GenerationUsageRepository(client).upsert(u);}
       if (markPartials) {
         const msgRepo = new MessageRepository(client);
         for (const id of this.createdMessageIds) {
@@ -602,9 +782,23 @@ export class GenerationLifecycleService {
     try {
       await this.execute(generationId, log);
     } catch (err) {
-      log?.error?.(
-        `[lifecycle] generation ${generationId} unexpected error: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      log?.error?.(`[lifecycle] generation ${generationId} unexpected execution failure (${err instanceof Error ? err.name : 'unknown'})`);
+      // Any preparation/persistence exception must release THIS conversation only. Never retry a model here.
+      try {
+        const changed=await this.deps.tx.tx(async client=>{
+          const repo=new GenerationRepository(client),gen=await repo.findById(generationId);
+          if(!gen||!await repo.casTerminal(generationId,'failed',new Date(),'internal_error'))return false;
+          const messages=new MessageRepository(client);
+          for(const m of await messages.listStreamingByConversation(gen.conversationId))await messages.markStreamingAsError(m.id);
+          const event=await new GenerationEventRepository(client).appendNext(generationId,'generation.error',{generation_id:generationId,status:'failed',error:{code:'internal_error',message:'Generation execution failed safely'},finished_at:new Date().toISOString()});
+          await freezeToolTranscript(client,generationId);
+          return event;
+        });
+        if(changed){this.deps.bus.publish(generationId,{id:changed.seq,event:'generation.error',data:changed.payload});await this.deps.onOrphanRecovered?.(generationId);}
+      } catch {log?.error?.('[lifecycle] terminal persistence unavailable; startup recovery required');}
+      finally {this.deps.runRegistry.unregister(generationId);this.deps.bridgeRegistry?.unregister(generationId);}
+    } finally {
+      try{const gen=await this.deps.generationRepo.findById(generationId);if(gen&&['completed','failed','aborted'].includes(gen.status))await this.deps.onRunTerminated?.(generationId,gen.status as 'completed'|'failed'|'aborted',gen.errorCode??undefined);}catch{log?.error?.('[lifecycle] terminal binding reconciliation unavailable');}
     }
   }
 
@@ -614,20 +808,63 @@ export class GenerationLifecycleService {
 
     const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;
     const links = await this.deps.linkRepo.listInputsByGeneration(generationId);
+
+    // Gate 4a：冻结附件快照（`generation_attachment_link.snapshot.content_part`，创建/retry 同源）
+    // → 按 message_id 归位 parts。完整性校验失败（附件资源已物理缺失）→ sink terminal
+    // `attachment_integrity_error`，不向上游发请求。
+    const partsByMessage = await this.loadFrozenParts(gen, snapshot, runLog ?? this.bindLog(gen));
+    if (partsByMessage === null) return;
+
     const request: NormalizedGenerateRequest = {
+      maintenanceTask:!!snapshot.maintenance_task_id,
+      backgroundReading:!!snapshot.reading,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
       model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
       systemPrompt: gen.systemPromptSnapshot,
-      messages: links.map((l) => ({
-        messageId: l.messageId,
-        role: l.roleSnapshot as NormalizedInputMessage['role'],
-        content: l.contentSnapshot,
-        isTrigger: l.isTrigger,
-      })),
-      params: snapshot.params,
+      messages: snapshot.context_messages?structuredClone(snapshot.context_messages):links.map((l) => {
+        const parts = partsByMessage.get(l.messageId);
+        return {
+          messageId: l.messageId,
+          role: l.roleSnapshot as NormalizedInputMessage['role'],
+          content: l.contentSnapshot,
+          ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+          isTrigger: l.isTrigger,
+        };
+      }),
+      params: snapshot.cc === undefined ? snapshot.params : { ...snapshot.params, cc_session: snapshot.cc },
     };
+    if(snapshot.cc?.mode==='resume'&&snapshot.readingSummaryIds?.length)for(const message of request.messages)if(message.role==='assistant'&&snapshot.readingSummaryIds.includes(message.messageId))message.isTrigger=true;
+    // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
+    // user trigger as in RikkaHub. Historical/OB snapshots keep their existing transport shape.
+    if (snapshot.context_messages===undefined && snapshot.memory_recall !== undefined) {
+      const reference = snapshot.memory_recall.renderedReference;
+      if (reference !== undefined && snapshot.memory_recall.promptSections!==undefined) {
+        const trigger=request.messages.findLast(message=>message.role==='user'&&message.isTrigger);
+        if(trigger)Object.assign(trigger,withMemoryReference(trigger,reference));
+      } else if (reference !== undefined) {
+        request.messages.unshift({
+            messageId: `memory-reference:${gen.id}`,
+            role: 'user',
+            content: reference,
+            // Runtime-only marker: resume/fork appends this Generation's frozen reference with its real triggers.
+            // It is never a generation_message_link and never changes public trigger semantics.
+            isTrigger: true,
+        });
+      }
+    }
+
+    // Gate 4b：附件 wire 内容（dataUrl）瞬态解析——image/file/audio 出站 wire 映射需要真实字节。
+    // 字节缺失（磁盘文件丢失）→ `attachment_integrity_error`（同 Gate 4a 完整性语义，不向上游发请求）。
+    // dataUrl 仅内存请求体瞬态，**不落库 / 日志 / SSE**（§5.3 base64 边界）。
+    if (this.deps.loadAttachmentDataUrl !== undefined) {
+      const wireOk = await this.attachWireDataUrls(request, gen, snapshot, runLog ?? this.bindLog(gen));
+      if (!wireOk) return;
+    }
+
     // 6.2 能力门禁（§13 #8 确认：判定放 lifecycle）：`capabilities.tools === false` → 关闭工具，
     // 不注入 `request.tools`（runtime 走 5.x 无工具路径，零行为变化）；否则默认注入 `snapshot.tools`
     // 冻结声明（6.0 创建即固定；只读快照，不读 ToolRegistry / mutable config）。
@@ -639,12 +876,18 @@ export class GenerationLifecycleService {
     // 6.1 retry 工具结果重用（6-6）：子代从父代 completed tool_call 行重建工具结果上下文，
     // 注入模型请求（D3：request.toolContext 独立字段；D4：不复制到 link / snapshot）。
     const toolContext = await this.loadToolContext(gen);
-    if (toolContext !== undefined) request.toolContext = toolContext;
+    if (toolContext !== undefined){
+      const present=new Set(request.messages.flatMap(m=>(m.historyAfter??[]).flatMap(p=>p.role==='tool'?[p.toolCallId]:p.toolCalls.map(c=>c.toolCallId))));
+      const remaining=toolContext.flatMap<NormalizedToolContextMessage>(p=>p.role==='tool'?(present.has(p.toolCallId)?[]:[p]):p.toolCalls.length?([{...p,toolCalls:p.toolCalls.filter(c=>!present.has(c.toolCallId))}].filter(x=>x.toolCalls.length)):[p]);
+      if(remaining.length)request.toolContext=remaining;
+    }
 
     // 8.1（增量⑤）：sink 注入 generation-scoped child logger（generation_id / agent_id /
     // conversation_id 结构化字段；父行保留，格式不破坏）。run() 已按 generation_id 绑定 child
     // logger，这里复用（不重复 child 创建）；直接构造调用（无 runLog）时按 gen 绑定。
     const sink = new GenerationLifecycleSink({
+      voice:this.deps.voice,
+      ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
       tx: this.deps.tx,
       generationRepo: this.deps.generationRepo,
       linkRepo: this.deps.linkRepo,
@@ -655,6 +898,7 @@ export class GenerationLifecycleService {
       gen,
       request,
       toolCallRepo: this.deps.toolCallRepo,
+      syncNotifier: snapshot.maintenance_task_id?undefined:this.deps.syncNotifier,
       log: runLog ?? this.bindLog(gen),
     });
 
@@ -664,7 +908,7 @@ export class GenerationLifecycleService {
       runtime = await this.deps.registry.get(snapshot.runtime_type, snapshot);
     } catch (err) {
       const envelope = mapProviderError(err);
-      await sink.handleError(envelope.code, envelope.message);
+      await sink.handleError(envelope.code, envelope.message,{diagnostic:captureDiagnostic(err)});
       return;
     }
 
@@ -674,6 +918,21 @@ export class GenerationLifecycleService {
     // 持有 DB row lock / transaction 跨 Runtime 网络调用被禁止，这里不依赖任何 DB 锁。
     const abortController = new AbortController();
     this.deps.runRegistry.register(generationId, runtime, abortController);
+    const configuredTimeout=Number(snapshot.params?.generation_timeout_ms);
+    const timeoutMs=Number.isSafeInteger(configuredTimeout)&&configuredTimeout>=1000&&configuredTimeout<=1800000?configuredTimeout:snapshot.runtime_type==='external'?1800000:600000;
+    let deadlineCancellation: Promise<void> | undefined;
+    const deadline=setTimeout(()=>{
+      deadlineCancellation=(async()=>{
+        try { await sink.handleError('timeout','Generation exceeded its configured deadline; partial history retained'); }
+        finally {
+          abortController.abort();
+          // Closing the local SSE reader does not stop a remote CLI process.
+          // Keep this execution registered until the same runtime acknowledges cancellation.
+          try { await runtime.abort(generationId); } catch { /* remote watchdog remains authoritative */ }
+        }
+      })().catch(()=>undefined);
+    },timeoutMs);
+    deadline.unref();
     try {
       // 注册后再复查一次 Generation 仍 active（abort 可能已赢得 CAS → 本地取消 + 不发起 outbound；
       // 已注册 handle 若被 abort 取消，signal 已 aborted，runtime.stream 在 outbound 前拒绝）。
@@ -681,6 +940,18 @@ export class GenerationLifecycleService {
       if (current === undefined || !ACTIVE_GENERATION_STATUSES.includes(current.status as GenerationStatus)) {
         abortController.abort();
         return;
+      }
+
+      await this.deps.beforeExecute?.(generationId);
+      if (this.deps.bridgeRegistry !== undefined && this.deps.toolExecutor !== undefined) {
+        this.deps.bridgeRegistry.register({
+          generationId,
+          agentId: request.agentId,
+          tools: request.tools ?? [],
+          executor: this.deps.toolExecutor,
+          sink: sink.handle,
+          signal: abortController.signal,
+        });
       }
 
       let result: StreamResult;
@@ -695,13 +966,13 @@ export class GenerationLifecycleService {
       } catch (err) {
         // stream() 契约不抛业务错误（连接失败归一化 StreamResult）；防御兜底。
         const envelope = mapProviderError(err);
-        await sink.handleError(envelope.code, envelope.message);
+        await sink.handleError(envelope.code, envelope.message,{diagnostic:captureDiagnostic(err)});
         return;
       }
 
       // 连接阶段失败（流未建立，无 sink 事件）→ 补齐 generation.error 终态
       if (result.status === 'error' && !sink.terminalHandled) {
-        await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error');
+        await sink.handleError(result.error?.code ?? 'provider_error', result.error?.message ?? 'runtime error',{usage:result.usage});
         return;
       }
       if (result.status === 'aborted' && !sink.terminalHandled) {
@@ -718,8 +989,134 @@ export class GenerationLifecycleService {
       }
     } finally {
       // terminal 后清理 handle（abort cancel 后 stream 必 unwind；双重清理幂等）。
+      this.deps.bridgeRegistry?.unregister(generationId);
+      clearTimeout(deadline);
+      await deadlineCancellation;
       this.deps.runRegistry.unregister(generationId);
     }
+  }
+
+  /**
+   * Gate 4a：装载冻结附件快照 → `Map<message_id, parts[]>`（ordinal 升序），并做完整性校验。
+   * - `generation_attachment_link` 未装配 → 返回空 Map（纯文本请求，5.x 行为不变）；
+   * - 冻结 parts 引用的 attachment_asset 已物理缺失（assetRepo 装配时）→ 构造 sink terminal
+   *   `attachment_integrity_error`，返回 null（调用方中止，不向上游发请求）。
+   * 只读冻结快照，不重读当前 message_attachment / 最新派生结果（retry 复用同一快照）。
+   */
+  private async loadFrozenParts(
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): Promise<Map<string, NormalizedContentPart[]> | null> {
+    if (this.deps.attachmentLinkRepo === undefined) return new Map();
+    const links = await this.deps.attachmentLinkRepo.listByGeneration(gen.id);
+    const partsByMessage = buildPartsFromFrozenLinks(links);
+    if (this.deps.assetRepo === undefined) return partsByMessage;
+
+    const ids = new Set<string>();
+    for (const parts of partsByMessage.values()) {
+      for (const p of parts) {
+        if (p.type !== 'text' && typeof p.attachmentId === 'string') ids.add(p.attachmentId);
+      }
+    }
+    if (ids.size === 0) return partsByMessage;
+    const assets = await this.deps.assetRepo.listByIds([...ids]);
+    const existing = new Set(assets.map((a) => a.id));
+    for (const id of ids) {
+      if (existing.has(id)) continue;
+      const sink = this.buildSink(gen, snapshot, log);
+      await sink.handleError(
+        'attachment_integrity_error',
+        `attachment ${id} referenced by generation snapshot is missing`,
+      );
+      return null;
+    }
+    return partsByMessage;
+  }
+
+  /**
+   * Gate 4b：把冻结 parts 中 image/file/audio 的 wire 内容（dataUrl）瞬态填充到请求消息。
+   * - 只处理原生附件 part（image/file/audio）；derived_text / text 无需字节；
+   * - `loadAttachmentDataUrl` 缺失 / 附件未读 → 构造 sink terminal `attachment_integrity_error`，
+   *   返回 false（调用方中止，不向上游发请求）；
+   * - 新 part 对象为 `{ ...p, dataUrl }` 副本（不修改冻结快照对象）；dataUrl 仅内存瞬态。
+   */
+  private async attachWireDataUrls(
+    request: NormalizedGenerateRequest,
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): Promise<boolean> {
+    const messages: NormalizedInputMessage[] = [];
+    for (const m of request.messages) {
+      if (m.parts === undefined || m.parts.length === 0) {
+        messages.push(m);
+        continue;
+      }
+      const parts: NormalizedContentPart[] = [];
+      for (const p of m.parts) {
+        if (p.type !== 'image' && p.type !== 'file' && p.type !== 'audio') {
+          parts.push(p);
+          continue;
+        }
+        try {
+          // Native resume/fork already owns historical media; send bytes only for new triggers.
+          const ccSession = request.params?.cc_session as {mode?:string} | undefined;
+          if (request.params?.adapter === 'claude-code' && ['resume', 'fork'].includes(ccSession?.mode ?? '') && m.isTrigger !== true) {
+            parts.push(p);
+            continue;
+          }
+          const dataUrl = await this.deps.loadAttachmentDataUrl!(p.attachmentId);
+          parts.push({ ...p, dataUrl });
+        } catch {
+          const sink = this.buildSink(gen, snapshot, log);
+          await sink.handleError(
+            'attachment_integrity_error',
+            `cannot load bytes for attachment ${p.attachmentId} referenced by generation snapshot`,
+          );
+          return false;
+        }
+      }
+      messages.push({ ...m, parts });
+    }
+    request.messages = messages;
+    return true;
+  }
+
+  /** 构造 lifecycle sink（Gate 4a 完整性校验失败报告用；sink 不消费 request，传占位即可）。 */
+  private buildSink(
+    gen: GenerationRow,
+    snapshot: RuntimeSnapshot,
+    log: Partial<LifecycleLogger> | undefined,
+  ): GenerationLifecycleSink {
+    const placeholderRequest: NormalizedGenerateRequest = {
+      maintenanceTask:!!snapshot.maintenance_task_id,
+      backgroundReading:!!snapshot.reading,
+      generationId: gen.id,
+      conversationId: gen.conversationId,
+      agentId: gen.agentId ?? '',
+      model: snapshot.model,
+      contextTokenBudget:snapshot.context_policy?.budget.inputTokens,
+      outputTokenReserve:snapshot.context_policy?.budget.outputReserve,
+      systemPrompt: gen.systemPromptSnapshot,
+      messages: [],
+    };
+    return new GenerationLifecycleSink({
+      voice:this.deps.voice,
+      ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
+      tx: this.deps.tx,
+      generationRepo: this.deps.generationRepo,
+      linkRepo: this.deps.linkRepo,
+      messageRepo: this.deps.messageRepo,
+      usageRepo: this.deps.usageRepo,
+      eventRepo: this.deps.eventRepo,
+      bus: this.deps.bus,
+      gen,
+      request: placeholderRequest,
+      toolCallRepo: this.deps.toolCallRepo,
+      syncNotifier: snapshot.maintenance_task_id?undefined:this.deps.syncNotifier,
+      log,
+    });
   }
 
   /**
@@ -731,6 +1128,8 @@ export class GenerationLifecycleService {
    * - 未装配 toolCallRepo 或非 retry child / 祖先无 completed 工具 → undefined（不注入）。
    */
   private async loadToolContext(gen: GenerationRow): Promise<NormalizedToolContextMessage[] | undefined> {
+    if ((gen.runtimeSnapshot as RuntimeSnapshot).last_turn_rebuild === true) return undefined;
+    if((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context)return structuredClone((gen.runtimeSnapshot as RuntimeSnapshot).retry_tool_context);
     if (this.deps.toolCallRepo === undefined || gen.parentGenerationId === undefined || gen.parentGenerationId === null) {
       return undefined;
     }
@@ -739,6 +1138,7 @@ export class GenerationLifecycleService {
     for (let depth = 0; depth < MAX_TOOL_RETRY_CHAIN && cur !== undefined; depth += 1) {
       chain.push(cur);
       const ancestor = await this.deps.generationRepo.findById(cur);
+      if ((ancestor?.runtimeSnapshot as RuntimeSnapshot|undefined)?.last_turn_rebuild === true) break;
       if (ancestor === undefined || ancestor.parentGenerationId === undefined || ancestor.parentGenerationId === null) break;
       cur = ancestor.parentGenerationId;
     }
@@ -746,13 +1146,12 @@ export class GenerationLifecycleService {
     for (const ancestorId of chain.reverse()) {
       const calls = await this.deps.toolCallRepo.listByGeneration(ancestorId);
       for (const c of calls) {
-        if (c.status !== 'completed') continue;
+        if (c.status !== 'completed'||c.parentCallId) continue;
         messages.push({
           role: 'assistant',
           toolCalls: [{ toolCallId: c.id, toolName: c.toolName, arguments: c.arguments }],
         });
-        const summary = summarizeToolResult(c.result);
-        messages.push({ role: 'tool', toolCallId: c.id, content: JSON.stringify(summary.value) });
+        messages.push({ role: 'tool', toolCallId: c.id, content:modelToolResult(toolboxHistory(c.toolName,c.arguments,c.result),c.id) });
       }
     }
     return messages.length > 0 ? messages : undefined;
@@ -795,7 +1194,10 @@ export class GenerationLifecycleService {
           const row = await evtRepo.appendNext(g.id, 'generation.error', payload);
           return row.seq;
         });
-        if (seq !== null) recovered += 1;
+        if (seq !== null) {
+          await this.deps.onOrphanRecovered?.(g.id);
+          recovered += 1;
+        }
       }
       cursor = page.next_cursor ?? undefined;
       if (cursor === undefined) break;

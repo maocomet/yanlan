@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/config/types.js';
 import {
   ActorRepository,
+  AgentProfileRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
   MessageRepository,
@@ -52,7 +53,7 @@ runIfDb('5.1 · 限时编辑 / MessageRevision（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function makeApp() {
@@ -62,6 +63,7 @@ runIfDb('5.1 · 限时编辑 / MessageRevision（chat_backend_test）', () => {
   async function seedAgent(): Promise<string> {
     const repo = new ActorRepository(t.db);
     const row = await repo.create({ slug: 'test-agent', name: '测试 Agent' });
+    await new AgentProfileRepository(t.db).upsert({agentId:row.id,userManaged:{configuration_state:'ready'}});
     return row.id;
   }
 

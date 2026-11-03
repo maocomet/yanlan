@@ -26,6 +26,8 @@ export const SET_MY_AVATAR_TOOL_NAME = 'set_my_avatar';
 /** 内置 `list_avatar_gallery` 工具声明（OpenAI 兼容 parameters；list 无参数）。 */
 export const LIST_AVATAR_GALLERY_DECLARATION: RuntimeToolDeclaration = {
   name: LIST_AVATAR_GALLERY_TOOL_NAME,
+  // CC private bridge only auto-runs declarations that are explicitly read-only.
+  read_only_hint: true,
   description:
     '查看头像图库：返回当前 Agent 可选的头像资源列表（id / 名称 / 类型 / 大小 / 尺寸 / content_url），供 set_my_avatar 选择。',
   parameters: {
@@ -37,6 +39,8 @@ export const LIST_AVATAR_GALLERY_DECLARATION: RuntimeToolDeclaration = {
 /** 内置 `set_my_avatar` 工具声明（OpenAI 兼容 parameters；只接收 avatar_asset_id，**不接收 agent_id**）。 */
 export const SET_MY_AVATAR_DECLARATION: RuntimeToolDeclaration = {
   name: SET_MY_AVATAR_TOOL_NAME,
+  // A write operation; backend grants apply, without a per-call confirmation.
+  read_only_hint: false,
   description:
     '把当前 Agent 的头像设为图库中指定资源（只能修改调用者自己的头像；每次变更都会记录到头像变更历史）。',
   parameters: {

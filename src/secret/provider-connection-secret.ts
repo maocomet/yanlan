@@ -6,13 +6,18 @@ import {
 import { ulid } from '../types/ulid.js';
 import type { SecretStore } from './SecretStore.js';
 import {
+  normalizeProviderBaseUrl,
+  ProviderEndpointPolicyError,
+  type ProviderEndpointPolicy,
+} from '../provider-endpoint-policy.js';
+import {
   testProviderConnection,
   type ConnectionTestResult,
   type ConnectionTesterDeps,
 } from './connection-tester.js';
 
-/** provider_connection 支持的真实 Provider（schema CHECK：openrouter / glm）。 */
-export const PROVIDER_CONNECTION_PROVIDERS = ['openrouter', 'glm'] as const;
+/** provider_connection 支持的真实 Provider（schema CHECK：openrouter / glm / deepseek）。 */
+export const PROVIDER_CONNECTION_PROVIDERS = ['openrouter', 'glm', 'deepseek', 'openai-compatible', 'elevenlabs', 'fish-audio'] as const;
 export type ProviderConnectionProvider = (typeof PROVIDER_CONNECTION_PROVIDERS)[number];
 
 const PROVIDER_CONNECTION_STATUSES = ['untested', 'ok', 'error'] as const;
@@ -30,8 +35,15 @@ export interface ProviderConnectionCreateInput {
 /** 更新 provider 连接（管理操作：name / status / enabled，软下 enabled=0）。 */
 export interface ProviderConnectionUpdateInput {
   name?: string;
+  baseUrl?: string;
   status?: ProviderConnectionStatus;
   enabled?: boolean;
+}
+
+/** Safe management projection. Invalid historical endpoints are never copied into `row.baseUrl`. */
+export interface ManagedProviderConnection {
+  row: ProviderConnectionRow;
+  endpointValid: boolean;
 }
 
 /**
@@ -86,6 +98,43 @@ export class ProviderConnectionSecretService {
     private readonly testerDeps: ConnectionTesterDeps = {},
   ) {}
 
+  private endpointPolicy(): ProviderEndpointPolicy | undefined {
+    return this.testerDeps.endpointPolicy;
+  }
+
+  private normalizeConnection(row: ProviderConnectionRow): ProviderConnectionRow {
+    try {
+      return { ...row, baseUrl: normalizeProviderBaseUrl(row.provider, row.baseUrl, this.endpointPolicy()) };
+    } catch (err) {
+      if (!(err instanceof ProviderEndpointPolicyError)) throw err;
+      throw new AppError('provider_unconfigured', {
+        message: 'provider endpoint policy rejected stored configuration',
+        userMessage: 'Provider 连接地址不受支持，请重新创建官方连接',
+      });
+    }
+  }
+
+  private managementView(row: ProviderConnectionRow): ManagedProviderConnection {
+    try {
+      return { row: this.normalizeConnection(row), endpointValid: true };
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'provider_unconfigured') throw err;
+      return { row: { ...row, baseUrl: null }, endpointValid: false };
+    }
+  }
+
+  private normalizeBaseUrl(provider: string, baseUrl: string): string {
+    try {
+      return normalizeProviderBaseUrl(provider, baseUrl, this.endpointPolicy());
+    } catch (err) {
+      if (!(err instanceof ProviderEndpointPolicyError)) throw err;
+      throw new AppError('validation_error', {
+        message: 'base_url 必须是该 Provider 的官方地址',
+        userMessage: 'v0.2 仅支持 Provider 官方地址',
+      });
+    }
+  }
+
   /** 创建连接：加密落库（status='untested'，enabled 默认 1）；返回行（不含明文 Key）。 */
   async create(input: ProviderConnectionCreateInput): Promise<ProviderConnectionRow> {
     if (!PROVIDER_CONNECTION_PROVIDERS.includes(input.provider)) {
@@ -99,16 +148,15 @@ export class ProviderConnectionSecretService {
     if (name === '') {
       throw new AppError('validation_error', { message: 'name 不能为空' });
     }
-    const baseUrl = input.baseUrl?.trim() ?? '';
-    if (baseUrl !== '') {
-      try {
-        const u = new URL(baseUrl);
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-          throw new Error('protocol');
-        }
-      } catch {
-        throw new AppError('validation_error', { message: 'base_url 非法（需 http(s) URL）' });
-      }
+    let baseUrl: string;
+    try {
+      baseUrl = normalizeProviderBaseUrl(input.provider, input.baseUrl, this.endpointPolicy());
+    } catch (err) {
+      if (!(err instanceof ProviderEndpointPolicyError)) throw err;
+      throw new AppError('validation_error', {
+        message: 'base_url 必须是该 Provider 的官方地址',
+        userMessage: 'v0.2 仅支持 Provider 官方地址',
+      });
     }
     const ciphertext = await this.secretStore.encrypt(apiKey);
     const now = new Date();
@@ -118,7 +166,7 @@ export class ProviderConnectionSecretService {
       id: connectionId,
       provider: input.provider,
       name,
-      baseUrl: baseUrl === '' ? null : baseUrl,
+      baseUrl,
       apiKeyCiphertext: Buffer.from(ciphertext, 'utf8'),
       keyRef: keyRefFor(input.provider, connectionId),
       status: 'untested',
@@ -129,27 +177,52 @@ export class ProviderConnectionSecretService {
   }
 
   async findById(id: string): Promise<ProviderConnectionRow | undefined> {
-    return this.repo.findById(id);
+    const row = await this.repo.findById(id);
+    return row === undefined ? undefined : this.normalizeConnection(row);
   }
 
   async listAll(): Promise<ProviderConnectionRow[]> {
-    return this.repo.listAll();
+    return (await this.repo.listAll()).map((row) => this.normalizeConnection(row));
+  }
+
+  async findForManagement(id: string): Promise<ManagedProviderConnection | undefined> {
+    const row = await this.repo.findById(id);
+    return row === undefined ? undefined : this.managementView(row);
+  }
+
+  async listForManagement(): Promise<ManagedProviderConnection[]> {
+    return (await this.repo.listAll()).map((row) => this.managementView(row));
   }
 
   async listByProvider(provider: string): Promise<ProviderConnectionRow[]> {
-    return this.repo.listByProvider(provider);
+    return (await this.repo.listByProvider(provider)).map((row) => this.normalizeConnection(row));
   }
 
   async update(id: string, patch: ProviderConnectionUpdateInput): Promise<ProviderConnectionRow | undefined> {
+    return (await this.updateForManagement(id, patch))?.row;
+  }
+
+  /** Invalid historical rows may only be repaired to an official endpoint or disabled. */
+  async updateForManagement(
+    id: string,
+    patch: ProviderConnectionUpdateInput,
+  ): Promise<ManagedProviderConnection | undefined> {
+    const existingRaw = await this.repo.findById(id);
+    if (existingRaw === undefined) return undefined;
+    const existing = this.managementView(existingRaw);
     const upd: Partial<{
       name: string;
       status: ProviderConnectionStatus;
       enabled: number;
+      baseUrl: string;
     }> = {};
     if (patch.name !== undefined) {
       const name = patch.name.trim();
       if (name === '') throw new AppError('validation_error', { message: 'name 不能为空' });
       upd.name = name;
+    }
+    if (patch.baseUrl !== undefined) {
+      upd.baseUrl = this.normalizeBaseUrl(existingRaw.provider, patch.baseUrl);
     }
     if (patch.status !== undefined) {
       if (!PROVIDER_CONNECTION_STATUSES.includes(patch.status)) {
@@ -160,12 +233,28 @@ export class ProviderConnectionSecretService {
     if (patch.enabled !== undefined) {
       upd.enabled = patch.enabled ? 1 : 0;
     }
-    return this.repo.update(id, upd);
+    const repaired = upd.baseUrl !== undefined;
+    const disabling = patch.enabled === false;
+    if (patch.enabled === true && !existing.endpointValid && !repaired) {
+      throw new AppError('validation_error', {
+        message: '非法 Provider endpoint 不得重新启用',
+        userMessage: '请先修复为官方 Provider 地址再启用',
+      });
+    }
+    if (!existing.endpointValid && !repaired && !disabling) {
+      throw new AppError('validation_error', {
+        message: '历史 Provider endpoint 非法；仅允许修复为官方地址或禁用连接',
+        userMessage: '该 Provider 地址需要先修复或停用',
+      });
+    }
+    const updated = await this.repo.update(id, upd);
+    return updated === undefined ? undefined : this.managementView(updated);
   }
 
   /** 解密 api_key_ciphertext → 明文（仅供 runtime / 连接测试内部使用，不透出）。 */
   async getDecryptedApiKey(connection: ProviderConnectionRow): Promise<string> {
-    return this.secretStore.decrypt(connection.apiKeyCiphertext.toString('utf8'));
+    const safe = this.normalizeConnection(connection);
+    return this.secretStore.decrypt(safe.apiKeyCiphertext.toString('utf8'));
   }
 
   /**
@@ -210,7 +299,8 @@ export class ProviderConnectionSecretService {
   private async findConnectionByRef(ref: string): Promise<ProviderConnectionRow | undefined> {
     const parsed = parseKeyRef(ref);
     if (parsed === undefined) return undefined;
-    return this.repo.findById(parsed.connectionId);
+    const row = await this.repo.findById(parsed.connectionId);
+    return row === undefined ? undefined : this.normalizeConnection(row);
   }
 
   /**
@@ -220,7 +310,7 @@ export class ProviderConnectionSecretService {
   async testConnection(
     id: string,
   ): Promise<{ connection: ProviderConnectionRow; result: ConnectionTestResult }> {
-    const conn = await this.repo.findById(id);
+    const conn = await this.findById(id);
     if (conn === undefined) {
       throw new AppError('not_found', { message: `provider_connection not found: ${id}` });
     }
@@ -235,6 +325,6 @@ export class ProviderConnectionSecretService {
     // 不得把有效凭据标成 error；真实 Key 有效性由最小成本 chat completion 门禁证明。
     const updated =
       result.indeterminate === true ? conn : ((await this.repo.update(id, { status: result.status })) ?? conn);
-    return { connection: updated, result };
+    return { connection: this.normalizeConnection(updated), result };
   }
 }

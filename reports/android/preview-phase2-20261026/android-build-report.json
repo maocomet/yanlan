@@ -1,0 +1,11 @@
+{
+  "commit": "25cf9140e1b97873cb7e14d0324f1cd4973a650d",
+  "apk": "app-development-debug.apk",
+  "sha256": "2f20ba6032d1da7a7d5094b6708c9ec962c983a30c552921ba0aa1ff30a66446",
+  "certificate_sha256": "78e5038c3361abcab3abcece6041da7a8711386ff9e1c46eab878f9d5facbf6b",
+  "package": "package: name='im.maomao.yanlan.debug' versionCode='3' versionName='0.4.0-debug.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'",
+  "application_id": "im.maomao.yanlan.debug",
+  "version_code": 3,
+  "version_name": "0.4.0-debug.3",
+  "channel": "ordinary-debug-NOT-stable-preview"
+}

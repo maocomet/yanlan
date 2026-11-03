@@ -1,0 +1,85 @@
+{
+  "production_changed": true,
+  "own_worker_sha": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
+  "migration_count": 33,
+  "pending_migrations": [],
+  "quota": {
+    "endpoint_enabled": true,
+    "independent_auth_wired_to_production": true,
+    "separate_profile_probe_http": 200,
+    "separate_profile_probe_at": "2026-10-26T22:01:39Z",
+    "observed_windows": [
+      "five_hour",
+      "seven_day"
+    ],
+    "chat_credential_probe_http": 429,
+    "same_account": "user_confirmed; independent_profile_pin_retained; chat_profile_lacks_comparable_uuid",
+    "automatic_oauth_renewal": true,
+    "independent_access_token_expired_at_latest_check": false,
+    "automatic_renewal_mechanism": "bounded pinned official CLI in independent profile; timer not_due verified; first future due firing not yet observed",
+    "production_quota_available": true,
+    "real_backend_settings_route_available": true,
+    "browser_cookie_phone_acceptance_pending": true
+  },
+  "push": {
+    "production_enabled": true,
+    "production_project_configured": true,
+    "production_adc_path_configured": true,
+    "preview3_client_config_verified": true,
+    "mock_delivery_verified": true,
+    "real_fcm_accepted_verified": false,
+    "real_device_received_verified": false,
+    "real_system_displayed_verified": false,
+    "real_notification_opened_verified": false,
+    "root_private_credential_metadata_verified": true,
+    "production_credential_mounted": true,
+    "google_oauth_credential_accepted": true
+  },
+  "recovery": {
+    "fictional_database_dump_restore_verified": true,
+    "production_consistent_backup_this_round": true,
+    "production_restore_this_round_verified": true,
+    "fictional_restore_rechecked_20261027": true,
+    "production_files_hash_verified": 866,
+    "real_restored_upgrade_and_readonly_reupgrade_verified": true
+  },
+  "approval_required": [],
+  "dependency_security_update": {
+    "report": "security/assessment.md",
+    "production_findings": 0,
+    "all_high": 0,
+    "all_critical": 0,
+    "all_moderate_dev_findings": 6,
+    "production_changed": false,
+    "scope": "candidate root backend lockfile, not deployed modules or nested Android project",
+    "tested_sha": "a1910ded1998bdc5b8f218711bbdbefeb87f5f76",
+    "ci_run": 40417958386,
+    "ci_conclusion": "success",
+    "full_test_files": 168,
+    "full_tests_passed": 1665,
+    "remaining_conditions": []
+  },
+  "preparation_update": "final-release-preparation.md",
+  "deployment_update": "quota-unix-hotfix-20261027.md",
+  "manual_acceptance_pending": [
+    "preview3_device_registration",
+    "real_fcm_accepted",
+    "device_received_system_displayed_opened",
+    "future_automatic_due_renewal_observation"
+  ],
+  "latest_maintenance_ci": {
+    "run": 40443685717,
+    "sha": "3446c4d8abab6447957ede4568482530d913507b",
+    "conclusion": "success",
+    "python_safety_tests": 12,
+    "apk_built": false
+  },
+  "backend_sha": "60a4b0bfff0b8ba8ada1d51d2a2444545f4df1a2",
+  "frontend_sha": "101ca5d16d54ddeed537d4a85dd42e14b7d501e5",
+  "previous_release_update": "production-release-20261027.md",
+  "quota_unix_ci": {
+    "run": 40449219566,
+    "conclusion": "success",
+    "sha": "60a4b0bfff0b8ba8ada1d51d2a2444545f4df1a2"
+  }
+}

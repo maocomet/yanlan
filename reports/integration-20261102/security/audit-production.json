@@ -1,0 +1,216 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@google-cloud/firestore": {
+      "name": "@google-cloud/firestore",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@google-cloud/firestore-api"
+      ],
+      "effects": [
+        "firebase-admin"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore"
+      ],
+      "fixAvailable": false
+    },
+    "@google-cloud/firestore-api": {
+      "name": "@google-cloud/firestore-api",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "google-gax"
+      ],
+      "effects": [
+        "@google-cloud/firestore"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore-api"
+      ],
+      "fixAvailable": false
+    },
+    "firebase-admin": {
+      "name": "firebase-admin",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@google-cloud/firestore"
+      ],
+      "effects": [],
+      "range": "",
+      "nodes": [
+        "node_modules/firebase-admin"
+      ],
+      "fixAvailable": false
+    },
+    "gaxios": {
+      "name": "gaxios",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "rimraf"
+      ],
+      "effects": [
+        "gcp-metadata",
+        "google-auth-library"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore-api/node_modules/gaxios"
+      ],
+      "fixAvailable": false
+    },
+    "gcp-metadata": {
+      "name": "gcp-metadata",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "gaxios"
+      ],
+      "effects": [
+        "google-auth-library"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore-api/node_modules/gcp-metadata"
+      ],
+      "fixAvailable": false
+    },
+    "glob": {
+      "name": "glob",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1244013,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal",
+          "url": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-400"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=9.0.0 <=14.0.1"
+        },
+        "minimatch"
+      ],
+      "effects": [
+        "rimraf"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/glob"
+      ],
+      "fixAvailable": false
+    },
+    "google-auth-library": {
+      "name": "google-auth-library",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "gaxios",
+        "gcp-metadata"
+      ],
+      "effects": [
+        "google-gax"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore-api/node_modules/google-auth-library"
+      ],
+      "fixAvailable": false
+    },
+    "google-gax": {
+      "name": "google-gax",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "google-auth-library",
+        "rimraf"
+      ],
+      "effects": [
+        "@google-cloud/firestore-api"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/@google-cloud/firestore-api/node_modules/google-gax"
+      ],
+      "fixAvailable": false
+    },
+    "minimatch": {
+      "name": "minimatch",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1244012,
+          "name": "minimatch",
+          "dependency": "minimatch",
+          "title": "minimatch has potential denial of service via globparts amplification",
+          "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-405"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<11.0.1"
+        }
+      ],
+      "effects": [
+        "glob"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/glob/node_modules/minimatch"
+      ],
+      "fixAvailable": false
+    },
+    "rimraf": {
+      "name": "rimraf",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "glob"
+      ],
+      "effects": [
+        "gaxios",
+        "google-gax"
+      ],
+      "range": "",
+      "nodes": [
+        "node_modules/rimraf"
+      ],
+      "fixAvailable": false
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 10,
+      "high": 0,
+      "critical": 0,
+      "total": 10
+    },
+    "dependencies": {
+      "prod": 151,
+      "dev": 253,
+      "optional": 202,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 504
+    }
+  }
+}

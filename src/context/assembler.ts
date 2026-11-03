@@ -1,7 +1,17 @@
-import type { AgentProfileRepository } from '../repository/index.js';
-import type { NormalizedInputMessage } from '../runtime/types.js';
+import{filterEpochHistory,epochTriggerIds}from'../rotation/epoch.js';
+import{fitAttachmentMessages}from'./attachment-reference.js';
+import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository,ToolCallRepository,GenerationEventRepository} from '../repository/index.js';
+import type {DbClient} from '../db/db.js';
+import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
+import {
+  buildTriggerPartsByMessage,
+  loadTriggerAttachments,
+  validatePartsAgainstCapabilities,
+  downgradeUnsupportedParts,
+  type AttachmentPartsDeps,
+} from './attachment-parts.js';
 import { HistoryBuilder } from './history.js';
-import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext } from './truncation.js';
+import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext, estimateTokens,estimateMessageTokens } from './truncation.js';
 import { TriggerSelector } from './trigger-selector.js';
 import type { ContextAssembled, ContextAssembleInput } from './types.js';
 
@@ -27,57 +37,171 @@ import type { ContextAssembled, ContextAssembleInput } from './types.js';
 
 /** ContextAssembler 依赖（窄接口，可注入真实仓储或测试 fake）。 */
 export interface ContextAssemblerDeps {
+  client?:DbClient;
   agentProfile: Pick<AgentProfileRepository, 'getByAgent'>;
   triggerSelector: TriggerSelector;
   historyBuilder: HistoryBuilder;
+  /**
+   * Gate 4a：附件装载（Trigger 消息的 `message_attachment` → content parts）。
+   * 缺省未提供 → Trigger 无附件 parts（纯文本行为，与 v0.1 一致）。
+   */
+  attachmentParts?: AttachmentPartsDeps;
 }
 
 export class ContextAssembler {
   constructor(private readonly deps: ContextAssemblerDeps) {}
 
+  /** Bind all context reads to the same edit/create transaction. */
+  withClient(client:DbClient):ContextAssembler {
+    return new ContextAssembler({client,agentProfile:new AgentProfileRepository(client),
+      triggerSelector:new TriggerSelector({messages:new MessageRepository(client)}),
+      historyBuilder:new HistoryBuilder({client,toolCalls:new ToolCallRepository(client),events:new GenerationEventRepository(client),generations:new GenerationRepository(client),links:new GenerationMessageLinkRepository(client),attachmentLinks:new GenerationAttachmentLinkRepository(client)}),
+      ...(this.deps.attachmentParts ? {attachmentParts:{loadPlainText:this.deps.attachmentParts.loadPlainText,messageAttachments:new MessageAttachmentRepository(client),assets:new AttachmentAssetRepository(client),derivatives:new AttachmentDerivativeRepository(client)}} : {})});
+  }
   async assemble(input: ContextAssembleInput): Promise<ContextAssembled> {
     const profile = await this.deps.agentProfile.getByAgent(input.agentId);
     const systemPrompt = profile?.systemPrompt ?? '';
+    // 保守缺省：未知能力一律按不支持（附件本地快速失败，不向上游发请求，D4）。
+    const caps = input.attachmentCapabilities ?? { image: false, file: false, audio: false };
+    const model = input.model ?? 'unknown';
 
-    const triggers = await this.deps.triggerSelector.select(input.conversationId, input.triggerMessageIds);
+    const triggers = input.internalTrigger?[]:await this.deps.triggerSelector.select(input.conversationId, input.triggerMessageIds);
     const triggerIds = new Set(triggers.map((t) => t.id));
 
-    const rounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId);
+    // Gate 4a：Trigger 消息的附件（当前 `message_attachment` 状态 + 资源 + 派生）→ 有序 content parts。
+    // 缺省未注入 attachmentParts → 无附件（纯文本向后兼容）。buildPartForAttachment 内部已按资源
+    // 状态/模型能力抛 attachment_processing / attachment_invalid / attachment_too_large / unsupported_attachment。
+    let triggerPartsByMessage: Map<string, NormalizedContentPart[]> | undefined;
+    if (this.deps.attachmentParts !== undefined) {
+      const data = await loadTriggerAttachments(
+        this.deps.attachmentParts,
+        triggers.map((t) => t.id),
+        true, // Bounded, integrity-checked UTF-8 is text for both API and CLI.
+        (input.tokenBudget??DEFAULT_CONTEXT_TOKEN_BUDGET)*4,
+      );
+      triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
+    }
+
+    const completeRounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId,this.deps.client?await epochTriggerIds(this.deps.client,input.conversationId):undefined);
+    const rounds=this.deps.client?await filterEpochHistory(this.deps.client,input.conversationId,completeRounds):completeRounds;
+    // Recover old omitted text internally only, from the hash-verified original; no extra model tool.
+    if(this.deps.attachmentParts?.loadPlainText){
+      const parts=rounds.flatMap(r=>r.messages.flatMap(m=>m.parts??[])).filter((p):p is Extract<NormalizedContentPart,{type:'derived_text'}>=>p.type==='derived_text'&&!!p.metadata?.raw_file_reference);
+      const assets=parts.length?await this.deps.attachmentParts.assets.listByIds([...new Set(parts.map(p=>p.attachmentId))]):[];
+      for(const part of parts){if(part.type!=='derived_text')continue;const asset=assets.find(a=>a.id===part.attachmentId&&a.sha256===part.sha256);if(!asset)continue;
+        const text=await this.deps.attachmentParts.loadPlainText(asset,(input.tokenBudget??DEFAULT_CONTEXT_TOKEN_BUDGET)*4);
+        if(text&&!text.startsWith('[ATTACHMENT_REFERENCE ')){part.text=text;part.metadata={...part.metadata,raw_file_reference:false,content_omitted:false,restored_from_verified_original:true};}
+      }
+    }
 
     // 历史重建：按轮次因果序 + 排除本轮 Trigger + 按 message_id 去重（取因果最早）。
+    // Gate 4a：历史消息附件 parts 从 `generation_attachment_link.snapshot.content_part` 冻结重建
+    // （HistoryBuilder 已按 ordinal 归位），不被当前消息编辑 / 附件软删悄悄改写。
     const seen = new Set<string>();
     const historyRounds: NormalizedInputMessage[][] = [];
+    const interrupted=new Map<string,typeof rounds[number]['messages'][number]>();
     for (const round of rounds) {
+      const reused=round.messages.filter(m=>m.isTrigger&&triggerIds.has(m.messageId));
+      if(reused.length&&input.retainInterruptedTriggerHistory&&['failed','aborted'].includes(round.status??'')){
+        for(const old of reused){const current=triggers.find(t=>t.id===old.messageId);
+          if(current?.content===(old.sourceContent??old.content))interrupted.set(old.messageId,old);
+        }
+        continue;
+      }
+      if(input.excludeTriggerRounds&&reused.length)continue;
       const msgs: NormalizedInputMessage[] = [];
       for (const h of round.messages) {
         if (triggerIds.has(h.messageId)) continue;
         if (seen.has(h.messageId)) continue;
         seen.add(h.messageId);
-        msgs.push({ messageId: h.messageId, role: h.role, content: h.content, isTrigger: false });
+        msgs.push({
+          messageId: h.messageId,
+          role: h.role,
+          ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
+          ...(h.recallReferences?{recallReferences:h.recallReferences}:{}),
+          content: h.content,
+          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
+          isTrigger: false,
+        });
       }
       if (msgs.length > 0) historyRounds.push(msgs);
     }
 
-    const triggerMessages: NormalizedInputMessage[] = triggers.map((t) => ({
-      messageId: t.id,
-      role: 'user',
-      content: t.content,
-      isTrigger: true,
-    }));
+    const triggerMessages: NormalizedInputMessage[] = triggers.map((t) => {
+      const parts = triggerPartsByMessage?.get(t.id);
+      return {
+        messageId: t.id,
+        role: 'user',
+        content:interrupted.get(t.id)?.content??t.content,
+        ...(interrupted.get(t.id)?.historyAfter?{historyAfter:interrupted.get(t.id)!.historyAfter}:{}),
+        ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
+        isTrigger: true,
+      };
+    });
 
+    if(input.internalTrigger)triggerMessages.push(input.internalTrigger);
     const budget = input.tokenBudget ?? DEFAULT_CONTEXT_TOKEN_BUDGET;
+    const needsReferences=estimateTokens(systemPrompt)+[...historyRounds.flat(),...triggerMessages].reduce((n,m)=>n+estimateMessageTokens(m),0)>budget;
+    const fittedRounds=historyRounds.map(r=>fitAttachmentMessages(r,input.sourceGenerationId??'legacy',budget,needsReferences));
+    const fittedTriggers=fitAttachmentMessages(triggerMessages,input.sourceGenerationId??'legacy',budget,needsReferences);
     const { messages, droppedHistoryCount } = truncateContext({
       systemPrompt,
-      historyRounds,
-      triggers: triggerMessages,
+      historyRounds:fittedRounds,
+      triggers:fittedTriggers,
       tokenBudget: budget,
     });
+
+    // 发送前能力校验（§5.2）：最终 Model Context 全部 messages 的附件 parts 必须被模型接受。
+    // 历史消息的图片/文件/音频（冻结快照）在模型不支持时同样快速失败——绝不静默丢弃。
+    // 截断丢弃的历史不在上下文中，不参与校验（不会因丢弃项失败）。
+    for (const m of messages) {
+      if (m.parts !== undefined && m.parts.length > 0) {
+        validatePartsAgainstCapabilities(m.parts, caps, model);
+      }
+    }
 
     return {
       systemPrompt,
       messages,
       triggerMessageIds: triggers.map((t) => t.id),
       truncatedCount: droppedHistoryCount,
+      historyRounds:fittedRounds.filter(r=>r.some(m=>messages.includes(m))),
+      contextMetadata:{droppedRounds:fittedRounds.filter(r=>!r.some(m=>messages.includes(m))).length,retainedRounds:fittedRounds.filter(r=>r.some(m=>messages.includes(m))).length,compressedAttachments:messages.flatMap(m=>m.parts??[]).filter(p=>p.type==='derived_text'&&p.metadata?.content_omitted===true).length},
+    };
+  }
+
+  /**
+   * Gate 7 final ContextAssembler pass: fit an independent untrusted reference into the global
+   * context budget without weakening protected system+trigger semantics. Returned messages omit
+   * the synthetic reference because generation_message_link requires real message FKs; the exact
+   * fitted reference is frozen separately in runtime_snapshot and injected by lifecycle.
+   */
+  includeMemoryReference(
+    assembled: ContextAssembled,
+    referenceContent: string | undefined,
+    tokenBudget = DEFAULT_CONTEXT_TOKEN_BUDGET,
+  ): ContextAssembled & { memoryReference?: string; memoryContextTruncated: boolean } {
+    const needsReferences=estimateTokens(assembled.systemPrompt)+assembled.messages.reduce((n,m)=>n+estimateMessageTokens(m),0)>tokenBudget;
+    const refit=(m:NormalizedInputMessage[])=>fitAttachmentMessages(m,'legacy',tokenBudget,needsReferences);
+    const triggers = refit(assembled.messages.filter((m) => m.isTrigger === true));
+    const history = refit(assembled.messages.filter((m) => m.isTrigger !== true));
+    const syntheticId = 'memory-reference';
+    const grouped=assembled.historyRounds?.map(refit)??(history.length === 0 ? [] : [history]);
+    const fitted = truncateContext({
+      systemPrompt: assembled.systemPrompt,
+      historyRounds: grouped,
+      triggers,
+      ...(referenceContent?{reference:{messageId:syntheticId,role:'user' as const,content:referenceContent,isTrigger:false}}:{}),
+      tokenBudget,
+    });
+    return {
+      ...assembled,
+      messages: fitted.messages.filter((m) => m.messageId !== syntheticId),
+      truncatedCount: assembled.truncatedCount + fitted.droppedHistoryCount,
+      ...(fitted.reference !== undefined ? { memoryReference: fitted.reference.content } : {}),
+      memoryContextTruncated: fitted.referenceTruncated,
+      historyRounds:grouped.filter(r=>r.some(m=>fitted.messages.includes(m))),
+      contextMetadata:{droppedRounds:(assembled.contextMetadata?.droppedRounds??0)+grouped.filter(r=>!r.some(m=>fitted.messages.includes(m))).length,retainedRounds:grouped.filter(r=>r.some(m=>fitted.messages.includes(m))).length,compressedAttachments:fitted.messages.flatMap(m=>m.parts??[]).filter(p=>p.type==='derived_text'&&p.metadata?.content_omitted===true).length},
     };
   }
 }

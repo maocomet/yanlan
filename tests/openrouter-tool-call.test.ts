@@ -4,7 +4,7 @@
  * 覆盖（顺序书 §6.2 验收）：
  *  A. 工具循环闭环：tools 注入 → round1 流式 tool_calls 分片 → execute → tool 事件 →
  *     assistant+tool 消息回灌 → re-POST → round2 文本 → completed；事件序列完整；
- *  B. 循环上限（MAX_TOOL_ROUNDS=5）：模型持续请求工具 → 达上限停止工具、累积文本正常 completed；
+ *  B. 循环上限（MAX_TOOL_ROUNDS=12）：模型持续请求工具 → 达上限明确报错，保留部分文本与工具结果；
  *  C. 能力门禁关闭（req.tools 空）：不注入 tools 字段、单轮走 5.x 路径（零行为变化）；
  *  D. abort 贯通：工具执行期 signal 取消 → 不 re-POST → 唯一 generation.aborted；
  *  E. generate（stream:false）不注入 tools（5.x 行为保持）。
@@ -117,8 +117,9 @@ describe('6.2 · OpenRouter Runtime 工具循环（fake 端点）', () => {
     const completed = sink.payloads('message.completed')[0];
     expect(completed.content).toBe('让我查一下。北京今天晴，气温23°C。');
     // usage 取最后成功轮（OpenRouter 官方 cost）
-    expect(result.usage?.accuracy).toBe('official');
-    expect(result.usage?.costAmount).toBe(0.000123);
+    // This fixture omits the first tool round's usage: do not label a last-round subtotal as a complete official total.
+    expect(result.usage?.accuracy).toBe('unavailable');
+    expect(result.usage?.costAmount).toBeNull();
 
     // 两轮 POST：第一轮带 tools 声明；第二轮 messages 含 assistant tool_calls + tool 结果
     expect(mock.requests).toHaveLength(2);
@@ -144,7 +145,7 @@ describe('6.2 · OpenRouter Runtime 工具循环（fake 端点）', () => {
     expect(JSON.parse(toolMsg.content)).toMatchObject({ results: ['北京晴 23°C'] });
   });
 
-  it('B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、累积文本正常 completed（不静默丢弃）', async () => {
+  it('B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、明确 tool_round_limit，保留部分文本和已完成工具', async () => {
     mock = await startMock({ toolCallScenario: { preToolContent: '查', everyRound: true } });
     const rt = makeRuntime(mock.baseUrl);
     const sink = new CaptureSink();
@@ -153,11 +154,14 @@ describe('6.2 · OpenRouter Runtime 工具循环（fake 端点）', () => {
       toolExecutor: FAKE_TOOL,
     });
 
-    expect(result.status).toBe('completed');
-    expect(mock.requests).toHaveLength(MAX_TOOL_ROUNDS); // 恰好 5 轮，无第 6 次 POST
+    expect(result.status).toBe('error');
+    expect(result.error?.code).toBe('tool_round_limit');
+    expect(sink.payloads('generation.completed')).toHaveLength(0);
+    expect(sink.payloads('generation.error')).toHaveLength(1);
+    expect(mock.requests).toHaveLength(MAX_TOOL_ROUNDS); // 恰好12次模型响应，不再继续请求
     // 每轮 pre 文本累积
-    const completed = sink.payloads('message.completed')[0];
-    expect(completed.content).toBe('查'.repeat(MAX_TOOL_ROUNDS));
+    expect(sink.payloads('message.completed')).toHaveLength(0);
+    expect(sink.payloads('text.delta').map(p=>p.delta).join('')).toBe('查'.repeat(MAX_TOOL_ROUNDS));
     // 工具轮事件：第 1..MAX-1 轮执行工具（第 MAX 轮触顶不执行），故 tool 事件 = MAX-1
     expect(sink.payloads('tool.started')).toHaveLength(MAX_TOOL_ROUNDS - 1);
     expect(sink.payloads('tool.completed')).toHaveLength(MAX_TOOL_ROUNDS - 1);

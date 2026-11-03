@@ -1,0 +1,15 @@
+{
+  "build": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+  "checks": {
+    "health": 200,
+    "ready": 200,
+    "local_ui": 200,
+    "public_ui": 200,
+    "local_models": 200,
+    "public_models": 200,
+    "auth:/api/v1/agents": 401,
+    "auth:/api/v1/provider-connections": 401
+  },
+  "paid_calls": 0,
+  "production_test_writes": 0
+}

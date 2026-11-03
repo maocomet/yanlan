@@ -57,6 +57,7 @@ const AUTH = { authorization: 'Bearer test-token' };
 const OPENROUTER_KEY = 'sk-or-fake-key-generic-compat';
 
 /** 7.2 avatar 工具声明（resolveAgentTools 无条件注入；快照断言前缀）。 */
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
 const AVATAR_DECLS = [LIST_AVATAR_GALLERY_DECLARATION, SET_MY_AVATAR_DECLARATION];
 const KEY_B64 = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
@@ -109,7 +110,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -132,7 +133,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
 
   async function seedOpenRouter(agent: ActorRow, baseUrl: string): Promise<void> {
     const secretStore = new InMemorySecretStore(KEY_B64);
-    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore);
+    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({ provider: 'openrouter', name: fakeSlug('or'), baseUrl, apiKey: OPENROUTER_KEY });
     await new RuntimeConfigRepository(t.db).create({
       agentId: agent.id,
@@ -172,6 +173,7 @@ runIfDb('6.6 · MCP 通用兼容验证（fake MCP Server，本地 HTTP，不绑�
   function makeApp(opts: { mcpServerTestTimeoutMs?: number } = {}): ReturnType<typeof buildApp> {
     return buildApp({
       config: testConfig(),
+      providerEndpointPolicy: fixtureEndpoint,
       db: t.db,
       logger: false,
       bus: new GenerationEventBus(),

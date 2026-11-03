@@ -13,7 +13,7 @@
  * - `ToolExecContext`（5.0 桥的 execute 第二参）确认形状在 `src/runtime/types.ts`。
  *
  * 施工确认（2026-08-18 人工）：
- * - max_tool_rounds = 5（防死循环；§12 #3 默认候选 4 轮，人工最终确认 5）；
+ * - 历史max_tool_rounds = 5；当前普通API稳定性优化为12次模型响应/11批工具；
  * - normalized tool result 最大 8KB（§13 #6 摘要截断阈值，人工最终确认 8KB）；
  * - tool_call 保存形状 = arguments_json / result_json / normalized_result（6.1 持久化目标）。
  */
@@ -22,8 +22,8 @@
 export const TOOL_KINDS = ['builtin', 'mcp'] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
 
-/** 工具循环上限（人工确认 5 轮）：同一 Generation 内模型发起 tool call 的最大轮数。 */
-export const MAX_TOOL_ROUNDS = 5;
+/** 普通API模型响应上限12（最多执行11批工具）；维护任务独立24，不影响Claude P。 */
+export const MAX_TOOL_ROUNDS = 12;
 
 /** 单工具默认超时（ms）：§12 #2 候选 30s，本关先落默认（可经 executor 选项覆盖）。 */
 export const TOOL_TIMEOUT_DEFAULT_MS = 30_000;

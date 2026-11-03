@@ -61,6 +61,14 @@ export class GenerationAbortService {
    * 幂等中止。返回当前状态；找不到 Generation → 404。
    * 竞态：abort 与 complete/failed 并发时，CAS 只让一方胜出、终态唯一。
    */
+  /** Wakeup cancellation may be requested by another instance that already won terminal CAS. */
+  async cancelWakeup(generationId:string):Promise<void>{
+    const gen=await this.deps.generationRepo.findById(generationId);
+    if(!(gen?.runtimeSnapshot as {wakeup?:unknown}|undefined)?.wakeup)return;
+    await this.abort(generationId);
+    await this.cancelActiveRun(generationId);
+  }
+
   async abort(generationId: string): Promise<GenerationAbortResult> {
     const gen = await this.deps.generationRepo.findById(generationId);
     if (gen === undefined) {

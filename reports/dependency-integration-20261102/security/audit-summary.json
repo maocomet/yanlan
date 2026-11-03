@@ -1,0 +1,21 @@
+{
+  "observed_at": "2026-11-02T11:40:40.419Z",
+  "lock_sha256": "6cdeef4309889ba2f89bd92b16f07a5d1f65b659de6ed701a29e50297a36e74d",
+  "production": {
+    "info": 0,
+    "low": 0,
+    "moderate": 0,
+    "high": 0,
+    "critical": 0,
+    "total": 0
+  },
+  "all": {
+    "info": 0,
+    "low": 0,
+    "moderate": 17,
+    "high": 0,
+    "critical": 0,
+    "total": 17
+  },
+  "policy": "production total=0; all high=0 and critical=0; moderate dev findings remain visible; not a zero-risk assertion"
+}

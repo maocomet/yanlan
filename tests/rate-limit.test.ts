@@ -127,8 +127,8 @@ runIfDb('8.0 · rate limit HTTP 集成（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
+    await t?.pool.end();
   });
 
   function makeApp(

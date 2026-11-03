@@ -1,20 +1,46 @@
+import{conversationTitles}from'../chat/conversation-title.js';
+import { purgeConversation } from '../chat/conversation-purge.js';
+import { sql } from 'drizzle-orm';
+import { currentUserId } from './session-guard.js';
 import type { FastifyInstance } from 'fastify';
+import { readAgentConfigurationState } from '../agent/configuration-state.js';
 import { AppError } from '../errors/AppError.js';
-import { ActorRepository, ConversationRepository, MessageRepository } from '../repository/index.js';
+import {
+  ActorRepository,
+  AgentProfileRepository,
+  AttachmentAssetRepository,
+  ConversationRepository,
+  GenerationRepository,
+  MessageAttachmentRepository,
+  MessageRepository,
+} from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
+import type { TransactionManager } from '../db/db.js';
+import { CcSessionBindingRepository } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
 import { guardCursor, parseIntQuery, toConversationDto, toMessageDto } from './dto.js';
+import { loadAttachmentsByMessages } from './message.js';
 
 export interface ConversationRouteDeps {
   conversationRepo: ConversationRepository;
+  generationRepo?: GenerationRepository;
   messageRepo: MessageRepository;
   actorRepo: ActorRepository;
+  profileRepo: AgentProfileRepository;
+  /** v0.2 Gate 3b：会话详情 recent_messages 的 attachments 元数据装载。 */
+  messageAttachmentRepo: MessageAttachmentRepository;
+  assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：会话变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
+  tx?: TransactionManager;
+  ccSessionBindingRepo?: CcSessionBindingRepository;
 }
 
 /**
  * 会话 API（第三关 §5.2 / §5.6，顺序书 5.1 · Chat Core 输入侧）：
  * - POST 创建会话（幂等 201；不在空会话随意设置 last_message_at，由首条消息写入时同事务更新）；
  * - GET 游标列表（按 agent_id，newest-first，基于 `(last_message_at, id)`，第三关 §2.4）；
- * - GET :id 含最近 N 条消息（默认 20，上限 100）。
+ * - GET :id 含最近 N 条消息（默认 20，上限 100；每条携带 attachments 元数据数组）。
  */
 export function registerConversationRoutes(app: FastifyInstance, deps: ConversationRouteDeps): void {
   app.post(
@@ -29,26 +55,61 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
           properties: {
             agent_id: { type: 'string', minLength: 1 },
             title: { type: 'string', maxLength: 200 },
+            forked_from_conversation_id: { type: 'string', minLength: 1 },
           },
         },
       },
     },
     async (req, reply) => {
-      const body = req.body as { agent_id: string; title?: string };
+      const body = req.body as { agent_id: string; title?: string; forked_from_conversation_id?: string };
       const agent = await deps.actorRepo.findById(body.agent_id);
       if (agent === undefined) {
         throw new AppError('not_found', { message: `agent not found: ${body.agent_id}` });
       }
+      const profile = await deps.profileRepo.getByAgent(body.agent_id);
+      if (readAgentConfigurationState(profile?.userManaged) !== 'ready') {
+        throw new AppError('invalid_state', {
+          message: `agent configuration is pending: ${body.agent_id}`,
+          userMessage: '请先完成助手配置，再开始聊天',
+        });
+      }
       const now = new Date();
-      const row = await deps.conversationRepo.create({
-        id: ulid(),
-        agentId: body.agent_id,
-        title: body.title ?? null,
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
+      const id = ulid();
+      let forkSource: Awaited<ReturnType<CcSessionBindingRepository['findByConversation']>>;
+      if (body.forked_from_conversation_id !== undefined) {
+        if (deps.tx === undefined || deps.ccSessionBindingRepo === undefined) {
+          throw new AppError('provider_unconfigured', { message: 'CC conversation fork is not configured' });
+        }
+        const sourceConversation = await deps.conversationRepo.findById(body.forked_from_conversation_id);
+        if (sourceConversation === undefined || sourceConversation.agentId !== body.agent_id) {
+          throw new AppError('not_found', { message: 'fork source conversation not found for this agent' });
+        }
+        forkSource = await deps.ccSessionBindingRepo.findByConversation(body.forked_from_conversation_id);
+        if(sourceConversation.currentEpochId&&forkSource?.contextEpochId!==sourceConversation.currentEpochId)throw new AppError('invalid_state',{message:'源聊天已轮换，请先在源聊天发送消息建立新 Session，再分叉。'});
+        if (forkSource?.ccSessionId === null || forkSource?.ccSessionId === undefined) {
+          throw new AppError('invalid_state', { message: 'fork source has no captured CC session' });
+        }
+      }
+      if (!deps.tx) throw new AppError('provider_unconfigured', { message: 'transaction unavailable' });
+      const row = await deps.tx.tx(async client => {
+        // Serialize with assistant deletion, including its final visibility check.
+        await client.execute(sql`SELECT id FROM ai_actor WHERE id=${body.agent_id} FOR UPDATE`);
+        if (!await new ActorRepository(client).findById(body.agent_id))
+          throw new AppError('not_found', { message: 'agent not found' });
+        const created = await new ConversationRepository(client).create({
+          id, agentId: body.agent_id, title: body.title ?? null, status: 'active', createdAt: now, updatedAt: now,
+        });
+        if (body.forked_from_conversation_id !== undefined) {
+          await new CcSessionBindingRepository(client).upsert({
+            conversationId:id, ccSessionId:null, processId:null, configHash:forkSource!.configHash,
+            status:'new',activeGenerationId:null,forkedFromConversationId:body.forked_from_conversation_id,
+            forkedFromSessionId:forkSource!.ccSessionId!,lastSeenAt:now,createdAt:now,updatedAt:now,
+          });
+        }
+        return created;
       });
       req.idemResourceId = row.id;
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { conversation: toConversationDto(row) };
     },
@@ -68,7 +129,19 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       limit: parseIntQuery(query.limit, 50),
       cursor: query.cursor,
     });
-    return { conversations: page.items.map(toConversationDto), next_cursor: page.next_cursor };
+    const rows=deps.tx?await deps.tx.tx(client=>conversationTitles(client,currentUserId(req),page.items)):page.items;
+    return { conversations: rows.map(toConversationDto), next_cursor: page.next_cursor };
+  });
+
+  // Runtime-independent recovery: finding a run must never start or resume a CLI session.
+  app.get('/api/v1/conversations/:id/generation-state', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!await deps.conversationRepo.findById(id))
+      throw new AppError('not_found', { message: 'conversation not found' });
+    if (!deps.generationRepo) throw new AppError('internal_error', { message: 'generation recovery unavailable' });
+    const active = await deps.generationRepo.findActiveByConversation(id);
+    reply.header('Cache-Control', 'no-store');
+    return { active_generation: active && await deps.generationRepo.isPublic(active.id) ? { generation_id: active.id, status: active.status } : null };
   });
 
   app.get('/api/v1/conversations/:id', async (req) => {
@@ -84,11 +157,32 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       limit,
       includeDeleted: true,
     });
+    const attachments = await loadAttachmentsByMessages(deps, recent.items);
     return {
       conversation: toConversationDto(conv),
       // 最近 N 条按 conversation_seq 升序返回（客户端直接渲染），软删消息携带 deleted_at。
-      recent_messages: recent.items.slice().reverse().map(toMessageDto),
+      recent_messages: recent.items
+        .slice()
+        .reverse()
+        .map((m) => toMessageDto(m, attachments.get(m.id) ?? [])),
     };
+  });
+
+  // Explicit opt-in purge, separate from legacy soft delete. Never delete a running run.
+  app.delete('/api/v1/conversations/:id/permanent', {
+    schema: { body: { type: 'object', required: ['confirmation'], additionalProperties: false,
+      properties: { confirmation: { type: 'string', minLength: 1, maxLength: 128 } } } },
+  }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { confirmation } = req.body as { confirmation: string };
+    if (confirmation !== id) throw new AppError('validation_error', { message: 'conversation confirmation mismatch' });
+    const userId = currentUserId(req);
+    if (!userId) throw new AppError('session_invalid', { message: 'device session required' });
+    if (!deps.tx) throw new AppError('provider_unconfigured', { message: 'transaction unavailable' });
+    await deps.tx.tx(async client => {
+      await purgeConversation(client, id, userId, { requireArchived: true, requestId: req.id, ip: req.ip });
+    });
+    deps.syncNotifier?.bump();reply.code(204);return reply.send();
   });
 
   // 会话软删（第三关 §5.1 / 5.1 Review）：只置 deleted_at，不物理删除；
@@ -108,6 +202,7 @@ export function registerConversationRoutes(app: FastifyInstance, deps: Conversat
       return { conversation: toConversationDto(conv) }; // 幂等软删：已删返回当前状态
     }
     const deleted = await deps.conversationRepo.softDelete(id);
+    deps.syncNotifier?.bump();
     return { conversation: toConversationDto(deleted!) };
   });
 }

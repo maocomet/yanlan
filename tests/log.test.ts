@@ -103,3 +103,11 @@ describe('4.1 结构化日志与脱敏', () => {
     });
   });
 });
+
+describe('OAuth request privacy',()=>{
+  it('omits callback query credentials, arbitrary headers and bodies from request logs',()=>{
+    const out=captureLog('info',{req:{method:'GET',url:'/api/v1/mcp-oauth/callback?code=fixture-code&state=fixture-state',headers:{'x-private':'fixture-header'},body:{text:'fixture-private-body'}}});
+    expect(out).toContain('/api/v1/mcp-oauth/callback');
+    for(const value of ['fixture-code','fixture-state','fixture-header','fixture-private-body'])expect(out).not.toContain(value);
+  });
+});

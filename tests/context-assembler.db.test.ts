@@ -37,7 +37,7 @@ runIfDb('5.2 · ContextAssembler DB 集成（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function seedAgent(slug = fakeSlug('ag')): Promise<ActorRow> {

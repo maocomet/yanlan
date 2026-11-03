@@ -34,8 +34,14 @@ export interface GenerationRouteDeps {
   toolCallRepo?: ToolCallRepository;
 }
 
+/** Preserve the existing public persona field without exposing appended memory bodies. */
+function publicSystemPrompt(prompt: string, snapshot: GenerationCreateResult['runtimeSnapshot']): string {
+  const suffix=snapshot.memory_recall?.promptSections?.always;
+  return suffix&&prompt.endsWith(suffix)?prompt.slice(0,-suffix.length):prompt;
+}
+
 /** 创建结果 → 202 snake_case DTO（第三关 §6.1 响应契约）。 */
-function toGenerationCreatedDto(result: GenerationCreateResult) {
+export function toGenerationCreatedDto(result: GenerationCreateResult) {
   return {
     generation_id: result.generationId,
     status: result.status,
@@ -44,12 +50,45 @@ function toGenerationCreatedDto(result: GenerationCreateResult) {
       conversation_seq: t.conversationSeq,
       content: t.content,
     })),
-    runtime_snapshot: result.runtimeSnapshot,
-    system_prompt_snapshot: result.systemPromptSnapshot,
+    runtime_snapshot: toPublicRuntimeSnapshot(result.runtimeSnapshot),
+    system_prompt_snapshot: publicSystemPrompt(result.systemPromptSnapshot,result.runtimeSnapshot),
     context: {
-      system_prompt: result.context.systemPrompt,
+      system_prompt: publicSystemPrompt(result.context.systemPrompt,result.runtimeSnapshot),
       message_count: result.context.messageCount,
       assembled_by: result.context.assembledBy,
+    },
+  };
+}
+
+/** 召回正文只供后端执行/retry；前端只见审计 metadata/hash，避免同步面扩大记忆内容。 */
+function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapshot']): GenerationCreateResult['runtimeSnapshot'] {
+  const publicCc = snapshot.cc === undefined ? undefined : (() => {
+    const safe = { ...snapshot.cc };
+    delete safe.previousBinding;
+    delete safe.requestedSessionId;
+    delete safe.forkedFromSessionId;
+    return safe;
+  })();
+  const publicSnapshot = {
+    ...snapshot,
+    ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;delete safe.toolbox_catalog;return safe;})}),
+    ...(publicCc === undefined ? {} : { cc: publicCc }),
+  };
+  delete publicSnapshot.voice;
+  delete publicSnapshot.maintenance_task_id;
+  delete publicSnapshot.maintenance_part_id;
+  delete publicSnapshot.context_messages;
+  delete publicSnapshot.wakeup;
+  delete publicSnapshot.retry_tool_context;
+  if (snapshot.memory_recall === undefined) return publicSnapshot;
+  const safeMemory = { ...snapshot.memory_recall };
+  delete safeMemory.renderedReference;
+  delete safeMemory.promptSections;
+  return {
+    ...publicSnapshot,
+    memory_recall: {
+      ...safeMemory,
+      items: snapshot.memory_recall.items.map(item => ({ id:item.id, contentHash:item.contentHash,truncated:item.truncated, content: '[redacted]' })),
     },
   };
 }
@@ -96,18 +135,20 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
               maxItems: 100,
               items: { type: 'string', minLength: 1 },
             },
+            manual_memory_query: { type: 'string', minLength: 1, maxLength: 2000 },
           },
         },
       },
     },
     async (req, reply) => {
       const { conversation_id } = req.params as { conversation_id: string };
-      const body = req.body as { message_ids?: string[] } | null;
+      const body = req.body as { message_ids?: string[]; manual_memory_query?: string } | null;
       let result: GenerationCreateResult;
       try {
         result = await deps.createService.create({
           conversationId: conversation_id,
           triggerMessageIds: body?.message_ids,
+          manualMemoryQuery: body?.manual_memory_query,
         });
       } catch (err) {
         // 5.3 Review：Context budget 超限为 Chat/Context domain error，在 Generation API 层
@@ -215,11 +256,11 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
       generation: {
         generation_id: gen.id,
         status: gen.status,
-        runtime_snapshot: gen.runtimeSnapshot,
-        system_prompt_snapshot: gen.systemPromptSnapshot,
+        runtime_snapshot: toPublicRuntimeSnapshot(gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
+        system_prompt_snapshot: publicSystemPrompt(gen.systemPromptSnapshot,gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
         trigger_messages,
         context: {
-          system_prompt: gen.systemPromptSnapshot,
+          system_prompt: publicSystemPrompt(gen.systemPromptSnapshot,gen.runtimeSnapshot as GenerationCreateResult['runtimeSnapshot']),
           message_count: inputLinks.length,
           assembled_by: 'ContextAssembler',
         },

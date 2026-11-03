@@ -1,0 +1,25 @@
+{
+  "head": "6f299aa6efaac860ef5798907459b23437b46e5e",
+  "github_merge_sha": "59b21d4b2a007d3b5fa7e464cb858518035e42c6",
+  "comprehensive_ci": "https://github.com/maocomet/yanlan/actions/runs/41439213941",
+  "overall": "failure",
+  "dependency_security": "success",
+  "production_advisories": 0,
+  "dev_moderate": 17,
+  "high": 0,
+  "critical": 0,
+  "business_files": 182,
+  "business_tests_passed": 1824,
+  "static_build_migrations_restore_permissions": "success",
+  "existing_chat_rotation_skills_wakeup_diagnostics_splash_browser": "success",
+  "failure": "Reading viewport check sampled geometry before visualViewport resize was reflected in reading-height; no product code change",
+  "skipped_remote_steps": [
+    "TTS browser after reading failure",
+    "Android assets/bridge browser steps"
+  ],
+  "android_ci": "https://github.com/maocomet/yanlan/actions/runs/41439213925",
+  "android_debug": "success",
+  "fixed_test_local_reading_checks": 62,
+  "local_tts_checks": 29,
+  "real_models_or_fcm_sent": false
+}

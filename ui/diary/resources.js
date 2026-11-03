@@ -1,0 +1,428 @@
+/* Diary-native shared resource pages. Transport and permissions remain in /api/v1. */
+(() => {
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const enc = encodeURIComponent;
+  const field = (label, name, value = "", type = "text") =>
+    `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}" ${type === "password" ? 'autocomplete="new-password"' : ""} required></label>`;
+  function context(root, host) {
+    const { api, ui } = host;
+    let busy = false;
+    const status = () => root.querySelector("[data-resource-status]");
+    function bind(el, event, fn) {
+      el?.addEventListener(event, async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (busy) return;
+        busy = true;
+        const controls = [
+          ...root.querySelectorAll("button,input,select"),
+        ].filter((n) => !n.disabled);
+        // Read form values before disabling controls (FormData omits disabled inputs).
+        const data = el.tagName === "FORM" ? new FormData(el) : null;
+        controls.forEach((n) => (n.disabled = true));
+        if (status()) status().textContent = "正在处理…";
+        try {
+          const message = await fn(e, data);
+          if (root.isConnected && status())
+            status().textContent =
+              typeof message === "string" ? message : "已保存到服务器";
+        } catch (error) {
+          if (root.isConnected && status())
+            status().textContent = error.message;
+          ui.notice(error.message);
+        } finally {
+          busy = false;
+          controls.forEach((n) => {
+            if (n.isConnected) n.disabled = false;
+          });
+        }
+      });
+    }
+    function toggle(item, path, name = "enabled") {
+      const input = root.querySelector(`[name="${name}"]`);
+      input.addEventListener("change", async (e) => {
+        e.stopPropagation();
+        const wanted = input.checked;
+        if (busy) {
+          input.checked = item.enabled;
+          window.YanlanPencilSwitch.sync(input);
+          return;
+        }
+        if (
+          !wanted &&
+          !confirm("全局停用会影响使用这个连接的所有伙伴，继续吗？")
+        ) {
+          input.checked = item.enabled;
+          window.YanlanPencilSwitch.sync(input);
+          return;
+        }
+        busy = true;
+        input.disabled = true;
+        const note = input
+          .closest(".pencil-switch")
+          ?.querySelector(".switch-save-status");
+        if (note) note.textContent = "保存中…";
+        try {
+          await api(path, { method: "PATCH", body: { enabled: wanted } });
+          item.enabled = wanted;
+          const oauthButton = root.querySelector("[data-mcp-oauth]");if (oauthButton) { root.dispatchEvent(new Event("mcp-enabled")); }
+          if (note) note.textContent = "已保存到服务器";
+        } catch (error) {
+          input.checked = item.enabled;
+          if (note) note.textContent = "未保存";
+          ui.notice(error.message);
+        } finally {
+          busy = false;
+          input.disabled = false;
+          window.YanlanPencilSwitch.sync(input);
+        }
+      });
+      window.YanlanPencilSwitch.enhance(root);
+    }
+    return { bind, toggle };
+  }
+  const scope =
+    '<p class="fineprint">全局共享连接 · 伙伴使用权限请到伙伴设置中管理。</p>';
+  const status =
+    '<p class="inline-status" role="status" data-resource-status></p>';
+  async function provider(root, item, host) {
+    const { api } = host;
+    const path = "/provider-connections/" + enc(item._raw.id);
+    if(['elevenlabs','fish-audio'].includes(item.kind)){
+      const pref=(await api('/me/preferences')).preferences;
+      root.innerHTML=`<form class="form" data-edit-provider>${field("名称","name",item.name)}${field("Base URL","url",item.url,"url")}<div data-tts-model></div><button class="primary">保存连接</button></form><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled?'checked':''}></label>${status}`;
+      const models=item.kind==='elevenlabs'?[['eleven_multilingual_v2','Multilingual v2'],['eleven_flash_v2_5','Flash v2.5'],['eleven_turbo_v2_5','Turbo v2.5'],['eleven_v3','Eleven v3'],['eleven_v4','Eleven v4'],['eleven_v4_turbo','Eleven v4 Turbo']]:[['s2.1-pro','S2.1 Pro'],['s2.1-pro-free','S2.1 Pro Free'],['s2-pro','S2 Pro'],['drama-3','Drama 3'],['s1','S1（旧版）']];
+      const model=window.YanlanSettings.choice(root.querySelector('[data-tts-model]'),'启用模型',models,pref?.data?.tts_models?.[item._raw.id]||models[0][0]);
+      let preferences=pref;
+      const c=context(root,host);c.toggle(item,path);c.bind(root.querySelector('form'),'submit',async(_,fd)=>{
+        await api(path,{method:'PATCH',body:{name:String(fd.get('name')),base_url:String(fd.get('url'))}});
+        try{const saved=await api('/me/preferences',{method:'PUT',body:{version:preferences?.version,data:{tts_models:{[item._raw.id]:model.value}},merge:true}});preferences=saved.preferences;}catch(error){preferences=(await api('/me/preferences')).preferences;throw error;}
+      });return;
+    }
+    if (item.id.startsWith("e:")) {
+      root.innerHTML = '<div data-model-list></div><section class="subscription-quota" aria-label="Claude 订阅额度"><div class="quota-heading"><span>订阅额度 · 已用</span><button type="button" data-quota-refresh>刷新</button></div><div data-quota-rows></div><p class="fineprint" role="status" aria-live="polite" data-quota-status>正在读取额度…</p></section>';
+      const rows = root.querySelector("[data-quota-rows]"),
+        note = root.querySelector("[data-quota-status]"),
+        refresh = root.querySelector("[data-quota-refresh]");
+      function renderQuota(quota = {}) {
+        rows.replaceChildren();
+        const labels = [["seven_day", "周额度"], ["five_hour", "5 小时额度"]];
+        for(const w of quota.windows || []) { const k=w.kind||w.id;if(/^seven_day_(opus|sonnet|oauth_apps)$/.test(k))labels.push([k,k==='seven_day_opus'?'Opus 周额度':k==='seven_day_sonnet'?'Sonnet 周额度':'OAuth 应用周额度']); }
+        for (const [kind, label] of labels) {
+          const w = quota.supported === true && Array.isArray(quota.windows)
+            ? quota.windows.find((v) => v.kind === kind || v.id === kind) : null;
+          const raw = w?.usedPercentage;
+          const valid = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100;
+          const row = document.createElement("div");row.className = "quota-row";
+          const heading = document.createElement("div");heading.className = "quota-label";
+          const title = document.createElement("span");title.textContent = label;
+          const value = document.createElement("span");value.textContent = valid ? `${Math.round(raw * 10) / 10}%` : "暂不可用";
+          heading.append(title, value);row.append(heading);
+          const bar = document.createElement("div");bar.className = "quota-track";
+          if (valid) {
+            bar.setAttribute("role", "progressbar");bar.setAttribute("aria-label", label + "已用");
+            bar.setAttribute("aria-valuemin", "0");bar.setAttribute("aria-valuemax", "100");bar.setAttribute("aria-valuenow", String(raw));
+            const fill = document.createElement("span");fill.style.width = raw + "%";bar.append(fill);
+          } else { bar.classList.add("quota-unknown");bar.setAttribute("aria-label", label + "暂不可用"); }
+          row.append(bar);
+          const reset = new Date(w?.resetsAt || "");
+          if (Number.isFinite(reset.getTime())) { const t = document.createElement("small");t.textContent = "重置于 " + reset.toLocaleString();row.append(t); }
+          rows.append(row);
+        }
+      }
+      renderQuota();
+      async function loadQuota() {
+        refresh.disabled = true;note.textContent = "正在读取额度…";
+        try {
+          const { quota } = await api("/external-runtimes/" + enc(item._raw.id) + "/quota");
+          if (!root.isConnected) return;
+          renderQuota(quota);
+          const stamp = new Date(quota?.observedAt || "");
+          note.textContent = quota?.supported && quota?.available !== false
+            ? (quota.stale ? "上次记录 · 当前读取失败" : "最近更新") + (Number.isFinite(stamp.getTime()) ? " " + stamp.toLocaleString() : "")
+            : ["usage_unauthorized","quota_reauthentication_required"].includes(quota?.reason) ? "额度授权已失效或缺少权限，需要重新授权" : quota?.reason === "endpoint_disabled" ? "额度服务尚未启用" : "暂时无法读取订阅额度";
+        } catch { if (root.isConnected) note.textContent = "额度读取失败，可稍后重试"; }
+        finally { refresh.disabled = false; }
+      }
+      refresh.addEventListener("click", loadQuota);
+      const pending = loadQuota();
+      await host.loadModels(item);
+      if (root.isConnected)
+        root.querySelector("[data-model-list]").innerHTML =
+          item.models.map((m) => `<div class="resource-model"><span>${esc(m.name)}</span><small>${esc(m.id)} · ${esc(m.status || "未验证")}</small></div>`).join("") || '<p class="muted">此连接没有可枚举的模型目录。</p>';
+      await pending;
+      return;
+    }
+    root.innerHTML =
+      scope +
+      `<form class="form" data-edit-provider>${field("名称", "name", item.name)}${field("Base URL", "url", item.url, "url")}<button class="primary">保存连接</button></form><div data-provider-enabled><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled ? "checked" : ""}></label></div><p class="fineprint">API Key 由服务器加密保存，不回显。更换 Key 请添加新连接，历史快照仍保留原凭据版本。</p><div class="actions"><button type="button" data-models>读取模型列表</button><button type="button" data-test>连接测试</button>${item.kind === "openai-compatible" ? '<button type="button" data-manual>手动添加模型</button>' : ""}</div><div data-model-list></div>${status}`;
+    const { bind, toggle } = context(root, host);
+    toggle(item, path);
+    bind(
+      root.querySelector("[data-edit-provider]"),
+      "submit",
+      async (_, fd) => {
+        const name = String(fd.get("name")).trim(),
+          base_url = String(fd.get("url")).trim();
+        await api(path, { method: "PATCH", body: { name, base_url } });
+        item.name = name;
+        item.url = base_url;
+      },
+    );
+    bind(root.querySelector("[data-test]"), "click", async () => {
+      const result = await api(path + "/test", { method: "POST" });
+      return "连接测试状态：" + (result.test?.status || "未返回状态");
+    });
+    bind(root.querySelector("[data-models]"), "click", async () => {
+      const result = await api(path + "/models:refresh", { method: "POST" });
+      if (!root.isConnected) return;
+      root.querySelector("[data-model-list]").innerHTML =
+        (result.models || [])
+          .map(
+            (m) =>
+              `<div class="resource-model"><span>${esc(m.display_name || m.model || m.id)}</span><small>${esc(m.model || m.id)} · ${m.available === false ? "不可用" : "聊天可用性待验证"}</small></div>`,
+          )
+          .join("") || '<p class="muted">未返回模型，可手动填写。</p>';
+      return result.refresh_error
+        ? "上游刷新失败，当前显示缓存目录"
+        : "目录已读取；模型聊天可用性待验证";
+    });
+    root.querySelector("[data-manual]")?.addEventListener("click", () => {
+      const list = root.querySelector("[data-model-list]");
+      list.innerHTML = `<form class="form" data-manual-model>${field("实际模型 ID", "model")}${field("显示名称", "display_name")}<label class="switch">供应商支持工具调用<input name="supports_tools" type="checkbox"></label><label class="switch">供应商支持图片<input name="image" type="checkbox"></label><button class="primary">保存模型</button></form>`;
+      // Capability switches describe this unsaved model and submit with that model only.
+      list.addEventListener("change", (e) => e.stopPropagation());
+      window.YanlanPencilSwitch.enhance(list);
+      bind(list.querySelector("form"), "submit", async (_, fd) => {
+        await api(path + "/models/manual", {
+          method: "POST",
+          body: {
+            model: String(fd.get("model")).trim(),
+            display_name: String(fd.get("display_name")).trim(),
+            supports_tools: fd.has("supports_tools"),
+            input_modalities: fd.has("image") ? ["text", "image"] : ["text"],
+          },
+        });
+        list.textContent = "模型已保存，实际可用性仍待聊天验证。";
+      });
+    });
+  }
+  const oauthStarting = new Set(), oauthTimers = new Map();
+  async function authorize(item, host) {
+    if (oauthStarting.has(item.id)) return;
+    clearInterval(oauthTimers.get(item.id));oauthTimers.delete(item.id);
+    const popup = window.open("about:blank", "_blank");
+    if (!popup) { host.ui.notice("请允许打开认证网页后重试");return; }
+    popup.opener = null;oauthStarting.add(item.id);
+    try {
+      const path = "/mcp-servers/" + enc(item.id);
+      if (item._raw.auth_type !== "oauth") {
+        await host.api(path + "/oauth/configure", { method: "POST", body: {} });
+        item._raw.auth_type = "oauth";
+      }
+      const result = await host.api(path + "/oauth/start", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
+      const url = new URL(result.authorization.url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("认证地址无效");
+      popup.location.replace(url.href);
+      host.ui.notice("请在认证网页完成授权，然后返回檐岚");
+      const began = Date.now();let reading = false;
+      const timer = setInterval(async () => {
+        const row = [...document.querySelectorAll("[data-mcp-row]")].find(row => row.dataset.mcpRow === item.id);
+        if (!row || Date.now() - began > 10 * 60 * 1000) { clearInterval(timer);oauthTimers.delete(item.id);return; }
+        if (document.hidden || reading) return;reading = true;
+        try {
+          const state = await host.api(path + "/oauth/status");
+          if (state.authorization?.connected) {
+            clearInterval(timer);oauthTimers.delete(item.id);item._raw.needs_authorization = false;
+            paintMcpAuth(row, { state: "oauth", authenticated: true });
+            host.ui.notice("OAuth 认证已完成；可以测试连接");
+          }
+        } catch { clearInterval(timer);oauthTimers.delete(item.id); } finally { reading = false; }
+      }, 2000);oauthTimers.set(item.id, timer);
+    } catch (error) { popup.close();host.ui.notice(error.message); } finally { oauthStarting.delete(item.id); }
+  }
+  const oauthDiscoveryCache = new Map();
+  function paintMcpAuth(row, state) {
+    const button = row.querySelector("[data-mcp-oauth]"), toggle = row.querySelector("[data-mcp-toggle]"), note = row.querySelector("[data-oauth-discovery]"), retry = row.querySelector("[data-mcp-check]");
+    if (!button) return;
+    const ready = state.state === "none" || state.state === "manual" || state.authenticated;
+    toggle.hidden = !(ready || (state.state === "unknown" && state.keep_switch !== false));button.hidden = state.state !== "oauth" || !!state.authenticated;
+    button.disabled = state.can_authorize === false;button.textContent = "OAuth 认证";
+    note.textContent = ready || (state.state === "oauth" && state.can_authorize !== false) ? "" : state.message || "认证状态未确认";
+    retry.hidden = ready || (state.state === "oauth" && state.can_authorize !== false);
+  }
+  async function checkOAuth(row, item, host, force = false) {
+    const button = row.querySelector("[data-mcp-oauth]"), note = row.querySelector("[data-oauth-discovery]");
+    if (!button || row.dataset.oauthChecking === "true") return;
+    row.dataset.oauthChecking = "true";
+    const key = item.id + "|" + item.url;
+    try {
+      if (item._raw.auth_type === "oauth") {
+        const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/status");
+        if (!row.isConnected) return;
+        item._raw.needs_authorization = !result.authorization?.connected;
+        paintMcpAuth(row, { state: "oauth", authenticated: !!result.authorization?.connected, can_authorize: result.authorization?.can_authorize, message: "需管理员一次性配置檐岚回调地址" });
+        return;
+      }
+      note.textContent = "检查认证…";
+      let cached = oauthDiscoveryCache.get(key);
+      if (force || !cached || Date.now() - cached.at > 60000) {
+        const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/discover", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
+        cached = { at: Date.now(), data: result.discovery };
+        if (oauthDiscoveryCache.size >= 100) oauthDiscoveryCache.delete(oauthDiscoveryCache.keys().next().value);
+        oauthDiscoveryCache.set(key, cached);
+      }
+      if (row.isConnected) paintMcpAuth(row, cached.data);
+    } catch {
+      if (row.isConnected) paintMcpAuth(row, { state: "unknown", keep_switch: item._raw.auth_type !== "oauth", message: "认证状态未确认，连接设置未改变" });
+    } finally { row.dataset.oauthChecking = "false"; }
+  }
+  function servers(root, items, host) {
+    const pending = [];
+    for (const row of root.querySelectorAll("[data-mcp-row]")) {
+      const item = items.find(s => s.id === row.dataset.mcpRow);
+      const { toggle } = context(row, host);
+      toggle(item, "/mcp-servers/" + enc(item.id));
+      row.querySelector("[data-mcp-oauth]")?.addEventListener("click", () => void authorize(item, host));
+      row.querySelector("[data-mcp-check]")?.addEventListener("click", () => void checkOAuth(row, item, host, true));
+      row.addEventListener("mcp-enabled", () => void checkOAuth(row, item, host, true));
+      pending.push(() => row.isConnected && checkOAuth(row, item, host));
+    }
+    // At most two metadata checks at a time; leaving this page stops starting more.
+    const work = async () => { while (pending.length && root.isConnected) await pending.shift()(); };
+    void work();void work();
+    const statusTimer = setInterval(() => {
+      if (!root.isConnected) { clearInterval(statusTimer);return; }
+      if (document.hidden) return;
+      for (const row of root.querySelectorAll("[data-mcp-row]")) {
+        const item = items.find(s => s.id === row.dataset.mcpRow);
+        if (item?._raw.auth_type === "oauth") void checkOAuth(row, item, host);
+      }
+    }, 30000);
+  }
+  async function server(root, item, host) {
+    const { api } = host, path = "/mcp-servers/" + enc(item.id);
+    root.innerHTML = `<form class="form" data-edit-mcp data-header-editor>${field("名称", "name", item.name)}${field("服务器 URL", "url", item.url, "url")}<fieldset disabled data-header-fields><div data-rows></div><button class="quiet" type="button" data-add>＋ 添加请求头</button></fieldset><p class="inline-status" data-header-status role="status"></p><button class="quiet" type="button" data-retry-headers hidden>重试读取请求头</button><button class="primary" type="submit">保存连接</button></form><button type="button" class="mcp-test-button" data-test aria-label="测试连接">测试连接</button><p class="inline-status mcp-test-error" role="status" data-test-error></p>${status}`;
+    const { bind } = context(root, host), rows = root.querySelector("[data-rows]"), fields = root.querySelector("[data-header-fields]"), note = root.querySelector("[data-header-status]"), retry = root.querySelector("[data-retry-headers]");
+    let loaded = false;
+    const add = (h = {}) => {
+      const row = document.createElement("div");row.className = "header-pair";row.dataset.configured = String(!!h.configured);row.dataset.originalName = h.name || "";
+      row.innerHTML = field("Header Name", "header-name", h.name) + `<label>Header Value<input name="header-value" type="password" autocomplete="new-password" placeholder="${h.configured ? "已保存；留空保留原值" : "输入请求头值"}"></label><button type="button" class="quiet" data-remove>移除</button>`;
+      row.querySelector("[name=header-name]").required = false;
+      row.querySelector("[data-remove]").onclick = () => row.remove();rows.append(row);
+    };
+    async function loadHeaders() {
+      fields.disabled = true;retry.hidden = true;
+      try {
+        const data = await api(path + "/headers");if (!root.isConnected) return;
+        rows.replaceChildren();(data.headers?.length ? data.headers : [{}]).forEach(add);loaded = true;fields.disabled = false;note.textContent = "";
+      } catch (error) { loaded = false;note.textContent = "请求头未读取：" + error.message;retry.hidden = false; }
+    }
+    retry.onclick = () => void loadHeaders();root.querySelector("[data-add]").onclick = () => add();
+    bind(root.querySelector("form"), "submit", async (_, fd) => {
+      if (!loaded) throw new Error("请求头尚未读取，请重试，避免覆盖已有配置");
+      const headers = [...rows.children].map(row => {
+        const name = row.querySelector("[name=header-name]").value.trim(), value = row.querySelector("[name=header-value]").value;
+        if (!name && !value && row.dataset.configured !== "true") return null;
+        if (!value && name.toLowerCase() !== row.dataset.originalName.toLowerCase() && row.dataset.configured === "true") throw new Error("修改请求头名称后，需要重新填写它的值");
+        return { name, ...(value || row.dataset.configured !== "true" ? { value } : {}) };
+      }).filter(Boolean);
+      oauthDiscoveryCache.delete(item.id + "|" + item.url);
+      try { await api(path + "/headers", { method: "PUT", body: { headers } }); }
+      finally { rows.querySelectorAll("[name=header-value]").forEach(input => input.value = ""); }
+      try {
+        await api(path, { method: "PATCH", body: { name: String(fd.get("name")).trim(), url: String(fd.get("url")).trim() } });
+      } catch { await loadHeaders();throw new Error("请求头已保存；名称或 URL 未保存，请检查后重试"); }
+      item.name = String(fd.get("name")).trim();item.url = String(fd.get("url")).trim();await loadHeaders();return "连接已保存";
+    });
+    const test = root.querySelector("[data-test]"), errorLine = root.querySelector("[data-test-error]");let testing = false, timer;
+    test.onclick = async () => {
+      if (testing) return;testing = true;const controls = [...root.querySelectorAll("input,button")].filter(n=>!n.disabled);controls.forEach(n=>n.disabled=true);test.disabled = true;clearTimeout(timer);test.textContent = "测试中…";errorLine.textContent = "";
+      try {
+        const result = await api(path + "/test", { method: "POST" });
+        if (result.test?.status !== "connected") throw new Error(result.test?.detail || "MCP initialize 未完成");
+        try { const refreshed = await api(path + "/tools/refresh", { method: "POST" });if (refreshed.refresh?.status === "error") throw new Error("tool discovery failed"); }
+        catch { errorLine.textContent = "连接成功，但工具目录尚未刷新；请稍后重试测试连接"; }
+        test.textContent = "✓";test.setAttribute("aria-label", "测试连接成功");
+      } catch (error) {
+        test.textContent = "×";test.setAttribute("aria-label", "测试连接失败");
+        errorLine.textContent = String(error.message).replace(/(Bearer\s+)[^\s,;]+/gi, "$1[已隐藏]").replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)[^\s,;&]+/gi,"$1[已隐藏]").slice(0, 240);
+      } finally {
+        testing = false;controls.forEach(n=>{if(n.isConnected)n.disabled=false;});test.disabled = false;
+        timer = setTimeout(() => { if (root.isConnected) { test.textContent = "测试连接";test.setAttribute("aria-label", "测试连接");errorLine.textContent = ""; } }, 5000);
+      }
+    };
+    await loadHeaders();
+  }
+  async function storage(root, host) {
+    const bytes = n => Number(n) >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : Number(n) >= 1048576 ? (n / 1048576).toFixed(2) + " MiB" : (n / 1024).toFixed(1) + " KiB";
+    root.innerHTML = '<p data-storage-summary role="status">正在读取…</p><p class="fineprint">云端附件用量，不含头像与本机缓存。聊天或生成快照仍使用的文件暂受保护；删除对应聊天后可清理。删除只影响选中的附件。</p><button class="quiet" data-storage-refresh>刷新</button><div data-storage-files></div><button class="quiet" data-storage-more hidden>更多文件</button>';
+    const list=root.querySelector('[data-storage-files]'), summary=root.querySelector('[data-storage-summary]'), more=root.querySelector('[data-storage-more]');let cursor=null,busy=false;
+    async function load(append=false) {
+      if(busy)return;busy=true;more.disabled=true;
+      try {
+        const data=await host.api('/attachments/storage'+(append&&cursor?'?cursor='+enc(cursor):''));if(!root.isConnected)return;
+        summary.textContent='已用 '+bytes(data.storage.used_bytes)+' / '+bytes(data.storage.total_bytes)+' · 单文件 '+bytes(data.storage.max_file_bytes);
+        if(!append)list.replaceChildren();
+        for(const file of data.files){
+          const row=document.createElement('div');row.className='storage-file row';row.dataset.file=file.id;
+          const unavailable = file.referenced ? '使用中' : file.status==='delete_pending' ? '清理中' : '暂不可删';
+          row.innerHTML='<div class="row-body"><strong>'+esc(file.original_name || '未命名附件')+'</strong><small>'+esc(bytes(file.size_bytes))+' · '+esc(file.referenced?'请先删除引用它的聊天':file.status==='ready'?'未被聊天引用':file.status==='delete_pending'?'清理中':file.status)+'</small></div><button type="button" class="quiet danger" data-storage-delete '+(file.can_delete?'':'disabled')+'>'+esc(file.can_delete?'删除':unavailable)+'</button>';
+          row.querySelector('button').onclick=async()=>{
+            const button=row.querySelector('button');if(button.disabled)return;button.disabled=true;button.textContent='删除中…';
+            try{await host.api('/attachments/'+enc(file.id),{method:'DELETE'});await load();}
+            catch(error){host.ui.notice(error.message);button.disabled=false;button.textContent='删除';}
+          };list.append(row);
+        }
+        if(!list.children.length)list.innerHTML='<p class="zero">还没有附件，小屋很轻。</p>';
+        cursor=data.storage.next_cursor;more.hidden=!cursor;
+      }catch(error){if(root.isConnected)summary.textContent='读取失败：'+error.message;}
+      finally{busy=false;more.disabled=false;}
+    }
+    root.querySelector('[data-storage-refresh]').onclick=()=>void load();more.onclick=()=>void load(true);await load();
+  }
+  async function functionModels(root,{api,ui}){
+    let data=await api('/function-models');
+    root.innerHTML='<details class="paper-fold"><summary>工具搜索模型</summary><div class="paper-fold-body" data-selector></div></details>';
+    const body=root.querySelector('[data-selector]');
+    let connection=data.selection?.connection_id||'',model=data.selection?.model||'',pending=Promise.resolve(),serial=0;
+    const providers=window.YanlanSettings.choice(body,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],connection);
+    const modelRoot=document.createElement('div');body.append(modelRoot);
+    function autoSave(){
+      const selection=connection&&model?{connection_id:connection,model}:null,revision=++serial;
+      pending=pending.then(async()=>{
+        root.setAttribute('aria-busy','true');
+        try{data=await api('/function-models',{method:'PUT',body:{selection,version:data.version}});}
+        catch(e){
+          ui.notice(e.message);
+          try{data=await api('/function-models');}catch{/* Preserve last confirmed state if offline. */}
+          if(revision===serial&&root.isConnected){connection=data.selection?.connection_id||'';model=data.selection?.model||'';providers.value=connection;renderModels();}
+        }finally{root.removeAttribute('aria-busy');}
+      });
+    }
+    function renderModels(){
+      modelRoot.replaceChildren();const items=data.connections.find(c=>c.id===connection)?.models||[];
+      const models=window.YanlanSettings.choice(modelRoot,'模型',[['','未选择'],...items.map(m=>[m.id,m.name])],model);
+      models.addEventListener('change',()=>{model=models.value;if(!model){connection='';providers.value='';renderModels();}autoSave();});
+    }
+    providers.addEventListener('change',()=>{connection=providers.value;model='';renderModels();if(!connection)autoSave();});renderModels();
+    let stt=await api('/function-models/stt');const future=window.YanlanSettings.fold(root,'语音转文字模型');
+    const label=document.createElement('p');label.className='fineprint';label.textContent='仅保存配置，语音识别尚未接线';future.append(label);
+    const cp=window.YanlanSettings.choice(future,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],stt.selection?.connection_id||'');const mr=document.createElement('div');future.append(mr);let save=Promise.resolve();
+    function sttModels(){mr.replaceChildren();const m=window.YanlanSettings.choice(mr,'模型',[['','未选择'],...(data.connections.find(c=>c.id===cp.value)?.models||[]).map(m=>[m.id,m.name])],stt.selection?.model||'');m.onchange=()=>{const selection=cp.value&&m.value?{connection_id:cp.value,model:m.value}:null;save=save.then(async()=>{try{stt=await api('/function-models/stt',{method:'PUT',body:{selection,version:stt.version}});}catch(e){ui.notice(e.message);stt=await api('/function-models/stt');cp.value=stt.selection?.connection_id||'';sttModels();}});};}
+    cp.onchange=()=>{sttModels();};sttModels();
+
+  }
+  window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels };
+})();

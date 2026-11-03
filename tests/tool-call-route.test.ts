@@ -51,7 +51,7 @@ runIfDb('6.1 · Tool call 读取 API（chat_backend_test）', () => {
     convId = (await new ConversationRepository(t.db).create({ agentId: actor.id, title: '会话' })).id;
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function seedGenWithToolCall(result: unknown = { url: 'https://example.com' }) {

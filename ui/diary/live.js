@@ -1,0 +1,2373 @@
+/* Real-backend transport for the diary renderer. No demo records or browser-held credentials. */
+(() => {
+  "use strict";
+  const diag = window.YanlanDiagnostics;
+  const enc = encodeURIComponent;
+  const esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+  const state = {
+    version: 1,
+    last: "",
+    partners: [],
+    conversations: [],
+    providers: [],
+    servers: [],
+    avatars: [],
+    memories: [],
+    people: [],
+    drafts: {},
+    profile: { name: "猫猫" },
+    reduced: false,
+  };
+  const localCatalog = [];
+  let ui,
+    authenticated = false,
+    refreshPromise = null,
+    preferences = null,
+    serial = Promise.resolve(),
+    preferenceSerial = Promise.resolve(),
+    nameTimer,
+    nameTask = null,
+    attempts = new Map();
+  let sessionEpoch = 0,
+    remembered = "";
+  const flows = new Map(),
+    uploads = new Map();
+  const pendingKey = "yanlan.diary.live.pending.v1";
+  function saveAttempt() {
+    // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
+    // If storage is unavailable, refuse the write rather than lose retry identity.
+    const pending={version:2,attempts:[...attempts.values()]};
+    if (window.YanlanNative) {void window.YanlanNative.pending(attempts.size?pending:null).catch(report);return;}
+    if(attempts.size)sessionStorage.setItem(pendingKey,JSON.stringify(pending));
+    else sessionStorage.removeItem(pendingKey);
+  }
+  function restoreAttempts(saved) {
+    const list=saved?.version===2&&Array.isArray(saved.attempts)?saved.attempts:[saved];
+    for(const item of list)if(item&&typeof item.cid==='string'&&typeof item.messageKey==='string'&&typeof item.generationKey==='string'&&Array.isArray(item.attachment_ids))attempts.set(item.cid,item);
+  }
+  const terminal = new Set(["completed", "aborted", "failed", "cancelled"]);
+  const knownErrors = {
+    validation_error: "输入未通过后端校验",
+    version_conflict: "设置已被其他页面更新，请重新读取",
+    forbidden: "当前操作没有权限",
+    invalid_state: "当前配置或会话状态不允许此操作",
+    provider_unconfigured: "请先完成连接与模型配置",
+    generation_in_progress: "这个会话已有回复正在生成，请先恢复它",
+    rate_limit: "操作太频繁，请稍后再试",
+    provider_overloaded: "模型服务或 Worker 当前容量已满，请稍后再试；不是其他聊天未完成",
+    session_invalid: "请重新登录",
+    authentication_error: "账号或密码不正确",
+  };
+  function report(e) {
+    ui?.notice(e.message || "操作未完成，请重试");
+  }
+  let usageTracker, lastTurnUI;
+  const turns = new Map();
+  function privateClear() {
+    window.YanlanNewMessages?.reset();
+    window.YanlanStatus?.set("offline");
+    usageTracker?.stop();
+    lastTurnUI?.clear();
+    window.YanlanRecallPanels?.clearPrivateState();
+    turns.clear();
+    authenticated = false;
+    window.YanlanReading?.clearPrivateState();
+    window.YanlanVoice?.clear();
+    sessionEpoch++;
+    preferences = null;
+    remembered = "";
+    sessionStorage.removeItem("yanlan.diary.live.drafts.v1");
+    for (const f of flows.values()) f.controller?.abort();
+    flows.clear();
+    uploads.clear();
+    attempts.clear();
+    sessionStorage.removeItem(pendingKey);
+    nameTask = null;
+    clearTimeout(nameTimer);
+    window.YanlanV03?.clearPrivateState();
+    window.YanlanReading?.close();
+    window.YanlanMemoryScene?.clearPrivateState();
+    for (const key of [
+      "partners",
+      "conversations",
+      "providers",
+      "servers",
+      "avatars",
+      "memories",
+      "people",
+    ])
+      state[key].length = 0;
+    state.drafts = {};
+    state.profile = { name: "猫猫" };
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  }
+  async function request(path, options = {}, retry = true, observationTrace) {
+    if (!path.startsWith("/") || path.startsWith("//"))
+      throw new Error("接口路径无效");
+    const headers = new Headers(options.headers || {});
+    headers.set("Accept", "application/json");
+    let body = options.body;
+    if (body !== undefined && !(body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(body);
+    }
+    const method = (options.method || "GET").toUpperCase();
+    const reading = method === "GET" || method === "HEAD";
+    const signal = options.signal || AbortSignal.timeout(
+      reading || path === "/auth/login" || path === "/auth/refresh" ? 20000 : 30000,
+    );
+    const observation = diag?.begin(path, method, { retry: retry ? 0 : 1, trace: observationTrace });
+    let response, data;
+    try {
+      response = await fetch("/api/v1" + path, {
+        ...options,
+        signal,
+        body,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+      });
+      // A body interrupted after HTTP headers is a failed request too. Never
+      // turn it into an empty object and mistakenly report a successful save.
+      const text = response.status === 204 ? "" : await response.text();
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        if (response.ok) {
+          const error = new Error("服务器返回了无法识别的内容，请重新打开页面；保存结果需要核对");
+          error.code = "invalid_api_response";
+          throw error;
+        }
+        data = {};
+      }
+    } catch (cause) {
+      window.YanlanStatus?.set("offline");
+      if (cause.code === "invalid_api_response") { diag?.end(observation, { failed: true, status: response?.status, code: cause.code });throw cause; }
+      const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
+      const error = new Error(reading
+        ? timedOut ? "读取超时，服务器未及时响应；请重试打开" : "读取时网络连接中断，请重试打开"
+        : timedOut ? "提交超时，保存结果尚未确认；请先核对，不要重复提交" : "提交时网络连接中断，保存结果尚未确认；请先核对，不要重复提交");
+      diag?.end(observation, { failed: true, timeout: timedOut, cancelled: cause.name === "AbortError" && options.signal?.aborted, code: timedOut ? "network_timeout" : "network_interrupted", source:"frontend" });
+      error.code = timedOut ? "network_timeout" : "network_interrupted";
+      error.outcomeUnknown = !reading;
+      throw error;
+    }
+    diag?.end(observation, { status: response.status, requestId: data?.error?.request_id || response.headers.get("x-request-id"), code: data?.error?.code, diagnostic:data?.error?.diagnostic, databaseCode: data?.error?.technical_details?.code, source:"backend", generationId: data?.generation?.generation_id });
+    if (!response.ok && /\/(mcp-servers|agents)\/.+\/(tools|tool-catalog|test)/.test(path)) diag?.event("mcp.failed", { severity: "error", category: "mcp", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
+    if (!response.ok && /\/(attachments|avatar-assets)(\/|$)/.test(path)) diag?.event("file.failed", { severity: "error", category: "file", trace: observation?.trace, status: response.status, code:data?.error?.code, source:"backend", path });
+    if (response.ok && /^\/mcp-servers\/[^/]+\/(test|tools\/refresh)$/.test(path) &&
+        (data.test?.status === "error" || data.test?.status === "failed" || data.refresh?.status === "error"))
+      diag?.event("mcp.failed",{category:"mcp",severity:"error",source:"backend",code:"mcp_error",status:response.status,path,requestId:response.headers.get("x-request-id"),trace:observation?.trace});
+    if (response.status === 401 && retry && !path.startsWith("/auth/")) {
+      refreshPromise ??= request(
+        "/auth/refresh",
+        { method: "POST", body: {} },
+        false,
+      )
+        .then(
+          () => true,
+          (error) => {
+            // Refresh transport failures and 429/5xx do not prove that the
+            // session expired. Keep the current screen, drafts and pending send.
+            if (error.status === 401) return false;
+            throw error;
+          },
+        )
+        .finally(() => (refreshPromise = null));
+      if (await refreshPromise) return request(path, options, false, observation?.trace);
+      if (authenticated) {
+        privateClear();
+        void loginScreen().then(() => location.reload());
+      }
+      throw new Error("登录已失效，请重新登录");
+    }
+    if (!response.ok) {
+      const error = data.error || {};
+      const e = new Error(
+        error.user_message ||
+          knownErrors[error.code] ||
+          `请求未完成（${response.status}）`,
+      );
+      e.code = error.code;
+      e.status = response.status;
+      e.requestId = error.request_id;
+      throw e;
+    }
+    if(authenticated&&!window.YanlanNative)window.YanlanStatus?.set("connected");
+    return data;
+  }
+  const api = request;
+  async function all(path, key) {
+    let out = [],
+      cursor = null;
+    const seen = new Set();
+    do {
+      const r = await api(
+        path +
+          (path.includes("?") ? "&" : "?") +
+          "limit=100" +
+          (cursor ? "&cursor=" + enc(cursor) : ""),
+      );
+      out.push(...(r[key] || []));
+      cursor = r.next_cursor || null;
+      if (cursor && seen.has(cursor))
+        throw new Error("分页游标重复，请稍后重试");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return out;
+  }
+  function queue(fn) {
+    const epoch = sessionEpoch;
+    const task = serial
+      .catch(() => {})
+      .then(async () => {
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        const result = await fn();
+        if (epoch !== sessionEpoch) throw new Error("旧会话已结束");
+        return result;
+      });
+    serial = task;
+    return task;
+  }
+  async function savePreferences(patch) {
+    const epoch = sessionEpoch;
+    // Passive UI preferences must not occupy the queue awaited by navigation.
+    const task = preferenceSerial.catch(() => {}).then(async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        const current = (await api("/me/preferences")).preferences;
+        if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+        if (current && (!Number.isSafeInteger(current.version) || current.version < 1))
+          throw new Error("设置版本读取失败，请重新连接小屋");
+        try {
+          const result = await api("/me/preferences", {
+            method: "PUT",
+            signal: AbortSignal.timeout(20000),
+            headers: current ? { "If-Match": `"v${current.version}"` } : {},
+            // The API officially accepts a body version as well as If-Match.
+            // Preserve CAS even when an intermediary strips conditional headers.
+            body: { data: { diary_v1: patch }, merge: true,
+              ...(current ? { version: current.version } : {}),
+            },
+          });
+          if (epoch !== sessionEpoch) throw new Error("旧会话操作已取消");
+          preferences = result.preferences;
+          return preferences;
+        } catch (error) {
+          // Only a definite version conflict is safe to re-read and merge.
+          // Do not automatically replay timeouts or unknown write outcomes.
+          if (error.code !== "version_conflict" || attempt === 2) throw error;
+        }
+      }
+    });
+    preferenceSerial = task;
+    return task;
+  }
+  function prefs() {
+    return preferences?.data?.diary_v1 || {};
+  }
+  async function loginScreen() {
+    document.body.dataset.auth = "login";
+    const root = document.getElementById("app");
+    return new Promise((resolve) => {
+      root.innerHTML =
+        '<main class="page login-page"><h1>回到小屋</h1><p>登录你的檐岚小屋</p><form class="form" id="live-login"><label>账号<span class="sketch-field"><input name="username" autocomplete="username" required></span></label><label>云端密码<span class="sketch-field"><input type="password" name="password" autocomplete="current-password" required></span></label><button class="primary">登录</button><p role="alert" data-login-error></p></form><p class="fineprint">登录后继续与伙伴的聊天。</p></main>';
+      window.YanlanSplash?.ready('请登录小屋');
+      root.querySelector("form").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target,
+          button = f.querySelector("button");
+        if (button.disabled) return;
+        button.disabled = true;
+        f.querySelector("[data-login-error]").textContent = "";
+        try {
+          await api(
+            "/auth/login",
+            {
+              method: "POST",
+              body: {
+                username: f.elements.username.value.trim(),
+                password: f.elements.password.value,
+              },
+            },
+            false,
+          );
+          authenticated = true;
+          document.body.dataset.auth = "ready";
+          resolve();
+        } catch (error) {
+          f.querySelector("[data-login-error]").textContent = error.message;
+        } finally {
+          f.elements.password.value = "";
+          button.disabled = false;
+        }
+      };
+    });
+  }
+  function setProviders(connections, externals) {
+    state.providers = [
+      ...(connections.provider_connections || []).map((r) => ({
+        id: "p:" + r.id,
+        name: r.name,
+        kind: r.provider,
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+      ...(externals.external_runtimes || []).map((r) => ({
+        id: "e:" + r.id,
+        name: r.name,
+        kind:
+          r.capabilities?.adapter === "claude-code"
+            ? "Claude Code"
+            : "external",
+        url: r.base_url || "",
+        enabled: !!r.enabled,
+        models: [],
+        _raw: r,
+      })),
+    ];
+  }
+  function setServers(servers) {
+    state.servers = (servers.mcp_servers || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      enabled: !!s.enabled,
+      tools: [],
+      _raw: s,
+    }));
+  }
+  async function loadResources() {
+    const epoch = sessionEpoch;
+    const [agents, connections, externals, servers, avatars, me, pref] =
+      await Promise.all([
+        all("/agents", "agents"),
+        api("/provider-connections"),
+        api("/external-runtimes"),
+        api("/mcp-servers"),
+        all("/avatar-assets", "avatar_assets"),
+        api("/me/avatar"),
+        api("/me/preferences"),
+      ]);
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    preferences = pref.preferences;
+    state.profile = {
+      name: prefs().profile?.name || "猫猫",
+      avatar: me.avatar?.avatar_asset_id,
+    };
+    state.reduced = !!prefs().reduced;
+    state.sparkEnabled = prefs().sparkEnabled !== false;
+    state.fontSize =
+      Number.isInteger(prefs().fontSize) &&
+      prefs().fontSize >= 1 &&
+      prefs().fontSize <= 100
+        ? prefs().fontSize
+        : 16;
+    state.partnerMode = prefs().partnerMode || "single";
+    state.homeShortcut = prefs().homeShortcut || "chat";
+    state.avatars = avatars.map((a) => ({
+      id: a.id,
+      label: a.original_name || "头像",
+      src: "/api/v1/avatar-assets/" + enc(a.id) + "/content",
+    }));
+    setProviders(connections, externals);
+    setServers(servers);
+    state.partners = agents
+      .filter((a) => a.status === "active")
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        emoji: a.name.slice(0, 1),
+        about: "",
+        prompt: "",
+        model: "尚未配置",
+        tools: {},
+        servers: {},
+        _agent: a,
+      }));
+    for (const p of state.partners) {
+      // Independent reads: one network round trip rather than two per partner.
+      // Keep partners sequential because the shared server catalog is populated here.
+      await Promise.all([loadPartner(p.id), loadConversations(p.id)]);
+    }
+    state.last =
+      prefs().last && state.conversations.some((c) => c.id === prefs().last)
+        ? prefs().last
+        : state.conversations[0]?.id || "";
+  }
+  async function loadPartner(id) {
+    const epoch = sessionEpoch;
+    const p = state.partners.find((p) => p.id === id);
+    if (!p) return;
+    const base = "/agents/" + enc(id);
+    const [d, catalog, settings, links, avatar, functionModels] = await Promise.all([
+      api(base),
+      api(base + "/tool-catalog"),
+      api(base + "/settings"),
+      api(base + "/mcp-links"),
+      api(base + "/avatar"),
+      api("/function-models"),
+    ]);
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    const r = d.runtime_config,
+      provider =
+        r &&
+        state.providers.find(
+          (c) =>
+            c.id ===
+            (r.provider_connection_id
+              ? "p:" + r.provider_connection_id
+              : "e:" + r.external_runtime_config_id),
+        );
+    Object.assign(p, {
+      name: d.agent.name,
+      emoji: d.profile?.avatar_emoji || d.agent.name.slice(0, 1),
+      avatar: avatar.avatar?.avatar_asset_id,
+      prompt: d.profile?.system_prompt || "",
+      about: d.profile?.about || "",
+      temperature: r?.params?.temperature,
+      model: r?.model || "尚未配置",
+      modelId: r?.model || "",
+      connection: provider?.name || "尚未选择",
+      connectionId: provider?.id || "",
+      memory: settings.settings.memory === "managed",
+      tools: {},
+      servers: {},
+      localGroups: {},
+      _agent: d.agent,
+      _runtime: r,
+      _profile: d.profile,
+      _settings: settings.settings,
+      _toolboxReady:!!functionModels.selection,
+      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name)))&&!!functionModels.selection)])),
+      _catalog: catalog.tools || [],
+    });
+    for (const t of p._catalog)
+      p.tools[t.name] = settings.settings.tools[t.name] !== false;
+    for (const s of state.servers) {
+      const tools = p._catalog.filter(
+        (t) => t.kind === "mcp" && t.server_id === s.id,
+      );
+      s.tools = tools.map((t) => ({
+        id: t.name,
+        name: t.name,
+        available: t.available,
+        reason: t.unavailable_reason,
+      }));
+      p.servers[s.id] = {
+        on: (links.mcp_links || []).some(
+          (l) => l.mcp_server_id === s.id && !!l.enabled,
+        ),
+      };
+      for (const t of tools)
+        p.servers[s.id][t.name] = settings.settings.tools[t.name] !== false;
+    }
+    const locals = p._catalog.filter(
+      (t) => t.kind === "builtin",
+    );
+    p._locals = locals;
+    const names={list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
+    const groups=[];
+    for(const t of locals){
+      const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      let group=groups.find(g=>g.id===key);
+      if(!group){group={id:key,name:key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
+      group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
+    }
+    groups.sort((a,b)=>(a.id==="reading"?1:0)-(b.id==="reading"?1:0));
+    p._localCatalog=groups;
+    for(const group of groups){group.available=group.tools.some(t=>t.available!==false);p.localGroups[group.id]={on:group.tools.some(t=>t.available!==false&&p.tools[t.id])};}
+    if(ui?.route().pid===id)localCatalog.splice(0,localCatalog.length,...groups);
+    return p;
+  }
+  function mapMessage(m) {
+    return {
+      id: m.id,
+      role: m.role,
+      text: m.content || "",
+      thought: m.reasoning || "",
+      readingSummary:m.source_event?.kind==='reading_summary'?m.source_event:null,
+      readingInvitation:m.source_event?.kind==='reading_invitation'?m.source_event:null,
+      wakeup: m.source_event?.kind==='wakeup_trigger'?m.source_event:null,
+      usage: m.usage,
+      createdAt: m.created_at || null,
+      generationId: m.generation_id,
+      attachments: m.attachments || [],
+      voiceSegments:m.voice_segments,
+      seq: m.conversation_seq,
+    };
+  }
+  function mapConversation(c, old) {
+    const meta = prefs().conversations?.[c.id] || {};
+    return {
+      ...old,
+      id: c.id,
+      partner: c.agent_id,
+      title: meta.title || c.title || "新的一页",
+      archived: typeof meta.archived === "boolean" ? meta.archived : c.status === "archived",
+      lastOpenedAt: meta.opened_at,
+      messages: old?.messages || [],
+      _raw: c,
+    };
+  }
+  async function loadConversations(id) {
+    const epoch = sessionEpoch;
+    const rows = await all(
+      "/conversations?agent_id=" + enc(id),
+      "conversations",
+    );
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    const mapped = rows
+      .filter((c) => !c.deleted_at)
+      .map((c) =>
+        mapConversation(
+          c,
+          state.conversations.find((old) => old.id === c.id),
+        ),
+      );
+    state.conversations = state.conversations
+      .filter((c) => c.partner !== id)
+      .concat(mapped);
+  }
+  async function loadChat(cid) {
+    const epoch = sessionEpoch;
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c) return;
+    const rows = await all(
+      "/conversations/" + enc(cid) + "/messages",
+      "messages",
+    );
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    const partner = state.partners.find((p) => p.id === c.partner);
+    let turn = { supported: false, hidden_message_ids: [] };
+    if (partner?._runtime?.runtime_type !== "external") {
+      try {
+        turn = await api("/conversations/" + enc(cid) + "/last-turn");
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+    if (epoch !== sessionEpoch || !authenticated)
+      throw new Error("旧会话读取已取消");
+    turns.set(cid, turn);
+    const hidden = new Set(turn.hidden_message_ids || []);
+    c.messages = rows
+      .filter((m) => !m.deleted_at && !hidden.has(m.id))
+      .sort((a, b) => a.conversation_seq - b.conversation_seq)
+      .map(mapMessage);
+    const recovery = await api("/conversations/" + enc(cid) + "/generation-state");
+    if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+    const active = recovery.active_generation || turn.versions?.find(
+      (v) =>
+        v.generation_id === turn.selected_generation_id &&
+        ["pending", "running", "streaming"].includes(v.status),
+    );
+    if (active && !flows.has(cid)) {
+      const f = {
+        cid,
+        id: active.generation_id,
+        lastSeq: 0,
+        phase: "running",
+        reading: false,
+      };
+      flows.set(cid, f);
+      if (ui) {
+        if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id, phase: f.phase });
+        void follow(f).catch(report);
+      }
+    }
+  }
+  async function loadModels(r) {
+    if (!r || !r.enabled) return;
+    let rows;
+    if (r.kind === "Claude Code")
+      rows = (await api("/claude-code/models")).models || [];
+    else if (r.kind === "external") rows = [];
+    else
+      rows = await all(
+        "/provider-connections/" + enc(r._raw.id) + "/models",
+        "models",
+      );
+    r.models = rows.map((m) => ({
+      id: m.id || m.model,
+      name: m.display_name || m.model || m.id,
+      status:
+        m.availability === "unverified"
+          ? "未验证"
+          : m.available === false
+            ? "不可用"
+            : m.availability || "",
+      available: m.available !== false,
+      raw: m,
+    }));
+  }
+  function runtimeBody(p, r, model) {
+    const old = p._runtime || {};
+    return {
+      runtime_type: r.id.startsWith("e:") ? "external" : r._raw.provider,
+      ...(r.id.startsWith("e:")
+        ? { external_runtime_config_id: r._raw.id }
+        : { provider_connection_id: r._raw.id }),
+      model,
+      params: {
+        ...(old.params || {}),
+        ...(r.kind === "Claude Code" ? { adapter: "claude-code" } : {}),
+      },
+      capabilities: {
+        ...(old.capabilities || {}),
+        ...(r.kind === "Claude Code" ? { adapter: "claude-code" } : {}),
+      },
+    };
+  }
+  async function updateRuntime(p, changes = {}) {
+    const fresh = (await api("/agents/" + enc(p.id))).runtime_config;
+    if (!fresh) throw new Error("请先在基础信息选择连接和模型");
+    const body = {
+      runtime_type: fresh.runtime_type,
+      model: fresh.model,
+      params: fresh.params,
+      capabilities: fresh.capabilities,
+      ...(fresh.provider_connection_id
+        ? { provider_connection_id: fresh.provider_connection_id }
+        : { external_runtime_config_id: fresh.external_runtime_config_id }),
+      ...changes,
+    };
+    await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
+  }
+  async function beforeNavigate(page, next) {
+    if (window.YanlanNative && page === "chat") {
+      const conversation = state.conversations.find(c => c.id === next.cid);
+      if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
+      if (authenticated) setTimeout(() => void loadChat(next.cid).then(() => {
+        if (ui?.route().cid === next.cid) ui.render();
+      }).catch(report), 0);
+      return;
+    }
+    if (window.YanlanNative && !authenticated) return;
+    if (page === "diagnostics") {
+      if(authenticated) void api("/diagnostics/errors").then(r=>diag?.importBackend(r.events,r.request_error_storage)).catch(()=>{});
+      return;
+    } // Local diagnostics must remain reachable offline.
+    await flushName();
+    await serial.catch(() => {});
+    window.YanlanReading?.close();
+    window.YanlanMemoryScene?.clearPrivateState();
+    window.YanlanV03?.clearPrivateState();
+    // These global lists must not depend on every partner's history, avatar or
+    // tool catalog. A slow unrelated read previously made their buttons appear inert.
+    const epoch = sessionEpoch;
+    if (page === "providers") {
+      const [connections, externals] = await Promise.all([
+        api("/provider-connections"), api("/external-runtimes"),
+      ]);
+      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+      setProviders(connections, externals);
+    } else if (page === "servers") {
+      const servers = await api("/mcp-servers");
+      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+      setServers(servers);
+    } else if (["partners", "sessions"].includes(page)) {
+      await loadResources();
+    }
+    if (
+      next.pid &&
+      [
+        "partner",
+        "basic",
+        "prompt",
+        "tools",
+        "local-tools",
+        "memory",
+        "model",
+        "history",
+      ].includes(page)
+    )
+      await loadPartner(next.pid);
+    if (page === "basic") {
+      // The model picker only displays this partner's selected provider.
+      // Choosing another provider already loads its models in choose-provider.
+      const selected = state.providers.find((r) => r.id === state.partners.find((p) => p.id === next.pid)?.connectionId);
+      if (selected?.enabled) {
+          try {
+            await loadModels(selected);
+          } catch {
+            selected.models = [];
+          }
+      }
+    }
+    if (page === "history") await loadConversations(next.pid);
+    if (page === "chat") {
+      await loadChat(next.cid);
+    }
+  }
+  async function nativeReconnect(interactive = true) {
+    window.YanlanStatus?.set("checking");
+    if (!window.YanlanNative) return;
+    try {
+      await api("/auth/session", {}, false);
+    } catch (error) {
+      if (error.status !== 401 || !interactive) {authenticated = false;window.YanlanNative.status(false);return;}
+      await loginScreen();
+    }
+    const local = await window.YanlanNative.afterLogin();
+    if (local && !state.partners.length) Object.assign(state, local);
+    restoreAttempts(window.YanlanNative.restoredPending);
+    authenticated = true;
+    document.body.dataset.auth = "ready";
+    window.YanlanNative.status(true);
+    try {
+      const delta = await window.YanlanNative.sync();
+      let chatChecked = false;
+      if (!state.partners.length || delta.reset || !delta.next_since) {
+        await loadResources();
+        if (state.last) {await loadChat(state.last);chatChecked = true;}
+      } else {
+        for (const agent of delta.agents || []) {
+          let partner = state.partners.find(p => p.id === agent.id);
+          if (agent.status !== "active") {state.partners = state.partners.filter(p => p.id !== agent.id);continue;}
+          if (!partner) {partner = {id:agent.id,name:agent.name,emoji:agent.name.slice(0,1),about:"",prompt:"",model:"尚未配置",tools:{},servers:{},_agent:agent};state.partners.push(partner);}
+          partner.name = agent.name;partner._agent = agent;
+          await loadPartner(agent.id);
+        }
+        for (const row of delta.conversations || []) {
+          const old = state.conversations.find(c => c.id === row.id);
+          state.conversations = state.conversations.filter(c => c.id !== row.id);
+          if (!row.deleted_at) state.conversations.push(mapConversation(row, old));
+          if (row.id === state.last && !row.deleted_at) {await loadChat(row.id);chatChecked = true;}
+        }
+        if (delta.providers?.length) setProviders(await api("/provider-connections"),await api("/external-runtimes"));
+        if (delta.mcps?.length) setServers(await api("/mcp-servers"));
+        if (delta.preferences) {
+          preferences=delta.preferences;
+          state.profile.name=prefs().profile?.name || "猫猫";
+          state.reduced=!!prefs().reduced;state.sparkEnabled=prefs().sparkEnabled!==false;
+          state.fontSize=Number.isInteger(prefs().fontSize)?Math.min(100,Math.max(1,prefs().fontSize)):16;
+        }
+        if (delta.user_avatar) state.profile.avatar=delta.user_avatar.avatar_asset_id;
+        for (const removed of delta.deleted || []) {
+          if (removed.entity_type === "conversation") state.conversations=state.conversations.filter(c=>c.id!==removed.entity_id);
+          if (removed.entity_type === "agent") {
+            const ids=new Set(state.conversations.filter(c=>c.partner===removed.entity_id).map(c=>c.id));
+            state.partners=state.partners.filter(p=>p.id!==removed.entity_id);
+            state.conversations=state.conversations.filter(c=>!ids.has(c.id));
+            for(const cid of ids){delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);}
+            if(ids.has(state.last))state.last=null;
+          }
+          // Memory data is deliberately not mutated by this metadata feed.
+        }
+      }
+      if (state.last && !chatChecked && state.conversations.some(c => c.id === state.last)) {
+        // A reply may have completed while the process was dead; no active flag remains.
+        await loadChat(state.last);
+      }
+      await window.YanlanNative.commitSync(state,delta);
+      ui?.render();
+      window.YanlanNative.persist(state);
+      window.YanlanNative.afterSync?.();
+    } catch (error) {window.YanlanNative.status(false);report(error);}
+  }
+  async function bootstrap() {
+    if (window.YanlanNative) {
+      document.body.dataset.mode = "live";
+      window.YanlanSplash?.status('正在读取本地小屋…');
+      const saved = await window.YanlanNative.restore();
+      if (saved) Object.assign(state, saved);
+      document.body.dataset.auth = "ready";
+      restoreAttempts(window.YanlanNative.restoredPending);
+      window.YanlanNative.status(false);
+      setTimeout(() => void nativeReconnect(false), 0);
+      // Never wait for the server before showing the locally bundled interface.
+      // Authentication is explicit, cached data is not proof of a valid session.
+      return state;
+    }
+    document.body.dataset.mode = "live";
+    window.YanlanSplash?.status('正在确认登录…');
+    try {
+      await api("/auth/session", {}, false);
+      authenticated = true;
+    } catch {
+      await loginScreen();
+    }
+    document.body.dataset.auth = "ready";
+    window.YanlanSplash?.status('正在读取伙伴和小屋设置…');
+    try {
+      await loadResources();
+    } catch (e) {
+      document.getElementById("app").innerHTML =
+        '<main class="page"><h1>暂时无法读取小屋</h1><p>请检查网络并刷新页面重试。</p></main>';
+      throw e;
+    }
+    try {
+      state.drafts = JSON.parse(
+        sessionStorage.getItem("yanlan.diary.live.drafts.v1") || "{}",
+      );
+    } catch {
+      state.drafts = {};
+    }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+      restoreAttempts(saved);
+    } catch { /* Keep recovery storage untouched if it is unavailable. */ }
+    remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
+    if (state.last) {
+      window.YanlanSplash?.status('正在恢复上次聊天…');
+      await loadChat(state.last);
+    }
+    window.YanlanStatus?.set("connected");
+    return state;
+  }
+  function startupFailed() {
+    // Do not clear session storage/drafts or silently create another generation.
+    if (window.YanlanSplash) window.YanlanSplash.fail();
+    else document.getElementById('app').innerHTML = '<main class="page boot-page"><p role="alert">加载失败，请检查网络后重试。聊天和草稿不会被清除。</p><a href="/" data-boot-retry>重新加载</a><button class="quiet" data-diag-open>查看本机诊断</button></main>';
+  }
+  function committed(route) {
+    window.YanlanNative?.persist(state);
+    const p = state.partners.find((p) => p.id === route.pid);
+    if(p?._localCatalog)localCatalog.splice(0,localCatalog.length,...p._localCatalog);
+    if (route.page === "chat") {
+      const f = flows.get(route.cid);
+      ui.setGeneration(f ? { cid: f.cid, id: f.id, phase: f.phase } : null);
+    }
+  }
+  function initialRoute() {
+    const c = state.conversations.find((c) => c.id === state.last);
+    return {
+      page: c ? "chat" : "home",
+      cid: c?.id || "",
+      pid: c?.partner || state.partners[0]?.id || "",
+    };
+  }
+  function pendingStatus(text) {
+    const n = document.querySelector(".composer-note");
+    if (n) n.textContent = text;
+  }
+  function opened(cid) {
+    if (!cid || !authenticated) return;
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c) return;
+    const now = new Date().toISOString();
+    c.lastOpenedAt = now;
+    state.last = cid;
+    void savePreferences({
+      last: cid,
+      conversations: { [cid]: { opened_at: now } },
+    }).catch(report);
+  }
+  async function perform(fn, form) {
+    const controls = form
+      ? [...form.querySelectorAll("button,input,textarea,select")].filter(
+          (e) => !e.disabled,
+        )
+      : [];
+    if (form?.dataset.busy === "true") return;
+    if (form) form.dataset.busy = "true";
+    controls.forEach((e) => (e.disabled = true));
+    try {
+      await queue(fn);
+    } catch (e) {
+      report(e);
+      throw e;
+    } finally {
+      controls.forEach((e) => {
+        if (e.isConnected) e.disabled = false;
+      });
+      if (form) delete form.dataset.busy;
+    }
+  }
+  function nameInput(input, pid) {
+    clearTimeout(nameTimer);
+    if (!input.value.trim()) {
+      document.getElementById("basic-status").textContent = "名字不能为空";
+      nameTask = null;
+      return;
+    }
+    nameTask = { input, pid, value: input.value.trim() };
+    document.getElementById("basic-status").textContent = "等待保存…";
+    nameTimer = setTimeout(() => void flushName().catch(report), 350);
+  }
+  async function flushName() {
+    clearTimeout(nameTimer);
+    if (!nameTask) return;
+    const task = nameTask;
+    nameTask = null;
+    try {
+      await queue(async () => {
+        const d = await api("/agents/" + enc(task.pid), {
+          method: "PATCH",
+          body: { name: task.value },
+        });
+        const p = state.partners.find((p) => p.id === task.pid);
+        if (p) p.name = d.agent.name;
+      });
+      if (task.input.isConnected && task.input.value.trim() === task.value)
+        document.getElementById("basic-status").textContent = "已保存到服务器";
+    } catch (e) {
+      if (task.input.isConnected)
+        document.getElementById("basic-status").textContent = "未保存";
+      throw e;
+    }
+  }
+  async function saveGrants(pid, changes, memory) {
+    const base = "/agents/" + enc(pid);
+    const fresh = (await api(base + "/settings")).settings;
+    return api(base + "/settings", {
+      method: "PUT",
+      body: {
+        memory: memory ?? fresh.memory,
+        tools: { ...fresh.tools, ...changes },
+      },
+    });
+  }
+  async function switchChanged(input) {
+    const f = input.closest("form"),
+      type = f.dataset.form,
+      pid = f.dataset.pid || ui.route().pid,
+      desired = input.checked,
+      old = !desired;
+    input.disabled = true;
+    const status =
+      input.closest(".pencil-switch")?.querySelector(".switch-save-status") ||
+      f.querySelector(".inline-status");
+    if (status) status.textContent = "保存中…";
+    try {
+      if (type === "appearance") {
+        state.sparkEnabled = desired;
+        ui.applyAppearance();
+        await savePreferences({ sparkEnabled: desired });
+      } else
+        await queue(async () => {
+          const p = state.partners.find((p) => p.id === pid);
+          if (type === "memory") {
+            const names = p._catalog.filter((t) =>
+              /^(memory_|social_)/.test(t.name),
+            );
+            await saveGrants(
+              pid,
+              Object.fromEntries(names.map((t) => [t.name, true])),
+              desired ? "managed" : "off",
+            );
+          } else if (type === "tools" && input.dataset.serverSwitch)
+            await api(
+              "/agents/" +
+                enc(pid) +
+                "/mcp-links/" +
+                enc(input.dataset.serverSwitch),
+              { method: "PUT", body: { enabled: desired } },
+            );
+          else if (type === "tools" || type === "local-tools") {
+            const name = input.dataset.toolServer
+              ? input.name.slice(input.dataset.toolServer.length + 1)
+              : input.dataset.localGroup || input.name;
+            if(input.dataset.toolbox)await api("/agents/"+enc(pid)+"/toolbox",{method:"PUT",body:{tools:{[input.dataset.toolbox]:desired}}});
+            else if(input.dataset.localGroup){const group=localCatalog.find(g=>g.id===input.dataset.localGroup);if(!group)throw new Error("工具分组已变化，请重新进入");await saveGrants(pid,Object.fromEntries(group.tools.map(t=>[t.id,desired])));}
+            else await saveGrants(pid, { [name]: desired });
+          } else if (type === "model") {
+            const r = p._runtime;
+            if (input.name === "allow_tools")
+              await updateRuntime(p, {
+                capabilities: { ...r.capabilities, tools: desired },
+              });
+            if (input.name === "stream")
+              await updateRuntime(p, {
+                params: { ...r.params, stream: desired },
+              });
+          } else if (type === "provider" || type === "server") {
+            const route = ui.route(),
+              item =
+                type === "server"
+                  ? state.servers.find((s) => s.id === route.sid)
+                  : state.providers.find((r) => r.id === route.rid);
+            if (
+              old &&
+              !desired &&
+              !confirm("全局停用会影响使用这个连接的所有伙伴，继续吗？")
+            ) {
+              input.checked = old;
+              return;
+            }
+            await api(
+              (type === "server"
+                ? "/mcp-servers/"
+                : item.id.startsWith("e:")
+                  ? "/external-runtimes/"
+                  : "/provider-connections/") + enc(item._raw.id),
+              { method: "PATCH", body: { enabled: desired } },
+            );
+            item.enabled = desired;
+          }
+          if (p) await loadPartner(pid);
+        });
+      if (status) status.textContent = input.closest('dialog[data-kind="tool-card"]') ? "" : "已保存到服务器";
+    } catch (e) {
+      input.checked = old;
+      if (type === "appearance") {
+        state.sparkEnabled = old;
+        ui.applyAppearance();
+      }
+      if (status) status.textContent = "未保存";
+      report(e);
+    } finally {
+      input.disabled = false;
+      if(type==='tools'||type==='local-tools')for(const yellow of f.querySelectorAll('[data-toolbox]')){
+        const partner=state.partners.find(item=>item.id===pid),tool=partner?._catalog?.find(t=>t.name===yellow.dataset.toolbox);
+        yellow.disabled=!partner?._toolboxReady||!tool?.effective;yellow.checked=!!partner?.toolboxModes?.[yellow.dataset.toolbox];window.YanlanPencilSwitch.sync(yellow);
+      }
+      window.YanlanPencilSwitch.sync(input);
+    }
+  }
+  const conversationMutations = new Set();
+  function handled(fn) {
+    void Promise.resolve().then(fn).catch(report);
+    return true;
+  }
+  function profileAvatar(pid = null) {
+    const owner = pid
+      ? state.partners.find((p) => p.id === pid)
+      : state.profile;
+    return ui.showSheet(
+      pid ? "伙伴头像" : "我的头像",
+      `<div class="avatar-choices" role="group" aria-label="选择头像">${state.avatars.map((a) => `<button data-action="pick-avatar" data-owner="${esc(pid || "")}" data-id="${esc(a.id)}" aria-label="选择头像" aria-pressed="${owner.avatar === a.id}"><span class="avatar"><img src="/api/v1/avatar-assets/${enc(a.id)}/content" alt=""></span></button>`).join("")}<label class="avatar-upload avatar-add"><span aria-hidden="true">＋</span><input type="file" data-live-avatar-target="${esc(pid || "profile")}" accept="image/png,image/jpeg,image/webp" aria-label="上传头像到 CC"></label></div>`,
+      "avatar-card",
+    );
+  }
+  async function fontChanged(input) {
+    const old = state.fontSize || 16,
+      value = Number(input.value);
+    if (!Number.isInteger(value) || value < 1 || value > 100) return;
+    input.disabled = true;
+    state.fontSize = value;
+    ui.applyAppearance();
+    const status = input.closest("form").querySelector(".inline-status");
+    status.textContent = "保存中…";
+    try {
+      await savePreferences({ fontSize: value });
+      status.textContent = "已保存";
+    } catch (error) {
+      state.fontSize = old;
+      input.value = old;
+      ui.applyAppearance();
+      status.textContent = "未保存";
+      report(error);
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  function action(a, id, b) {
+    if(a==='wake-record')return handled(()=>ui.go('wakeup-run',{pid:state.conversations.find(c=>c.id===ui.route().cid)?.partner,wid:id}));
+    if (a === "last-turn-edit") return handled(() => lastTurnUI.edit());
+    const p = state.partners.find((p) => p.id === ui.route().pid);
+    if (
+      (a === "choose-avatar" && b.dataset.target === "profile") ||
+      a === "profile-avatar"
+    )
+      return handled(profileAvatar);
+    if (a === "create-partner")
+      return handled(() =>
+        ui.showSheet(
+          "认识一位伙伴",
+          '<form class="form" data-form="identity" data-create="true"><label>伙伴名字<input name="name" maxlength="100" required></label><label>备用头像表情<input name="emoji" maxlength="32" value="☾"></label><label>一句简介<input name="about"></label><button class="primary">创建伙伴</button><p class="fineprint">创建后先选择提供商和模型，再开始聊天。</p></form>',
+        ),
+      );
+    if (a === "new-chat")
+      return handled(() =>
+        ui.showSheet(
+          "和谁开一页新聊天？",
+          state.partners
+            .map(
+              (p) =>
+                `<button class="row" data-action="start-chat" data-id="${esc(p.id)}">${esc(p.name)}</button>`,
+            )
+            .join("") || "<p>先到伙伴页添加一位伙伴，再选择连接和模型。</p>",
+        ),
+      );
+    if (a === "start-chat")
+      return handled(async () => {
+        const r = await api("/conversations", {
+          method: "POST",
+          headers: { "Idempotency-Key": crypto.randomUUID() },
+          body: { agent_id: id, title: "新的一页" },
+        });
+        state.conversations.unshift(mapConversation(r.conversation));
+        await ui.closeSheet();
+        await ui.go("chat", { cid: r.conversation.id, pid: id });
+      });
+    if (a === "choose-provider" || a === "choose-model")
+      return handled(async () => {
+        await flushName();
+        const r =
+          a === "choose-provider"
+            ? state.providers.find((r) => r.id === id)
+            : state.providers.find((r) => r.id === p.connectionId);
+        if (!r?.enabled) throw new Error("连接未启用");
+        if (!r.models.length) await loadModels(r);
+        const m =
+          a === "choose-provider"
+            ? r.models.find((m) => m.id === p.modelId) ||
+              r.models.find((m) => m.available !== false)
+            : r.models.find((m) => m.id === id);
+        if (!m || m.available === false)
+          throw new Error(
+            "没有可用的模型候选，请先在全局连接中手动添加或发现模型",
+          );
+        await perform(async () => {
+          await api("/agents/" + enc(p.id) + "/runtime", {
+            method: "PUT",
+            body: runtimeBody(p, r, m.id),
+          });
+          if (p._agent?.configuration_state !== "ready")
+            await api("/agents/" + enc(p.id) + "/configuration/complete", {
+              method: "POST",
+              body: {},
+            });
+          await loadPartner(p.id);
+        });
+        ui.render();
+      });
+    if (a === "choose-avatar" && b.dataset.target === "partner")
+      return handled(() => profileAvatar(p.id));
+    if (a === "pick-avatar")
+      return handled(async () => {
+        const pid = b.dataset.owner;
+        await api(pid ? "/agents/" + enc(pid) + "/avatar" : "/me/avatar", {
+          method: "PUT",
+          body: { avatar_asset_id: id },
+        });
+        if (pid) await loadPartner(pid);
+        else state.profile.avatar = id;
+        await ui.closeSheet();
+        ui.render();
+      });
+    if (a === "provider")
+      return handled(async () => {
+        await ui.go("provider", { rid: id });
+      });
+    if (a === "server") return handled(() => ui.go("server", { sid: id }));
+    if (a === "new-server")
+      return handled(() =>
+        ui.showSheet(
+          "添加 MCP 连接",
+          '<form class="form" data-form="live-new-mcp"><label>名称<input name="name" required></label><label>服务器 URL<input name="url" type="url" required></label><button class="primary">创建连接</button></form>',
+        ),
+      );
+    if (a === "new-provider")
+      return handled(() => {
+        ui.showSheet("添加连接", '<form class="form" data-form="live-provider"><div data-connection-kind></div><label>名称<input name="name" required></label><label>Base URL<input name="url" type="url" placeholder="https://api.example.com/v1" required></label><label>API Key<input name="key" type="password" autocomplete="off" required></label><button class="primary">加密保存到服务器</button></form>');
+        const form=document.querySelector('[data-form="live-provider"]'),choice=window.YanlanSettings.choice(form.querySelector('[data-connection-kind]'),'类型',[['','聊天 API'],['elevenlabs','ElevenLabs'],['fish-audio','Fish Audio']],'');const selected=document.createElement('input');selected.type='hidden';selected.name='tts_provider';selected.value='';form.append(selected);choice.onchange=()=>{selected.value=choice.value;form.elements.url.value=choice.value==='elevenlabs'?'https://api.elevenlabs.io/v1':choice.value==='fish-audio'?'https://api.fish.audio/v1':'';};
+      });
+    if (
+      a === "zone" ||
+      a === "new-memory" ||
+      a === "memory-card" ||
+      a === "person" ||
+      a === "person-events" ||
+      a === "owner"
+    )
+      return handled(() => id==="lake"?ui.go("memory-lake",{pid:p.id}):window.YanlanMemoryScene.open(p.id, { zone: id }));
+    if (a === "attach")
+      return handled(async () => {
+        if (flows.has(ui.route().cid))
+          throw new Error("当前回复结束后再添加附件");
+        if (window.YanlanNative) {await uploadAttachment(await window.YanlanNative.file());return;}
+        const input = document.createElement("input");
+        input.type = "file";
+        input.onchange = () =>
+          void uploadAttachment(input.files?.[0]).catch(report);
+        input.click();
+      });
+    if (a === "remove-file" || a === "live-remove-attachment")
+      return handled(() => {
+        if (flows.has(ui.route().cid))
+          throw new Error("发送或回复进行中，暂时不能移除附件");
+        const list = uploads.get(ui.route().cid) || [];
+        uploads.set(
+          ui.route().cid,
+          list.filter((x) => x.id !== id),
+        );
+        void rendered(ui.route());
+      });
+    if (a === "stop") return handled(stop);
+    if (a === "delete-partner") return handled(async () => {
+      const partner=state.partners.find(p=>p.id===id);if(!partner)return;
+      const chats=state.conversations.filter(c=>c.partner===id),ids=new Set(chats.map(c=>c.id));
+      if(chats.some(c=>flows.has(c.id)||attempts.has(c.id)))throw new Error("请先确认这位伙伴的发送与回复都已结束");
+      if(conversationMutations.has(id))return;
+      conversationMutations.add(id);
+      try {
+        await flushName();await serial.catch(()=>{});
+        await api("/agents/"+enc(id),{method:"DELETE",body:{confirmation:id}});
+        state.partners=state.partners.filter(p=>p.id!==id);
+        state.conversations=state.conversations.filter(c=>!ids.has(c.id));
+        for(const cid of ids){delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);}
+        if(ids.has(state.last))state.last=state.conversations[0]?.id||null;
+        window.YanlanReading?.close();
+    window.YanlanMemoryScene?.clearPrivateState();
+        window.YanlanRecallPanels?.clearPrivateState();
+        state.memories=state.memories.filter(m=>m.partner!==id && m.agent_id!==id);
+        state.people=state.people.filter(p=>p.partner!==id && p.agent_id!==id);
+        preferences=(await api("/me/preferences")).preferences;
+        rememberUI();await ui.closeSheet();await ui.go("partners");
+      }finally{conversationMutations.delete(id);}
+    });
+    if (a === "delete-conversation") return handled(async () => {
+      const cid = id || ui.route().cid, c = state.conversations.find(c => c.id === cid);
+      if (!c?.archived) throw new Error("仅支持删除已归档聊天");
+      if (flows.has(cid) || attempts.has(cid)) throw new Error("请先确认发送或回复已结束");
+      if (conversationMutations.has(cid)) return;
+      conversationMutations.add(cid);
+      try {
+      await serial.catch(() => {});
+      await api("/conversations/" + enc(cid) + "/permanent", { method: "DELETE", body: { confirmation: cid } });
+      state.conversations = state.conversations.filter(c => c.id !== cid);delete state.drafts[cid];turns.delete(cid);uploads.delete(cid);
+      if (state.last === cid) state.last = state.conversations[0]?.id || null;
+      preferences = (await api("/me/preferences")).preferences;
+      rememberUI();await ui.closeSheet();await ui.go("sessions");
+      } finally { conversationMutations.delete(cid); }
+    });
+    if (a === "restore-conversation") return handled(async () => {
+      const c = state.conversations.find(c => c.id === id);
+      if (!c?.archived || conversationMutations.has(id)) return;
+      conversationMutations.add(id);
+      try { await savePreferences({ conversations: { [id]: { archived: false } } });c.archived = false;ui.render(); }
+      finally { conversationMutations.delete(id); }
+    });
+    if (a === "archive")
+      return handled(async () => {
+        const c = state.conversations.find((c) => c.id === ui.route().cid);
+        await savePreferences({
+          conversations: { [c.id]: { archived: !c.archived } },
+        });
+        c.archived = !c.archived;
+        await ui.closeSheet();
+        await ui.go("sessions");
+      });
+    if (a === "reset")
+      return handled(() => {
+        throw new Error("真实模式不会重置或清空数据库。");
+      });
+    if (a === "live-logout")
+      return handled(async () => {
+        window.YanlanVoice?.clear();
+        await api("/auth/logout", { method: "POST", body: {} });
+        privateClear();
+        location.reload();
+      });
+    if (a === "live-approve")
+      return handled(async () => {
+        await api("/tool-approvals/" + enc(id) + "/decision", {
+          method: "POST",
+          body: { decision: b.dataset.decision },
+        });
+        await ui.closeSheet();
+      });
+    if (a === "live-resume") return handled(() => follow(flows.get(id)));
+    if(a==='local-files')return handled(()=>window.YanlanNative?window.YanlanNative.files():ui.showSheet('本机文件','<p>网页版没有原生本机文件库。</p><button class="quiet" data-action="storage">查看云端文件存储</button>'));
+    if(a==='message-notifications')return handled(async()=>{
+      if(window.YanlanNative)return window.YanlanNative.notifications();
+      ui.showSheet('消息通知','<label class="switch">应用内新消息提醒<input type="checkbox" data-in-app-notices></label><p class="fineprint">当前网页版不提供后台 Web Push。</p>');
+      const input=document.querySelector('[data-in-app-notices]');input.checked=prefs().inAppNotifications!==false;input.onchange=()=>void savePreferences({inAppNotifications:input.checked}).catch(report);window.YanlanPencilSwitch?.enhance(input.parentElement);
+    });
+    if(a==='privacy-security'&&window.YanlanNative)return handled(()=>window.YanlanNative.privacy());
+    if (a === "explain-account")
+      return handled(async () => {
+        const result = await api("/auth/devices");
+        ui.showSheet(
+          "登录设备",
+          (result.devices || [])
+            .map(
+              (d) =>
+                `<div class="row"><span>${esc(d.label || "设备")}<small>${esc(d.last_seen_at || "")}</small></span><button data-action="live-revoke" data-id="${esc(d.id)}">撤销</button></div>`,
+            )
+            .join("") || "<p>没有设备记录。</p>",
+        );
+      });
+    if (a === "live-revoke")
+      return handled(async () => {
+        if (!confirm("撤销这个设备的登录会话？")) return;
+        await api("/auth/devices/" + enc(id), { method: "DELETE" });
+        await ui.closeSheet();
+        ui.notice("设备登录已撤销");
+      });
+    if (a === "demo-test")
+      return handled(() => {
+        throw new Error(
+          "请使用连接页的真实模型列表或连接测试；聊天会产生实际用量。",
+        );
+      });
+    return false;
+  }
+  async function submit(f) {
+    const fd = new FormData(f),
+      get = (n) => String(fd.get(n) || "").trim(),
+      p = state.partners.find((p) => p.id === ui.route().pid),
+      type = f.dataset.form;
+    let navigateAfter = null;
+    try {
+      if (type === "send") return await send(get("message"));
+      if (type === "live-new-mcp") {
+        if (f.dataset.busy === "true") return;
+        let serverId;
+        await perform(async () => {
+          const result = await api("/mcp-servers", {
+            method: "POST",
+            body: {
+              name: get("name"),
+              url: get("url"),
+              transport: "streamable-http",
+              auth_type: "none",
+              enabled: false,
+            },
+          });
+          serverId = result.mcp_server.id;
+          await loadResources();
+        }, f);
+        await ui.closeSheet();
+        await ui.go("server", { sid: serverId });
+        return;
+      }
+      if (type === "basic") {
+        await flushName();
+        return;
+      }
+      if (["tools", "local-tools", "appearance", "memory"].includes(type))
+        return;
+      if (type === "profile-name") {
+        await savePreferences({ profile: { name: get("nickname") } });
+        state.profile.name = get("nickname");
+        await ui.closeSheet();
+        ui.render();
+        return;
+      }
+      if (type === "rename") {
+        const cid = ui.route().cid;
+        await savePreferences({
+          conversations: { [cid]: { title: get("title") } },
+        });
+        state.conversations.find((c) => c.id === cid).title = get("title");
+        await ui.closeSheet();
+        ui.render();
+        return;
+      }
+      await perform(async () => {
+        if (type === "prompt")
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { system_prompt: get("prompt") },
+          });
+        else if (type === "live-emoji")
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { avatar_emoji: get("emoji") || null },
+          });
+        else if (type === "identity") {
+          const r = await api("/agents", {
+            method: "POST",
+            headers: { "Idempotency-Key": crypto.randomUUID() },
+            body: {
+              name: get("name"),
+              slug: "partner-" + crypto.randomUUID().slice(0, 16),
+            },
+          });
+          state.partners.push({
+            id: r.agent.id,
+            name: r.agent.name,
+            tools: {},
+            servers: {},
+          });
+          await api("/agents/" + enc(r.agent.id) + "/profile", {
+            method: "PATCH",
+            body: { avatar_emoji: get("emoji") || null, about: get("about") },
+          });
+          await loadPartner(r.agent.id);
+          await ui.closeSheet();
+          navigateAfter = r.agent.id;
+          return;
+        } else if (type === "model") {
+          const params = f.querySelector("[name=live_params]")
+            ? JSON.parse(get("live_params"))
+            : p._runtime.params;
+          const capabilities = f.querySelector("[name=live_capabilities]")
+            ? JSON.parse(get("live_capabilities"))
+            : p._runtime.capabilities;
+          if (
+            !params ||
+            Array.isArray(params) ||
+            typeof params !== "object" ||
+            !capabilities ||
+            Array.isArray(capabilities) ||
+            typeof capabilities !== "object"
+          )
+            throw new Error("高级参数与能力必须为 JSON 对象");
+          if(f.elements.context_window_mode){
+            capabilities.context_window_mode=get('context_window_mode');
+            if(capabilities.context_window_mode==='manual'){
+              const value=Number(get('context_window_tokens'));
+              if(!Number.isSafeInteger(value)||value<1||value>16777216)throw Error('上下文窗口须为1～16777216的正整数');
+              capabilities.context_window_tokens=value;
+            }else delete capabilities.context_window_tokens;
+          }
+          const t = Number(get("temperature"));
+          if (!Number.isFinite(t) || t < 0 || t > 2)
+            throw new Error("温度须为 0～2");
+          await updateRuntime(p, {
+            params: {
+              ...params,
+              temperature: t,
+              stream: f.elements.stream?.checked ?? params.stream,
+            },
+            capabilities: {
+              ...capabilities,
+              tools: f.elements.allow_tools?.checked ?? capabilities.tools,
+            },
+          });
+          await api("/agents/" + enc(p.id) + "/profile", {
+            method: "PATCH",
+            body: { about: get("about") },
+          });
+        } else if (type === "live-provider") {
+          try {
+            await api("/provider-connections", {
+              method: "POST",
+              body: {
+                provider: get("tts_provider") || "openai-compatible",
+                name: get("name"),
+                base_url: get("url"),
+                api_key: get("key"),
+              },
+            });
+          } finally {
+            f.elements.key.value = "";
+          }
+          await ui.closeSheet();
+          await loadResources();
+          ui.render();
+          return;
+        } else if (type === "provider" || type === "server")
+          throw new Error("请使用真实连接管理表单");
+        else throw new Error("该操作尚未接线，不会写入示例数据");
+        if (p) await loadPartner(p.id);
+        ui.clearDirty();
+        if (type === "live-emoji") {
+          await ui.closeSheet();
+          ui.render();
+        } else {
+          const status = f.querySelector(".saved");
+          if (status) status.textContent = "已保存到服务器";
+        }
+      }, f);
+      if (navigateAfter) await ui.go("basic", { pid: navigateAfter });
+    } catch (e) {
+      const status = f.querySelector(".saved,[role=status]");
+      if (status) status.textContent = "未全部保存，请检查并重试";
+      report(e);
+    }
+  }
+  async function avatarUpload(input, target) {
+    const owner =
+      input.dataset.liveAvatarTarget ||
+      (target?.kind === "profile" ? "profile" : target?.id);
+    if (!owner) return;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (
+      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+      file.size > 2 * 1024 * 1024
+    ) {
+      report(new Error("请选择 2MB 以内的 PNG、JPEG 或 WebP"));
+      return;
+    }
+    input.disabled = true;
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(",")[1]);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+      const a = (
+        await api("/avatar-assets", {
+          method: "POST",
+          body: {
+            data_base64: data,
+            mime_type: file.type,
+            original_name: file.name,
+          },
+        })
+      ).avatar_asset;
+      if (owner !== "gallery")
+        await api(
+          owner === "profile"
+            ? "/me/avatar"
+            : "/agents/" + enc(owner) + "/avatar",
+          {
+            method: "PUT",
+            body: { avatar_asset_id: a.id },
+          },
+        );
+      await loadResources();
+      await ui.closeSheet();
+      ui.render();
+    } catch (e) {
+      report(e);
+    } finally {
+      input.disabled = false;
+      input.value = "";
+    }
+  }
+  async function uploadAttachment(file) {
+    if (!file) return;
+    const cid = ui.route().cid,
+      data = new FormData();
+    let limits;
+    try { limits = (await api("/attachments/limits")).limits; }
+    catch (error) { if (error.status !== 404) throw error; } // Older backends remain usable.
+    if (Number.isFinite(file.size) && limits && file.size > limits.max_file_bytes)
+      throw new Error(`文件超过服务器上限 ${(limits.max_file_bytes / 1024 / 1024).toFixed(1)} MiB，请缩小文件`);
+    data.append("file", file);
+    pendingStatus("附件上传中…");
+    let r;
+    try { r = file.nativeFileId ? await window.YanlanNative.uploadAttachment(file.nativeFileId) : await api("/attachments", {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      signal: AbortSignal.timeout(5 * 60 * 1000),
+      body: data,
+    }); } catch (error) { if (error.status === 413 && (!error.message || /上传失败|413|请求体/.test(error.message))) error.message = "上传被大小或图片像素限制拒绝（413），请缩小文件后重试";diag?.event("file.failed", { category: "file", severity: "error", path: "/attachments", status: error.status,code:error.code,source:error.status ? "backend" : "frontend" });throw error; }
+    uploads.set(cid, [...(uploads.get(cid) || []), r.attachment]);
+    ui.notice("附件已上传；发送时会按模型能力读取，不能读取的保留为占位信息");
+    await rendered(ui.route());
+  }
+  async function send(content) {
+    const cid = ui.route().cid;
+    if (window.YanlanNative && !authenticated) {state.drafts[cid] = content;window.YanlanNative.persist(state);ui.notice("草稿已保存在本机，请连接云端后手动发送");return;}
+    if (!cid || flows.has(cid)) return;
+    if (lastTurnUI?.busy.has(cid)) {
+      ui.notice("请等待这一轮修改保存完成");
+      return;
+    }
+    const attempt=attempts.get(cid);
+    if (attempt) {
+      const draft = content !== attempt.content ? content : null;
+      ui.notice("先确认上一次发送结果，不会重复新开一轮");
+      await submitAttempt(attempt);
+      if (draft !== null) {
+        state.drafts[cid] = draft;
+        ui.render();
+      }
+      return;
+    }
+    const list = uploads.get(cid) || [];
+    if (!content && !list.length) return;
+    const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
+    if (!attempt || attempt.signature !== signature)
+      attempts.set(cid,{
+        signature,
+        cid,
+        content,
+        attachment_ids: list.map((a) => a.id),
+        createdAt: Date.now(),
+        messageKey: crypto.randomUUID(),
+        generationKey: crypto.randomUUID(),
+      });
+    saveAttempt();
+    await submitAttempt(attempts.get(cid));
+  }
+  async function submitAttempt(current) {
+    const cid = current.cid, content = current.content, epoch = sessionEpoch;
+    if (flows.has(cid)) return;
+    if (!Number.isFinite(current.createdAt) || Date.now() - current.createdAt > 23 * 3600000)
+      throw new Error("这次发送结果待核对，已超过安全重试窗口；请先查看会话记录，不会自动重发");
+    saveAttempt();
+    const c = state.conversations.find(c => c.id === cid);
+    const optimisticId = "sending-" + current.messageKey;
+    if (c && !current.message && !c.messages.some(m => m.id === optimisticId))
+      c.messages.push({ id: optimisticId, role: "user", text: content, thought: "", createdAt: new Date(current.createdAt).toISOString(), delivery: "sending", attachments: uploads.get(cid) || [] });
+    state.drafts[cid] = "";
+    const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
+    flows.set(cid, flow);
+    if (ui.route().cid === cid) {
+      ui.setGeneration({ cid, phase: "sending" });
+      ui.render();
+      pendingStatus("发送中…");
+    }
+    try {
+      if (!current.message)
+        current.message = (
+          await api("/conversations/" + enc(cid) + "/messages", {
+            method: "POST",
+            headers: { "Idempotency-Key": current.messageKey },
+            body: { content, attachment_ids: current.attachment_ids },
+          })
+        ).message;
+      if (epoch !== sessionEpoch || !authenticated) return;
+      saveAttempt();
+      await loadChat(cid);
+      state.drafts[cid] = "";
+      if (ui.route().cid === cid) ui.render();
+      if (flow.cancel) {
+        const cancelled = await api("/conversations/" + enc(cid) + "/messages/" + enc(current.message.id) + "/cancel-send", { method: "POST", body: {} });
+        if (epoch !== sessionEpoch || !authenticated) return;
+        if (cancelled.generation_id) {
+          flow.id = cancelled.generation_id;
+          uploads.delete(cid);
+          attempts.delete(cid);
+          saveAttempt();
+          await stopFlow(flow);
+          return;
+        }
+        await loadChat(cid);
+        if (epoch !== sessionEpoch || !authenticated) return;
+        uploads.delete(cid);
+        flows.delete(cid);
+        if (ui.route().cid === cid) {
+          ui.setGeneration(null);
+          ui.render();
+          ui.notice(cancelled.cancelled ? "消息已保留，已取消回复" : "已核对已有回复状态");
+        }
+        attempts.delete(cid);
+        saveAttempt();
+        return;
+      }
+      current.generationRequested = true;
+      saveAttempt();
+      const r = await api("/conversations/" + enc(cid) + "/generations", {
+        method: "POST",
+        headers: { "Idempotency-Key": current.generationKey },
+        body: { message_ids: [current.message.id] },
+      });
+      if (epoch !== sessionEpoch || !authenticated) return;
+      uploads.delete(cid);
+      if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
+      flow.id = r.generation.generation_id;
+      flow.phase = "running";
+      await loadChat(cid).catch(report);
+      attempts.delete(cid);
+      saveAttempt();
+      if (ui.route().cid === cid) {
+        ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
+        ui.render();
+      }
+      void savePreferences({ active: { [cid]: flow.id } }).catch(report);
+      if (flow.cancel) await stopFlow(flow);
+      if (flows.get(cid) === flow) void follow(flow).catch(report);
+    } catch (e) {
+      diag?.event("message.failed", { category: "message", severity: "error", generationId: flow.id, status: e.status, code: e.code });
+      if (epoch !== sessionEpoch || !authenticated) return;
+      flows.delete(cid);
+      const optimistic = c?.messages.find(m => m.id === optimisticId);
+      if (optimistic) {
+        if (e.status >= 400 && e.status < 500 && !current.message) c.messages = c.messages.filter(m => m.id !== optimisticId);
+        else optimistic.delivery = "unconfirmed";
+      }
+      if (e.status >= 400 && e.status < 500) {
+        current.generationRequested = false;
+        saveAttempt();
+      }
+      state.drafts[cid] = current.content;
+      if (ui.route().cid === cid) {
+        ui.setGeneration(null);
+        ui.render();
+        pendingStatus(
+          current.message
+            ? "消息已保存，回复尚未确认。重试相同内容会复用本次消息。"
+            : "发送未确认，草稿已保留",
+        );
+        report(e);
+      }
+    }
+  }
+  async function regenerateTurn(cid, body, key) {
+    const prior = flows.get(cid);
+    if (prior && !prior.id) throw new Error("消息正在提交，请稍后再编辑");
+    // Reserve the composer while the backend verifies and aborts the old generation.
+    const reservation = {
+      cid,
+      id: null,
+      lastSeq: 0,
+      phase: "sending",
+      cancel: false,
+    };
+    prior?.controller?.abort();
+    flows.set(cid, reservation);
+    ui.setGeneration({ cid, phase: "sending" });
+    ui.render();
+    try {
+      const result = await api(
+        "/conversations/" + enc(cid) + "/last-turn/generate",
+        { method: "POST", headers: { "Idempotency-Key": key }, body },
+      );
+      prior?.controller?.abort();
+      reservation.id = result.generation.generation_id;
+      reservation.phase = "running";
+      await loadChat(cid).catch(report);
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id: reservation.id, phase: reservation.phase });
+      void savePreferences({ active: { [cid]: reservation.id } }).catch(report);
+      if (reservation.cancel) await stopFlow(reservation);
+      if (flows.get(cid) === reservation)
+        void follow(reservation).catch(report);
+    } catch (error) {
+      if (flows.get(cid) === reservation) flows.delete(cid);
+      // Reload authoritative state. Do not create another message or generation on error.
+      await loadChat(cid).catch(() => {});
+      if (prior?.id) {
+        const snapshot = await api("/generations/" + enc(prior.id)).catch(
+          () => null,
+        );
+        if (snapshot && !terminal.has(snapshot.generation.status)) {
+          const restored = { ...prior, reading: false, controller: null };
+          flows.set(cid, restored);
+          void follow(restored).catch(report);
+        }
+      }
+      if (ui.route().cid === cid)
+        ui.setGeneration(
+          flows.has(cid) ? { cid, id: flows.get(cid).id } : null,
+        );
+      throw error;
+    }
+  }
+  async function stopFlow(f) {
+    if (!f.id) return;
+    f.phase = "stopping";
+    if (ui.route().cid === f.cid) pendingStatus("正在停止…");
+    try {
+      await api("/generations/" + enc(f.id) + "/abort", {
+        method: "POST",
+        body: {},
+      });
+      await finish(f);
+    } catch (e) {
+      f.phase = "running";
+      pendingStatus("停止尚未确认，可重试");
+      throw e;
+    }
+  }
+  async function stop() {
+    const f = flows.get(ui.route().cid);
+    if (!f || f.phase === "stopping") return;
+    f.cancel = true;
+    if (!f.id && attempts.has(f.cid)) {
+      attempts.get(f.cid).cancelRequested = true;
+      saveAttempt();
+    }
+    if (f.id) await stopFlow(f);
+    else pendingStatus("正在取消发送后的生成…");
+  }
+  async function finish(f) {
+    const snapshot = (await api("/generations/" + enc(f.id))).generation;
+    if (!terminal.has(snapshot.status)) {
+      return false;
+    }
+    if (flows.get(f.cid) !== f) return true;
+    if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq,code:snapshot.error?.code,source:"backend" });f.diagnosticTerminal = true; }
+    await loadChat(f.cid);
+    if (flows.get(f.cid) !== f) return true;
+    f.controller?.abort();
+    flows.delete(f.cid);
+    if (ui.route().cid === f.cid) {
+      ui.setGeneration(null);
+      ui.render();
+      if (snapshot.error)
+        ui.notice(
+          snapshot.error.user_message || "本次回复失败，已保留服务器记录",
+        );
+      if (snapshot.usage) pendingStatus("回复已结束 · 用量以服务器记录为准");
+    }
+    void savePreferences({ active: { [f.cid]: null } }).catch(report);
+    return true;
+  }
+  function processEvent(f, event, data, id) {
+    if (flows.get(f.cid) !== f) return;
+    if (id && Number(id) <= f.lastSeq) return;
+    if (id) f.lastSeq = Number(id);
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) diag?.event(event === "generation.error" ? "generation.failed" : event, { category: "generation", severity: event === "generation.error" ? "error" : "info", generationId: f.id, seq: f.lastSeq,completion:data.completion_diagnostics,diagnostic:data.diagnostic,code:data.error?.code || data.code,source:"backend" });
+    if (["generation.completed", "generation.error", "generation.aborted"].includes(event)) f.diagnosticTerminal = true;
+    if (event === "tool.started" && (data.tool_kind === "mcp" || data.mcp_server_id)) { f.diagnosticMcpCalls ??= new Set();f.diagnosticMcpCalls.add(data.tool_call_id); }
+    if (event === "tool.completed" && (data.is_error || data.error || data.status === "failed")) { const mcp = f.diagnosticMcpCalls?.has(data.tool_call_id);diag?.event(mcp ? "mcp.failed" : "tool.failed", { category: mcp ? "mcp" : "tool", severity: "error", generationId: f.id, seq: f.lastSeq,code:data.error?.code || data.error_code || (mcp ? "mcp_error" : "tool_error"),source:"backend" }); }
+    const c = state.conversations.find((c) => c.id === f.cid);
+    if (!c) return;
+    let m = data.message_id && c.messages.find((m) => m.id === data.message_id);
+    if (
+      [
+        "message.started",
+        "text.delta",
+        "reasoning.delta",
+        "message.completed",
+      ].includes(event) &&
+      data.message_id
+    ) {
+      if (!m) {
+        m = { id: data.message_id, role: "assistant", text: "", thought: "", generationId:f.id };
+        c.messages.push(m);
+      }
+      if(data.segments)m.voiceSegments=data.segments;
+      if (event === "text.delta") {
+        f.texts ??= {};
+        f.texts[data.message_id] =
+          typeof data.content === "string"?data.content:(f.texts[data.message_id] || "") + (data.delta || "");
+        m.text = f.texts[data.message_id];
+      }
+      if (event === "reasoning.delta") {
+        f.thoughts ??= {};
+        f.thoughts[data.message_id] =
+          (f.thoughts[data.message_id] || "") + (data.delta || "");
+        m.thought = f.thoughts[data.message_id];
+      }
+      if (event === "message.completed" && typeof data.content === "string")
+        m.text = data.content;
+      ui.paint(f.cid);
+    }
+    if(event==='tool.completed'&&data.result?.invitation_message_id){
+      const invitationId=data.result.invitation_message_id,epoch=sessionEpoch;
+      void api('/conversations/'+enc(f.cid)+'/messages?limit=100').then(result=>{
+        if(epoch!==sessionEpoch||!authenticated)return;
+        const invitation=result.messages?.find(m=>m.id===invitationId&&m.source_event?.kind==='reading_invitation');
+        const current=state.conversations.find(c=>c.id===f.cid);
+        if(invitation&&current&&!current.messages.some(m=>m.id===invitation.id)){current.messages.push(mapMessage(invitation));ui.paint(f.cid);}
+      }).catch(()=>{});
+    }
+    if (event.startsWith("tool.") && ui.route().cid === f.cid)
+      pendingStatus(
+        event === "tool.completed"
+          ? "工具已返回，继续回复…"
+          : "正在调用工具：" + (data.tool_name || ""),
+      );
+    if (["message.started", "reasoning.delta", "text.delta", "generation.started"].includes(event) && f.phase !== "stopping") {
+      if (event === "text.delta" && data.delta) f.phase = "replying";
+      else if (f.phase !== "replying") f.phase = "thinking";
+      if (ui.route().cid === f.cid) ui.setGeneration({cid:f.cid,id:f.id,phase:f.phase});
+    }
+    if (event === "generation.started" && data.input_attachments?.some(a=>a.processing_mode==='placeholder') && ui.route().cid===f.cid)
+      ui.notice("部分附件未提供给模型读取，已用附件占位信息继续对话");
+    if (event === "tool.approval_required")
+      ui.showSheet(
+        "助手申请更换头像",
+        `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow_once">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
+      );
+  }
+  async function pollEvents(f) {
+    let failures = 0;
+    diag?.event("sse.recovering", { category: "sse", generationId: f.id, seq: f.lastSeq });
+    let recovered = false;
+    while (flows.get(f.cid) === f) {
+      try {
+        const page = await api(
+          "/generations/" +
+            enc(f.id) +
+            "/events?after_seq=" +
+            f.lastSeq +
+            "&limit=100",
+        );
+        if (flows.get(f.cid) !== f) return;
+        if (!recovered) { diag?.event("sse.recovered", { category: "sse", generationId: f.id, seq: f.lastSeq });recovered = true; }
+        for (const e of page.events)
+          processEvent(f, e.type, e.payload, String(e.seq));
+        failures = 0;
+        if (!page.has_more && terminal.has(page.status)) {
+          await finish(f);
+          return;
+        }
+        if (page.has_more) continue;
+      } catch (error) {
+        if (++failures >= 4) {
+          if (!authenticated || error.status === 401 || error.status === 403 || error.status === 404) throw error;
+          if (ui.route().cid === f.cid) {
+            ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
+            pendingStatus("网络中断，正在找回原回复；请勿重复发送");
+          }
+        }
+      }
+      await new Promise((r) =>
+        setTimeout(r, failures ? Math.min(3000, failures * 750) : 750),
+      );
+    }
+  }
+  async function follow(f) {
+    if (!f?.id || f.reading) return;
+    f.reading = true;
+    try {
+      if (location.hostname.endsWith(".trycloudflare.com") || f.polling) {
+        await pollEvents(f);
+        return;
+      }
+      for (let tries = 0; tries < 4 && flows.get(f.cid) === f; tries++) {
+        if (await finish(f)) return;
+        f.controller = new AbortController();
+        let received = false, lastReceived = Date.now();
+        diag?.event(tries ? "sse.recovering" : "sse.connecting", { category: "sse", generationId: f.id, seq: f.lastSeq, retry: tries });
+        const watchdog = setInterval(() => {
+          if (Date.now() - lastReceived > (received ? 20000 : 3500)) {
+            diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
+            f.polling = true;
+            f.controller?.abort();
+          }
+        }, 500);
+        try {
+          const r = await fetch(
+            "/api/v1/generations/" + enc(f.id) + "/stream",
+            {
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: f.lastSeq ? { "Last-Event-ID": String(f.lastSeq) } : {},
+              signal: f.controller.signal,
+            },
+          );
+          if (r.status === 401) {
+            await api("/auth/session");
+            throw new Error("登录已失效");
+          }
+          if (!r.ok) { diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, status: r.status, seq: f.lastSeq });throw new Error("回复流暂时不可用"); }
+          const reader = r.body.getReader(),
+            decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!received) diag?.event(tries ? "sse.recovered" : "sse.connected", { category: "sse", generationId: f.id, seq: f.lastSeq });
+            received = true;
+            lastReceived = Date.now();
+            buffer += decoder.decode(value, { stream: true });
+            buffer = buffer.replace(/\r\n/g, "\n");
+            let end;
+            while ((end = buffer.indexOf("\n\n")) >= 0) {
+              const frame = buffer.slice(0, end);
+              buffer = buffer.slice(end + 2);
+              let event = "",
+                id = "",
+                data = [];
+              for (const line of frame.split("\n")) {
+                if (line.startsWith("event:")) event = line.slice(6).trim();
+                if (line.startsWith("id:")) id = line.slice(3).trim();
+                if (line.startsWith("data:"))
+                  data.push(line.slice(5).trimStart());
+              }
+              if (data.length) {
+                const payload = JSON.parse(data.join("\n"));
+                processEvent(f, event, payload, id);
+                if (/^generation\.(completed|aborted|error)$/.test(event)) {
+                  await finish(f);
+                  return;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          if (e.name === "AbortError" && !f.polling) return;
+          diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
+        } finally {
+          clearInterval(watchdog);
+        }
+        if (f.polling) {
+          await pollEvents(f);
+          return;
+        }
+        if (await finish(f)) return;
+        diag?.event("sse.recovering", { category: "sse", generationId: f.id, seq: f.lastSeq, retry: tries + 1 });
+        pendingStatus("回复连接中断，正在按事件序号恢复…");
+        await new Promise((r) => setTimeout(r, 500 * (tries + 1)));
+      }
+      if (flows.get(f.cid) === f) {
+        f.polling = true;
+        await pollEvents(f);
+      }
+    } catch (error) {
+      if (flows.get(f.cid) === f && authenticated &&
+          ![401, 403, 404].includes(error.status)) {
+        f.polling = true;
+        await pollEvents(f);
+      } else throw error;
+    } finally {
+      f.reading = false;
+      if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid)))
+        setTimeout(() => void recoverConnection(), 0);
+    }
+  }
+  async function rendered(route) {
+    window.YanlanNative?.onRendered?.(route);
+    window.YanlanNewMessages?.rendered(route);
+    if (!authenticated) return;
+    const p = state.partners.find((p) => p.id === route.pid),
+      root =
+        document.querySelector("#app main") ||
+        document.querySelector("#app .conversation");
+    if (route.page === "home") {
+      const time = document.querySelector(".home-time");
+      if (time)
+        time.innerHTML =
+          usageTracker?.label() ||
+          "今天在檐岚 <small>正在读取使用时长…</small>";
+    }
+    if(["wakeups","wakeup-detail","wakeup-history","wakeup-run"].includes(route.page)){
+      const target=root.querySelector('[data-wakeup-root]'),host={api,ui};
+      if(!window.YanlanWakeup)throw Error('唤醒界面未加载，请刷新');
+      if(route.page==='wakeups')await window.YanlanWakeup.list(target,route.pid,host);
+      if(route.page==='wakeup-detail')await window.YanlanWakeup.detail(target,route.pid,route.wid,host);
+      if(route.page==='wakeup-history')await window.YanlanWakeup.runs(target,route.pid,route.wid,host);
+      if(route.page==='wakeup-run')await window.YanlanWakeup.record(target,route.pid,route.wid,host);
+    }
+    if(["rotation-tasks","rotation-detail","rotation-runs","memory-lake"].includes(route.page)){
+      const target=root.querySelector('[data-rotation-root]'),host={api,ui};
+      if(!window.YanlanRotation)throw Error('上下文轮换界面未加载，请刷新页面');
+      const method={"rotation-tasks":"list","rotation-detail":"detail","rotation-runs":"runs","memory-lake":"lake"}[route.page];
+      await window.YanlanRotation[method](target,route.pid,host);
+    }
+    if(route.page==="partner"||route.page==="memory"){
+      void api('/agents/'+encodeURIComponent(route.pid)+'/memory-review?limit=1').then(data=>{
+        if(!root.isConnected)return;
+        if(data.pending_count){const entry=root.querySelector('[data-action="memory"], [data-action="zone"][data-id="lake"]');if(entry){const badge=document.createElement('small');badge.textContent=' · 待审核 '+data.pending_count;entry.append(badge);}}
+      }).catch(()=>undefined);
+    }
+    if(['reading','reading-settings','reading-bindings','reading-select','reading-reader'].includes(route.page)){const target=root.querySelector('[data-reading-root]'),host={api,ui};if(!window.YanlanReading)throw Error('书房尚未加载，请刷新');if(route.page==='reading')await window.YanlanReading.shelf(target,host);if(route.page==='reading-settings')await window.YanlanReading.settings(target,host);if(route.page==='reading-bindings')await window.YanlanReading.bindings(target,host);if(route.page==='reading-select')await window.YanlanReading.selectBinding(target,route,host);if(route.page==='reading-reader')await window.YanlanReading.reader(target,route,host);}
+    if (["skills","skill-detail","partner-skills"].includes(route.page)) {
+      const target=root.querySelector('[data-skills-root]');
+      if(!window.YanlanSkills)throw new Error("Skill 界面未加载，请重新打开页面");
+      const host={api,ui};
+      if(route.page==="skills")await window.YanlanSkills.library(target,host);
+      if(route.page==="skill-detail")await window.YanlanSkills.detail(target,route.sid,host);
+      if(route.page==="partner-skills")await window.YanlanSkills.partner(target,route.pid,host);
+    }
+    if (route.page === "settings") {
+      root.insertAdjacentHTML(
+        "beforeend",
+        '<button class="row" data-action="live-logout">退出当前设备登录</button>',
+      );
+    }
+    if(route.page==='gallery')root.querySelector('.fineprint').textContent='';
+    if(route.page==='settings'||route.page==='account'){
+      const info=root.querySelector('[data-application-info]');
+      if(info){info.innerHTML=window.YanlanNative?'<button type="button" class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供，请从受信任的私有构建下载。</p>':'<button class="quiet" type="button" data-pwa-install>安装 PWA</button><p class="fineprint" data-pwa-status></p><button class="quiet" disabled>检查更新</button><p class="fineprint">在线版本检查尚未提供。</p>';window.YanlanInstall?.refresh();}
+    }
+    if(route.page==='info'){
+      root.innerHTML=window.YanlanNative?'<p>檐岚 Android Preview</p><button class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供。</p>':'<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><button class="quiet" data-pwa-install>安装 PWA</button><p data-pwa-status class="fineprint"></p></section>';window.YanlanInstall?.refresh();
+    }
+    window.YanlanStatus?.paint();
+    if (route.page === "memory") {
+      root
+        .querySelectorAll(".memory-dots,.memory-pins,.social-graph,.muted")
+        .forEach((n) => n.remove());
+    }
+    if (route.page === "local-tools") {
+      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui});
+      root
+        .querySelectorAll(".resource-name small")
+        .forEach((n) => n.remove());
+      root.querySelector(":scope > .fineprint")?.remove();
+    }
+    if (route.page === "tools" || route.page === "local-tools") {
+      if (!p?._runtime?.capabilities?.tools)
+        root.insertAdjacentHTML(
+          "afterbegin",
+          '<p class="fineprint">模型工具总开关未开启；授权选择会保存，需到其他设置开启后才实际提供给模型。</p>',
+        );
+    }
+    if (route.page === "model" && p?._runtime) {
+      const f = root.querySelector("form"),
+        r = p._runtime,
+        details = f.querySelector("details"),
+        manualWindow = r.capabilities?.context_window_mode === "manual" || (r.capabilities?.context_window_mode === undefined && !!r.capabilities?.context_window_tokens);
+      details.innerHTML =
+        '<summary>高级参数与能力</summary><label>上下文模式<select name="context_window_mode"><option value="auto" '+(!manualWindow?'selected':'')+'>自动（模型元数据）</option><option value="manual" '+(manualWindow?'selected':'')+'>手动窗口</option></select></label><label>上下文窗口 tokens<input name="context_window_tokens" type="number" min="1" max="16777216" step="1" placeholder="例如 32768、65536、131072" value="'+esc(r.capabilities?.context_window_tokens??'')+'"></label><p class="fineprint">自动使用模型元数据；未知时采用标明未验证的保守预算。手动值须符合真实接口能力，不会改变模型实际窗口。</p><label>模型参数 JSON<textarea name="live_params">' +
+        esc(JSON.stringify(r.params || {}, null, 2)) +
+        '</textarea></label><label>模型能力 JSON<textarea name="live_capabilities">' +
+        esc(JSON.stringify(r.capabilities || {}, null, 2)) +
+        "</textarea></label>";
+      f.insertAdjacentHTML(
+        "afterbegin",
+        `<label class="switch">允许模型使用已授权工具<input type="checkbox" name="allow_tools" ${r.capabilities?.tools ? "checked" : ""}></label><label class="switch">流式回复<input type="checkbox" name="stream" ${r.params?.stream !== false ? "checked" : ""}></label>`,
+      );
+      window.YanlanPencilSwitch.enhance(f);
+    }
+    if (route.page === "servers") {
+      window.YanlanDiaryResources.servers(root, state.servers, { api, ui });
+      root
+        .querySelectorAll(".row small")
+        .forEach(
+          (n) =>
+            (n.textContent = n.textContent.replace("示例连接", "共享连接")),
+        );
+    }
+    if (route.page === "provider" || route.page === "server") {
+      const item =
+        route.page === "provider"
+          ? state.providers.find((r) => r.id === route.rid)
+          : state.servers.find((s) => s.id === route.sid);
+      // Replace the prototype's form with the same diary page, never mount the old workbench.
+      root.innerHTML = '<div class="diary-resource-editor"></div>';
+      const editor = root.firstElementChild;
+      const host = { api, ui, loadModels };
+      await window.YanlanDiaryResources[route.page](editor, item, host);
+    }
+
+    window.YanlanVoice?.configure({api,ui});
+    if(route.page==='basic')await window.YanlanVoice?.settings(root,route.pid);
+    if(route.page==="function-models")await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui});
+    if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
+
+    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{
+      const current=ui.route();if(current.page!=='chat')return null;
+      const c=state.conversations.find(c=>c.id===current.cid);if(!c)return null;
+      const m=c.messages.find(m=>m.id===article.dataset.message),f=flows.get(c.id);
+      const waiting=article.hasAttribute('data-waiting');
+      return {cid:c.id,gid:m?.generationId||(waiting?f?.id:null),mid:article.dataset.message,agentId:c.partner,
+        pending:!!f&&(waiting||m?.generationId===f.id),reasoning:m?.thought||''};
+    }});
+    if (route.page === "chat") {
+      for (const m of state.conversations.find((c) => c.id === route.cid)
+        ?.messages || []) {
+        if (m.role !== "assistant" || (!m.generationId && !m.createdAt)) continue;
+        const article = [...root.querySelectorAll("article.message")].find(
+          (n) => n.dataset.message === m.id,
+        );
+        if (article && !(flows.get(route.cid) && ((flows.get(route.cid).id && flows.get(route.cid).id === m.generationId) || article.querySelector(".ink-status")))) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
+      }
+      void api('/reading/parent/'+enc(route.cid)).then(data=>{if(!root.isConnected||!data.tasks?.length)return;const card=document.createElement('aside');card.className='reading-main-card';for(const task of data.tasks){const b=document.createElement('button');b.type='button';b.className='quiet reading-summary-link';b.textContent='共读 · '+task.title+' · '+({active:'进行中',queued:'等待阅读',closing:'正在收尾',summary_ready:'摘要待投递',error:'需要查看'}[task.status]||task.status);b.onclick=()=>ui.go('reading');card.append(b);}root.querySelector('.conversation')?.insertBefore(card,root.querySelector('.composer'));}).catch(()=>{});
+      for(const m of state.conversations.find(c=>c.id===route.cid)?.messages||[]){if(!m.readingSummary)continue;const article=[...root.querySelectorAll('[data-message]')].find(e=>e.dataset.message===m.id);if(article&&!article.querySelector('.reading-summary-link')){const link=document.createElement('button');link.type='button';link.className='quiet reading-summary-link';link.textContent='共读摘要 · 查看书房记录';link.onclick=()=>ui.go('reading');article.append(link);}}
+      if(route.mid){const target=[...root.querySelectorAll('[data-message]')].find(n=>n.dataset.message===route.mid);if(target)requestAnimationFrame(()=>{target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});target.tabIndex=-1;target.focus({preventScroll:true});});}
+      lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
+      const f = flows.get(route.cid);
+      if (f) ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
+      const note = document.querySelector(".composer-note");
+      if (note)
+        note.textContent = f
+          ? f.phase === "stopping"
+            ? "正在停止…"
+            : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
+          : "";
+      const pending = uploads.get(route.cid) || [];
+      document.querySelectorAll(".live-uploads").forEach((n) => n.remove());
+      if (pending.length) {
+        const node = document.createElement("div");
+        node.className = "live-uploads";
+        for (const a of pending)
+          node.insertAdjacentHTML(
+            "beforeend",
+            `<span>${esc(a.original_name)}<button data-action="live-remove-attachment" data-id="${esc(a.id)}" aria-label="移除附件">×</button></span>`,
+          );
+        document.querySelector(".composer").prepend(node);
+      }
+      for (const m of state.conversations.find((c) => c.id === route.cid)
+        ?.messages || []) {
+        const article = [...document.querySelectorAll("article.message")].find(
+          (a) => a.dataset.message === m.id,
+        );
+        if (!article) continue;
+        const attachmentSignature=JSON.stringify(m.attachments||[]);
+        const previousFiles=article.querySelector('[data-message-attachments]');
+        if(previousFiles?.dataset.signature===attachmentSignature)continue;
+        previousFiles?.remove();
+        const files=document.createElement('div');files.className='message-attachments';files.dataset.messageAttachments='';files.dataset.signature=attachmentSignature;
+        for (const a of m.attachments || []) {
+          if (
+            !/^\/api\/v1\/attachments\/[^/]+\/content$/.test(
+              a.content_url || "",
+            )
+          )
+            continue;
+          const link = document.createElement("a");
+          link.href = a.content_url;
+          link.title = a.original_name || "附件";
+          link.target = "_blank";
+          link.rel = "noopener";
+          if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
+            const image=document.createElement('img');image.src=a.content_url;image.alt=a.original_name||'图片';image.loading='lazy';image.decoding='async';link.classList.add('image-attachment');link.append(image);
+          }else link.textContent = "附件：" + a.original_name;
+          link.classList.add('live-attachment');files.append(link);
+        }
+        if(files.childElementCount)article.insertBefore(files,article.querySelector('.user-message-meta')||null);
+      }
+    }
+  }
+  // The existing memory editor keeps its data rules; only add the diary home shortcut.
+  const memoryObserver = new MutationObserver(() => {
+    for (const panel of document.querySelectorAll(".memory-scene")) {
+      const header = panel.querySelector("header");
+      if (!header || header.querySelector("[data-live-home]")) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.liveHome = "";
+      button.className = "home-icon";
+      button.setAttribute("aria-label", "回到小屋");
+      button.innerHTML =
+        '<svg viewBox="0 0 64 64"><path d="M7 30L32 9l25 21M14 26v29h36V26M27 55V36h12v19"/></svg>';
+      button.onclick = () => {
+        window.YanlanMemoryScene.clearPrivateState();
+        void ui.go("home");
+      };
+      header.lastElementChild.append(button);
+    }
+  });
+  memoryObserver.observe(document.body, { childList: true, subtree: true });
+  function rememberUI() {
+    window.YanlanNative?.persist(state);
+    if (!authenticated) return;
+    if (!window.YanlanNative) {
+      try {
+        sessionStorage.setItem("yanlan.diary.live.drafts.v1", JSON.stringify(state.drafts));
+      } catch {}
+    }
+    const value = JSON.stringify([state.partnerMode, state.homeShortcut]);
+    if (value !== remembered) {
+      remembered = value;
+      void savePreferences({
+        partnerMode: state.partnerMode,
+        homeShortcut: state.homeShortcut,
+      }).catch(report);
+    }
+  }
+  function attach(host) {
+    ui = host;
+    usageTracker = new window.YanlanDiaryUsage({
+      api,
+      changed: () => {
+        const target = document.querySelector(".home-time");
+        if (target) target.innerHTML = usageTracker.label();
+      },
+    });
+    usageTracker.start();
+    lastTurnUI = new window.YanlanLastTurnUI({
+      ui,
+      api,
+      reload: loadChat,
+      generate: regenerateTurn,
+      active: (cid) => flows.has(cid),
+      canEdit: (cid) => !flows.get(cid) || !!flows.get(cid).id,
+      current: () => ({ cid: ui.route().cid, turn: turns.get(ui.route().cid) }),
+    });
+    window.YanlanV03Host = {
+      api,
+      agents: () => state.partners.map((p) => ({ id: p.id, name: p.name })),
+      reload: async () => {
+        await loadResources();
+        ui.render();
+      },
+    };
+    const active = { ...(prefs().active || {}) };
+    for (const [cid, turn] of turns) {
+      const selected = turn.versions?.find(
+        (v) => v.generation_id === turn.selected_generation_id,
+      );
+      if (
+        selected &&
+        ["pending", "running", "streaming"].includes(selected.status)
+      )
+        active[cid] = selected.generation_id;
+    }
+    for (const [cid, id] of Object.entries(active)) {
+      if (!id || flows.has(cid) || !state.conversations.some((c) => c.id === cid)) continue;
+      const f = { cid, id, lastSeq: 0, phase: "running" };
+      flows.set(cid, f);
+      if (ui.route().cid === cid) ui.setGeneration({ cid, id });
+      void follow(f).catch(report);
+    }
+    void recoverConnection();
+  }
+  let recovering = false;
+  async function recoverConnection() {
+    if (!authenticated || !ui || recovering || document.visibilityState === "hidden") return;
+    recovering = true;
+    try {
+      // Replay only the previously submitted request with its original idempotency keys.
+      if (!window.YanlanNative) for(const pending of attempts.values())if(pending.generationRequested&&!flows.has(pending.cid))
+        try{await submitAttempt(pending);}catch(error){report(error);}
+      for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
+      const cid = ui.route().cid;
+      if (cid && !flows.has(cid)) {
+        await loadChat(cid);
+        ui.render();
+      }
+    } catch { /* Existing flow/outbox remains available for the next recovery. */ }
+    finally { recovering = false; }
+  }
+  setInterval(() => {
+    if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid))) void recoverConnection();
+  }, 5000);
+  // Discover server-created replies without a browser activity heartbeat or a model request.
+  let checkingWakeup = false;
+  setInterval(async () => {
+    const cid = ui?.route().page === "chat" ? ui.route().cid : null;
+    if (!authenticated || !cid || document.hidden || checkingWakeup || flows.has(cid) || attempts.has(cid)) return;
+    checkingWakeup = true;
+    try {
+      const epoch = sessionEpoch, c = state.conversations.find(c => c.id === cid);
+      const result = await api("/conversations/" + enc(cid) + "/messages?order=desc&limit=1");
+      if (epoch !== sessionEpoch || ui.route().cid !== cid) return;
+      const latest = result.messages?.[0];
+      if (latest?.source_event?.kind === "wakeup_trigger" && latest.id !== c?.messages.at(-1)?.id) {
+        await loadChat(cid);
+        if (ui.route().cid === cid) ui.render();
+      }
+    } catch { /* No polling retry of paid work; existing history remains readable. */ }
+    finally { checkingWakeup = false; }
+  }, 5000);
+  window.addEventListener("online", () => void recoverConnection());
+  window.addEventListener("pageshow", () => void recoverConnection());
+  document.addEventListener("visibilitychange", () => void recoverConnection());
+
+  // Legacy management modules consume this host without loading the old chat application.
+  window.YanlanV03Host = {
+    api,
+    agents: () => state.partners.map((p) => ({ id: p.id, name: p.name })),
+    reload: async () => {
+      await loadResources();
+      ui?.render();
+    },
+  };
+  window.YanlanGate6 = {
+    state: {
+      get authenticated() {
+        return authenticated;
+      },
+    },
+  };
+  window.showToast = (message) => ui?.notice(message);
+  window.YanlanDiaryLive = {
+    bootstrap,
+    accountEpoch:()=>sessionEpoch,
+    notificationPreference:()=>prefs().inAppNotifications,
+    flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
+    refreshVisibleChat:async(cid)=>{if(ui.route().page==='chat'&&ui.route().cid===cid){await loadChat(cid);ui.render();}},
+    nativeContext:()=>({cid:ui?.route().page==='chat'?ui.route().cid:null}),
+    nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
+    nativeReconnect,
+    nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
+    nativeBack: () => { if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
+    nativeOffline: () => { authenticated = false; },
+    startupFailed,
+    initialRoute,
+    attach,
+    state,
+    localCatalog,
+    beforeNavigate,
+    committed,
+    rendered,
+    modelsFor: (r) => r?.models || [],
+    opened,
+    nameInput,
+    fontChanged,
+    switchChanged,
+    action,
+    submit,
+    avatarUpload,
+    api,
+    rememberUI,
+    isAuthenticated: () => authenticated,
+  };
+})();

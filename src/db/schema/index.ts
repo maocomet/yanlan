@@ -1,6 +1,10 @@
 import {
   type AnyPgColumn,
   boolean,
+  date,
+  primaryKey,
+  bigint,
+  foreignKey,
   check,
   customType,
   index,
@@ -10,6 +14,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  unique,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -130,6 +135,9 @@ export const agentAvatarHistory = pgTable(
 export const conversation = pgTable(
   'conversation',
   {
+    internalTaskId: text('internal_task_id'),
+    currentEpochId: text('current_epoch_id'),
+    memoryInitialization: jsonb('memory_initialization'),
     id: text('id').primaryKey(),
     agentId: text('agent_id').notNull().references(() => aiActor.id, { onDelete: 'restrict' }),
     title: text('title'),
@@ -160,6 +168,9 @@ export const message = pgTable(
     role: text('role').notNull().default('user'),
     contentType: text('content_type').notNull().default('text'),
     content: text('content').notNull().default(''),
+    reasoning: text('reasoning').notNull().default(''),
+    hidden: boolean('hidden').notNull().default(false),
+    sourceEvent: jsonb('source_event'),
     status: text('status').notNull().default('complete'),
     editedAt: timestamp('edited_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
@@ -197,6 +208,7 @@ export const messageRevision = pgTable(
 export const generation = pgTable(
   'generation',
   {
+    contextTranscript: jsonb('context_transcript'),
     id: text('id').primaryKey(),
     conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
     agentId: text('agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
@@ -283,7 +295,7 @@ export const providerConnection = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
   (t) => [
-    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm')`),
+    check('provider_connection_provider_check', sql`${t.provider} in ('openrouter','glm','deepseek','openai-compatible','elevenlabs','fish-audio')`),
     check('provider_connection_status_check', sql`${t.status} in ('untested','ok','error')`),
     check('provider_connection_enabled_check', sql`${t.enabled} in (0,1)`),
   ],
@@ -296,14 +308,32 @@ export const providerModel = pgTable(
     id: text('id').primaryKey(),
     providerConnectionId: text('provider_connection_id').notNull().references(() => providerConnection.id, { onDelete: 'cascade' }),
     modelId: text('model_id').notNull(),
+    /**
+     * Gate 1（v0.2）：模型发现兼容字段。字段可空 / 空数组 = "未声明" → 按不支持处理；
+     * **不猜测**——Provider 未提供的能力字段一律 NULL / []，不得伪造（任务书 §2.1 / Gate 0 D1）。
+     * model_id 必须原样保存，display_name 仅用于展示（不得用显示名代替上游 ID）。
+     */
+    displayName: text('display_name'),
+    contextLength: integer('context_length'),
+    inputModalities: jsonb('input_modalities').notNull().default(sql`'[]'::jsonb`),
+    outputModalities: jsonb('output_modalities').notNull().default(sql`'[]'::jsonb`),
+    supportedParameters: jsonb('supported_parameters').notNull().default(sql`'[]'::jsonb`),
+    pricing: jsonb('pricing'),
+    rawMetadata: jsonb('raw_metadata'),
+    /** 可用性（软标记，不硬删）：上游某次刷新不再返回 → available=0；被 runtime_config 引用的 model_id 也不得 DELETE。 */
+    available: integer('available').notNull().default(1),
+    /** 上次在成功刷新中观测到该模型的时间（Gate 0 D1：空库/旧库升级回填 = fetched_at）。 */
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     supportsStreaming: integer('supports_streaming').notNull().default(1),
     supportsTools: integer('supports_tools').notNull().default(0),
     fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull(),
   },
   (t) => [
     uniqueIndex('provider_model_uq').on(t.providerConnectionId, t.modelId),
+    index('provider_model_connection_available_idx').on(t.providerConnectionId, t.available),
     check('provider_model_supports_streaming_check', sql`${t.supportsStreaming} in (0,1)`),
     check('provider_model_supports_tools_check', sql`${t.supportsTools} in (0,1)`),
+    check('provider_model_available_check', sql`${t.available} in (0,1)`),
   ],
 );
 
@@ -324,7 +354,7 @@ export const runtimeConfig = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
-    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external')`),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible','elevenlabs','fish-audio')`),
   ],
 );
 
@@ -332,6 +362,7 @@ export const runtimeConfig = pgTable(
 export const toolCall = pgTable(
   'tool_call',
   {
+    modelResult: text('model_result'),
     id: text('id').primaryKey(),
     generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
     callSeq: integer('call_seq').notNull(),
@@ -515,3 +546,335 @@ export const idempotencyRecord = pgTable(
     index('idempotency_record_expires_at_idx').on(t.expiresAt),
   ],
 );
+
+// ── 24. attachment_asset（v0.2 Gate 3）──────────────────────────
+// 可复用、可鉴权的二进制资源。storage_key 服务端随机不可预测；original_name 仅展示；
+// sha256 非唯一（不同用户/权限域不得因去重泄漏「文件已存在」，Gate 0 D3）。
+export const attachmentAsset = pgTable(
+  'attachment_asset',
+  {
+    id: text('id').primaryKey(),
+    /** Gate 8：附件所有权；历史无账号数据可为 null，但所有正式读写均 fail-closed。 */
+    ownerUserId: text('owner_user_id').references((): AnyPgColumn => userAccount.id, { onDelete: 'restrict' }),
+    storageKey: text('storage_key').notNull(),
+    originalName: text('original_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('uploaded'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('attachment_asset_storage_key_uq').on(t.storageKey),
+    index('attachment_asset_owner_user_id_idx').on(t.ownerUserId),
+    index('attachment_asset_status_idx').on(t.status),
+    index('attachment_asset_sha256_idx').on(t.sha256),
+    check('attachment_asset_size_bytes_check', sql`${t.sizeBytes} > 0`),
+    check(
+      'attachment_asset_kind_check',
+      sql`${t.kind} in ('image','audio','pdf','document','other')`,
+    ),
+    check(
+      'attachment_asset_status_check',
+      sql`${t.status} in ('uploaded','processing','pending_publish','ready','delete_pending','failed','deleted')`,
+    ),
+  ],
+);
+
+// ── 25. message_attachment（v0.2 Gate 3）────────────────────────
+// 消息与附件多对多/顺序。删消息 → CASCADE；被消息引用的附件 → RESTRICT（只能软删）。
+export const messageAttachment = pgTable(
+  'message_attachment',
+  {
+    id: text('id').primaryKey(),
+    messageId: text('message_id').notNull().references(() => message.id, { onDelete: 'cascade' }),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'restrict' }),
+    ordinal: integer('ordinal').notNull(),
+    role: text('role').notNull().default('user'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('message_attachment_message_attachment_uq').on(t.messageId, t.attachmentId),
+    uniqueIndex('message_attachment_message_ordinal_uq').on(t.messageId, t.ordinal),
+    index('message_attachment_attachment_id_idx').on(t.attachmentId),
+    check('message_attachment_role_check', sql`${t.role} in ('user','assistant')`),
+  ],
+);
+
+// ── 26. attachment_derivative（v0.2 Gate 3）─────────────────────
+// PDF 提取文本 / 缩略图 / 音频转写等派生物；每种派生每附件至多一条（uq）。
+// 解析失败不影响原文件可下载：status='failed' + error_code。
+export const attachmentDerivative = pgTable(
+  'attachment_derivative',
+  {
+    id: text('id').primaryKey(),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('pending'),
+    textContent: text('text_content'),
+    storageKey: text('storage_key'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    errorCode: text('error_code'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('attachment_derivative_uq').on(t.attachmentId, t.kind),
+    index('attachment_derivative_status_idx').on(t.status),
+    check(
+      'attachment_derivative_kind_check',
+      sql`${t.kind} in ('pdf_text','thumbnail','audio_transcript','audio_meta','image_meta')`,
+    ),
+    check(
+      'attachment_derivative_status_check',
+      sql`${t.status} in ('pending','processing','ready','failed')`,
+    ),
+  ],
+);
+
+// ── 27. generation_attachment_link（v0.2 Gate 3）────────────────
+// 冻结本代实际使用的附件与校验和（同级快照，与 generation_message_link 语义对齐）。
+// 被 Generation 引用（FK restrict）→ 附件不可物理删除，只可软删（历史可审计）。
+export const generationAttachmentLink = pgTable(
+  'generation_attachment_link',
+  {
+    id: text('id').primaryKey(),
+    generationId: text('generation_id').notNull().references(() => generation.id, { onDelete: 'cascade' }),
+    attachmentId: text('attachment_id').notNull().references(() => attachmentAsset.id, { onDelete: 'restrict' }),
+    direction: text('direction').notNull(),
+    snapshot: jsonb('snapshot').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('generation_attachment_link_uq').on(t.generationId, t.attachmentId, t.direction),
+    index('generation_attachment_link_attachment_id_idx').on(t.attachmentId),
+    check('generation_attachment_link_direction_check', sql`${t.direction} in ('input','output')`),
+  ],
+);
+
+// ── 28. user_account（v0.2 Gate 6 §8.3 单用户账号）──────────────
+// 单用户系统：只保留一个云端账号，不开放注册/邀请/团队。密码经抗暴力哈希
+// （Node crypto.scrypt，带随机 salt）；恢复码只保存哈希（一次性）。新设备登录无需重设密码。
+export const userAccount = pgTable(
+  'user_account',
+  {
+    id: text('id').primaryKey(),
+    username: text('username').notNull(),
+    /** 密码哈希（scrypt 派生；格式 `scrypt$N$r$p$salthex$hashhex`，见 src/auth/password.ts）。 */
+    passwordHash: text('password_hash').notNull(),
+    /** scrypt 派生参数（算法版本控制；未来升级算法用）。 */
+    passwordAlgorithm: text('password_algorithm').notNull().default('scrypt'),
+    /** 一次性恢复码哈希（SHA-256）；使用后清空 → 不可复用。 */
+    recoveryCodeHash: text('recovery_code_hash'),
+    recoveryCreatedAt: timestamp('recovery_created_at', { withTimezone: true }),
+    /** Gate 7.5：本人头像仅引用既有 avatar_asset，不复制图片字节。 */
+    avatarAssetId: text('avatar_asset_id').references(() => avatarAsset.id, { onDelete: 'restrict' }),
+    avatarUpdatedAt: timestamp('avatar_updated_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('user_account_username_uq').on(t.username),
+    // 单用户 DB 级 singleton：常量表达式 partial unique index → 最多一行（防公开 setup 并发抢占；
+    // 第二行 INSERT 触发 23505，路由映射 409 account_already_exists）。
+    uniqueIndex('user_account_singleton_idx').on(sql`(true)`),
+    index('user_account_avatar_asset_id_idx').on(t.avatarAssetId),
+  ],
+);
+
+// ── 29. device_session（v0.2 Gate 6 §8.3 长期设备会话）────────────
+// 登录签发随机 token（仅下发一次），服务端只保存 SHA-256 哈希。HttpOnly cookie 持有 token，
+// 不进入 localStorage。撤销 = 软删（revoked_at tombstone），使已撤销设备下一次 API/refresh 立即 401。
+export const deviceSession = pgTable(
+  'device_session',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => userAccount.id, { onDelete: 'cascade' }),
+    /** SHA-256(token)（hex）。token 本身只出现在下发时的 Set-Cookie，不落库/日志/SSE。 */
+    tokenHash: text('token_hash').notNull(),
+    label: text('label').notNull().default(''),
+    userAgent: text('user_agent'),
+    ipAddress: text('ip_address'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** 撤销时间（tombstone）。NULL = 未撤销。 */
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('device_session_token_hash_uq').on(t.tokenHash),
+    index('device_session_user_id_idx').on(t.userId),
+    index('device_session_expires_idx').on(t.expiresAt),
+  ],
+);
+
+// ── 30. user_preferences（v0.2 Gate 6 §8.4 共享偏好）──────────────
+// 跨设备同步的主题/背景/字体/可见模型/Spark 开关等。version 单调递增 + ETag
+// 防覆盖（If-Match 冲突 → 409 version_conflict）。后端 DB 为唯一真相源。
+export const userPreferences = pgTable(
+  'user_preferences',
+  {
+    userId: text('user_id').primaryKey().references(() => userAccount.id, { onDelete: 'cascade' }),
+    data: jsonb('data').notNull().default(sql`'{}'::jsonb`),
+    version: integer('version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check('user_preferences_version_check', sql`${t.version} > 0`),
+  ],
+);
+
+// ── 31. sync_tombstone（v0.2 Gate 6 §8.4 增量删除 tombstone）─────
+// 硬删除的同步实体（MCP / Provider / External Runtime / Search 等）行已消失，sync/changes
+// 无法再查询到 → 删除时写一行 tombstone，增量协议返回 deleted IDs，另一设备据此收敛本地删除。
+// Codex 复审 P1-2：replace-by-id + deletion 必须正确收敛。
+export const syncTombstone = pgTable(
+  'sync_tombstone',
+  {
+    id: text('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('sync_tombstone_deleted_at_idx').on(t.deletedAt),
+    index('sync_tombstone_entity_idx').on(t.entityType, t.entityId),
+    // 幂等 record（ON CONFLICT target）：同实体重复删除记录更新 deleted_at，不重复。
+    uniqueIndex('sync_tombstone_entity_uq').on(t.entityType, t.entityId),
+  ],
+);
+
+// ── 32. cc_session_binding（v0.2 Gate 7）────────────────────────
+// Yanlan conversation 当前 Claude Code session 映射。session id 仅由官方 system/init 捕获；
+// processId 是 worker opaque run id，不信任为 OS PID。Yanlan DB 仍是聊天历史事实源。
+export const ccSessionBinding = pgTable(
+  'cc_session_binding',
+  {
+    contextEpochId: text('context_epoch_id'),
+    conversationId: text('conversation_id').primaryKey().references(() => conversation.id, { onDelete: 'cascade' }),
+    ccSessionId: text('cc_session_id'),
+    processId: text('process_id'),
+    configHash: text('config_hash').notNull(),
+    status: text('status').notNull().default('new'),
+    activeGenerationId: text('active_generation_id').references(() => generation.id, { onDelete: 'set null' }),
+    forkedFromConversationId: text('forked_from_conversation_id').references(() => conversation.id, { onDelete: 'set null' }),
+    forkedFromSessionId: text('forked_from_session_id'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('cc_session_binding_session_uq').on(t.ccSessionId),
+    uniqueIndex('cc_session_binding_active_generation_uq').on(t.activeGenerationId),
+    check('cc_session_binding_status_check', sql`${t.status} in ('new','idle','running','rotating','interrupted','error')`),
+  ],
+);
+
+// ── 33. cc_generation_run（v0.2 Gate 7）─────────────────────────
+// 每 Generation 的 requested/captured session 与 worker run 审计。绝不读取/拼接 Claude JSONL/parentUuid。
+export const ccGenerationRun = pgTable(
+  'cc_generation_run',
+  {
+    generationId: text('generation_id').primaryKey().references(() => generation.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
+    sessionMode: text('session_mode').notNull(),
+    requestedSessionId: text('requested_session_id'),
+    capturedSessionId: text('captured_session_id'),
+    forkedFromSessionId: text('forked_from_session_id'),
+    processId: text('process_id'),
+    configHash: text('config_hash').notNull(),
+    status: text('status').notNull().default('planned'),
+    errorCode: text('error_code'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('cc_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
+    index('cc_generation_run_captured_session_idx').on(t.capturedSessionId),
+    check('cc_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','resume','fork')`),
+    check('cc_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted','interrupted')`),
+  ],
+);
+
+// v0.3: additive managed memory tables. Raw SQL migrations preserve historical bytes.
+export const agentSettingsV03 = pgTable('agent_settings_v03', {
+  agentId: text('agent_id').primaryKey(),
+  config: jsonb('config').notNull().default(sql`'{"memory":"off","tools":{}}'::jsonb`),
+  updatedAt: timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[foreignKey({name:'agent_settings_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('cascade')]);
+export const managedMemory = pgTable('managed_memory', {
+  id:text('id').primaryKey(),agentId:text('agent_id').notNull(),
+  version:integer('version').notNull().default(1),appendEpoch:integer('append_epoch').notNull().default(0),
+  space:text('space').notNull(),section:text('section').notNull(),type:text('type').notNull(),title:text('title').notNull(),content:text('content').notNull().default(''),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),readPolicy:text('read_policy').notNull(),fixedSlot:text('fixed_slot'),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true}),
+},t=>[foreignKey({name:'managed_memory_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),unique('managed_memory_agent_id_fixed_slot_key').on(t.agentId,t.fixedSlot),unique('managed_memory_id_agent_id_key').on(t.id,t.agentId),index('managed_memory_agent').on(t.agentId,t.updatedAt),check('managed_memory_space_check',sql`${t.space} in ('LINK','EXISTENCE','DAILY')`),check('managed_memory_section_check',sql`${t.section} in ('AI_PROFILE','USER_PROFILE','ANNIVERSARIES','AGREEMENTS','INTIMACY','AI_OPINIONS','USER_OPINIONS','DAILY')`),check('managed_memory_type_check',sql`${t.type} in ('NORMAL','OPINION')`),check('managed_memory_read_policy_check',sql`${t.readPolicy} in ('ALWAYS','RECALL','MANUAL')`),check('managed_memory_check',sql`${t.fixedSlot} is null or (${t.fixedSlot}=${t.section} and ${t.readPolicy}='ALWAYS' and ${t.type}='NORMAL')`),check('managed_memory_check1',sql`${t.readPolicy}<>'RECALL' or jsonb_array_length(${t.keywords})>0`)]);
+export const memoryAppendV03=pgTable('memory_append_v03',{appendEpoch:integer('append_epoch').notNull().default(0),id:text('id').primaryKey(),memoryId:text('memory_id').notNull(),content:text('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_append_v03_memory_id_fkey',columns:[t.memoryId],foreignColumns:[managedMemory.id]}).onDelete('restrict')]);
+export const memoryRevisionV03=pgTable('memory_revision_v03',{id:text('id').primaryKey(),memoryId:text('memory_id').notNull(),oldContent:text('old_content').notNull(),newContent:text('new_content').notNull(),reason:text('reason').notNull(),source:text('source').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_revision_v03_memory_id_fkey',columns:[t.memoryId],foreignColumns:[managedMemory.id]}).onDelete('restrict'),check('memory_revision_v03_reason_check',sql`length(trim(${t.reason}))>0`)]);
+export const memoryMutationV03=pgTable('memory_mutation_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull(),memoryId:text('memory_id').notNull(),action:text('action').notNull(),beforeState:jsonb('before_state').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_mutation_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict')]);
+export const socialPersonV03=pgTable('social_person_v03',{version:integer('version').notNull().default(1),id:text('id').primaryKey(),agentId:text('agent_id').notNull(),owner:text('owner').notNull(),data:jsonb('data').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({name:'social_person_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),unique('social_person_v03_id_agent_id_key').on(t.id,t.agentId),check('social_person_v03_owner_check',sql`${t.owner} in ('ASSISTANT','USER')`)]);
+export const socialEventV03=pgTable('social_event_v03',{version:integer('version').notNull().default(1),id:text('id').primaryKey(),agentId:text('agent_id').notNull(),personId:text('person_id').notNull(),title:text('title').notNull(),content:text('content').notNull(),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),occurredAt:bigint('occurred_at',{mode:'number'}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({name:'social_event_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),foreignKey({name:'social_event_v03_person_id_agent_id_fkey',columns:[t.personId,t.agentId],foreignColumns:[socialPersonV03.id,socialPersonV03.agentId]}).onDelete('restrict')]);
+export const mcpHeadersV03=pgTable('mcp_headers_v03',{serverId:text('server_id').primaryKey(),ciphertext:text('ciphertext').notNull(),names:jsonb('names').notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'mcp_headers_v03_server_id_fkey',columns:[t.serverId],foreignColumns:[mcpServer.id]}).onDelete('cascade')]);
+
+// Account-scoped foreground usage; range union prevents duplicate device/tab counting.
+const usageRanges = customType<{data:string}>({dataType:()=> 'int8multirange'});
+export const userUsageDaily = pgTable('user_usage_daily',{
+ userId:text('user_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),
+ utcDay:date('utc_day').notNull(), activeSeconds:usageRanges('active_seconds').notNull(),
+},t=>[primaryKey({columns:[t.userId,t.utcDay]})]);
+
+// Active response pointer only; revision and generation history remain immutable.
+export const chatTurnSelection = pgTable('chat_turn_selection',{
+ messageId:text('message_id').primaryKey().references(()=>message.id,{onDelete:'cascade'}),
+ generationId:text('generation_id').notNull().references(()=>generation.id,{onDelete:'restrict'}),
+ version:integer('version').notNull().default(1),
+},t=>[check('chat_turn_selection_version_check',sql`${t.version}>0`)]);
+
+// Unified Skills: immutable versioned documents, never executable filesystem paths.
+export const skillPackageV1=pgTable('skill_package_v1',{
+ id:text('id').primaryKey(),ownerUserId:text('owner_user_id').notNull().references(()=>userAccount.id,{onDelete:'restrict'}),
+ name:text('name').notNull(),description:text('description').notNull(),version:text('version').notNull(),source:jsonb('source').notNull(),manifest:jsonb('manifest').notNull(),sizeBytes:integer('size_bytes').notNull(),
+ enabled:boolean('enabled').notNull().default(true),deletedAt:timestamp('deleted_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[uniqueIndex('skill_package_live_name_uq').on(t.ownerUserId,t.name).where(sql`${t.deletedAt} IS NULL`),uniqueIndex('skill_package_live_hash_uq').on(t.ownerUserId,t.version).where(sql`${t.deletedAt} IS NULL`)]);
+export const skillFileV1=pgTable('skill_file_v1',{
+ skillId:text('skill_id').notNull().references(()=>skillPackageV1.id,{onDelete:'restrict'}),path:text('path').notNull(),bytes:bytea('bytes').notNull(),sha256:text('sha256').notNull(),readable:boolean('readable').notNull(),
+},t=>[primaryKey({columns:[t.skillId,t.path]})]);
+export const agentSkillV1=pgTable('agent_skill_v1',{
+ agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),skillId:text('skill_id').notNull().references(()=>skillPackageV1.id,{onDelete:'restrict'}),enabled:boolean('enabled').notNull().default(false),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.agentId,t.skillId]})]);
+
+// Internal maintenance data never forms a second user-visible conversation/history store.
+export const contextEpochV1=pgTable('context_epoch_v1',{id:text('id').primaryKey(),conversationId:text('conversation_id').notNull().references(()=>conversation.id,{onDelete:'cascade'}),ordinal:integer('ordinal').notNull(),boundaryUserSeq:integer('boundary_user_seq').notNull(),basisGenerationIds:jsonb('basis_generation_ids').notNull(),basisMessageIds:jsonb('basis_message_ids').notNull(),memoryInitialization:jsonb('memory_initialization'),taskId:text('task_id').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[unique('context_epoch_v1_conversation_id_ordinal_key').on(t.conversationId,t.ordinal),check('context_epoch_v1_ordinal_check',sql`${t.ordinal}>0`),check('context_epoch_v1_boundary_user_seq_check',sql`${t.boundaryUserSeq}>=0`)]);
+export const rotationConfigV1=pgTable('rotation_config_v1',{messageInterval:integer('message_interval').notNull().default(130),agentId:text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'restrict'}),conversationId:text('conversation_id').references(()=>conversation.id,{onDelete:'set null'}),skillId:text('skill_id').references(()=>skillPackageV1.id,{onDelete:'restrict'}),enabled:boolean('enabled').notNull().default(false),autoEnabled:boolean('auto_enabled').notNull().default(false),autoObservation:jsonb('auto_observation'),bindingRevision:integer('binding_revision').notNull().default(1),midnightPrompt:text('midnight_prompt').notNull(),manualPrompt:text('manual_prompt').notNull(),nextTargetDay:date('next_target_day'),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});
+export const rotationTaskV1=pgTable('rotation_task_v1',{id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),conversationId:text('conversation_id').notNull(),mode:text('mode').notNull(),triggerEpochKey:text('trigger_epoch_key'),targetDay:date('target_day'),status:text('status').notNull().default('queued'),stage:text('stage').notNull().default('queued'),attempts:integer('attempts').notNull().default(0),retryCount:integer('retry_count').notNull().default(0),leaseToken:text('lease_token'),snapshot:jsonb('snapshot').notNull(),rangeSnapshot:jsonb('range_snapshot'),finishSnapshot:jsonb('finish_snapshot'),cancelRequested:boolean('cancel_requested').notNull().default(false),retryAt:timestamp('retry_at',{withTimezone:true}),leaseUntil:timestamp('lease_until',{withTimezone:true}),epochId:text('epoch_id'),proposalSaved:boolean('proposal_saved').notNull().default(false),rotationSaved:boolean('rotation_saved').notNull().default(false),errorCode:text('error_code'),events:jsonb('events').notNull().default(sql`'[]'`),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),finishedAt:timestamp('finished_at',{withTimezone:true})},t=>[uniqueIndex('rotation_midnight_once_uq').on(t.agentId,t.conversationId,t.targetDay).where(sql`${t.mode}='midnight'`),uniqueIndex('rotation_running_conversation_uq').on(t.conversationId).where(sql`${t.status}='running'`),index('rotation_task_pending_idx').on(t.status,t.retryAt,t.createdAt),uniqueIndex('rotation_auto_epoch_once_uq').on(t.conversationId,t.triggerEpochKey).where(sql`${t.mode}='auto'`),check('rotation_auto_epoch_key_check',sql`${t.mode}<>'auto' or ${t.triggerEpochKey} is not null`),check('rotation_task_v1_mode_check',sql`${t.mode} in ('midnight','manual','auto')`),check('rotation_task_v1_status_check',sql`${t.status} in ('queued','waiting','running','retry_wait','completed','no_new_chat','failed','cancelled')`),check('rotation_task_v1_attempts_check',sql`${t.attempts} between 0 and 3`),check('rotation_task_v1_retry_count_check',sql`${t.retryCount} between 0 and 3`)]);
+export const rotationPartV1=pgTable('rotation_part_v1',{id:text('id').primaryKey(),taskId:text('task_id').notNull().references(()=>rotationTaskV1.id,{onDelete:'restrict'}),ordinal:integer('ordinal').notNull(),phase:text('phase').notNull(),inputSnapshot:jsonb('input_snapshot').notNull(),sourceIds:jsonb('source_ids').notNull(),generationId:text('generation_id').references(()=>generation.id,{onDelete:'set null'}),result:jsonb('result'),status:text('status').notNull().default('queued'),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[unique('rotation_part_v1_task_id_ordinal_key').on(t.taskId,t.ordinal),check('rotation_part_v1_phase_check',sql`${t.phase} in ('chunk','final')`),check('rotation_part_v1_status_check',sql`${t.status} in ('queued','running','completed','failed')`)]);
+export const memoryReviewV1=pgTable('memory_review_v1',{id:text('id').primaryKey(),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'restrict'}),conversationId:text('conversation_id').notNull(),taskId:text('task_id').notNull().references(()=>rotationTaskV1.id,{onDelete:'restrict'}),kind:text('kind').notNull(),targetId:text('target_id'),targetVersion:integer('target_version'),baseSnapshot:jsonb('base_snapshot'),payload:jsonb('payload').notNull(),sourceIds:jsonb('source_ids').notNull(),dedupeHash:text('dedupe_hash').notNull(),status:text('status').notNull().default('draft'),version:integer('version').notNull().default(1),appliedMemoryId:text('applied_memory_id'),audit:jsonb('audit').notNull().default(sql`'[]'`),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),reviewedAt:timestamp('reviewed_at',{withTimezone:true})},t=>[unique('memory_review_v1_agent_id_dedupe_hash_key').on(t.agentId,t.dedupeHash),index('memory_review_pending_idx').on(t.agentId,t.status,t.createdAt),check('memory_review_v1_kind_check',sql`${t.kind} in ('create','append','modify','delete')`),check('memory_review_v1_status_check',sql`${t.status} in ('draft','pending','approved','rejected')`),check('memory_review_v1_dedupe_hash_check',sql`${t.dedupeHash} ~ '^[a-f0-9]{64}$'`)]);
+
+// Metadata-only, bounded diagnostics; independent of chat and memory history.
+export const diagnosticErrorV1=pgTable('diagnostic_error_v1',{
+ id:text('id').primaryKey(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),
+ createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),event:jsonb('event').notNull(),
+},t=>[index('diagnostic_error_owner_time_idx').on(t.ownerId,t.createdAt.desc()),check('diagnostic_error_event_check',sql`jsonb_typeof(${t.event})='object' AND octet_length(${t.event}::text)<=16384`)]);
+
+// Wakeup plans remain soft-deleted; execution provenance survives conversation deletion.
+export const wakeupPlanV1=pgTable('wakeup_plan_v1',{id:text('id').primaryKey(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),version:integer('version').notNull().default(1),config:jsonb('config').notNull(),enabled:boolean('enabled').notNull().default(false),deletedAt:timestamp('deleted_at',{withTimezone:true}),nextAt:timestamp('next_at',{withTimezone:true}),idleAnchor:timestamp('idle_anchor',{withTimezone:true}),idleUserSeq:integer('idle_user_seq').notNull().default(0),idleStopped:boolean('idle_stopped').notNull().default(false),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});
+export const wakeupRevisionV1=pgTable('wakeup_revision_v1',{planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),version:integer('version').notNull(),config:jsonb('config').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[primaryKey({columns:[t.planId,t.version]})]);
+export const wakeupRunV1=pgTable('wakeup_run_v1',{id:text('id').primaryKey(),planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),planVersion:integer('plan_version').notNull(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),source:text('source').notNull(),scheduledAt:timestamp('scheduled_at',{withTimezone:true}).notNull(),availableAt:timestamp('available_at',{withTimezone:true}).notNull(),deadline:timestamp('deadline',{withTimezone:true}).notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('queued'),cancelRequested:boolean('cancel_requested').notNull().default(false),testKey:text('test_key'),decision:text('decision'),reason:text('reason'),anchorUserSeq:integer('anchor_user_seq').notNull().default(0),generationId:text('generation_id').references(()=>generation.id,{onDelete:'set null'}),epochId:text('epoch_id'),leaseToken:text('lease_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),outboundStartedAt:timestamp('outbound_started_at',{withTimezone:true}),startedAt:timestamp('started_at',{withTimezone:true}),finishedAt:timestamp('finished_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()});
+export const wakeupConversationV1=pgTable('wakeup_conversation_v1',{conversationId:text('conversation_id').primaryKey(),pauseUntil:timestamp('pause_until',{withTimezone:true}),lastStartedAt:timestamp('last_started_at',{withTimezone:true})});
+
+// TTS annotates existing assistant messages, never a second conversation/message store.
+export const agentVoiceV1=pgTable('agent_voice_v1',{
+ agentId:text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'cascade'}),connectionId:text('connection_id').references(()=>providerConnection.id),voiceId:text('voice_id').notNull().default(''),version:integer('version').notNull().default(1),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+});
+export const voiceMessageV1=pgTable('voice_message_v1',{
+ messageId:text('message_id').primaryKey().references(()=>message.id,{onDelete:'cascade'}),generationId:text('generation_id').notNull().references(()=>generation.id),rawText:text('raw_text').notNull().default(''),plainText:text('plain_text').notNull().default(''),segments:jsonb('segments').notNull().default([]),config:jsonb('config'),final:boolean('final').notNull().default(false),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+});
+export const voiceJobV1=pgTable('voice_job_v1',{
+ id:text('id').primaryKey(),messageId:text('message_id').notNull().references(()=>voiceMessageV1.messageId,{onDelete:'cascade'}),segmentIndex:integer('segment_index').notNull(),sourceText:text('source_text').notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('pending'),errorCode:text('error_code'),durationMs:integer('duration_ms'),sizeBytes:integer('size_bytes'),claimedAt:timestamp('claimed_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),finishedAt:timestamp('finished_at',{withTimezone:true}),
+},t=>[check('voice_job_v1_status_check',sql`${t.status} IN ('pending','processing','ready','failed')`),index('voice_job_pending_idx').on(t.status,t.createdAt)]);
+export const voicePreferencesV1=pgTable('voice_preferences_v1',{
+ ownerId:text('owner_id').primaryKey().references(()=>userAccount.id,{onDelete:'cascade'}),selection:jsonb('selection'),version:integer('version').notNull().default(0),
+});

@@ -29,6 +29,237 @@
       "when": 1787245819755,
       "tag": "0003_empty_sharon_carter",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1787326162334,
+      "tag": "0004_fat_harry_osborn",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1787333643827,
+      "tag": "0005_sharp_terrax",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1787338593290,
+      "tag": "0006_tough_chamber",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1787463592787,
+      "tag": "0007_ancient_luckman",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1787468427194,
+      "tag": "0008_nice_giant_girl",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1787474876624,
+      "tag": "0009_unique_excalibur",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1787475501229,
+      "tag": "0010_marvelous_gladiator",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1787638858609,
+      "tag": "0011_wild_slyde",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1788767712130,
+      "tag": "0012_sharp_magus",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1789717492847,
+      "tag": "0013_cheerful_forgotten_one",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1792108800000,
+      "tag": "0014_yanlan_v03_reasoning",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1792108801000,
+      "tag": "0015_managed_memory",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1792108802000,
+      "tag": "0016_compatible_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1792108803000,
+      "tag": "0017_mcp_headers",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1792195200000,
+      "tag": "0018_usage_daily",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1792195201000,
+      "tag": "0019_turn_selection",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792540800000,
+      "tag": "0020_memory_append_epochs",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1792540801000,
+      "tag": "0021_memory_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1792540802000,
+      "tag": "0022_legacy_memory_clear_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1792540803000,
+      "tag": "0023_social_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1792540804000,
+      "tag": "0024_conversation_memory_initialization",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1792540805000,
+      "tag": "0025_context_tool_transcripts",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1792699200000,
+      "tag": "0026_unified_skills",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1792785600000,
+      "tag": "0027_context_rotation_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1792872000000,
+      "tag": "0028_context_auto_rotation",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1792958400000,
+      "tag": "0029_diagnostic_errors",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1793044800000,
+      "tag": "0030_scheduled_wakeup",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793131200000,
+      "tag": "0031_android_push",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793217600000,
+      "tag": "0032_message_read_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793304000000,
+      "tag": "0033_reading_room",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793386800000,
+      "tag": "0034_rotation_message_interval",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793458800000,
+      "tag": "0035_rotation_new_message_default",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793538000000,
+      "tag": "0036_tts_voice_messages",
+      "breakpoints": true
     }
   ]
 }

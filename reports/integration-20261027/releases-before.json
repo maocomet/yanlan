@@ -1,0 +1,58 @@
+[
+  {
+    "draft": true,
+    "id": 424553017,
+    "name": "檐岚 Preview 3",
+    "tag_name": "untagged-aa8826e80305ee819fb6",
+    "target_commitish": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd"
+  },
+  {
+    "draft": true,
+    "id": 424208292,
+    "name": "檐岚 Preview 2",
+    "tag_name": "android-preview-2-284de36d42617c9718b9fd25b2adc01b56cedb9c",
+    "target_commitish": "284de36d42617c9718b9fd25b2adc01b56cedb9c"
+  },
+  {
+    "draft": true,
+    "id": 423901573,
+    "name": "檐岚 Debug 候选 3e22b12c5ba665fec61bb2a63b1039261b6ac056",
+    "tag_name": "android-debug-3e22b12c5ba665fec61bb2a63b1039261b6ac056",
+    "target_commitish": "3e22b12c5ba665fec61bb2a63b1039261b6ac056"
+  },
+  {
+    "draft": true,
+    "id": 423895434,
+    "name": "檐岚 Android 第二阶段 Debug 候选（非长期 Preview）",
+    "tag_name": "android-debug-329129e1a1ffcbd3f0a5ac83ddc9bdb4b1a88376",
+    "target_commitish": "329129e1a1ffcbd3f0a5ac83ddc9bdb4b1a88376"
+  },
+  {
+    "draft": true,
+    "id": 423963541,
+    "name": "檐岚 Android 第二阶段 Debug 3（非长期 Preview）",
+    "tag_name": "android-debug-25cf9140e1b97873cb7e14d0324f1cd4973a650d",
+    "target_commitish": "25cf9140e1b97873cb7e14d0324f1cd4973a650d"
+  },
+  {
+    "draft": true,
+    "id": 423966785,
+    "name": "檐岚 Debug 候选 25cf9140e1b97873cb7e14d0324f1cd4973a650d",
+    "tag_name": "android-debug-25cf9140e1b97873cb7e14d0324f1cd4973a650d",
+    "target_commitish": "25cf9140e1b97873cb7e14d0324f1cd4973a650d"
+  },
+  {
+    "draft": true,
+    "id": 416916780,
+    "name": "檐岚 Debug 候选 37265eadd966089d73812e64aedf93100afff17d",
+    "tag_name": "android-debug-37265eadd966089d73812e64aedf93100afff17d",
+    "target_commitish": "37265eadd966089d73812e64aedf93100afff17d"
+  },
+  {
+    "draft": false,
+    "id": 374191745,
+    "name": "后端 v0.1 完成版本",
+    "tag_name": "v0.1-backend",
+    "target_commitish": "dev"
+  }
+]

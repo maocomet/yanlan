@@ -79,7 +79,7 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -236,8 +236,8 @@ runIfDb('6.3 · web_search 全链路（chat_backend_test，fake Tavily）', () =
     const gen = await new GenerationRepository(t.db).findById(genId);
     const snap = gen?.runtimeSnapshot as { tools?: Array<{ name: string }> };
     // enabled=0 → 无 web_search 声明；avatar 声明仍无条件注入（7.2 §16 §12 ⑤）
-    expect(snap.tools).toEqual(AVATAR_DECLS);
-    expect(mock.lastGenerateRequest?.tools).toEqual(AVATAR_DECLS);
+    expect(snap.tools).toEqual([...AVATAR_DECLS]);
+    expect(mock.lastGenerateRequest?.tools).toEqual([...AVATAR_DECLS]);
     expect(searchRequests).toHaveLength(0);
   });
 });

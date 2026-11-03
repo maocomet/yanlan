@@ -1,12 +1,14 @@
+import {requireSession} from './session-guard.js';
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
-import { AuditLogRepository } from '../repository/index.js';
+import { AuditLogRepository, UserAccountRepository } from '../repository/index.js';
 import { type AvatarService } from '../avatar/index.js';
 import { guardCursor, parseIntQuery, toAvatarAssetDto, toCurrentAvatarDto } from './dto.js';
 
 export interface AvatarRouteDeps {
   service: AvatarService;
   auditRepo: AuditLogRepository;
+  accountRepo: UserAccountRepository;
 }
 
 /**
@@ -15,16 +17,44 @@ export interface AvatarRouteDeps {
  *   8.0（8-1）正式校验：大小上限 413 → 声明白名单 → 魔数与声明一致 → 尺寸解析 → 填充 width/height；
  *   **checksum 去重** → 同 checksum 已有 active → 200 + 既有 id（不重复写盘）；
  * - GET /api/v1/avatar-assets：active 资源游标分页（元数据，不含文件字节）；
- * - DELETE /api/v1/avatar-assets/:id：软删未使用资源（7-5）——active 且未被 agent_avatar_state
+ * - DELETE /api/v1/avatar-assets/:id：软删未使用资源（7-5）——active 且未被 agent_avatar_state/user_account
  *   引用（引用 → 409 avatar_in_use）；已 deleted → 幂等 204（历史保留）；不存在 → 404；
  * - GET /api/v1/agents/:id/avatar：当前头像状态 + 关联资源元数据；无 → null（§16 §12 ⑦，非 404）；
  * - GET /api/v1/avatar-assets/:id/content：从磁盘流式返回（§16 §12 ②：本关提供；active/deleted 均可读）。
- * **7-3：不提供任何「直接指定 AI 当前头像」的端点**（唯一入口 = 7.2 set_my_avatar / system）。
+ * 用户可通过已登录的 PUT /agents/:id/avatar 指定头像，复用状态与历史同事务写入。
  */
 export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps): void {
+  const meAvatarDto = async () => {
+    const account = await deps.accountRepo.getPrimary();
+    if (account === undefined || account.avatarAssetId === null) return null;
+    const asset = await deps.service.findAssetById(account.avatarAssetId);
+    return {
+      avatar_asset_id: account.avatarAssetId,
+      updated_at: account.avatarUpdatedAt?.toISOString() ?? account.updatedAt.toISOString(),
+      avatar_asset: asset === undefined ? null : toAvatarAssetDto(asset),
+    };
+  };
+
+  app.get('/api/v1/me/avatar', async () => ({ avatar: await meAvatarDto() }));
+
+  app.put('/api/v1/me/avatar', {
+    schema: { body: { type: 'object', required: ['avatar_asset_id'], additionalProperties: false,
+      properties: { avatar_asset_id: { type: 'string', minLength: 1, maxLength: 64 } } } },
+  }, async (req) => {
+    const { avatar_asset_id: avatarAssetId } = req.body as { avatar_asset_id: string };
+    await deps.service.setUserAvatar(avatarAssetId, { requestId: req.id, ip: req.ip });
+    return { avatar: await meAvatarDto() };
+  });
+
+  app.delete('/api/v1/me/avatar', async (req, reply) => {
+    await deps.service.clearUserAvatar({ requestId: req.id, ip: req.ip });
+    reply.code(204);
+    return reply.send();
+  });
   app.post(
     '/api/v1/avatar-assets',
     {
+      bodyLimit: Math.ceil(deps.service.maxUploadBytes / 3) * 4 + 64 * 1024,
       schema: {
         body: {
           type: 'object',
@@ -74,27 +104,18 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
 
   app.delete('/api/v1/avatar-assets/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const result = await deps.service.softDelete(id);
+    const result = await deps.service.softDelete(id, { requestId: req.id, ip: req.ip });
     switch (result.status) {
       case 'not_found':
         throw new AppError('not_found', { message: `avatar_asset not found: ${id}` });
       case 'in_use':
-        // 7-5：被 agent_avatar_state 引用（FK restrict）→ 409 avatar_in_use（需 AI 先换头像）。
-        throw new AppError('avatar_in_use', { message: `avatar_asset ${id} 已被 agent_avatar_state 引用，不能删除` });
+        // 7-5：被助手或本人头像引用（FK restrict）→ 409 avatar_in_use。
+        throw new AppError('avatar_in_use', { message: `avatar_asset ${id} 正在被头像状态引用，不能删除` });
       case 'already_deleted':
         // 已 deleted → 幂等 204（历史保留；本关选择幂等而非 404，见报告）。
         reply.code(204);
         return reply.send();
       case 'deleted': {
-        await deps.auditRepo.create({
-          actor: 'user',
-          action: 'avatar_asset.delete',
-          targetType: 'avatar_asset',
-          targetId: id,
-          before: toAvatarAssetDto(result.asset),
-          requestId: req.id,
-          ip: req.ip,
-        });
         reply.code(204);
         return reply.send();
       }
@@ -108,6 +129,17 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
     return { avatar: current !== undefined ? toCurrentAvatarDto(current) : null };
   });
 
+  app.put('/api/v1/agents/:id/avatar', {
+    schema:{body:{type:'object',required:['avatar_asset_id'],additionalProperties:false,properties:{avatar_asset_id:{type:'string',minLength:1,maxLength:64}}}},
+  },async req=>{
+    requireSession(req);
+    const {id}=req.params as {id:string};
+    const {avatar_asset_id}=req.body as {avatar_asset_id:string};
+    await deps.service.setCurrentAvatar({agentId:id,avatarAssetId:avatar_asset_id,changedBy:'system',initiatedByUser:true,reason:'user_selected'});
+    const current=await deps.service.getCurrentAvatar(id);
+    return {avatar:current?toCurrentAvatarDto(current):null};
+  });
+
   // §16 §12 ②：本关提供内容读取；active / deleted 均可读（历史头像可显示）；文件缺失 → 404。
   app.get('/api/v1/avatar-assets/:id/content', async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -115,8 +147,8 @@ export function registerAvatarRoutes(app: FastifyInstance, deps: AvatarRouteDeps
     if (r === 'not_found') {
       throw new AppError('not_found', { message: `avatar_asset not found: ${id}` });
     }
-    // 先设 Content-Type / Cache-Control，再返回流（Fastify 自动 pipe；短缓存 1h）。
-    reply.type(r.asset.mimeType).header('cache-control', 'public, max-age=3600');
+    // 认证头像字节不得进入共享缓存、Service Worker 或跨账号复用缓存。
+    reply.type(r.asset.mimeType).header('cache-control', 'private, no-store');
     return r.stream;
   });
 }

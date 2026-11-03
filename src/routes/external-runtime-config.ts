@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
 import { AuditLogRepository } from '../repository/index.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import { ExternalRuntimeAdapter } from '../external/index.js';
+import { unixSocketFetch } from '../external/unix-fetch.js';
 import type { ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import { toExternalRuntimeConfigDto } from './dto.js';
 
@@ -10,6 +12,8 @@ export interface ExternalRuntimeConfigRouteDeps {
   auditRepo: AuditLogRepository;
   /** status / quota 只读端点对外的超时（ms），缺省 10000（镜像 adapter 默认）。 */
   statusTimeoutMs?: number;
+  /** v0.2 Gate 6 §8.4 P1-3：External Runtime 配置变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 const STATUSES = ['unknown', 'ok', 'error'] as const;
@@ -73,6 +77,7 @@ export function registerExternalRuntimeConfigRoutes(
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(201);
       return { external_runtime: toExternalRuntimeConfigDto(row) };
     },
@@ -146,6 +151,7 @@ export function registerExternalRuntimeConfigRoutes(
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { external_runtime: toExternalRuntimeConfigDto(row!) };
     },
@@ -153,6 +159,7 @@ export function registerExternalRuntimeConfigRoutes(
 
   app.post('/api/v1/external-runtimes/:id/test', async (req, reply) => {
     const { id } = req.params as { id: string };
+    // testConnection 会把 status（ok/error）写回 DB——属于成功写路径。
     const { config, result } = await deps.service.testConnection(id);
     await deps.auditRepo.create({
       actor: 'user',
@@ -163,6 +170,8 @@ export function registerExternalRuntimeConfigRoutes(
       requestId: req.id,
       ip: req.ip,
     });
+    // R3-2：status 已成功落库 + 审计成功后才通知；若 DB/审计失败（抛错）→ 不通知。
+    deps.syncNotifier?.bump();
     reply.code(200);
     return {
       external_runtime: toExternalRuntimeConfigDto(config),
@@ -182,6 +191,7 @@ export function registerExternalRuntimeConfigRoutes(
     const adapter = new ExternalRuntimeAdapter({
       baseUrl: row.baseUrl,
       serviceToken: token,
+      ...(row.baseUrl.startsWith('http+unix://') ? { fetchImpl: unixSocketFetch } : {}),
       requestTimeoutMs: deps.statusTimeoutMs,
     });
     const s = await adapter.status();
@@ -192,7 +202,8 @@ export function registerExternalRuntimeConfigRoutes(
   });
 
   // quota 预留只读端点（§16 §13 ⑦）：supported / unsupported 均非失败；adapter 无法访问 → 502 信封。
-  app.get('/api/v1/external-runtimes/:id/quota', async (req) => {
+  app.get('/api/v1/external-runtimes/:id/quota', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const { id } = req.params as { id: string };
     const row = await deps.service.findById(id);
     if (row === undefined) {
@@ -202,6 +213,7 @@ export function registerExternalRuntimeConfigRoutes(
     const adapter = new ExternalRuntimeAdapter({
       baseUrl: row.baseUrl,
       serviceToken: token,
+      ...(row.baseUrl.startsWith('http+unix://') ? { fetchImpl: unixSocketFetch } : {}),
       requestTimeoutMs: deps.statusTimeoutMs,
     });
     const quota = await adapter.quota();

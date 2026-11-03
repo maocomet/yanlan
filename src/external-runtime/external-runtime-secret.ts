@@ -44,6 +44,16 @@ export interface ExternalConnectionTestResult {
 }
 
 function isHttpUrl(value: string): boolean {
+  if (value.startsWith('http+unix://')) {
+    const encoded = value.slice('http+unix://'.length);
+    if (encoded === '' || encoded.includes('/') || encoded.includes('?') || encoded.includes('#')) return false;
+    try {
+      const decoded = decodeURIComponent(encoded);
+      return decoded.startsWith('/') && !decoded.includes('\u0000');
+    } catch {
+      return false;
+    }
+  }
   try {
     const u = new URL(value);
     return u.protocol === 'http:' || u.protocol === 'https:';
@@ -78,7 +88,7 @@ export class ExternalRuntimeSecretService {
     if (name === '') throw new AppError('validation_error', { message: 'name 不能为空' });
     const baseUrl = input.baseUrl.trim();
     if (!isHttpUrl(baseUrl)) {
-      throw new AppError('validation_error', { message: 'base_url 非法（需 http(s) URL）' });
+      throw new AppError('validation_error', { message: 'base_url 非法（需 http(s) 或严格 http+unix URL）' });
     }
     const authToken = input.authToken.trim();
     if (authToken === '') {
@@ -137,7 +147,7 @@ export class ExternalRuntimeSecretService {
     if (patch.baseUrl !== undefined) {
       const baseUrl = patch.baseUrl.trim();
       if (!isHttpUrl(baseUrl)) {
-        throw new AppError('validation_error', { message: 'base_url 非法（需 http(s) URL）' });
+        throw new AppError('validation_error', { message: 'base_url 非法（需 http(s) 或严格 http+unix URL）' });
       }
       upd.baseUrl = baseUrl;
     }

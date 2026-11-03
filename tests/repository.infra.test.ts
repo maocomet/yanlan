@@ -37,7 +37,7 @@ runIfDb('4.6-B · Infrastructure Repositories（chat_backend_test）', () => {
     await t.truncateAll();
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   async function seedActor(): Promise<ActorRow> {

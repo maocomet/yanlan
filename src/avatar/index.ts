@@ -12,5 +12,12 @@ export {
   ALLOWED_IMAGE_TYPES,
 } from './mime.js';
 export type { AllowedImageType, ImageDimensions } from './mime.js';
-export type { AvatarServiceDeps, AvatarUploadInput, AvatarUploadResult } from './service.js';
+export type {
+  AvatarAuditContext,
+  AvatarMutationOperation,
+  AvatarMutationTestHooks,
+  AvatarServiceDeps,
+  AvatarUploadInput,
+  AvatarUploadResult,
+} from './service.js';
 export type { SoftDeleteResult, CurrentAvatarResult } from './types.js';

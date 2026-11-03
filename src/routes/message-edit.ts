@@ -1,8 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
+  AttachmentAssetRepository,
   ConversationRepository,
+  MessageAttachmentRepository,
   MessageRepository,
   MessageRevisionRepository,
   SettingsRepository,
@@ -10,6 +13,7 @@ import {
 import { readEditWindowSeconds } from '../settings/edit-window.js';
 import { ulid } from '../types/ulid.js';
 import { toMessageDto } from './dto.js';
+import { loadAttachmentsByMessages } from './message.js';
 
 export interface MessageEditRouteDeps {
   conversationRepo: ConversationRepository;
@@ -17,6 +21,11 @@ export interface MessageEditRouteDeps {
   revisionRepo: MessageRevisionRepository;
   settingsRepo: SettingsRepository;
   tx: TransactionManager;
+  /** v0.2 Gate 3b：编辑响应携带消息附件元数据。 */
+  messageAttachmentRepo: MessageAttachmentRepository;
+  assetRepo: AttachmentAssetRepository;
+  /** v0.2 Gate 6 §8.4：消息编辑 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
 /**
@@ -110,8 +119,12 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
         return row;
       });
 
+      const attachments = await loadAttachmentsByMessages(deps, [updated!]);
+      // 同步 watermark：消息编辑推进会话 updated_at（否则另一设备 sync/changes 感知不到编辑）。
+      await deps.conversationRepo.touch(updated!.conversationId);
+      deps.syncNotifier?.bump();
       reply.code(200);
-      return { message: toMessageDto(updated!) };
+      return { message: toMessageDto(updated!, attachments.get(mid) ?? []) };
     },
   );
 }

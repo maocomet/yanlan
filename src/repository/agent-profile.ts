@@ -21,6 +21,17 @@ export class AgentProfileRepository extends BaseRepository {
     return row;
   }
 
+  /** 配置状态变更串行点；必须仅在事务内调用。 */
+  async getByAgentForUpdate(agentId: string): Promise<AgentProfileRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(agentProfile)
+      .where(eq(agentProfile.agentId, agentId))
+      .limit(1)
+      .for('update');
+    return row;
+  }
+
   /**
    * UPSERT：按 agent_id 覆盖资料字段。`system_prompt` 缺省空串；
    * 覆写 `last_edited_by`（'user' | 'ai' | 'system'）与 `updated_at`。

@@ -1,0 +1,19 @@
+{
+  "name": "yanlan-android-client",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/bundle-assets.mjs",
+    "sync": "npm run assets && cap sync android",
+    "test": "node --test test/*.test.mjs && python3 test/apk_report_test.py"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.5.3",
+    "@capacitor/core": "8.5.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.5.3",
+    "esbuild": "0.25.12"
+  }
+}

@@ -1,22 +1,97 @@
-# Registration only: business/build code intentionally remains on the Android branch.
-# workflow_dispatch must exist on the default branch for the Run workflow UI.
 name: Android fixed-signature private preview
 on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'Preview versionCode; select codex/yanlan-android-preview-phase2 above'
+        description: 'Monotonically increasing preview versionCode (greater than previous accepted APK)'
         required: true
-        default: 2
         type: number
-permissions: {}
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: yanlan-fixed-preview
+  cancel-in-progress: false
 jobs:
-  select-trusted-android-branch:
+  preview:
+    environment: android-preview
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 25
     steps:
-      - name: Default branch registers the entry only; it cannot access signing secrets
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - run: npm ci --ignore-scripts && npm run sync && npm test
+        working-directory: apps/android-client
+      - name: Build only with the provisioned stable preview identity
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_TEST_KEYSTORE_BASE64 }}
+          YANLAN_TEST_KEYSTORE: ${{ runner.temp }}/yanlan-test.jks
+          YANLAN_TEST_STORE_PASSWORD: ${{ secrets.ANDROID_TEST_STORE_PASSWORD }}
+          YANLAN_TEST_KEY_ALIAS: ${{ secrets.ANDROID_TEST_KEY_ALIAS }}
+          YANLAN_TEST_KEY_PASSWORD: ${{ secrets.ANDROID_TEST_KEY_PASSWORD }}
+          YANLAN_TEST_CERT_SHA256: ${{ secrets.ANDROID_TEST_CERT_SHA256 }}
+          FIREBASE_CONFIG_B64: ${{ secrets.ANDROID_FIREBASE_GOOGLE_SERVICES_BASE64 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LAST_VERSION_CODE: ${{ vars.ANDROID_TEST_LAST_VERSION_CODE }}
+          NEXT_VERSION_CODE: ${{ inputs.version_code }}
         shell: bash
         run: |
-          echo '::error::Select codex/yanlan-android-preview-phase2 in Use workflow from, enter version_code=2 for the first Preview, then run again. This default-branch entry never builds or accesses android-preview secrets.'
-          exit 1
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$YANLAN_TEST_CERT_SHA256" && test -n "$LAST_VERSION_CODE"
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          python3 apps/android-client/scripts/preview-history.py > android-preview-upgrade.json
+          test "$NEXT_VERSION_CODE" -gt "$LAST_VERSION_CODE"
+          umask 077
+          trap 'rm -f "$YANLAN_TEST_KEYSTORE" "$GITHUB_WORKSPACE/apps/android-client/android/app/src/preview/google-services.json"' EXIT
+          if [ -n "$FIREBASE_CONFIG_B64" ]; then
+            mkdir -p apps/android-client/android/app/src/preview
+            printf '%s' "$FIREBASE_CONFIG_B64" | base64 --decode > apps/android-client/android/app/src/preview/google-services.json
+            python3 apps/android-client/scripts/validate-firebase.py apps/android-client/android/app/src/preview/google-services.json
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$YANLAN_TEST_KEYSTORE"
+          cd apps/android-client/android
+          ./gradlew :app:testDevelopmentDebugUnitTest :app:lintPreviewRelease :app:assemblePreviewRelease -PyanlanVersionCode="$NEXT_VERSION_CODE" --no-daemon --max-workers=2
+          cd ../../..
+          python3 apps/android-client/scripts/apk-report.py apps/android-client/android/app/build/outputs/apk/preview/release/app-preview-release.apk > android-preview-report.json
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('android-preview-report.json'))
+          assert r['certificate_sha256'].lower().replace(':','')==os.environ['YANLAN_TEST_CERT_SHA256'].lower().replace(':','')
+          assert r['application_id']=='im.maomao.yanlan.preview'
+          assert r['version_code']==int(os.environ['NEXT_VERSION_CODE'])
+          r['firebase_client_configured']=bool(os.environ.get('FIREBASE_CONFIG_B64'))
+          with open('android-preview-report.json','w') as f: json.dump(r,f,ensure_ascii=False,indent=2)
+          PY
+      - name: Retain private Preview identity ledger and APK (unpublished draft only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ github.sha }}
+          NEXT_VERSION_CODE: ${{ inputs.version_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          echo '固定签名 Preview 内测；未经真机验收，不是正式发布。身份、版本和 APK 哈希见 JSON。' > android-preview-notes.md
+          gh release create "android-preview-$NEXT_VERSION_CODE-$BUILD_SHA" --target "$BUILD_SHA" --draft --prerelease --title "檐岚 Preview $NEXT_VERSION_CODE" --notes-file android-preview-notes.md apps/android-client/android/app/build/outputs/apk/preview/release/app-preview-release.apk android-preview-report.json android-preview-upgrade.json
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: yanlan-fixed-preview-${{ inputs.version_code }}-${{ github.sha }}
+          path: |
+            apps/android-client/android/app/build/outputs/apk/preview/release/*.apk
+            android-preview-report.json
+            android-preview-upgrade.json
+          retention-days: 14

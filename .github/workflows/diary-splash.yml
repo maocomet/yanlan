@@ -1,0 +1,33 @@
+name: Paper splash frontend regression
+on:
+  push:
+    branches: ['codex/yanlan-paper-splash']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: diary-splash-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # GitHub's image already includes Chrome's native libraries. Installing
+      # the pinned Playwright browser avoids unrelated apt repository outages;
+      # the real browser tests below still fail if a library is missing.
+      - run: npx playwright install chromium
+      - run: npm run lint && npm run typecheck
+      - run: node --test ui/diary/cache.test.mjs ui/diary/diagnostics.test.mjs ui/diary/diagnostics-hooks.test.mjs
+      - run: node ui/diary/splash-browser.test.mjs
+        env:
+          SPLASH_SCREENSHOTS: ${{ runner.temp }}/yanlan-splash-screenshots
+      - run: node ui/diary/resource-navigation.test.mjs && node ui/diary/browser.test.mjs
+      # Review screenshots are versioned in reports/paper-splash-20261022.
+      # Do not consume the account's shared APK/artifact storage quota.

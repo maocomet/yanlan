@@ -1,10 +1,13 @@
+import{validateContextConfiguration}from'../context/budget.js';
 import type { FastifyInstance } from 'fastify';
 import { AppError } from '../errors/AppError.js';
+import type { GlobalEventBus } from '../sse/global-bus.js';
 import {
   ActorRepository,
   AuditLogRepository,
   ExternalRuntimeConfigRepository,
   ProviderConnectionRepository,
+  ProviderModelRepository,
   RuntimeConfigRepository,
   type RuntimeConfigRow,
 } from '../repository/index.js';
@@ -17,15 +20,24 @@ export interface RuntimeConfigRouteDeps {
   providerConnectionRepo: ProviderConnectionRepository;
   externalRuntimeConfigRepo: ExternalRuntimeConfigRepository;
   auditRepo: AuditLogRepository;
+  /** 校验 model 在 provider_connection 下存在且 available（任务书 §2.2）。 */
+  providerModelRepo: ProviderModelRepository;
+  /**
+   * 管理员显式使用未知自定义模型（ALLOW_CUSTOM_MODELS）——跳过存在/可用校验。
+   * 缺省 false（严格校验）；仅管理员显式开启。
+   */
+  allowCustomModels: boolean;
+  /** v0.2 Gate 6 §8.4：Agent runtime 变更 → `sync.updated` SSE 失效通知（可选注入）。 */
+  syncNotifier?: GlobalEventBus;
 }
 
-const RUNTIME_TYPES = ['openrouter', 'glm', 'external'] as const;
+const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek', 'openai-compatible'] as const;
 type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**
  * RuntimeConfig API（顺序书 5.7 · 配置管理）：
  * `PUT /api/v1/agents/:id/runtime`（upsert，`runtime_config_agent_id_uq` 每 Agent 至多一条）——
- * `runtime_type` / `provider_connection_id`（openrouter/glm）或 `external_runtime_config_id`（external）/
+ * `runtime_type` / `provider_connection_id`（openrouter/glm/deepseek）或 `external_runtime_config_id`（external）/
  * `model` / `params` / `capabilities`。
  *
  * 语义（顺序书 5.7）：**更换 Runtime 不影响 AI 身份 / 聊天记录 / Profile / System Prompt**——
@@ -82,8 +94,20 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
       if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
         throw new AppError('validation_error', { message: 'capabilities 必须是对象' });
       }
+      // External Runtime remains generic when adapter is omitted. When explicitly present, only the
+      // audited Claude Code adapter is accepted; typos must not silently skip cc_generation_run planning.
+      if (
+        runtimeType === 'external' &&
+        Object.hasOwn(params, 'adapter') &&
+        params.adapter !== 'claude-code'
+      ) {
+        throw new AppError('validation_error', {
+          message: 'external runtime params.adapter 仅允许 claude-code 或省略',
+          userMessage: 'External Runtime adapter 配置无效',
+        });
+      }
 
-      // 绑定校验：provider-based（openrouter/glm）↔ external 互斥。
+      // 绑定校验：provider-based（openrouter/glm/deepseek）↔ external 互斥。
       let providerConnectionId: string | null = null;
       let externalRuntimeConfigId: string | null = null;
       if (runtimeType === 'external') {
@@ -115,9 +139,25 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
             userMessage: 'Provider 连接与 Runtime 类型不匹配，请检查配置',
           });
         }
+        // 任务书 §2.2：保存 runtime_config 时校验 model_id 在该 connection 下存在且 available。
+        // 管理员显式使用未知自定义模型需打开 ALLOW_CUSTOM_MODELS（单独开关，缺省关）；开关关闭时
+        // 未知 / 已不可用模型 → 400 validation_error（fail-closed，防止前端用显示名或停用模型）。
+        if (!deps.allowCustomModels && runtimeType !== 'openai-compatible') {
+          const pm = await deps.providerModelRepo.findByConnectionAndModel(conn.id, model);
+          if (pm === undefined || pm.available === 0) {
+            throw new AppError('validation_error', {
+              message: `model "${model}" 在 connection ${conn.id} 下不存在或不可用`,
+              userMessage: '所选模型在该 Provider 连接下不可用，请先刷新模型列表',
+            });
+          }
+        }
         providerConnectionId = body.provider_connection_id;
       }
 
+      validateContextConfiguration(capabilities);
+      if(params.generation_timeout_ms!==undefined&&(!Number.isSafeInteger(params.generation_timeout_ms)||Number(params.generation_timeout_ms)<1000||Number(params.generation_timeout_ms)>1800000))throw new AppError('validation_error',{message:'generation_timeout_ms must be 1000..1800000'});
+      if(params.api_mode!==undefined&&!['chat-completions','responses'].includes(String(params.api_mode)))throw new AppError('validation_error',{message:'Unsupported API protocol'});
+      if(params.api_mode==='responses'&&runtimeType!=='openai-compatible')throw new AppError('validation_error',{message:'Responses must use an explicitly configured compatible provider',userMessage:'Responses 协议请使用明确支持该接口的通用提供商'});
       const existing = await deps.runtimeConfigRepo.findByAgent(id);
       let row: RuntimeConfigRow | undefined;
       if (existing !== undefined) {
@@ -155,6 +195,7 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         requestId: req.id,
         ip: req.ip,
       });
+      deps.syncNotifier?.bump();
       reply.code(200);
       return { runtime_config: toRuntimeConfigDto(row!) };
     },

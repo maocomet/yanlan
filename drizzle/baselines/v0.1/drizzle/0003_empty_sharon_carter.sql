@@ -1,0 +1,1 @@
+ALTER TABLE "external_runtime_config" ADD COLUMN "auth_token_ciphertext" "bytea";

@@ -4,7 +4,7 @@
  * 覆盖（顺序书 §6.2 验收，GLM 镜像）：
  *  A. 工具循环闭环：tools 注入 → round1 流式 tool_calls 分片 → execute → tool 事件 →
  *     assistant+tool 消息回灌 → re-POST → round2 文本 → completed；事件序列完整；
- *  B. 循环上限（MAX_TOOL_ROUNDS=5）：模型持续请求工具 → 达上限停止工具、累积文本正常 completed；
+ *  B. 循环上限（MAX_TOOL_ROUNDS=12）：模型持续请求工具 → 达上限明确报错，保留部分文本与工具结果；
  *  C. 能力门禁关闭（req.tools 空）：不注入 tools 字段、单轮走 5.x 路径（零行为变化）；
  *  D. abort 贯通：工具执行期 signal 取消 → 不 re-POST → 唯一 generation.aborted；
  *  E. generate（stream:false）不注入 tools（5.x 行为保持）。
@@ -136,7 +136,7 @@ describe('6.2 · GLM Runtime 工具循环（fake 端点）', () => {
     expect(JSON.parse(toolMsg.content)).toMatchObject({ results: ['北京晴 23°C'] });
   });
 
-  it('B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、累积文本正常 completed', async () => {
+  it('B. 循环上限：模型持续请求工具 → MAX_TOOL_ROUNDS 轮后停止、明确 tool_round_limit，保留部分文本和已完成工具', async () => {
     mock = createMockGlmServer({ toolCallScenario: { preToolContent: '查', everyRound: true } });
     await mock.start();
     const rt = makeRuntime(mock.baseUrl);
@@ -146,10 +146,13 @@ describe('6.2 · GLM Runtime 工具循环（fake 端点）', () => {
       toolExecutor: FAKE_TOOL,
     });
 
-    expect(result.status).toBe('completed');
+    expect(result.status).toBe('error');
+    expect(result.error?.code).toBe('tool_round_limit');
+    expect(sink.payloads('generation.completed')).toHaveLength(0);
+    expect(sink.payloads('generation.error')).toHaveLength(1);
     expect(mock.requests).toHaveLength(MAX_TOOL_ROUNDS);
-    const completed = sink.payloads('message.completed')[0];
-    expect(completed.content).toBe('查'.repeat(MAX_TOOL_ROUNDS));
+    expect(sink.payloads('message.completed')).toHaveLength(0);
+    expect(sink.payloads('text.delta').map(p=>p.delta).join('')).toBe('查'.repeat(MAX_TOOL_ROUNDS));
     // 工具轮事件：第 1..MAX-1 轮执行工具（第 MAX 轮触顶不执行）
     expect(sink.payloads('tool.started')).toHaveLength(MAX_TOOL_ROUNDS - 1);
     expect(sink.payloads('tool.completed')).toHaveLength(MAX_TOOL_ROUNDS - 1);

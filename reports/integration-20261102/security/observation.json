@@ -1,0 +1,28 @@
+{
+  "source_head": "6ce40d0d35ba2cd10700df55e69d8276a3796f83",
+  "lock_sha256": "1aedfafc47bcc339a9c6ab607ec3019fb94d21547871fcaede380a773df24acc",
+  "ci_observed_at": "2026-11-02T09:14:53Z",
+  "ci_run": 41418945076,
+  "ci_production": {
+    "moderate": 6,
+    "high": 0,
+    "critical": 0
+  },
+  "ci_all": {
+    "moderate": 22,
+    "high": 0,
+    "critical": 0
+  },
+  "local_audit_file": "audit-production.json",
+  "local_registry": "https://registry.npmjs.org",
+  "local_production": {
+    "info": 0,
+    "low": 0,
+    "moderate": 10,
+    "high": 0,
+    "critical": 0,
+    "total": 10
+  },
+  "difference_reason": "not established; do not combine counts from different observations",
+  "resolution": "blocked; no audit waiver or incompatible major-version override"
+}

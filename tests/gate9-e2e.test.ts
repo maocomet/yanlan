@@ -54,6 +54,8 @@ import { createTestDb, resolveTestDatabaseUrl, type TestDb } from './helpers/tes
  * tool_call / 事件 / output / 错误体 / AuditLog。真实 Provider 走一次性演练脚本（drill-gate9-e2e.mjs），不进本文件。
  */
 
+const fixtureEndpoint = { normalize(_provider: string, url: string | null | undefined): string { if (!url || !/^http:\/\/127\.0\.0\.1:\d+(?:\/api\/v1|\/api\/paas\/v4)?$/.test(url)) throw new Error('fixture endpoint rejected'); return url; } };
+
 const url = resolveTestDatabaseUrl();
 const runIfDb = url !== undefined ? describe : describe.skip;
 
@@ -253,8 +255,8 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
     extMock = undefined;
   });
   afterAll(async () => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-    await t.pool.end();
+    if (tempDir !== undefined) fs.rmSync(tempDir, { recursive: true, force: true });
+    await t?.pool.end();
   });
 
   const fakeSlug = (p: string): string => `${p}-${Math.random().toString(36).slice(2, 10)}`;
@@ -270,7 +272,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
   /** seed provider_connection(openrouter mock baseUrl) + runtime_config（复用 6.6 模式）。 */
   async function seedOpenRouterConfig(agentId: string, baseUrl: string, model = 'fake-model'): Promise<void> {
     const secretStore = new InMemorySecretStore(KEY_B64);
-    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore);
+    const svc = new ProviderConnectionSecretService(new ProviderConnectionRepository(t.db), secretStore, { endpointPolicy: fixtureEndpoint });
     const conn = await svc.create({ provider: 'openrouter', name: fakeSlug('or'), baseUrl, apiKey: OPENROUTER_KEY });
     await new RuntimeConfigRepository(t.db).create({
       agentId,
@@ -309,6 +311,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
 
   function makeApp(opts: { avatarDataDir?: string; searchProviderFetch?: typeof fetch } = {}) {
     return buildApp({
+      providerEndpointPolicy: fixtureEndpoint,
       config: testConfig(opts.avatarDataDir !== undefined ? { avatarDataDir: opts.avatarDataDir } : {}),
       db: t.db,
       logger: false,
@@ -380,6 +383,7 @@ runIfDb('9.0 · 端到端集成测试（四路线组装，chat_backend_test）',
 
       await seedProfile(agentId, '你是檐岚，一个友好的 AI 助手。');
       await seedOpenRouterConfig(agentId, server.baseUrl);
+      const complete=await app.inject({method:'POST',url:`/api/v1/agents/${agentId}/configuration/complete`,headers:AUTH,payload:{}});expect(complete.statusCode).toBe(200);
 
       // HTTP：创建会话
       const convRes = await app.inject({

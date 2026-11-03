@@ -1,4 +1,6 @@
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
+import type { MemoryRecallSnapshot } from '../memory-recall/index.js';
+import type { FrozenCcSessionPlan } from '../cc-worker/index.js';
 import type {
   ExternalRuntimeConfigRow,
   ProviderConnectionRow,
@@ -20,7 +22,23 @@ import type {
 
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
-  runtime_type: 'openrouter' | 'glm' | 'external';
+  voice?:import('../tts/provider.js').VoiceConfig;
+  readingSummaryIds?:string[];
+  reading?:{taskId:string;workId:string;kind:string;eventSeq?:number;sharedConversation?:boolean};
+  wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
+  /** Last public Claude model-request sample, never aggregate billing usage. */
+  native_context_usage?:{source:'claude-message-usage';input_tokens:number;output_tokens:number};
+  context_epoch_id?:string;
+  maintenance_task_id?:string;
+  maintenance_part_id?:string;
+  /** Private frozen retry observations, excluded from public DTOs. */
+  retry_tool_context?:import('../runtime/types.js').NormalizedToolContextMessage[];
+  context_policy?:{nativeHistoryCompleteness?:'database-reconstruction-only';legacyInitialization?:boolean;runtimeContextMode?:'cli-managed-existing-session'|'server-history-replay';budget:import('../context/budget.js').ContextBudget;droppedRounds?:number;retainedRounds?:number;compressedAttachments?:number;truncatedMessageCount:number};
+  /** Private, exact ordered runtime input; never returned by public DTOs. */
+  context_messages?: import('../runtime/types.js').NormalizedInputMessage[];
+  /** Break tool-retry ancestry when the user text/context was rebuilt. */
+  last_turn_rebuild?: boolean;
+  runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible';
   model: string;
   params: Record<string, unknown>;
   capabilities: Record<string, unknown>;
@@ -47,6 +65,10 @@ export interface RuntimeSnapshot {
    * 声明冻结、实现执行时按 name 解析（ToolRegistry，6.2/6.5 注册）——本代工具配置变化下代生效。
    */
   tools?: RuntimeToolDeclaration[];
+  /** Gate 7：生成前后端只读召回的完整冻结快照；retry 原样复制，执行不重读 OB。 */
+  memory_recall?: MemoryRecallSnapshot;
+  /** Gate 7：官方 session API 输入冻结；session 捕获结果另存 cc_generation_run。 */
+  cc?: FrozenCcSessionPlan;
 }
 
 /** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
@@ -62,7 +84,12 @@ export type RuntimeBackendSnapshot =
 export function toRuntimeSnapshot(
   row: RuntimeConfigRow,
   backend: RuntimeBackendSnapshot,
-  opts: { conversationId?: string | null; tools?: RuntimeToolDeclaration[] } = {},
+  opts: {
+    conversationId?: string | null;
+    tools?: RuntimeToolDeclaration[];
+    memoryRecall?: MemoryRecallSnapshot;
+    cc?: FrozenCcSessionPlan;
+  } = {},
 ): RuntimeSnapshot {
   const base: RuntimeSnapshot = {
     runtime_type: row.runtimeType as RuntimeSnapshot['runtime_type'],
@@ -75,6 +102,8 @@ export function toRuntimeSnapshot(
   };
   // 6.0：tools 为可选加法（创建时已解析则冻结；缺省不写字段，5.x 既有快照形态不变）。
   if (opts.tools !== undefined) base.tools = opts.tools;
+  if (opts.memoryRecall !== undefined) base.memory_recall = opts.memoryRecall;
+  if (opts.cc !== undefined) base.cc = opts.cc;
   if (backend.kind === 'provider') {
     return {
       ...base,
@@ -95,7 +124,17 @@ export type GenerationExecutor = (generationId: string) => void | Promise<void>;
 
 /** 创建请求（服务层输入）。 */
 export interface GenerationCreateInput {
+  /** Trusted reading runner only; HTTP routes never decode these fields. */
+  reading?:{taskId:string;workId:string;kind:string;eventSeq:number;leaseToken:string;tools:RuntimeToolDeclaration[];trigger:import('../runtime/types.js').NormalizedInputMessage};
+  /** Trusted internal input; never decoded from ordinary generation HTTP bodies. */
+  wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
+  /** Internal provenance for API last-turn rebuilds, never client-controlled. */
+  parentGenerationId?:string;
   conversationId: string;
+  /** manual 模式的用户显式 query；auto/off 时后端忽略。 */
+  manualMemoryQuery?: string;
+  /** 仅历史分支创建的新 conversation 可传；普通后续消息不得设置。 */
+  forkedFromCcSessionId?: string;
   /**
    * 显式 Trigger message_ids（5.3 Review 语义）：
    * - 缺省（undefined）→ 自动 per-message 未答复判定；

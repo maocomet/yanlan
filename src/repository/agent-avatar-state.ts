@@ -24,6 +24,17 @@ export class AgentAvatarStateRepository extends BaseRepository {
     return row;
   }
 
+  /** 助手头像清空的引用方行锁；调用方必须先锁当前 avatar_asset。 */
+  async getByAgentForUpdate(agentId: string): Promise<AgentAvatarStateRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(agentAvatarState)
+      .where(eq(agentAvatarState.agentId, agentId))
+      .limit(1)
+      .for('update');
+    return row;
+  }
+
   /**
    * 按 agent_id 覆盖当前头像（`ON CONFLICT(agent_id) DO UPDATE`）。avatarAssetId 可空——
    * 清空当前头像用 null；`agent_avatar_state.avatar_asset_id` FK restrict 指向 avatar_asset。

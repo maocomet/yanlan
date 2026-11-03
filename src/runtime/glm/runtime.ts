@@ -1,3 +1,9 @@
+import {compactToolboxWire} from '../../toolbox/core.js';
+import{completionDiagnostics,type CompletionDiagnostics}from'../completion-diagnostics.js';
+import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
+import{sumRoundUsage}from'../usage-total.js';
+import {chatTransport} from '../chat-transport.js';
+import{assertWireBudget}from'../../context/wire-budget.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
@@ -20,8 +26,10 @@ import {
 } from '../tool-loop.js';
 import type {
   AdapterEventSink,
+  NormalizedContentPart,
   NormalizedGenerateRequest,
   NormalizedGenerateResult,
+  NormalizedInputMessage,
   NormalizedUsage,
   RuntimeHealthStatus,
   RuntimeRunStatus,
@@ -41,9 +49,15 @@ import {
   type GlmChatResponse,
   type GlmUsage,
 } from './usage.js';
+import {
+  normalizeProviderBaseUrl,
+  providerEndpoint,
+  PROVIDER_CANONICAL_BASE_URLS,
+  type ProviderEndpointPolicy,
+} from '../../provider-endpoint-policy.js';
 
 /** GLM 默认 base_url（智谱 BigModel v4 中国大陆端点；连接测试常量一致）。 */
-export const GLM_DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
+export const GLM_DEFAULT_BASE_URL = PROVIDER_CANONICAL_BASE_URLS.glm;
 
 /** 非异常 finish_reason（正常完成路径；'sensitive'=内容安全拦截、'error'=Provider 声明错误 → 终态错误）。 */
 const NORMAL_FINISH_REASONS: ReadonlySet<string> = new Set(['stop', 'length', 'tool_calls']);
@@ -91,6 +105,7 @@ export interface GlmRuntimeFactoryDeps {
   connectTimeoutMs?: number;
   retry?: RetryPolicy;
   onRunStatusChange?: (generationId: string, status: RuntimeRunStatus) => void;
+  endpointPolicy?: ProviderEndpointPolicy;
 }
 
 /**
@@ -114,6 +129,12 @@ export async function createGlmRuntimeFromSnapshot(
   if (keyRef === '') {
     throw new ChatRuntimeError('runtime_unavailable', 'GLM runtime requires key_ref in generation runtime_snapshot');
   }
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeProviderBaseUrl('glm', snapshot.base_url, deps.endpointPolicy);
+  } catch (err) {
+    throw new ChatRuntimeError('runtime_unavailable', 'GLM endpoint policy rejected snapshot', { cause: err });
+  }
   let apiKey: string;
   try {
     apiKey = await deps.resolveApiKey(keyRef);
@@ -125,7 +146,7 @@ export async function createGlmRuntimeFromSnapshot(
   }
   return new GlmRuntime({
     apiKey,
-    baseUrl: snapshot.base_url ?? undefined,
+    baseUrl,
     model: snapshot.model,
     params: snapshot.params,
     fetchImpl: deps.fetchImpl,
@@ -151,6 +172,9 @@ interface StreamContext {
 
 /** 流式读取的可变状态（跨帧、跨轮累积）。 */
 interface StreamState {
+  finishReason?:string|null;
+  streamDone?:boolean;
+  reasoningCharacters?:number;
   messageId?: string;
   content: string;
   usage?: GlmUsage;
@@ -178,7 +202,7 @@ interface GlmRoundResult {
  * 流中 aborted → 中断读取并产出唯一 `generation.aborted`。
  *
  * GLM 特有处理（5.9）：
- * - `delta.reasoning_content`（推理过程）**不泄漏给客户端**——只消费 `delta.content` 作为可见答复；
+ * - 公开 `delta.reasoning_content` 单独映射为 reasoning.delta，正文只消费 delta.content；
  * - `finish_reason='sensitive'`（内容安全拦截）/ `'error'` → 终态 `provider_error`（部分 delta 保留）；
  * - 流式末 chunk 携带官方 `usage`（原生返回，**无需 `stream_options`**；GLM 对未知参数校验严格，
  *   不发送 OpenAI `stream_options`）；
@@ -209,11 +233,12 @@ export class GlmRuntime implements ChatRuntime {
       throw new ChatRuntimeError('runtime_unavailable', 'GLM apiKey 为空');
     }
     this.apiKey = apiKey;
-    this.baseUrl = (options.baseUrl ?? GLM_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    // Low-level constructor receives an already-trusted endpoint. Production uses the snapshot factory above.
+    this.baseUrl = (options.baseUrl ?? GLM_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.model = options.model;
     this.params = options.params ?? {};
     this.connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = chatTransport(options.fetchImpl ?? fetch,options.params);
     this.retry = options.retry ?? DEFAULT_RETRY_POLICY;
     this.maxRetryAfterMs = this.retry.maxRetryAfterMs ?? DEFAULT_RETRY_POLICY.maxRetryAfterMs ?? 30_000;
     this.onRunStatusChange = options.onRunStatusChange;
@@ -227,16 +252,59 @@ export class GlmRuntime implements ChatRuntime {
 
   /** System Prompt 以 `system` 角色进入 messages 首条（第三关 §6.8 ⑦ system 角色传递）。 */
   private buildMessages(req: NormalizedGenerateRequest): Array<Record<string, unknown>> {
-    const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: req.systemPrompt },
-      ...req.messages.map((m) => ({ role: m.role, content: m.content })),
-    ];
+    const messages: Array<Record<string, unknown>> = [{ role: 'system', content: req.systemPrompt }];
+    for (const m of req.messages){messages.push(this.buildWireMessage(m));if(m.historyAfter)messages.push(...toolContextToWireMessages(m.historyAfter));}
     // 6.2：retry 子代工具结果上下文（6.1 `request.toolContext` 通道）追加到 messages 末尾——
     // 复用父代 completed 工具结果回灌模型（6-6）；无则跳过（5.x 行为不变）。
     if (req.toolContext !== undefined && req.toolContext.length > 0) {
       messages.push(...toolContextToWireMessages(req.toolContext));
     }
     return messages;
+  }
+
+  /**
+   * 单条消息 → GLM wire message（§5.9/§5.3：以可验证官方契约为准，OpenAI 兼容）。
+   * 纯文本（parts 缺省/空）→ `{ role, content: string }`（完全向后兼容）；
+   * 附件消息 → `{ role, content: Array<content part> }`：
+   * - text / derived_text → `{ type:'text', text }`（派生文本降级）；
+   * - image → `{ type:'image_url', image_url:{ url: <dataUrl> } }`（GLM vision 系可验证官方契约）；
+   * - file / audio → **快速失败**（官方多模态契约不确定，不发送可能无效的多模态请求，§5.3；
+   *   能力校验层已本地 422，此处防御性兜底）。
+   */
+  private buildWireMessage(m: NormalizedInputMessage): Record<string, unknown> {
+    if (m.parts === undefined || m.parts.length === 0) {
+      return { role: m.role, content: m.content };
+    }
+    const content: Array<Record<string, unknown>> = [];
+    if (m.content !== '') content.push({ type: 'text', text: m.content });
+    for (const p of m.parts) content.push(this.buildWirePart(p));
+    return { role: m.role, content };
+  }
+
+  /** 单 content part → GLM wire part。 */
+  private buildWirePart(p: NormalizedContentPart): Record<string, unknown> {
+    switch (p.type) {
+      case 'derived_text':
+        return { type: 'text', text: p.text };
+      case 'image': {
+        if (p.dataUrl === undefined) {
+          throw new ChatRuntimeError(
+            'provider_error',
+            `attachment image part has no wire content (dataUrl missing): attachment ${p.attachmentId}`,
+          );
+        }
+        return { type: 'image_url', image_url: { url: p.dataUrl } };
+      }
+      case 'file':
+      case 'audio':
+        throw new ChatRuntimeError(
+          'provider_error',
+          `GLM does not accept ${p.type} content part (attachment ${p.attachmentId}); use derived text or a multimodal provider`,
+        );
+      default:
+        // text part 不进 parts（见 NormalizedInputMessage 注释）；防御性直通。
+        return { type: 'text', text: (p as { text?: string }).text ?? '' };
+    }
   }
 
   /**
@@ -270,10 +338,17 @@ export class GlmRuntime implements ChatRuntime {
     // **不发送给 Provider**（GLM 对未知参数校验严格）；本地配置仍冻结在 snapshot（retry 复用）。
     const params: Record<string, unknown> = { ...this.params };
     delete params.cache;
+    for(const key of ['max_tokens','max_completion_tokens','max_output_tokens'])if(params[key]===null)delete params[key];
+    // Local output reserve is not a normal-chat API ceiling. Maintenance has its own explicit policy.
+    if(req.maintenanceTask&&req.outputTokenReserve!==undefined&&params.max_tokens===undefined&&params.max_completion_tokens===undefined&&params.max_output_tokens===undefined)params.max_tokens=req.outputTokenReserve;
+    const explicit=params.max_completion_tokens??params.max_output_tokens??params.max_tokens;
+    delete params.max_completion_tokens;delete params.max_output_tokens;if(explicit!==undefined)params.max_tokens=explicit;
+    const boundedMessages=opts.messages??this.buildMessages(req);
+    assertWireBudget(boundedMessages,req.contextTokenBudget);
     const body: Record<string, unknown> = {
       ...params,
       model: req.model || this.model,
-      messages: opts.messages ?? this.buildMessages(req),
+      messages: boundedMessages,
       stream,
     };
     // 6.2：工具声明仅显式注入（stream 路径 opts.tools；非流 generate 不注入，保持 5.x 行为）。
@@ -343,11 +418,12 @@ export class GlmRuntime implements ChatRuntime {
   private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
     const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
     try {
-      return await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      return await this.fetchImpl(providerEndpoint(this.baseUrl, '/chat/completions'), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: 'error',
       });
     } finally {
       clearTimeout(timer);
@@ -398,6 +474,9 @@ export class GlmRuntime implements ChatRuntime {
       throw new ChatRuntimeError('invalid_runtime_response', 'GLM 响应不是合法 JSON');
     }
     const parsed = data as Partial<GlmChatResponse>;
+    const publicFields = parsed.choices?.[0]?.message as { reasoning_content?: unknown; reasoning?: unknown } | undefined;
+    const publicValue = publicFields?.reasoning_content ?? publicFields?.reasoning;
+    const reasoning = typeof publicValue === 'string' ? publicValue.slice(0, 262144) : '';
     const content = parsed.choices?.[0]?.message?.content ?? '';
     const usage = normalizeGlmUsage(parsed.usage);
     // Backend 分配本地 canonical message_id（GLM 只拥有外部 completion id）。
@@ -415,6 +494,7 @@ export class GlmRuntime implements ChatRuntime {
         started_at: new Date().toISOString(),
       });
       await deps.sink('message.started', { generation_id: g, message_id: localMessageId, seq_in_generation: 1 });
+      if (reasoning) await deps.sink('reasoning.delta', { generation_id: g, message_id: localMessageId, delta: reasoning });
       if (content !== '') {
         await deps.sink('text.delta', { generation_id: g, message_id: localMessageId, delta: content });
       }
@@ -439,6 +519,7 @@ export class GlmRuntime implements ChatRuntime {
       externalMessageId: parsed.id ?? '',
       messageId: localMessageId,
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage,
     };
   }
@@ -484,7 +565,11 @@ export class GlmRuntime implements ChatRuntime {
     const baseMessages = this.buildMessages(req);
     const toolsField = this.buildToolsField(req);
     let messages = baseMessages;
-    let rounds = 0;
+    let rounds = 0,toolBatches=0,executedCalls=0;
+    let currentRoundRecorded=true;
+    const diagnose=()=>completionDiagnostics(this.params,req.outputTokenReserve,state,rounds,toolBatches,executedCalls,ctx.usage);
+    const roundUsages:NormalizedUsage[]=[];
+    const maintenanceRounds:MaintenanceRoundDiagnostic[]=[];
 
     try {
       for (;;) {
@@ -514,11 +599,17 @@ export class GlmRuntime implements ChatRuntime {
             error: { code: glmStatusToEnvelopeCode(apiErr.status), message: apiErr.message },
           };
         }
+        state.usage=undefined;state.finishReason=null;state.streamDone=false;currentRoundRecorded=false;const previousBodyLength=state.content.length;
         const round = await this.readRound(post.res, ctx, state);
+        roundUsages.push(normalizeGlmUsage(state.usage));currentRoundRecorded=true;
+        if(req.maintenanceTask){const u=normalizeGlmUsage(state.usage);maintenanceRounds.push({finish_reason:state.finishReason??null,output_tokens:typeof u.outputTokens==='number'?u.outputTokens:null,reasoning_tokens:typeof u.reasoningTokens==='number'?u.reasoningTokens:null,body_characters:Math.max(0,state.content.length-previousBodyLength),tool_call_count:round.toolCalls.length});}
+        ctx.usage=sumRoundUsage(roundUsages);
         if (ctx.terminal !== null) break; // 轮中已产出终态（mid-stream error / sensitive / 读取中断 → abort/error）
+        if(ctx.abortRequested||Boolean(deps.signal?.aborted)){await this.emitAborted(ctx);break;}
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
-        if (wantsTools && rounds < MAX_TOOL_ROUNDS && !ctx.abortRequested && deps.signal?.aborted !== true) {
+        if(!req.maintenanceTask&&wantsTools&&rounds>=MAX_TOOL_ROUNDS){await this.emitError(ctx,'tool_round_limit','工具轮次已达上限，已完成的结果已保留；请明确继续下一步',diagnose());break;}
+        if (wantsTools && rounds < (req.maintenanceTask?24:MAX_TOOL_ROUNDS) && !ctx.abortRequested && deps.signal?.aborted !== true) {
           // 纯工具轮（无文本）时 generation.started 尚未发射——先补发，保证 generation.started 先于 tool 事件。
           await this.emitGenerationStarted(ctx);
           const outcome = await runToolRound(round.toolCalls, {
@@ -529,6 +620,7 @@ export class GlmRuntime implements ChatRuntime {
             signal: deps.signal,
             // 6.5：冻结声明（snapshot.tools）传入，runToolRound 据此填充 tool_kind / mcp_server_id。
             tools: req.tools,
+            maintenanceTask: req.maintenanceTask,
           });
           // 工具执行期 signal 取消 → 不 re-POST，产出唯一 generation.aborted（6.1 已同事务 cancelled 行）。
           // 注：await 后信号可能已变为 aborted，TS 对 `deps.signal?.aborted` 已按外层 if 收窄为 false，
@@ -537,17 +629,31 @@ export class GlmRuntime implements ChatRuntime {
             await this.emitAborted(ctx);
             break;
           }
-          messages = [...messages, ...outcome.messages];
+          toolBatches++;executedCalls+=outcome.messages.length/2;
+          if(outcome.maintenanceFinished)break; // Actual finish result is durable; no paid acknowledgement POST.
+          messages = compactToolboxWire([...messages, ...outcome.messages]);
           continue;
+        }
+        if(!req.maintenanceTask&&!ctx.abortRequested){
+         if(state.finishReason==='network_error')await this.emitError(ctx,'stream_interrupted','模型服务报告网络中断；已有内容已保留',diagnose());
+         else if(state.finishReason==='model_context_window_exceeded')await this.emitError(ctx,'context_budget_exceeded','模型服务报告上下文窗口不足；已有记录已保留',diagnose());
+         else if(['content_filter','sensitive'].includes(state.finishReason??''))await this.emitError(ctx,'provider_error','模型服务未完成此次回复；已有内容已保留',diagnose());
+         else if(['length','max_tokens'].includes(state.finishReason??''))await this.emitError(ctx,'model_output_exhausted','模型输出额度不足，回复未完成；已有内容已保留',diagnose());
+         else if(!state.content.trim()&&!executedCalls&&!(req.backgroundReading&&state.finishReason==='stop'))await this.emitError(ctx,'empty_response',state.finishReason==='stop'?'模型正常结束但没有返回正文或工具调用':'模型没有返回可见回复，结束原因未知',diagnose());
         }
         break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }
-    } catch {
+    } catch (error) {
+      if(!currentRoundRecorded){roundUsages.push(normalizeGlmUsage(state.usage));ctx.usage=sumRoundUsage(roundUsages);}
       if (ctx.terminal === null) {
         if (ctx.abortRequested) {
           await this.emitAborted(ctx);
+        } else if(error instanceof Error&&error.message.startsWith('context_budget_exceeded:')){
+          await this.emitError(ctx,'context_budget_exceeded','模型输入超过本轮预算，请调整上下文窗口或缩小结果；原文件及工具历史仍保留');
+        } else if(error instanceof ChatRuntimeError){
+          await this.emitError(ctx,mapProviderError(error).code,this.sanitize(error.message),req.maintenanceTask?undefined:diagnose());
         } else {
-          await this.emitError(ctx, 'stream_interrupted', this.sanitize('GLM 流读取中断'));
+          await this.emitError(ctx, 'stream_interrupted', this.sanitize('GLM 流读取中断'),req.maintenanceTask?undefined:diagnose());
         }
       }
     } finally {
@@ -568,10 +674,12 @@ export class GlmRuntime implements ChatRuntime {
         seq: 1,
       });
       ctx.messageIds.push(messageId);
-      ctx.usage = normalizeGlmUsage(state.usage);
+      ctx.usage = sumRoundUsage(roundUsages);
       await ctx.sink('generation.completed', {
         generation_id: ctx.generationId,
         status: 'completed',
+        ...(!req.maintenanceTask?{completion_diagnostics:diagnose()}:{}),
+        ...(req.maintenanceTask?{maintenance_diagnostics:{version:1 as const,output_limit:req.outputTokenReserve??null,rounds:maintenanceRounds}}:{}),
         message_ids: [messageId],
         usage: ctx.usage,
         finished_at: new Date().toISOString(),
@@ -647,13 +755,15 @@ export class GlmRuntime implements ChatRuntime {
     });
   }
 
-  private async emitError(ctx: StreamContext, code: string, message: string): Promise<void> {
+  private async emitError(ctx: StreamContext, code: string, message: string,diagnostic?:CompletionDiagnostics): Promise<void> {
     ctx.error = { code, message };
     ctx.terminal = 'error';
     await ctx.sink('generation.error', {
       generation_id: ctx.generationId,
       status: 'failed',
       error: { code, message },
+      ...(diagnostic?{completion_diagnostics:diagnostic}:{}),
+      ...(ctx.usage?{usage:ctx.usage}:{}),
       finished_at: new Date().toISOString(),
     });
   }
@@ -695,7 +805,7 @@ export class GlmRuntime implements ChatRuntime {
     accumulator: ToolCallAccumulator,
     markToolRound: () => void,
   ): Promise<boolean> {
-    if (frame.data === SSE_DONE) return true;
+    if (frame.data === SSE_DONE) {state.streamDone=true;return true;}
     let chunk: GlmChatCompletionChunk;
     try {
       chunk = JSON.parse(frame.data) as GlmChatCompletionChunk;
@@ -711,8 +821,16 @@ export class GlmRuntime implements ChatRuntime {
       return true;
     }
     const choice = chunk.choices?.[0];
+    if(typeof choice?.finish_reason==='string')state.finishReason=['stop','length','tool_calls','content_filter','error','max_tokens','sensitive','model_context_window_exceeded','network_error'].includes(choice.finish_reason)?choice.finish_reason:'unknown';
     // GLM 特有：推理模型在 delta 中先给 `reasoning_content` 再给 `content`。
     // **推理过程不泄漏给客户端**（顺序书 §5.9 "不实现 Provider 特有协议泄漏给客户端"）——只消费 content。
+    const publicReasoning = (choice?.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined);
+    const reasoning = publicReasoning?.reasoning_content ?? publicReasoning?.reasoning;
+    if (typeof reasoning === 'string' && reasoning !== '') {
+      state.reasoningCharacters=(state.reasoningCharacters??0)+reasoning.length;
+      if (state.messageId === undefined) state.messageId = await this.emitMessageStart(ctx);
+      for(let offset=0;offset<(ctx.req.maintenanceTask?Math.min(32768,reasoning.length):reasoning.length);offset+=32768)await ctx.sink('reasoning.delta', { generation_id: ctx.generationId, message_id: state.messageId, delta: reasoning.slice(offset,offset+32768) });
+    }
     const deltaContent = choice?.delta?.content;
     if (typeof deltaContent === 'string' && deltaContent !== '') {
       if (state.messageId === undefined) {
@@ -744,6 +862,7 @@ export class GlmRuntime implements ChatRuntime {
     // GLM 特有：finish_reason='sensitive'（内容安全拦截）/'error'（Provider 声明错误）→ 终态错误；
     // 其余非正常 finish_reason（如 'network_error'）防御性视为 provider_error。
     const fr = choice?.finish_reason;
+    if(!ctx.req.maintenanceTask&&typeof fr==='string'&&['network_error','model_context_window_exceeded','content_filter','sensitive','max_tokens'].includes(fr))return true;
     if (fr !== null && fr !== undefined && !NORMAL_FINISH_REASONS.has(fr) && ctx.terminal === null) {
       await this.emitError(ctx, 'provider_error', this.sanitize(`GLM 流以 finish_reason=${fr} 结束`));
       return true;
@@ -814,6 +933,7 @@ export class GlmRuntime implements ChatRuntime {
         if (await consume(frame)) break;
       }
     }
+    if(ctx.terminal===null&&!state.streamDone&&!state.finishReason)throw new ChatRuntimeError('stream_interrupted','Provider stream ended without a completion marker');
     return { shouldCallTools, toolCalls: accumulator.complete() };
   }
 

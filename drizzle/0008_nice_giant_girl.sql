@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "user_account_singleton_idx" ON "user_account" USING btree ((true));

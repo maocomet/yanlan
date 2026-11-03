@@ -39,3 +39,5 @@ export type {
 export { MCPToolDiscoveryService } from './discovery.js';
 export type { MCPToolDiscoveryDeps, McpDiscoveryLogger } from './discovery.js';
 export type { McpDiscoveryResult, McpHydrationResult } from './types.js';
+export { McpOAuthService } from './oauth.js';
+export type { OAuthStatus } from './oauth.js';

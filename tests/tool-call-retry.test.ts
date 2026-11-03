@@ -1,3 +1,4 @@
+import {sql} from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { GenerationLifecycleService, GenerationRetryService, GenerationRunRegistry } from '../src/chat/index.js';
 import { TransactionManager } from '../src/db/db.js';
@@ -87,7 +88,7 @@ runIfDb('6.1 · Generation retry 工具结果重用（chat_backend_test）', () 
     convId = (await new ConversationRepository(t.db).create({ agentId: actor.id, title: '会话' })).id;
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   /** 造一个 Generation（可指定 status / parent / 运行时），并追加一条 user input link。 */
@@ -138,6 +139,18 @@ runIfDb('6.1 · Generation retry 工具结果重用（chat_backend_test）', () 
       toolCallRepo: new ToolCallRepository(t.db),
     });
   }
+
+  it('a last-turn rebuild never inherits discarded tool results; later retry stops at that rebuild boundary',async()=>{
+    const {gen:old}=await seedGeneration({status:'completed'});
+    await new ToolCallRepository(t.db).create({id:'discarded-tool',generationId:old.id,callSeq:1,toolName:'search',toolKind:'builtin',arguments:{q:'discarded'},result:{text:'obsolete'},status:'completed',startedAt:new Date(),finishedAt:new Date()});
+    const {gen:rebuilt}=await seedGeneration({status:'pending',parentId:old.id});
+    await t.db.execute(sql`UPDATE generation SET runtime_snapshot=runtime_snapshot || '{"last_turn_rebuild":true}'::jsonb WHERE id=${rebuilt.id}`);
+    const capture=new CaptureRuntime();await makeLifecycle(capture).run(rebuilt.id);expect(capture.captured?.toolContext).toBeUndefined();
+    await new ToolCallRepository(t.db).create({id:'current-tool',generationId:rebuilt.id,callSeq:1,toolName:'search',toolKind:'builtin',arguments:{q:'current'},result:{text:'new'},status:'completed',startedAt:new Date(),finishedAt:new Date()});
+    const {gen:retry}=await seedGeneration({status:'pending',parentId:rebuilt.id});
+    const next=new CaptureRuntime();await makeLifecycle(next).run(retry.id);
+    expect(JSON.stringify(next.captured?.toolContext)).toContain('current-tool');expect(JSON.stringify(next.captured?.toolContext)).not.toContain('discarded-tool');
+  });
 
   it('retry child 注入 request.toolContext（父代 completed 工具重建）；不复制到 link；child 无重复 tool_call 行', async () => {
     const { gen: parent } = await seedGeneration({ status: 'completed' });

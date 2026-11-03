@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="title_activity_main">檐岚</string>
+    <string name="package_name">im.maomao.yanlan</string>
+    <string name="custom_url_scheme">im.maomao.yanlan</string>
+</resources>

@@ -15,7 +15,7 @@
  *
  * 测试纯本地（Mock HTTP server on 127.0.0.1:0），不依赖真实互联网 / 真实 Provider / DB。
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEventPayloadMap, ChatEventType, GenerationCompletedPayload, GenerationErrorPayload, MessageCompletedPayload, TextDeltaPayload, ToolStartedPayload } from '../src/events/types.js';
 import {
   CHAT_EVENT_TYPES,
@@ -274,6 +274,37 @@ describe('4.9 · External Runtime Protocol + Mock + Adapter（本地 HTTP 跨进
     expect(result.error).not.toBeNull();
     expect(result.error!.message).not.toContain(TOKEN);
     expect(terminalTypes(sink.types())).toEqual(['generation.error']);
+  });
+
+  it('F1. keeps allowlisted Worker diagnostics internal while preserving the public error contract', async () => {
+    const controls: unknown[] = [];
+    const fetchImpl = vi.fn(async () => new Response([
+      'event: started',
+      `data: ${JSON.stringify({ generation_id: 'g', provider: 'claude-code', cc_session_id: 'session-safe' })}`,
+      '',
+      'event: error',
+      `data: ${JSON.stringify({
+        generation_id: 'g', status: 'failed',
+        error: { code: 'external_runtime_error', message: 'Claude Code worker failed' },
+        diagnostic: { failure_code: 'authentication', exit_code: 1, signal: 'SIGTERM', result_subtype: 'error_during_execution' },
+      })}`,
+      '', '',
+    ].join('\n'), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    const local = new ExternalRuntimeAdapter({
+      baseUrl: 'http://worker.invalid', serviceToken: TOKEN, fetchImpl: fetchImpl as typeof fetch,
+      onControl: (event) => { controls.push(event); },
+    });
+    const sink = new CaptureSink();
+    const result = await local.stream(makeRequest({ generationId: 'g' }), { sink: sink.sink });
+    expect(result).toMatchObject({ status: 'error', error: { code: 'external_runtime_error' } });
+    expect(controls).toEqual([
+      { type: 'session.captured', generationId: 'g', sessionId: 'session-safe' },
+      { type: 'terminal', generationId: 'g', status: 'failed', errorCode: 'external_runtime_error', internalErrorCode: 'authentication' },
+    ]);
+    const publicJson = JSON.stringify(sink.events);
+    expect(publicJson).not.toContain('authentication');
+    expect(publicJson).not.toContain('SIGTERM');
+    expect(publicJson).not.toContain('error_during_execution');
   });
 
   it('F2. runtime_unavailable：Runtime 不可达 → kind=runtime_unavailable，无 Secret', async () => {

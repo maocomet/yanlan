@@ -1,0 +1,76 @@
+export type MemoryRecallMode = 'auto' | 'manual' | 'off';
+
+export interface MemoryRecallBudget {
+  topK: number;
+  maxItemChars: number;
+  maxTotalChars: number;
+  maxEstimatedTokens: number;
+  timeoutMs: number;
+  maxConcurrent: number;
+}
+
+export interface MemoryRecallConfig extends MemoryRecallBudget {
+  mode: MemoryRecallMode;
+  toolName: 'breath_search';
+  toolVersion: string;
+}
+
+export interface FrozenMemoryItem {
+  policy?: 'ALWAYS'|'RECALL';
+  title?: string;
+  section?: string;
+  matchedKeyword?: string;
+  personId?: string;
+  eventId?: string;
+  memoryVersion?: number;
+  id: string;
+  content: string;
+  contentHash: string;
+  truncated: boolean;
+}
+
+export type MemoryRecallStatus = 'disabled' | 'unsupported' | 'completed' | 'empty' | 'failed' | 'timeout';
+
+export interface MemoryRecallSnapshot {
+  /** Number omitted because an identical version remains in this request's effective history. */
+  deduplicatedCount?: number;
+  schemaVersion: 1;
+  initializationGenerationId?: string;
+  initializedThisGeneration?: boolean;
+  mode: MemoryRecallMode;
+  query: string | null;
+  normalizedQuery: string | null;
+  queryHash: string | null;
+  toolName: 'breath_search' | 'managed_memory';
+  toolVersion: string;
+  bridgeVersion: string;
+  requestedAt: string;
+  completedAt: string;
+  status: MemoryRecallStatus;
+  budget: MemoryRecallBudget;
+  items: FrozenMemoryItem[];
+  truncated: boolean;
+  contextTruncated: boolean;
+  /** Exact backend-only reference submitted to ContextAssembler/runtime; never returned by public DTO. */
+  renderedReference?: string;
+  /** Managed memory prompt sections, frozen once; absent on historical/OB snapshots. */
+  promptSections?: { always: string; recall: string };
+  failureCode?: string;
+}
+
+export interface MemoryRecallRequest {
+  includeAlways?: boolean;
+  fullAlways?: boolean;
+  agentId: string;
+  conversationId: string;
+  modeConfig: unknown;
+  triggerText: string;
+  manualQuery?: string;
+  toolDeclarations: Array<{
+    name: string;
+    tool_kind?: 'builtin' | 'mcp';
+    mcp_server_id?: string;
+    read_only_hint?: boolean;
+    parameters?: unknown;
+  }>;
+}

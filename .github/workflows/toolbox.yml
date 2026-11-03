@@ -1,0 +1,47 @@
+name: Yanlan toolbox v1 focused checks
+on:
+  push:
+    branches: ['codex/yanlan-toolbox-v1', 'codex/yanlan-toolbox-ui-polish']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toolbox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  toolbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_toolbox_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U fixture -d yanlan_toolbox_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_toolbox_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_toolbox_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Lint changed feature surfaces
+        run: npx eslint src/toolbox tests/toolbox*.ts src/server/app.ts src/managed-memory/service.ts src/tools/tool-set.ts src/runtime/types.ts src/runtime/openrouter/runtime.ts src/runtime/glm/runtime.ts src/runtime/deepseek/runtime.ts src/context/tool-transcript.ts src/context/history.ts src/chat/generation-create.ts src/chat/lifecycle.ts src/external/adapter.ts src/routes/generation.ts ui/diary/resources.js ui/diary/live.js prototypes/diary-v1/app.js
+      - name: Initialize isolated fixture database only
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const u=new URL(process.env.TEST_DATABASE_URL);if(u.hostname!=='127.0.0.1'||u.pathname!=='/yanlan_toolbox_test')throw Error('Unsafe fixture database');
+          const p=new pg.Pool({connectionString:u.href});try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      - run: npx playwright install --with-deps chromium
+      - name: Focused authorization, API, Claude Bridge, replay and mobile UI checks
+        run: npx vitest run tests/toolbox.test.ts tests/toolbox.db.test.ts tests/toolbox-cc.db.test.ts tests/tool-transcript.test.ts tests/tool-set.test.ts tests/tool-loop.test.ts tests/mcp-bridge-service.test.ts tests/wakeup-control.test.ts --retry 0
+      - run: npm audit --omit=dev --audit-level=high

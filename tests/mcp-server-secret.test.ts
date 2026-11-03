@@ -36,7 +36,7 @@ runIfDb('6.4 · MCP Server auth Secret adapter（chat_backend_test）', () => {
     }
   });
   afterAll(async () => {
-    await t.pool.end();
+    await t?.pool.end();
   });
 
   function makeService(): McpServerSecretService {
@@ -115,12 +115,13 @@ runIfDb('6.4 · MCP Server auth Secret adapter（chat_backend_test）', () => {
     expect(mock.requests.length).toBe(reqBefore); // 未发起连接
   });
 
-  it('validate：url 非法 / transport 非 streamable-http / auth_type 非 none|bearer / bearer 缺 token → 400', async () => {
+  it('validate：url/transport 非法、bearer 缺 token、oauth 携带 token 均 fail-closed', async () => {
     const svc = makeService();
     await expect(svc.create({ name: 'x', url: 'not-a-url' })).rejects.toThrow(/url 非法/);
     await expect(svc.create({ name: 'x', url: 'http://x', transport: 'stdio' })).rejects.toThrow(/transport 仅支持/);
-    await expect(svc.create({ name: 'x', url: 'http://x', authType: 'oauth' as never })).rejects.toThrow(/auth_type 仅支持/);
     await expect(svc.create({ name: 'x', url: 'http://x', authType: 'bearer' })).rejects.toThrow(/auth_token 必填/);
+    await expect(svc.create({ name: 'x', url: 'http://x', authType: 'oauth', authToken: 'not-accepted' })).rejects.toThrow(/不接受 auth_token/);
+    await expect(svc.create({ name: 'oauth', url: 'http://x', authType: 'oauth' })).resolves.toMatchObject({ authType: 'oauth', authTokenRef: null });
   });
 
   it('name 唯一 → 409 conflict', async () => {

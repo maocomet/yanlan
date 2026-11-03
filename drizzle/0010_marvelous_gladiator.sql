@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "sync_tombstone_entity_uq" ON "sync_tombstone" USING btree ("entity_type","entity_id");

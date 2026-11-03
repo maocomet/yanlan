@@ -1,0 +1,1 @@
+ALTER TABLE "search_provider_config" ADD COLUMN "api_key_ciphertext" "bytea" NOT NULL;
