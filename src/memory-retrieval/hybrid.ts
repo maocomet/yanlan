@@ -18,12 +18,16 @@ interface EditQuery {messageId:string;originalContent:string;content:string}
 interface VectorCandidate {memory_id:string;memory_version:number;append_epoch:number;content_hash:string;distance:number}
 export interface HybridPrefetch {plan?:QueryPlan;configVersion?:number;fingerprint?:string;vectors:VectorCandidate[];reason:string;elapsedMs:number;inputTokens?:number|null}
 
-/** Metadata-only history revision; no new cache or second history database. */
+/** Exact full metadata evidence using ordered scalar JSON records instead of materializing a JSONB array.
+ * Keep old-turn edits/selections observable; no probabilistic sampling, cache or new revision table. */
+export function hybridHistoryEvidenceQuery(id:string){
+ return sql`SELECT c.agent_id,c.current_epoch_id,c.last_message_at,r.updated_at AS runtime_updated,
+ (SELECT md5(coalesce(string_agg(json_build_array(g.id,g.status,g.finished_at)::text,chr(10) ORDER BY g.id),'')) FROM generation g WHERE g.conversation_id=c.id) AS generations,
+ (SELECT md5(coalesce(string_agg(json_build_array(s.message_id,s.generation_id,s.version)::text,chr(10) ORDER BY s.message_id),'')) FROM chat_turn_selection s JOIN message m ON m.id=s.message_id WHERE m.conversation_id=c.id) AS selection
+ FROM conversation c JOIN runtime_config r ON r.agent_id=c.agent_id WHERE c.id=${id} AND c.deleted_at IS NULL AND c.internal_task_id IS NULL`;
+}
 async function historyKey(db:DbClient,id:string){
- const row=(await db.execute(sql`SELECT c.agent_id,c.current_epoch_id,c.last_message_at,r.updated_at AS runtime_updated,
- (SELECT md5(coalesce(jsonb_agg(jsonb_build_array(g.id,g.status,g.finished_at) ORDER BY g.id)::text,'')) FROM generation g WHERE g.conversation_id=c.id) AS generations,
- (SELECT md5(coalesce(jsonb_agg(jsonb_build_array(s.message_id,s.generation_id,s.version) ORDER BY s.message_id)::text,'')) FROM chat_turn_selection s JOIN message m ON m.id=s.message_id WHERE m.conversation_id=c.id) AS selection
- FROM conversation c JOIN runtime_config r ON r.agent_id=c.agent_id WHERE c.id=${id} AND c.deleted_at IS NULL AND c.internal_task_id IS NULL`)).rows[0];
+ const row=(await db.execute(hybridHistoryEvidenceQuery(id))).rows[0];
  return row?digest(row):undefined;
 }
 async function sourceVersions(db:DbClient,ids:string[]){return(await db.execute<{message_id:string;revision:number}>(sql`SELECT message_id,max(revision_seq)::integer AS revision FROM message_revision WHERE message_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)) GROUP BY message_id`)).rows;}

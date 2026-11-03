@@ -21,7 +21,7 @@ export async function nativeRecallEntries(db: DbClient, sessionId: string, scope
     // A completed new Session really replayed these frozen historical entries.
     // Their delivery time in THIS Session is the replay Generation, not the original old epoch.
     const replay = (row.replay ?? []).filter(e => typeof e.id === 'string' && typeof e.contentHash === 'string').map(e => ({ ...e, generationId: source.id, createdAt: source.createdAt.toISOString() }));
-    for (const entry of [...direct, ...replay]) known.set(JSON.stringify([entry.id, entry.memoryVersion, entry.contentHash]), entry);
+    for (const entry of [...direct, ...replay]) known.set(JSON.stringify([entry.id, entry.memoryVersion, entry.contentHash, entry.fragment]), entry);
   }
   return [...known.values()];
 }

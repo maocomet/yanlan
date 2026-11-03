@@ -1,5 +1,12 @@
 import{beforeAll,beforeEach,afterAll,it,expect,vi}from'vitest';
-import{readFileSync}from'node:fs';import{mkdtemp,rm}from'node:fs/promises';
+import{readFileSync,writeFileSync}from'node:fs';
+import{PgDialect}from'drizzle-orm/pg-core';
+import{fitDeduplicatedRecall}from'../src/context/recall-dedup.js';
+import{ContextAssembler}from'../src/context/assembler.js';
+import{TriggerSelector}from'../src/context/trigger-selector.js';
+import{HistoryBuilder}from'../src/context/history.js';
+import{GenerationMessageLinkRepository}from'../src/repository/index.js';
+import{hybridHistoryEvidenceQuery}from'../src/memory-retrieval/hybrid.js';import{mkdtemp,rm}from'node:fs/promises';
 import{createTestDb,resolveTestDatabaseUrl,type TestDb}from'./helpers/test-db.js';
 import{ActorRepository,AgentProfileRepository,RuntimeConfigRepository,ProviderConnectionRepository,ConversationRepository,MessageRepository,GenerationRepository,UserAccountRepository,DeviceSessionRepository,ExternalRuntimeConfigRepository}from'../src/repository/index.js';
 import{InMemorySecretStore}from'../src/secret/SecretStore.js';import{ManagedMemoryService}from'../src/managed-memory/service.js';import{MemoryRetrievalService}from'../src/memory-retrieval/service.js';import{MemoryRetrievalWorker}from'../src/memory-retrieval/worker.js';import{HybridRecallService}from'../src/memory-retrieval/hybrid.js';
@@ -72,4 +79,70 @@ it('the existing epoch/ownership, revoked config and missing-index checks preven
 
 it('no relevant vector or keyword result is a valid empty recall, never padded with an unrelated memory',async()=>{
  await memory('无关的虚构日常',['无关']);await w.indexOne();const msg=await message();const result=await recall(msg.id,await h.prepare({conversationId:cid,triggerMessageIds:[msg.id]}));expect(result.items.filter(i=>i.policy==='RECALL')).toEqual([]);expect(result.retrieval?.candidateCount).toBe(0);
+});
+
+
+it('long-chat preflight: 500/2000/5000 linked rounds, exact history invalidation and no deadline fallback',async()=>{
+ const runtime=(await new RuntimeConfigRepository(t.db).findByAgent(a))!,results:Array<{rounds:number;messages:number;samples:number;preflight_ms:{p50:number;p95:number;max:number};history_key_ms:{p50:number;p95:number};explain:unknown}>=[];
+ for(const count of[500,2000,5000]){
+  const base='fictional-perf-'+count;
+  // Separate Conversations: each contains real causal user -> Generation -> assistant links and selections.
+  cid=(await new ConversationRepository(t.db).create({agentId:a,title:base})).id;
+  await t.pool.query(`INSERT INTO message(id,conversation_id,conversation_seq,author_kind,role,content,status,created_at)
+   SELECT $1||'-m-'||n,$2,n,CASE WHEN n%2=1 THEN 'user' ELSE 'ai' END,CASE WHEN n%2=1 THEN 'user' ELSE 'assistant' END,
+   '虚构性能资料 '||n,'complete',timestamp '2026-01-01'+n*interval '1 second' FROM generate_series(1,$3::integer*2)n`,[base,cid,count]);
+  await t.pool.query(`INSERT INTO generation(id,conversation_id,agent_id,runtime_config_id,runtime_snapshot,system_prompt_snapshot,status,finished_at,created_at)
+   SELECT $1||'-g-'||n,$2,$3,$4,'{"runtime_type":"openai-compatible"}','fictional','completed',timestamp '2026-01-01'+n*interval '2 seconds',timestamp '2026-01-01'+n*interval '2 seconds' FROM generate_series(1,$5::integer)n`,[base,cid,a,runtime.id,count]);
+  await t.pool.query(`INSERT INTO generation_message_link(id,generation_id,message_id,direction,seq_in_generation,is_trigger,role_snapshot,content_snapshot)
+   SELECT $1||'-l-'||m.conversation_seq,$1||'-g-'||((m.conversation_seq+1)/2),m.id,CASE WHEN m.role='user' THEN 'input' ELSE 'output' END,1,m.role='user',m.role,m.content FROM message m WHERE conversation_id=$2`,[base,cid]);
+  await t.pool.query(`INSERT INTO chat_turn_selection(message_id,generation_id,version) SELECT $1||'-m-'||(n*2-1),$1||'-g-'||n,1 FROM generate_series(1,$2::integer)n`,[base,count]);
+  await t.pool.query('ANALYZE generation');await t.pool.query('ANALYZE message');await t.pool.query('ANALYZE chat_turn_selection');
+  const msg=await message('虚构性能查询 灯塔'),input={conversationId:cid,triggerMessageIds:[msg.id]};
+  const times:number[]=[],hashTimes:number[]=[];let plan:Awaited<ReturnType<HybridRecallService['prepare']>>;
+  for(let n=0;n<12;n++){const tick=performance.now();await t.db.execute(hybridHistoryEvidenceQuery(cid));hashTimes.push(performance.now()-tick);const start=performance.now();plan=await h.prepare(input);times.push(performance.now()-start);expect(plan?.reason).toBe('hybrid');}
+  const q=new PgDialect().sqlToQuery(hybridHistoryEvidenceQuery(cid));
+  const explain=(await t.pool.query('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+q.sql,q.params)).rows[0]['QUERY PLAN'][0];
+  const percentile=(xs:number[],fraction:number)=>Number([...xs].sort((a,b)=>a-b)[Math.floor((xs.length-1)*fraction)]!.toFixed(2));
+  results.push({rounds:count,messages:count*2,samples:times.length,preflight_ms:{p50:percentile(times,.5),p95:percentile(times,.95),max:Math.max(...times)},history_key_ms:{p50:percentile(hashTimes,.5),p95:percentile(hashTimes,.95)},explain});
+  // Changes anywhere in history remain observable, not just the newest four sources.
+  const key=async()=>JSON.stringify((await t.db.execute(hybridHistoryEvidenceQuery(cid))).rows[0]);
+  let before=await key();await t.pool.query("UPDATE generation SET status='failed' WHERE id=$1",[base+'-g-1']);expect(await key()).not.toBe(before);
+  expect((await recall(msg.id,plan!)).retrieval?.reason).toBe('query_plan_changed');
+  plan=await h.prepare(input);before=await key();await t.pool.query('UPDATE chat_turn_selection SET version=version+1 WHERE message_id=$1',[base+'-m-1']);expect(await key()).not.toBe(before);
+  expect((await recall(msg.id,plan)).retrieval?.reason).toBe('query_plan_changed');
+  expect(Math.max(...times)).toBeLessThan(800);
+ }
+ if(process.env.HYBRID_PERF_REPORT)writeFileSync(process.env.HYBRID_PERF_REPORT,JSON.stringify({fixture:'isolated fictional causal rounds; mock Embedding only',results},null,2)+'\n');
+ console.info('hybrid preflight benchmark',JSON.stringify(results.map(({rounds,preflight_ms,history_key_ms})=>({rounds,preflight_ms,history_key_ms}))));
+},60000);
+
+
+it('partial delivery survives database snapshot serialization and actual HistoryBuilder replay',async()=>{
+ const mem=await memory('虚构长记忆🐱\n'.repeat(1000),['灯塔']);
+ const firstUser=await message('灯塔'),plan=await h.prepare({conversationId:cid,triggerMessageIds:[firstUser.id]});
+ const frozen=await recall(firstUser.id,plan);
+ const noHistory=(reference?:string)=>({systemPrompt:'',messages:[],triggerMessageIds:[firstUser.id],truncatedCount:0,memoryReference:reference,memoryContextTruncated:false});
+ const first=fitDeduplicatedRecall({snapshot:frozen,generationId:'fictional-partial',recallLimit:4,recallTokenBudget:450,fit:noHistory});
+ const part=first.snapshot.items.find(i=>i.id===mem.id)!;expect(part.fragment!.start).toBe(0);
+ const gen=await new GenerationRepository(t.db).create({conversationId:cid,agentId:a,runtimeSnapshot:{runtime_type:'openai-compatible',memory_recall:first.snapshot},systemPromptSnapshot:'fictional',status:'completed'});
+ const links=new GenerationMessageLinkRepository(t.db);await links.create({generationId:gen.id,messageId:firstUser.id,direction:'input',seqInGeneration:1,isTrigger:true,roleSnapshot:'user',contentSnapshot:firstUser.content});
+ const answer=await new MessageRepository(t.db).create({conversationId:cid,conversationSeq:2,authorKind:'ai',role:'assistant',content:'fictional answer',status:'complete'});
+ await links.create({generationId:gen.id,messageId:answer.id,direction:'output',seqInGeneration:1,isTrigger:false,roleSnapshot:'assistant',contentSnapshot:answer.content});
+ const nextUser=await message('灯塔');
+ const assembler=new ContextAssembler({client:t.db,agentProfile:new AgentProfileRepository(t.db),triggerSelector:new TriggerSelector({messages:new MessageRepository(t.db)}),historyBuilder:new HistoryBuilder({client:t.db,generations:new GenerationRepository(t.db),links})});
+ const history=await assembler.assemble({agentId:a,conversationId:cid,triggerMessageIds:[nextUser.id],tokenBudget:32768});
+ expect(history.messages.some(m=>m.recallReferences?.some(e=>e.fragment?.end===part.fragment!.end))).toBe(true);
+ const second=fitDeduplicatedRecall({snapshot:frozen,generationId:'fictional-next-partial',recallLimit:4,recallTokenBudget:450,fit:reference=>({...history,memoryReference:reference,memoryContextTruncated:false})});
+ expect(second.snapshot.items.find(i=>i.id===mem.id)!.fragment!.start).toBe(part.fragment!.end);
+});
+
+
+it('preflight rejects an identical-text source revision and a changed Epoch before using any vectors',async()=>{
+ const msg=await message('灯塔');let plan=await h.prepare({conversationId:cid,triggerMessageIds:[msg.id]});
+ await t.pool.query("INSERT INTO message_revision(id,message_id,revision_seq,content_before,edited_at,edited_by) VALUES($1,$2,1,$3,now(),'user')",[ulid(),msg.id,msg.content]);
+ expect((await recall(msg.id,plan)).retrieval?.reason).toBe('query_plan_changed');
+ plan=await h.prepare({conversationId:cid,triggerMessageIds:[msg.id]});
+ const task=ulid(),epoch=ulid();await t.pool.query("INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot) VALUES($1,$2,$3,'auto','completed','rotated',$4,'{}')",[task,a,cid,'fictional-prefetch-boundary']);
+ await t.pool.query("INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,1,0,'[]','[]',$3)",[epoch,cid,task]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[epoch,cid]);
+ expect((await recall(msg.id,plan)).retrieval?.reason).toBe('query_plan_changed');
 });

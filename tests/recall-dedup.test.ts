@@ -40,3 +40,47 @@ describe('active hybrid RECALL budget remains independent from ALWAYS',()=>{
   expect(result.snapshot.items.map(i=>i.id)).toEqual(pool.slice(0,4).map(i=>i.id));expect(result.snapshot.deduplicatedCount).toBe(0);
  });
 });
+
+
+describe('partial recall delivery across actual retained rounds',()=>{
+ const source={id:'first',createdAt:new Date('2026-01-01'),status:'completed'};
+ const long=item('long',Array.from({length:4000},(_,n)=>'虚构🐱'+n+'\n').join(''));
+ const run=(entries:RecallContextEntry[],candidate=long,native=false)=>fitDeduplicatedRecall({snapshot:snapshot([candidate]),generationId:'next',recallLimit:4,recallTokenBudget:450,
+  ...(native?{nativeReferences:entries}:{}),fit:fit(native?[]:[{messageId:'past',role:'user',content:'old',recallReferences:entries}])});
+ it.each([false,true])('advances to undelivered Unicode ranges instead of repeating a prefix (native=%s)',native=>{
+  const first=run([],long,native),one=first.snapshot.items[0]!;
+  const delivered=deliveredRecallEntries(first.snapshot,source);expect(delivered).toHaveLength(1);
+  const second=run(delivered,long,native),two=second.snapshot.items[0]!;
+  expect(one.fragment).toMatchObject({start:0,sourceHash:long.contentHash});
+  expect(two.fragment?.start).toBe(one.fragment?.end);expect(two.contentHash).not.toBe(one.contentHash);
+  const third=run([...delivered,...deliveredRecallEntries(second.snapshot,{...source,id:'second'})],long,native);
+  expect(third.snapshot.items[0]?.fragment?.start).toBe(two.fragment?.end);
+  for(const result of[first,second,third]){const i=result.snapshot.items[0]!;expect(i.content).toBe(Array.from(long.content).slice(i.fragment!.start,i.fragment!.end).join(''));expect(estimateTokens(result.snapshot.renderedReference!)).toBeLessThanOrEqual(450);}
+ });
+ it('restores the prefix after Epoch/compaction and on a new version, retaining the original frozen snapshot',()=>{
+  const first=run([]),before=structuredClone(first.snapshot),entries=deliveredRecallEntries(first.snapshot,source);
+  expect(run(entries).snapshot.items[0]?.fragment?.start).toBeGreaterThan(0);
+  expect(run([]).snapshot.items[0]?.fragment?.start).toBe(0);
+  expect(run(entries,{...long,memoryVersion:2}).snapshot.items[0]?.fragment?.start).toBe(0);
+  expect(first.snapshot).toEqual(before);
+ });
+ it('does not count a fragment omitted by the final context fit or falsely claim its remaining suffix',()=>{
+  const first=run([]);expect(deliveredRecallEntries({...first.snapshot,renderedReference:first.snapshot.renderedReference!.slice(0,100)},source)).toEqual([]);
+  const covered=deliveredRecallEntries(first.snapshot,source);
+  const result=fitDeduplicatedRecall({snapshot:snapshot([long]),generationId:'next',recallLimit:4,recallTokenBudget:450,fit:reference=>fit(reference?[]:[{messageId:'past',role:'user',content:'old',recallReferences:covered}])(reference)});
+  expect(result.snapshot.items[0]?.fragment?.start).toBe(0);
+ });
+ it('verifies legacy partial prefixes and non-prefix gaps without suppressing unprovided content',()=>{
+  const first=run([]),prefix=first.snapshot.items[0]!;const legacy=deliveredRecallEntries({...first.snapshot,items:[{...prefix,fragment:undefined}]},source);
+  expect(run(legacy).snapshot.items[0]?.fragment?.start).toBe(prefix.fragment?.end);
+  const second=run(deliveredRecallEntries(first.snapshot,source));
+  const gap=run(deliveredRecallEntries(second.snapshot,source)).snapshot.items[0]!;
+  expect(gap.fragment?.start).toBe(0);expect(gap.fragment?.end).toBeLessThanOrEqual(second.snapshot.items[0]!.fragment!.start);
+  const forged={...legacy[0]!,contentHash:'invalid'};expect(run([forged]).snapshot.items[0]?.fragment?.start).toBe(0);
+ });
+ it('suppresses only when the union of actual slices covers the entire candidate',()=>{
+  const candidate=item('finite','虚构🐱'.repeat(250));const entries:RecallContextEntry[]=[];let rounds=0;
+  for(;rounds<30;rounds++){const next=run(entries,candidate);if(!next.snapshot.items.length)break;entries.push(...deliveredRecallEntries(next.snapshot,{...source,id:'round-'+rounds}));}
+  expect(rounds).toBeGreaterThan(1);expect(rounds).toBeLessThan(30);expect(run(entries,candidate).snapshot.items).toEqual([]);expect(run([],candidate).snapshot.items).toHaveLength(1);
+ });
+});

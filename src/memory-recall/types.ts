@@ -23,6 +23,8 @@ export interface FrozenMemoryItem {
   personId?: string;
   eventId?: string;
   memoryVersion?: number;
+  /** Backend-only Unicode offsets into this immutable candidate, never whole-memory delivery. */
+  fragment?: { sourceHash: string; start: number; end: number };
   id: string;
   content: string;
   contentHash: string;
