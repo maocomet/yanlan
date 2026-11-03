@@ -89,12 +89,12 @@ export class GenerationRepository extends BaseRepository {
    * 某会话全部 **completed** Generation，按 `(created_at, id)` 升序（因果轮次序）。
    * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
    */
-  async listCompletedByConversation(conversationId: string,triggerIds?:string[]): Promise<GenerationRow[]> {
+  async listCompletedByConversation(conversationId: string,triggerIds?:string[],recentLimit?:number): Promise<GenerationRow[]> {
 
     const wakeScope=sql`(${generation.runtimeSnapshot} ? 'wakeup' AND (EXISTS(SELECT 1 FROM tool_call t WHERE t.generation_id=${generation.id}) OR EXISTS(SELECT 1 FROM generation_message_link o JOIN message m ON m.id=o.message_id WHERE o.generation_id=${generation.id} AND o.direction='output' AND NOT m.hidden AND m.deleted_at IS NULL)) AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
     const readingScope=sql`(${generation.runtimeSnapshot}#>>'{reading,sharedConversation}'='true' AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
     const scope=triggerIds?sql`(${wakeScope} OR ${readingScope} OR EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${triggerIds.length?sql.join(triggerIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})))`:sql`true`;
-    return this.db
+    const query=this.db
       .select()
       .from(generation)
        .where(and(scope,sql`(NOT(${generation.runtimeSnapshot} ? 'wakeup') OR ${wakeScope})`,eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
@@ -110,7 +110,10 @@ export class GenerationRepository extends BaseRepository {
                 AND newer.status='completed' AND (newer.created_at,newer.id)>(${generation.createdAt},${generation.id})
             )))
         ))`))
-      .orderBy(asc(generation.createdAt), asc(generation.id));
+      ;
+    // Query-only callers can bound source reads without duplicating effective-turn predicates.
+    if(recentLimit!==undefined)return(await query.orderBy(desc(generation.createdAt),desc(generation.id)).limit(Math.max(1,Math.min(8,recentLimit)))).reverse();
+    return query.orderBy(asc(generation.createdAt),asc(generation.id));
   }
 
   async isPublic(id:string){return (await this.db.execute(sql`SELECT id FROM generation WHERE id=${id} AND coalesce(runtime_snapshot#>>'{reading,sharedConversation}','false')<>'true' AND (NOT(runtime_snapshot ? 'wakeup') OR EXISTS(SELECT 1 FROM wakeup_run_v1 r WHERE r.generation_id=generation.id AND r.decision='send' AND r.status IN ('running','sent')))`)).rows.length>0;}

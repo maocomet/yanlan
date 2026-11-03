@@ -14,7 +14,7 @@ IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('memory_vector_memory_v2','m
 UPDATE memory_embedding_index_v2 SET state='stale';
 INSERT INTO memory_embedding_job_v2(agent_id,memory_id)
  SELECT m.agent_id,m.id FROM managed_memory m JOIN memory_retrieval_config_v2 c ON c.agent_id=m.agent_id
- WHERE m.deleted_at IS NULL AND m.read_policy='RECALL' AND c.mode='shadow' AND c.consents->'index'->>'allowed'='true'
+ WHERE m.deleted_at IS NULL AND m.read_policy='RECALL' AND m.fixed_slot IS NULL AND NOT(m.section='INTIMACY' AND m.keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND c.mode IN ('shadow','active') AND c.consents->'index'->>'allowed'='true'
  ON CONFLICT(agent_id,memory_id) DO UPDATE SET revision=memory_embedding_job_v2.revision+1,status='queued',lease_token=NULL,lease_until=NULL,outbound_started_at=NULL,error_code=NULL,updated_at=now();
 END IF;
 END $$;

@@ -1,3 +1,4 @@
+import {HybridRecallService} from '../memory-retrieval/hybrid.js';
 import {MemoryRetrievalService} from '../memory-retrieval/service.js';
 import {MemoryRetrievalWorker} from '../memory-retrieval/worker.js';
 import {registerMemoryRetrievalRoutes} from '../memory-retrieval/routes.js';
@@ -1079,6 +1080,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
+      hybridRecall:new HybridRecallService(memoryRetrieval),
       voice,
       beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,

@@ -267,6 +267,13 @@
       "when": 1793703600000,
       "tag": "0037_memory_vector_shadow",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793710800000,
+      "tag": "0038_memory_hybrid_recall",
+      "breakpoints": true
     }
   ]
 }

@@ -12,5 +12,5 @@ export function registerMemoryRetrievalRoutes(app:FastifyInstance,s:MemoryRetrie
  app.get(base,async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);return s.view(a);});
  app.put(base,async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);return s.save(a,req.body as Parameters<typeof s.save>[1]);});
  app.post(base+'/reindex',async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);return s.reindex(a,String((req.body as{cursor?:string})?.cursor??''));});
- app.delete(base+'/index',async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);const c=await s.config(a);if(c.mode!=='off')fail('请先关闭影子检索再清理向量');return s.erase(a);});
+ app.delete(base+'/index',async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);const c=await s.config(a);if(c.mode!=='off')fail('请先关闭检索再清理向量');return s.erase(a);});
 }

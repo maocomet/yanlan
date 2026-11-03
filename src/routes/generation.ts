@@ -84,6 +84,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
   const safeMemory = { ...snapshot.memory_recall };
   delete safeMemory.renderedReference;
   delete safeMemory.promptSections;
+  if(safeMemory.retrieval){safeMemory.query=null;safeMemory.normalizedQuery=null;}
   return {
     ...publicSnapshot,
     memory_recall: {

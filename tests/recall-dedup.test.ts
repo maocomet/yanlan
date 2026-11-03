@@ -1,3 +1,4 @@
+import {estimateTokens} from '../src/context/truncation.js';
 import { describe,it,expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import { deliveredRecallEntries,fitDeduplicatedRecall,type RecallContextEntry } from '../src/context/recall-dedup.js';
@@ -18,4 +19,24 @@ describe('recall dedup is based on retained, trusted complete references',()=>{
  it('ignores references preceding a known native compaction boundary',()=>{const result=fitDeduplicatedRecall({snapshot:snapshot(),generationId:'next',eligible:r=>new Date(r.createdAt)>new Date('2026-01-02'),fit:fit([{messageId:'old',role:'user',content:'old',recallReferences:[entry()]}])});expect(result.snapshot.items).toHaveLength(1);});
  it('deduplicates one item while preserving new recall and ALWAYS',()=>{const a={...item('always'),policy:'ALWAYS' as const},b=item('new');const result=fitDeduplicatedRecall({snapshot:snapshot([a,item(),b]),generationId:'next',fit:fit([{messageId:'old',role:'user',content:'old',recallReferences:[entry()]}])});expect(result.snapshot.items).toEqual([a,b]);expect(result.snapshot.promptSections?.recall).not.toContain('[memory_id=fictional-memory]');});
  it('accepts old frozen snapshots only when the full canonical item was actually rendered',()=>{const s=snapshot();s.renderedReference=s.promptSections!.recall;const source={id:'source',createdAt:new Date('2026-01-01'),status:'completed'};expect(deliveredRecallEntries(s,source)).toHaveLength(1);expect(deliveredRecallEntries({...s,renderedReference:s.renderedReference.slice(0,-20)},source)).toEqual([]);expect(deliveredRecallEntries(s,{...source,status:'failed'})).toEqual([]);expect(deliveredRecallEntries({...s,renderedReference:undefined},source)).toEqual([]);expect(deliveredRecallEntries({...s,status:'failed'},source)).toEqual([]);});
+});
+
+describe('active hybrid RECALL budget remains independent from ALWAYS',()=>{
+ it('caps recall at four after dedup, refills from the candidate pool and preserves seven ALWAYS',()=>{
+  const always=Array.from({length:7},(_,n)=>({...item('always-'+n),policy:'ALWAYS' as const}));
+  const pool=Array.from({length:12},(_,n)=>item('recall-'+n));const s=snapshot([...always,...pool]);
+  const result=fitDeduplicatedRecall({snapshot:s,generationId:'next',recallLimit:4,recallTokenBudget:4000,nativeReferences:pool.slice(0,5).map(i=>entry(i)),fit:fit([])});
+  expect(result.snapshot.items.filter(i=>i.policy==='ALWAYS')).toHaveLength(7);expect(result.snapshot.items.filter(i=>i.policy==='RECALL').map(i=>i.id)).toEqual(pool.slice(5,9).map(i=>i.id));
+ });
+ it('counts provenance and wrappers inside 4000 tokens and hashes Unicode-safe partial delivery',()=>{
+  const pool=Array.from({length:6},(_,n)=>item('long-'+n,'虚构🐱'.repeat(8000)));const s=snapshot(pool);
+  const result=fitDeduplicatedRecall({snapshot:s,generationId:'next',recallLimit:4,recallTokenBudget:4000,fit:fit([])});
+  expect(result.snapshot.items).toHaveLength(4);expect(estimateTokens(result.snapshot.renderedReference!)).toBeLessThanOrEqual(4000);
+  for(const i of result.snapshot.items){expect(i.truncated).toBe(true);expect(i.contentHash).toBe(createHash('sha256').update(i.content).digest('hex'));expect(i.content).not.toMatch(/[\uD800-\uDBFF]$/u);}
+ });
+ it('reintroduces covered pool candidates when the real fit evicts their source, without exceeding four',()=>{
+  const pool=Array.from({length:9},(_,n)=>item('pool-'+n));const history:NormalizedInputMessage={messageId:'old',role:'user',content:'old',recallReferences:pool.slice(0,5).map(i=>entry(i))};
+  const result=fitDeduplicatedRecall({snapshot:snapshot(pool),generationId:'next',recallLimit:4,recallTokenBudget:4000,fit:reference=>fit(reference?[]:[history])(reference)});
+  expect(result.snapshot.items.map(i=>i.id)).toEqual(pool.slice(0,4).map(i=>i.id));expect(result.snapshot.deduplicatedCount).toBe(0);
+ });
 });
