@@ -8,7 +8,7 @@ import {ManagedMemoryService} from '../managed-memory/service.js';
 import {AppError} from '../errors/AppError.js';
 import {ulid} from '../types/ulid.js';
 import {estimateTokens} from '../context/truncation.js';
-import {embed,EmbeddingError,type EmbeddingSelection} from './embedding.js';
+import {embed,validateVector,EmbeddingError,type EmbeddingSelection} from './embedding.js';
 import {digest,projection,fuse} from './projection.js';
 export type Purpose='embedding'|'inspector';
 type Consent={allowed:boolean;fingerprint:string|null};
@@ -99,7 +99,8 @@ export class MemoryRetrievalService{
   // Recheck immediately before outbound; revoke cannot retract already delivered requests.
   const beforeSend=await this.permitted(agent,scope);
   if(beforeSend?.r.fingerprint!==p.r.fingerprint||beforeSend.c.version!==p.c.version||signal?.aborted)throw new EmbeddingError('embedding_not_authorized');
-  const result=await embed({baseUrl:p.r.base,key,selection:{...p.r.model.selection!,dimensions:p.r.model.verified_dimensions!},text,signal},this.fetcher);
+  const result=await embed({baseUrl:p.r.base,key,selection:p.r.model.selection!,text,signal},this.fetcher);
+  validateVector(result.vector,p.r.model.verified_dimensions!);
   if(result.tokens!==null)await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET actual_tokens=actual_tokens+${result.tokens} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`);
   return{...result,fingerprint:p.r.fingerprint,configVersion:p.c.version};
   }finally{await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET inflight_token=NULL,inflight_until=NULL WHERE agent_id=${agent} AND inflight_token=${token}`);}
