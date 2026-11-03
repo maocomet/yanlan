@@ -24,7 +24,7 @@ export class MemoryCheckWorker{
  constructor(private reader:Database,private writer:Database,private inspector:InspectorRunner,private clock=()=>new Date()){this.service=new MemoryCheckService(writer,reader,true,()=>this.health);}
  start(){this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},30000);this.timer.unref();}
  async close(){this.stopped=true;if(this.timer)clearInterval(this.timer);this.controller.abort();await this.work;}
- async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}finally{this.work=undefined;}}
+ async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}catch(error){if(this.health==='ready')this.health='checkup_unavailable';throw error;}finally{this.work=undefined;}}
  private async allowed(agent:string,db:DbClient=this.reader){const c=await this.service.config(agent,db);if(!c.enabled||(await new ManagedMemoryService(db,true).settings(agent)).memory!=='managed')return null;return c;}
  private async scan(now:Date){
   const due=(await this.writer.execute<CheckConfig>(sql`SELECT * FROM memory_check_config_v2 WHERE enabled AND next_due_at<=${now} ORDER BY next_due_at LIMIT 20`)).rows;
