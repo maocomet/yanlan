@@ -12,7 +12,7 @@ import {embed,validateVector,EmbeddingError,type EmbeddingSelection} from './emb
 import {digest,projection,fuse} from './projection.js';
 export type Purpose='embedding'|'inspector';
 type Consent={allowed:boolean;fingerprint:string|null};
-export interface RetrievalConfig extends Record<string,unknown> {agent_id:string;version:number;mode:'off'|'shadow';consents:Record<string,Consent>;daily_tokens:number;daily_requests:number}
+export interface RetrievalConfig extends Record<string,unknown> {agent_id:string;version:number;mode:'off'|'shadow'|'active';consents:Record<string,Consent>;daily_tokens:number;daily_requests:number}
 interface ModelRow extends Record<string,unknown>{purpose:Purpose;selection:EmbeddingSelection|null;version:number;verified_fingerprint:string|null;verified_dimensions:number|null}
 export function fail(message:string):never{throw new AppError('validation_error',{message,userMessage:message});}
 const conflict=()=>{throw new AppError('version_conflict',{message:'设置已变化，请重新读取后保存',userMessage:'设置已变化，请重新读取后保存'});};
@@ -63,11 +63,12 @@ export class MemoryRetrievalService{
   const inspector=await this.resolved('inspector');
   const stats=(await this.db.execute(sql`SELECT state,count(*)::int AS n FROM memory_embedding_index_v2 WHERE agent_id=${agent} GROUP BY state`)).rows;
   const jobs=(await this.db.execute(sql`SELECT status,count(*)::int AS n FROM memory_embedding_job_v2 WHERE agent_id=${agent} GROUP BY status`)).rows;
+  const automatic=(await this.db.execute(sql`SELECT id AS generation_id,created_at,runtime_snapshot->'memory_recall'->'retrieval' AS metrics FROM generation WHERE agent_id=${agent} AND runtime_snapshot->'memory_recall'->'retrieval' IS NOT NULL ORDER BY created_at DESC LIMIT 5`)).rows;
   const recent=(await this.db.execute(sql`SELECT status,metrics,created_at FROM memory_shadow_run_v2 WHERE agent_id=${agent} ORDER BY created_at DESC LIMIT 5`)).rows;
-  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,active_supported:false,inspector_runtime_enabled:false};
+  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:true,inspector_runtime_enabled:false};
  }
  async save(agent:string,input:{version:number;mode:string;consents:Record<string,boolean>;daily_tokens:number;daily_requests:number}){
-  if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||!['off','shadow'].includes(input.mode)||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('检索配置无效；本阶段仅支持关闭或影子模式');
+  if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||!['off','shadow','active'].includes(input.mode)||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('检索配置无效；请选择关闭、影子或自动混合召回');
   await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} AND status='active' FOR UPDATE`);await this.assertAgent(agent,db);const old=await this.config(agent,db);if(old.version!==input.version)conflict();
    const consents:Record<string,Consent>={};for(const scope of ['index','query','inspector']){const r=await this.resolved(scope==='inspector'?'inspector':'embedding',db);if(input.consents[scope]&&!r)fail('请先选择此范围的功能模型');consents[scope]={allowed:input.consents[scope]===true,fingerprint:r?.fingerprint??null};}
@@ -76,10 +77,10 @@ export class MemoryRetrievalService{
    if(input.mode==='off'||!consents.query!.allowed)await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='skipped',lease_token=NULL,metrics='{"reason":"consent_revoked"}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
   });return this.view(agent);
  }
- async permitted(agent:string,scope:'index'|'query',db:DbClient=this.db){const c=await this.config(agent,db),r=await this.resolved('embedding',db);const s=c.consents[scope];if(c.mode!=='shadow'||!s?.allowed||!r?.verified||s.fingerprint!==r.fingerprint||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;await this.assertAgent(agent,db);return{c,r};}
+ async permitted(agent:string,scope:'index'|'query',db:DbClient=this.db){const c=await this.config(agent,db),r=await this.resolved('embedding',db);const s=c.consents[scope];if(!['shadow','active'].includes(c.mode)||!s?.allowed||!r?.verified||s.fingerprint!==r.fingerprint||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;await this.assertAgent(agent,db);return{c,r};}
  async reindex(agent:string,cursor=''){
   if(cursor.length>100)fail('分页标识无效');if(!await this.permitted(agent,'index'))fail('请先验证模型并单独允许索引外发');
-  const rows=(await this.db.execute<{id:string}>(sql`SELECT id FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND deleted_at IS NULL AND id>${cursor} ORDER BY id LIMIT 21`)).rows;
+  const rows=(await this.db.execute<{id:string}>(sql`SELECT id FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND fixed_slot IS NULL AND NOT(section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND deleted_at IS NULL AND id>${cursor} ORDER BY id LIMIT 21`)).rows;
   let queued=0;await this.db.transaction(async db=>{for(const m of rows.slice(0,20)){const result=await db.execute(sql`INSERT INTO memory_embedding_job_v2(agent_id,memory_id) VALUES(${agent},${m.id}) ON CONFLICT(agent_id,memory_id) DO UPDATE SET revision=memory_embedding_job_v2.revision+1,status='queued',attempts=0,lease_token=NULL,outbound_started_at=NULL,updated_at=now() WHERE memory_embedding_job_v2.status NOT IN ('running','queued') RETURNING memory_id`);queued+=result.rows.length;}});
   return{queued,scanned:Math.min(20,rows.length),next_cursor:rows.length>20?rows[19]!.id:null};
  }
@@ -112,7 +113,7 @@ export class MemoryRetrievalService{
   await db.execute(sql`INSERT INTO memory_shadow_run_v2(generation_id,agent_id,status,metrics) SELECT g.id,g.agent_id,'queued',jsonb_build_object('config_version',c.version,'fingerprint',c.consents->'query'->>'fingerprint') FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_retrieval_config_v2 c ON c.agent_id=g.agent_id WHERE g.id=${id} AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.internal_task_id IS NULL AND v.deleted_at IS NULL AND c.mode='shadow' AND c.consents->'query'->>'allowed'='true' ON CONFLICT DO NOTHING`);
  }
  async shadow(id:string,signal?:AbortSignal){
-  const g=(await this.db.execute<{agent_id:string;conversation_id:string;runtime_snapshot:{context_messages?:{isTrigger?:boolean;content:string}[]};system_prompt_snapshot:string}>(sql`SELECT agent_id,conversation_id,runtime_snapshot,system_prompt_snapshot FROM generation WHERE id=${id} AND status='completed'`)).rows[0];
+  const g=(await this.db.execute<{agent_id:string;conversation_id:string;runtime_snapshot:{memory_recall?:{items?:{id:string;policy?:string}[]};context_messages?:{isTrigger?:boolean;content:string}[]};system_prompt_snapshot:string}>(sql`SELECT agent_id,conversation_id,runtime_snapshot,system_prompt_snapshot FROM generation WHERE id=${id} AND status='completed'`)).rows[0];
   if(!g)return{reason:'generation_unavailable'};
   const queued=(await this.db.execute<{metrics:{config_version:number;fingerprint:string}}>(sql`SELECT metrics FROM memory_shadow_run_v2 WHERE generation_id=${id}`)).rows[0];
   const p=await this.permitted(g.agent_id,'query');if(!p)return{reason:'query_not_authorized'};
@@ -126,8 +127,9 @@ export class MemoryRetrievalService{
   if((await this.permitted(g.agent_id,'query'))?.r.fingerprint!==out.fingerprint)return{reason:'configuration_changed'};
   const near=(await this.db.execute<{memory_id:string;memory_version:number;content_hash:string;distance:number}>(sql`SELECT i.memory_id,i.memory_version,i.content_hash,(v.embedding <=> ${JSON.stringify(out.vector)}::public.vector) AS distance FROM memory_embedding_index_v2 i JOIN public.memory_embedding_value_v2 v USING(agent_id,memory_id) JOIN managed_memory m ON m.id=i.memory_id AND m.agent_id=i.agent_id WHERE i.agent_id=${g.agent_id} AND i.fingerprint=${out.fingerprint} AND i.dimensions=${out.vector.length} AND v.fingerprint=i.fingerprint AND i.state='ready' AND m.version=i.memory_version AND m.append_epoch=i.append_epoch AND m.deleted_at IS NULL AND m.read_policy='RECALL' ORDER BY distance,i.memory_id LIMIT 20`)).rows;
   const valid:string[]=[];for(const row of near){const current=await projection(this.db,g.agent_id,row.memory_id);if(current?.hash===row.content_hash&&Number(row.distance)<=.35)valid.push(row.memory_id);}
-  const lexical=(await new ManagedMemoryService(this.db).recall({agentId:g.agent_id,conversationId:g.conversation_id,includeAlways:false,triggerText:query,modeConfig:{},toolDeclarations:[]})).items.filter(i=>i.policy==='RECALL').map(i=>i.id);
+  const lexical=(await new ManagedMemoryService(this.db).recall({agentId:g.agent_id,conversationId:g.conversation_id,includeAlways:false,triggerText:query,modeConfig:{},toolDeclarations:[]},{query,vectorIds:valid})).items.filter(i=>i.policy==='RECALL'&&i.matchedKeyword).map(i=>i.id).slice(0,20);
+  const frozen=(g.runtime_snapshot.memory_recall?.items??[]).filter(i=>i.policy==='RECALL').map(i=>i.id);
   const merged=fuse(lexical,valid);
-  return{reason:'shadow_only',keyword_count:lexical.length,vector_count:valid.length,fused_count:merged.length,overlap:merged.filter(x=>lexical.includes(x)).length,elapsed_ms:Date.now()-start,input_tokens:out.tokens,context_modified:false};
+  return{reason:'shadow_only',keyword_count:lexical.length,vector_count:valid.length,fused_count:merged.length,legacy_frozen_count:frozen.length,frozen_overlap:merged.filter(id=>frozen.includes(id)).length,comparison:'post_generation_shadow',overlap:merged.filter(x=>lexical.includes(x)).length,elapsed_ms:Date.now()-start,input_tokens:out.tokens,context_modified:false};
  }
 }

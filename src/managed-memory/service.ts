@@ -517,10 +517,10 @@ export class ManagedMemoryService {
       return { success: true, id };
     });
   }
-  async recall(req: MemoryRecallRequest): Promise<MemoryRecallSnapshot> {
+  async recall(req: MemoryRecallRequest,v2?:{query:string;vectorIds:string[]}): Promise<MemoryRecallSnapshot> {
     const config = await this.settings(req.agentId);
     const now = new Date().toISOString();
-    const q = req.triggerText.slice(0, 2000);
+    const q = v2?Array.from(v2.query).slice(-2000).join(''):req.triggerText.slice(0, 2000);
     const snapshot: MemoryRecallSnapshot = {
       schemaVersion: 1,
       mode: config.memory === "managed" ? "auto" : "off",
@@ -547,8 +547,7 @@ export class ManagedMemoryService {
     };
     if (config.memory !== "managed") return snapshot;
     if(req.includeAlways!==false)await this.ensureFixed(req.agentId);
-    const recallRows = await this.db.execute(
-      sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
+    const recallRows = await this.db.execute(v2?sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND (id IN (SELECT id FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND read_policy='RECALL' AND (position(lower(id) in lower(${q}))>0 OR (title<>'' AND position(lower(title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY id LIMIT 20) OR id IN (SELECT jsonb_array_elements_text(${JSON.stringify(v2.vectorIds.slice(0,20))}::jsonb))))) ORDER BY id`:sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
     );
     const memories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
@@ -577,16 +576,16 @@ export class ManagedMemoryService {
           a.id.localeCompare(b.id),
       );
     let count = 0;
-    let recallBudget = 4000;
+    let recallBudget = v2?Number.MAX_SAFE_INTEGER:4000;
     const needle = q.toLowerCase();
     const people = (
       await this.db.execute(
-        sql`SELECT id,data FROM social_person_v03 WHERE agent_id=${req.agentId} AND deleted_at IS NULL ORDER BY id`,
+        v2?sql`SELECT p.id,p.data,p.version FROM social_person_v03 p WHERE p.agent_id=${req.agentId} AND p.deleted_at IS NULL AND (position(lower(p.id) in lower(${q}))>0 OR (coalesce(p.data->>'name','')<>'' AND position(lower(p.data->>'name') in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.data->'aliases')='array' THEN p.data->'aliases' ELSE '[]'::jsonb END) alias WHERE alias<>'' AND position(lower(alias) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM social_event_v03 e WHERE e.person_id=p.id AND e.agent_id=p.agent_id AND e.deleted_at IS NULL AND (position(lower(e.id) in lower(${q}))>0 OR (e.title<>'' AND position(lower(e.title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(e.keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)))) ORDER BY p.id LIMIT 20`:sql`SELECT id,data,version FROM social_person_v03 WHERE agent_id=${req.agentId} AND deleted_at IS NULL ORDER BY id`,
       )
-    ).rows as Array<{ id: string; data: Record<string, unknown> }>;
+    ).rows as Array<{ id: string; data: Record<string, unknown>;version:number }>;
     const events = (
       await this.db.execute(
-        sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY e.id`,
+        v2?sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND (position(lower(e.id) in lower(${q}))>0 OR (e.title<>'' AND position(lower(e.title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(e.keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY e.id LIMIT 20`:sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY e.id`,
       )
     ).rows as Array<{
       id: string;
@@ -595,13 +594,14 @@ export class ManagedMemoryService {
       content: string;
       keywords: string[];
     occurred_at?: string | number | null;
+    version?:number;
     }>;
     const recalled: RecallPromptEntry[] = [];
     for (const p of people) {
       const hits = events.filter(
         (e) =>
           e.person_id === p.id &&
-          e.keywords.some((k) => needle.includes(k.toLowerCase())),
+          (e.keywords.some((k) => needle.includes(k.toLowerCase())) || !!v2&&(needle.includes(e.id.toLowerCase())||!!e.title&&needle.includes(e.title.toLowerCase()))),
       );
       const names = [
         p.data.name,
@@ -609,26 +609,28 @@ export class ManagedMemoryService {
       ];
       if (
         !hits.length &&
-        !names.some(
+        !(v2&&needle.includes(p.id.toLowerCase())) && !names.some(
           (n) => typeof n === "string" && needle.includes(n.toLowerCase()),
         )
       )
         continue;
       recalled.push({
-        id: p.id,title:String(p.data.name),section:"SOCIAL_PERSON",
-        personId: p.id,matchedKeyword: String(names.find(n=>typeof n==='string'&&needle.includes(n.toLowerCase()))??hits[0]?.keywords.find(k=>needle.includes(k.toLowerCase()))??''),
+        id: p.id,title:String(p.data.name),section:"SOCIAL_PERSON",...(v2?{memoryVersion:p.version}:{}),
+        personId: p.id,matchedKeyword: String(names.find(n=>typeof n==='string'&&needle.includes(n.toLowerCase()))??hits[0]?.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?p.id:'' )),
         content: ['人物：'+p.data.name,Array.isArray(p.data.aliases)&&p.data.aliases.length?'别名：'+p.data.aliases.join('、'):'',...Object.entries({first_impression:'第一印象',opinion:'对人物的看法',met_how:'认识方式',contact:'联系方式'}).flatMap(([key,label])=>p.data[key]?[label+'：'+p.data[key]]:[])].filter(Boolean).join('\n').slice(0,hits.length?1500:4000),
       });
       for (const e of hits)
-        recalled.push({ id: e.id,title:e.title,section:"SOCIAL_EVENT",personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase())), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
+        recalled.push({ id: e.id,title:e.title,section:"SOCIAL_EVENT",...(v2?{memoryVersion:e.version}:{}),personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?e.title:undefined), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
     }
     for (const m of memories
       .filter((m) => m.read_policy === "RECALL")
       .sort((a, b) => a.id.localeCompare(b.id)))
-      if (m.keywords.some((k) => needle.includes(k.toLowerCase())))
-        recalled.push({ id: m.id,title:m.title,section:m.section,memoryVersion:m.version,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase())), content: m.content });
-    for (const item of recalled) {
-      if (count >= 5 || recallBudget <= 0) {
+      if (m.keywords.some((k) => needle.includes(k.toLowerCase())) || !!v2&&(v2.vectorIds.includes(m.id)||needle.includes(m.id.toLowerCase())||!!m.title&&needle.includes(m.title.toLowerCase())))
+        recalled.push({ id: m.id,title:m.title,section:m.section,memoryVersion:m.version,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?(needle.includes(m.id.toLowerCase())?m.id:!!m.title&&needle.includes(m.title.toLowerCase())?m.title:undefined):undefined), content: m.content });
+    const lexical=v2?recalled.filter(i=>i.matchedKeyword).sort((a,b)=>Number(!needle.includes(a.id.toLowerCase()))-Number(!needle.includes(b.id.toLowerCase()))||a.id.localeCompare(b.id)).slice(0,20):recalled;
+    const pool=v2?[...lexical,...recalled.filter(i=>v2.vectorIds.includes(i.id)&&!lexical.some(l=>l.id===i.id))]:recalled;
+    for (const item of pool) {
+      if (count >= (v2?40:5) || recallBudget <= 0) {
         snapshot.truncated = true;
         break;
       }
@@ -640,7 +642,7 @@ export class ManagedMemoryService {
     const alwaysPromptItems: RecallPromptEntry[]=[];const recallPromptItems: RecallPromptEntry[]=[];
     let budget = 12000;
     for (const item of candidates) {
-      const content = req.fullAlways&&item.policy==='ALWAYS'?item.content:item.content.slice(0, Math.min(4000, budget));
+      const content = (req.fullAlways&&item.policy==='ALWAYS'||v2&&item.policy==='RECALL')?item.content:item.content.slice(0, Math.min(4000, budget));
       if (!content) {
         snapshot.truncated = true;
         continue;
@@ -657,6 +659,7 @@ export class ManagedMemoryService {
       });
     }
     snapshot.promptSections={always:buildAlwaysMemoryPrompt(alwaysPromptItems),recall:buildRecallMemoryPrompt(recallPromptItems)};
+    if(v2)snapshot.budget={...snapshot.budget,topK:4,maxItemChars:16000,maxTotalChars:16000,maxEstimatedTokens:4000,timeoutMs:800};
     snapshot.status = snapshot.items.length ? "completed" : "empty";
     return snapshot;
   }

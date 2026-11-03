@@ -1,3 +1,4 @@
+import type {HybridRecallService,HybridPrefetch} from '../memory-retrieval/hybrid.js';
 import {VOICE_PROMPT} from '../tts/service.js';
 import {hasPendingUserSend} from './pending-send.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
@@ -79,6 +80,8 @@ export interface GenerationCreateLogger {
 }
 
 export interface GenerationCreateDeps {
+  hybridRecall?:HybridRecallService;
+  hybridPrefetch?:HybridPrefetch;
   beforeNormal?:(conversationId:string)=>Promise<void|(()=>void)>;
   tx: Pick<TransactionManager,"tx">;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
@@ -220,6 +223,7 @@ export class GenerationCreateService {
   }
   private async regeneratePrepared(input: {conversationId:string;messageId:string;expectedContent:string;content?:string;expectedVersion:number}) {
     // Revalidate after abort under the same lock as normal message creation.
+    const hybridPrefetch=await this.deps.hybridRecall?.prepare({conversationId:input.conversationId,triggerMessageIds:[input.messageId]},{messageId:input.messageId,originalContent:input.expectedContent,content:input.content??input.expectedContent});
     let result!: GenerationCreateResult;
     await this.deps.tx.tx(async (client) => {
       const owner=await new ConversationRepository(client).findById(input.conversationId);
@@ -283,6 +287,7 @@ export class GenerationCreateService {
       }
       const nested = new GenerationCreateService({
         ...this.deps,
+        hybridPrefetch,
         tx: { tx: (fn) => fn(client) },
         conversationRepo: new ConversationRepository(client),
         generationRepo: new GenerationRepository(client),
@@ -326,11 +331,12 @@ export class GenerationCreateService {
     try{return await this.createNormal(input);}finally{release?.();}
   }
   private async createNormal(input:GenerationCreateInput):Promise<GenerationCreateResult>{
+    const hybridPrefetch=await this.deps.hybridRecall?.prepare(input);
     const result=await this.deps.tx.tx(async client=>{
       const owner=await new ConversationRepository(client).findById(input.conversationId);
       if(owner)await client.execute(sql`SELECT id FROM ai_actor WHERE id=${owner.agentId} FOR UPDATE`);
       await new ConversationRepository(client).lockById(input.conversationId);
-      const nested=new GenerationCreateService({...this.deps,contextClient:client,tx:{tx:fn=>fn(client)},
+      const nested=new GenerationCreateService({...this.deps,hybridPrefetch,contextClient:client,tx:{tx:fn=>fn(client)},
         conversationRepo:new ConversationRepository(client),generationRepo:new GenerationRepository(client),
         runtimeConfigRepo:new RuntimeConfigRepository(client),providerConnectionRepo:new ProviderConnectionRepository(client),
         externalRuntimeConfigRepo:new ExternalRuntimeConfigRepository(client),messageRepo:new MessageRepository(client),
@@ -441,9 +447,12 @@ export class GenerationCreateService {
 
     const initialized=(epoch?epoch.memory_initialization:(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization) as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
     // Formal ALWAYS is live between normal generations; immutable generation snapshots are never rewritten.
-    let memoryRecall=this.deps.memoryRecall===undefined?undefined:await this.deps.memoryRecall.recall({includeAlways:true,fullAlways:true,
+    const recallRequest={includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
-      triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations},client);
+      triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
+    let memoryRecall=!input.wakeup&&!input.reading&&this.deps.hybridRecall
+      ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
+      :await this.deps.memoryRecall?.recall(recallRequest,client);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
     const first=!initialized||initialized.prompt!==alwaysPrompt;
     const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
@@ -494,6 +503,7 @@ export class GenerationCreateService {
         ?await nativeRecallEntries(client,nativeSession,{agentId:conv.agentId,conversationId:ccPlan?.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId}):[];
       const base=assembled;
       const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,nativeReferences,
+        ...(memoryRecall.retrieval?{recallLimit:4,recallTokenBudget:4000}:{}),
         // Resume/fork does not replay server history. Suppress only from independently verified native evidence.
         ...(nativeContinuation?{eligible:()=>false}:{}),
         fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
