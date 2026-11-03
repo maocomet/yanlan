@@ -89,8 +89,8 @@ export class MemoryRetrievalService{
    return(await db.execute(sql`UPDATE memory_embedding_usage_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},inflight_token=${token},inflight_until=now()+interval '30 seconds' WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND (inflight_until IS NULL OR inflight_until<now()) AND requests<${p.c.daily_requests} AND reserved_tokens+${tokens}<=${p.c.daily_tokens} RETURNING agent_id`)).rows.length>0;
   });
  }
- async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal){
-  const p=await this.permitted(agent,scope);if(!p||!this.secrets)throw new EmbeddingError('embedding_not_authorized');
+ async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal,expected?:{version:number;fingerprint:string}){
+  const p=await this.permitted(agent,scope);if(expected&&(p?.c.version!==expected.version||p.r.fingerprint!==expected.fingerprint))throw new EmbeddingError('embedding_config_changed');if(!p||!this.secrets)throw new EmbeddingError('embedding_not_authorized');
   const token=ulid();
   if(estimateTokens(text)>8192)throw new EmbeddingError('embedding_input_limit');if(!await this.reserve(agent,estimateTokens(text),scope,token))throw new EmbeddingError('embedding_quota_or_consent');
   try{
@@ -105,18 +105,20 @@ export class MemoryRetrievalService{
   }finally{await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET inflight_token=NULL,inflight_until=NULL WHERE agent_id=${agent} AND inflight_token=${token}`);}
  }
  async enqueueShadow(id:string,db:DbClient=this.db){
-  await db.execute(sql`INSERT INTO memory_shadow_run_v2(generation_id,agent_id,status) SELECT g.id,g.agent_id,'queued' FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_retrieval_config_v2 c ON c.agent_id=g.agent_id WHERE g.id=${id} AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.internal_task_id IS NULL AND v.deleted_at IS NULL AND c.mode='shadow' AND c.consents->'query'->>'allowed'='true' ON CONFLICT DO NOTHING`);
+  await db.execute(sql`INSERT INTO memory_shadow_run_v2(generation_id,agent_id,status,metrics) SELECT g.id,g.agent_id,'queued',jsonb_build_object('config_version',c.version,'fingerprint',c.consents->'query'->>'fingerprint') FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_retrieval_config_v2 c ON c.agent_id=g.agent_id WHERE g.id=${id} AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.internal_task_id IS NULL AND v.deleted_at IS NULL AND c.mode='shadow' AND c.consents->'query'->>'allowed'='true' ON CONFLICT DO NOTHING`);
  }
  async shadow(id:string,signal?:AbortSignal){
   const g=(await this.db.execute<{agent_id:string;conversation_id:string;runtime_snapshot:{context_messages?:{isTrigger?:boolean;content:string}[]};system_prompt_snapshot:string}>(sql`SELECT agent_id,conversation_id,runtime_snapshot,system_prompt_snapshot FROM generation WHERE id=${id} AND status='completed'`)).rows[0];
   if(!g)return{reason:'generation_unavailable'};
+  const queued=(await this.db.execute<{metrics:{config_version:number;fingerprint:string}}>(sql`SELECT metrics FROM memory_shadow_run_v2 WHERE generation_id=${id}`)).rows[0];
   const p=await this.permitted(g.agent_id,'query');if(!p)return{reason:'query_not_authorized'};
+  if(queued?.metrics.config_version!==p.c.version||queued.metrics.fingerprint!==p.r.fingerprint)return{reason:'configuration_changed'};
   if(!await this.vectorAvailable())return{reason:'vector_unavailable'};
   // Only frozen human text links; never attachment bodies, private reasoning or synthetic triggers.
   const links=(await this.db.execute<{message_id:string;content_snapshot:string;is_trigger:boolean}>(sql`SELECT l.message_id,m.content AS content_snapshot,l.is_trigger FROM generation_message_link l JOIN message m ON m.id=l.message_id JOIN generation g ON g.id=l.generation_id WHERE l.generation_id=${id} AND l.direction='input' AND l.role_snapshot IN ('user','assistant') AND m.source_event IS NULL AND NOT m.hidden AND m.deleted_at IS NULL AND m.content=coalesce((SELECT value->>'sourceContent' FROM jsonb_array_elements(g.runtime_snapshot->'context_messages') WHERE value->>'messageId'=l.message_id LIMIT 1),l.content_snapshot) ORDER BY l.is_trigger DESC,l.seq_in_generation DESC LIMIT 5`)).rows;
   if(!links.some(l=>l.is_trigger))return{reason:'no_user_trigger'};
   const query=Array.from(links.reverse().map(l=>l.content_snapshot).join('\n')).slice(-2000).join('');
-  const start=Date.now();const out=await this.request(g.agent_id,'query',query,signal);
+  const start=Date.now();const out=await this.request(g.agent_id,'query',query,signal,{version:p.c.version,fingerprint:p.r.fingerprint});
   if((await this.permitted(g.agent_id,'query'))?.r.fingerprint!==out.fingerprint)return{reason:'configuration_changed'};
   const near=(await this.db.execute<{memory_id:string;memory_version:number;content_hash:string;distance:number}>(sql`SELECT i.memory_id,i.memory_version,i.content_hash,(v.embedding <=> ${JSON.stringify(out.vector)}::public.vector) AS distance FROM memory_embedding_index_v2 i JOIN public.memory_embedding_value_v2 v USING(agent_id,memory_id) JOIN managed_memory m ON m.id=i.memory_id AND m.agent_id=i.agent_id WHERE i.agent_id=${g.agent_id} AND i.fingerprint=${out.fingerprint} AND i.dimensions=${out.vector.length} AND v.fingerprint=i.fingerprint AND i.state='ready' AND m.version=i.memory_version AND m.append_epoch=i.append_epoch AND m.deleted_at IS NULL AND m.read_policy='RECALL' ORDER BY distance,i.memory_id LIMIT 20`)).rows;
   const valid:string[]=[];for(const row of near){const current=await projection(this.db,g.agent_id,row.memory_id);if(current?.hash===row.content_hash&&Number(row.distance)<=.35)valid.push(row.memory_id);}

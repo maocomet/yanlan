@@ -37,7 +37,9 @@ it('shadow compares real exact vectors, never mutates frozen input/session and e
  await new GenerationMessageLinkRepository(t.db).create({generationId:gen.id,messageId:message.id,direction:'input',isTrigger:true,roleSnapshot:'user',contentSnapshot:'虚构灯塔',seqInGeneration:1});
  await s.enqueueShadow(gen.id);await s.enqueueShadow(gen.id);expect((await t.pool.query('SELECT * FROM memory_shadow_run_v2')).rowCount).toBe(1);
  await w.tick();const r=(await t.pool.query('SELECT metrics,status FROM memory_shadow_run_v2')).rows[0];expect(r.status).toBe('completed');expect(r.metrics.vector_count).toBe(1);expect(r.metrics.context_modified).toBe(false);expect(JSON.stringify(r)).not.toContain('虚构记忆正文');expect((await new GenerationRepository(t.db).findById(gen.id))?.runtimeSnapshot).toEqual(snapshot);
- const before=calls.length;await w.tick();expect(calls).toHaveLength(before);expect((await projection(t.db,a,x.id))?.version).toBe(1);
+ const before=calls.length;await w.tick();expect(calls).toHaveLength(before);
+ // A queued query belongs to its original consent/config revision, not a later reauthorization.
+ await t.pool.query("UPDATE memory_shadow_run_v2 SET status='queued',metrics=jsonb_build_object('config_version',0,'fingerprint','obsolete') WHERE generation_id=$1",[gen.id]);await w.tick();expect(calls).toHaveLength(before);expect((await t.pool.query('SELECT metrics FROM memory_shadow_run_v2 WHERE generation_id=$1',[gen.id])).rows[0].metrics.reason).toBe('configuration_changed');expect((await projection(t.db,a,x.id))?.version).toBe(1);
  for(const kind of ['wakeup','reading','maintenance_task_id']){const hidden=await new GenerationRepository(t.db).create({agentId:a,conversationId:conv.id,status:'completed',runtimeSnapshot:{[kind]:{}},systemPromptSnapshot:''});await s.enqueueShadow(hidden.id);expect((await t.pool.query('SELECT 1 FROM memory_shadow_run_v2 WHERE generation_id=$1',[hidden.id])).rowCount).toBe(0);}
 });
 it('independent query/index consent combinations never send the other scope or launch inspector',async()=>{
