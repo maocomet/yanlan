@@ -422,7 +422,61 @@
     const cp=window.YanlanSettings.choice(future,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],stt.selection?.connection_id||'');const mr=document.createElement('div');future.append(mr);let save=Promise.resolve();
     function sttModels(){mr.replaceChildren();const m=window.YanlanSettings.choice(mr,'模型',[['','未选择'],...(data.connections.find(c=>c.id===cp.value)?.models||[]).map(m=>[m.id,m.name])],stt.selection?.model||'');m.onchange=()=>{const selection=cp.value&&m.value?{connection_id:cp.value,model:m.value}:null;save=save.then(async()=>{try{stt=await api('/function-models/stt',{method:'PUT',body:{selection,version:stt.version}});}catch(e){ui.notice(e.message);stt=await api('/function-models/stt');cp.value=stt.selection?.connection_id||'';sttModels();}});};}
     cp.onchange=()=>{sttModels();};sttModels();
+    await memoryModels(root,{api,ui});
 
   }
-  window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels };
+  async function memoryModels(root,host){
+    const data=await host.api('/function-models/memory');
+    for(const purpose of ['embedding','inspector']){
+      let model=data.models.find(m=>m.purpose===purpose);
+      const body=window.YanlanSettings.fold(root,purpose==='embedding'?'记忆 Embedding 模型':'记忆整理员模型');
+      const form=document.createElement('form');form.className='form';body.append(form);
+      const available=data.connections.filter(c=>purpose!=='embedding'||c.embedding_adapter);
+      const provider=window.YanlanSettings.choice(form,'提供商',[['','未选择'],...available.map(c=>[c.id,c.name])],model.selection?.connection_id||'');
+      form.insertAdjacentHTML('beforeend',field('实际模型 ID','model',model.selection?.model||'')+(purpose==='embedding'?'<label>输出维度（可留空）<input name="dimensions" type="number" min="1" max="16000" value="'+esc(model.selection?.dimensions||'')+'"></label>':'')+'<button class="primary">保存模型</button><p class="fineprint" data-model-state role="status"></p>');
+      const note=form.querySelector('[data-model-state]');
+      form.elements.model.required=false;
+      let inspectorModel=null;
+      if(purpose==='inspector'){
+        form.elements.model.closest('label').remove();const target=document.createElement('div');form.insertBefore(target,form.firstChild.nextSibling);
+        const draw=()=>{target.replaceChildren();inspectorModel=window.YanlanSettings.choice(target,'模型',[['','未选择'],...(data.connections.find(c=>c.id===provider.value)?.models||[]).map(m=>[m.id,m.name])],model.selection?.model||'');};provider.addEventListener('change',draw);draw();
+      }
+
+      note.textContent=purpose==='inspector'?'仅保存配置，夜间体检尚未启用':({verified:'已验证',unverified:'能力未验证',connection_unavailable:'连接已失效',unconfigured:'未配置'}[model.status]);
+      if(purpose==='embedding'){
+        const details=window.YanlanSettings.fold(body,'能力校验');
+        details.innerHTML='<p class="fineprint">只发送一条虚构校验文本，可能产生费用。保存模型不会调用接口。其他预置连接的 Embedding 能力尚未适配，可添加兼容连接。</p><label class="switch">同意本次校验调用<input type="checkbox" data-probe-consent></label><button type="button" data-probe>校验能力</button><p class="fineprint" data-probe-state role="status"></p>';
+        details.querySelector('[data-probe]').onclick=async()=>{const button=details.querySelector('button'),state=details.querySelector('[data-probe-state]');if(!details.querySelector('input').checked){state.textContent='请先同意本次校验';return;}button.disabled=true;try{const result=await host.api('/function-models/memory/verify',{method:'POST',body:{confirm:true}});model=result.models.find(m=>m.purpose===purpose);state.textContent='已验证 · '+model.dimensions+' 维';note.textContent='已验证';}catch(e){state.textContent=e.message;}finally{button.disabled=false;}};
+      }
+      form.onsubmit=async e=>{e.preventDefault();const value=purpose==='inspector'?inspectorModel.value:form.elements.model.value.trim(),dim=form.elements.dimensions?.value;if(provider.value&&!value){note.textContent='请选择或填写实际模型 ID';return;}const selection=provider.value&&value?{connection_id:provider.value,model:value,...(dim?{dimensions:Number(dim)}:{})}:null;
+        const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='保存中…';
+        try{const result=await host.api('/function-models/memory/'+purpose,{method:'PUT',body:{selection,version:model.version}});model=result.models.find(m=>m.purpose===purpose);note.textContent=purpose==='embedding'?'已保存 · 尚未验证':'已保存 · 夜间体检尚未启用';}
+        catch(error){note.textContent=error.message;try{const current=await host.api('/function-models/memory');model=current.models.find(m=>m.purpose===purpose);provider.value=model.selection?.connection_id||'';if(form.elements.model)form.elements.model.value=model.selection?.model||'';else provider.dispatchEvent(new Event('change'));if(form.elements.dimensions)form.elements.dimensions.value=model.selection?.dimensions||'';}catch{/* Keep failed edits visible offline. */}}
+        finally{controls.forEach(n=>n.disabled=false);}
+      };
+    }
+  }
+  async function memorySettings(root,pid,host){
+    const path='/agents/'+enc(pid)+'/memory-retrieval';let data=await host.api(path),cursor='';
+    const form=document.createElement('form');form.className='form memory-retrieval-form';root.replaceChildren(form);
+    const mode=window.YanlanSettings.choice(form,'检索模式',[['off','关闭'],['shadow','影子检索']],data.config.mode);
+    const information=document.createElement('p');information.className='fineprint';form.append(information);
+    const scopes=window.YanlanSettings.fold(form,'私有资料外发同意');
+    const names=[['index','记忆索引','当前记忆正文与有效追加，用于构建向量'],['query','即时查询','最新消息与少量有效聊天片段，用于影子检索'],['inspector','夜间检查','选中的记忆片段，用于只读检查；本阶段不运行']];
+    for(const[key,title,description]of names)scopes.insertAdjacentHTML('beforeend','<label class="switch">'+title+'<input type="checkbox" name="'+key+'"></label><p class="fineprint">'+description+'</p>');
+    scopes.insertAdjacentHTML('beforeend','<p class="fineprint" data-consent-destinations></p><p class="fineprint">三项独立授权，可分别关闭；只发给对应功能模型。撤回停止新调用，无法撤回已经送达提供商的资料。影子模式也有费用，但不会改变聊天上下文。</p>');
+    const limits=window.YanlanSettings.fold(form,'请求限制');limits.innerHTML='<label>每日估算输入 Token（UTC）<input name="daily_tokens" type="number" min="1000" max="1000000"></label><label>每日请求数<input name="daily_requests" type="number" min="1" max="1000"></label>';
+    form.insertAdjacentHTML('beforeend','<button class="primary" type="submit">保存设置</button><p data-retrieval-status role="status"></p>');
+    const note=form.querySelector('[data-retrieval-status]');
+    const actions=document.createElement('div');actions.className='actions';actions.innerHTML='<button type="button" data-reindex>建立一批索引</button><button type="button" data-refresh>刷新状态</button><details class="paper-fold"><summary>清理向量</summary><p class="fineprint">先关闭影子检索。仅清理派生索引，不删除正式记忆。</p><button type="button" data-erase>确认清理向量</button></details>';root.append(actions);
+    const stats=document.createElement('p');stats.className='fineprint';stats.setAttribute('role','status');root.append(stats);
+    function paint(){scopes.querySelector('[data-consent-destinations]').textContent='索引 / 查询 → '+(data.model?data.model.name+' · '+data.model.model:'未配置')+'；夜间检查 → '+(data.inspector?data.inspector.name+' · '+data.inspector.model:'未配置');mode.value=data.config.mode;for(const[key]of names){const consent=data.config.consents[key],target=key==='inspector'?data.inspector:data.model;form.elements[key].checked=consent?.allowed===true&&!!target&&consent.fingerprint===target.fingerprint;form.elements[key].closest('label').title=target?target.name+' · '+target.model:'尚未配置对应模型';}form.elements.daily_tokens.value=data.config.daily_tokens;form.elements.daily_requests.value=data.config.daily_requests;for(const input of form.querySelectorAll('input[type=checkbox]'))window.YanlanPencilSwitch?.sync(input);information.textContent=(data.model?data.model.name+' · '+data.model.model:'未配置 Embedding 模型')+' · '+(!data.model?.verified?'能力待验证':data.vector_available?'向量库可用':'向量库不可用，继续关键词召回');stats.textContent='已就绪 '+(data.index.find(i=>i.state==='ready')?.n||0)+' · 最近影子检索 '+(data.recent[0]?.metrics?.reason||'暂无')+' · 自动混合召回与夜间体检尚未启用';}
+    let busy=false;
+    async function run(fn){if(busy)return;busy=true;const controls=[...root.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='处理中…';try{await fn();if(!root.isConnected)return;data=await host.api(path);paint();note.textContent='已保存';}catch(error){note.textContent=error.message;try{data=await host.api(path);if(root.isConnected)paint();}catch{/* Preserve visible values on connection failure. */}}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
+    form.onsubmit=e=>{e.preventDefault();const body={version:data.config.version,mode:mode.value,consents:Object.fromEntries(names.map(([key])=>[key,form.elements[key].checked])),daily_tokens:Number(form.elements.daily_tokens.value),daily_requests:Number(form.elements.daily_requests.value)};void run(()=>host.api(path,{method:'PUT',body}));};
+    actions.querySelector('[data-refresh]').onclick=()=>void run(async()=>{});
+    actions.querySelector('[data-reindex]').onclick=()=>void run(async()=>{const result=await host.api(path+'/reindex',{method:'POST',body:{cursor}});cursor=result.next_cursor||'';actions.querySelector('[data-reindex]').textContent=cursor?'继续下一批索引':'建立一批索引';});
+    actions.querySelector('[data-erase]').onclick=()=>void run(()=>host.api(path+'/index',{method:'DELETE'}));window.YanlanPencilSwitch?.enhance(root);paint();
+  }
+  window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels, memoryModels, memorySettings };
 })();
