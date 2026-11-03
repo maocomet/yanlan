@@ -24,6 +24,7 @@ export class MemoryRetrievalService{
  async resolved(purpose:Purpose='embedding',db:DbClient=this.db){
   const model=await this.model(purpose,db);if(!model.selection)return null;
   const connection=await new ProviderConnectionRepository(db).findById(model.selection.connection_id);
+  if(purpose==='inspector'&&(await new ProviderModelRepository(db).findByConnectionAndModel(model.selection.connection_id,model.selection.model))?.available!==1)return null;
   if(!connection||connection.enabled!==1||purpose==='embedding'&&connection.provider!=='openai-compatible')return null;
   let base:string;try{base=normalizeProviderBaseUrl(connection.provider,connection.baseUrl);}catch{return null;}
   const fingerprint=digest({selection:model.selection,base,provider:connection.provider,key_ref:connection.keyRef});
