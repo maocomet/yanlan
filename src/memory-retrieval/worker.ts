@@ -6,7 +6,7 @@ import {MemoryRetrievalService} from './service.js';
 /** Dedicated bounded shadow/index worker. Never executes a chat or mutates its snapshot/session. */
 export class MemoryRetrievalWorker{
  private timer?:ReturnType<typeof setInterval>;private work?:Promise<void>;private stopped=false;private controller=new AbortController();
- constructor(private service:MemoryRetrievalService){}
+ constructor(private service:MemoryRetrievalService,private beforeIndexSend?:()=>Promise<void>){}
  start(){this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},5000);this.timer.unref();}
  async close(){this.stopped=true;if(this.timer)clearInterval(this.timer);this.controller.abort();await this.work;}
  async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}finally{this.work=undefined;}}
@@ -28,11 +28,26 @@ export class MemoryRetrievalWorker{
   const job=await db.transaction(async tx=>{const row=(await tx.execute<{agent_id:string;memory_id:string;revision:number}>(sql`SELECT * FROM memory_embedding_job_v2 WHERE status='queued' ORDER BY updated_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;await tx.execute(sql`UPDATE memory_embedding_job_v2 SET status='running',attempts=attempts+1,lease_token=${token},lease_until=now()+interval '60 seconds' WHERE agent_id=${row.agent_id} AND memory_id=${row.memory_id}`);return row;});
   if(!job)return;
   try{
-   const p=await projection(db,job.agent_id,job.memory_id);if(!p||!await s.permitted(job.agent_id,'index'))throw new EmbeddingError('embedding_not_authorized');
+   const p=await projection(db,job.agent_id,job.memory_id),authorized=await s.permitted(job.agent_id,'index');if(!p||!authorized)throw new EmbeddingError('embedding_not_authorized');
    const ready=(await db.execute(sql`SELECT 1 FROM memory_embedding_index_v2 i JOIN memory_function_model_v2 f ON f.purpose='embedding' WHERE i.agent_id=${job.agent_id} AND i.memory_id=${job.memory_id} AND i.memory_version=${p.version} AND i.content_hash=${p.hash} AND i.state='ready' AND i.fingerprint=f.verified_fingerprint`)).rows.length;
    if(ready){await db.execute(sql`UPDATE memory_embedding_job_v2 SET status='completed',lease_until=NULL WHERE agent_id=${job.agent_id} AND memory_id=${job.memory_id} AND lease_token=${token}`);return;}
-   await db.execute(sql`UPDATE memory_embedding_job_v2 SET outbound_started_at=now() WHERE agent_id=${job.agent_id} AND memory_id=${job.memory_id} AND lease_token=${token}`);
-   const out=await s.request(job.agent_id,'index',p.text,this.controller.signal);
+   const out=await s.request(job.agent_id,'index',p.text,this.controller.signal,{version:authorized.c.version,fingerprint:authorized.r.fingerprint},async()=>{
+    // Trusted test synchronization point; no HTTP/model input can provide this hook.
+    await this.beforeIndexSend?.();
+    // Final bounded validation after quota/key resolution. Locks end BEFORE network I/O.
+    await db.transaction(async tx=>{
+     await tx.execute(sql`SET LOCAL lock_timeout='1s'`);
+     await tx.execute(sql`SET LOCAL statement_timeout='2s'`);
+     await tx.execute(sql`SELECT id FROM ai_actor WHERE id=${job.agent_id} FOR UPDATE`);
+     const allowed=await s.permitted(job.agent_id,'index',tx);
+     if(allowed?.c.version!==authorized.c.version||allowed.r.fingerprint!==authorized.r.fingerprint)throw new EmbeddingError('embedding_config_changed');
+     await tx.execute(sql`SELECT id FROM managed_memory WHERE id=${job.memory_id} AND agent_id=${job.agent_id} FOR UPDATE`);
+     const current=await projection(tx,job.agent_id,job.memory_id);
+     if(!current||current.version!==p.version||current.append_epoch!==p.append_epoch||current.hash!==p.hash)throw new EmbeddingError('embedding_source_changed');
+     const valid=await tx.execute(sql`UPDATE memory_embedding_job_v2 SET outbound_started_at=now() WHERE agent_id=${job.agent_id} AND memory_id=${job.memory_id} AND lease_token=${token} AND revision=${job.revision} AND status='running' AND lease_until>clock_timestamp() RETURNING memory_id`);
+     if(!valid.rows.length)throw new EmbeddingError('embedding_lease_changed');
+    });
+   });
    await db.transaction(async tx=>{
     await tx.execute(sql`SELECT id FROM ai_actor WHERE id=${job.agent_id} FOR UPDATE`);
     await tx.execute(sql`SELECT id FROM managed_memory WHERE id=${job.memory_id} AND agent_id=${job.agent_id} FOR UPDATE`);

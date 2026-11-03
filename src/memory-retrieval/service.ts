@@ -57,7 +57,7 @@ export class MemoryRetrievalService{
   return this.modelsView();
  }
  async config(agent:string,db:DbClient=this.db):Promise<RetrievalConfig>{return(await db.execute<RetrievalConfig>(sql`SELECT * FROM memory_retrieval_config_v2 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,version:0,mode:'off',consents:{},daily_tokens:100000,daily_requests:100};}
- async vectorAvailable(){try{return(await this.db.execute(sql`SELECT 1 FROM pg_extension WHERE extname='vector' AND extnamespace='public'::regnamespace AND to_regclass('public.memory_embedding_value_v2') IS NOT NULL AND has_table_privilege(current_user,'public.memory_embedding_value_v2','SELECT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','INSERT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','UPDATE') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','DELETE')`)).rows.length>0;}catch{return false;}}
+ async vectorAvailable(){try{return(await this.db.execute(sql`SELECT 1 FROM pg_extension WHERE extname='vector' AND extnamespace='public'::regnamespace AND (SELECT count(*)=2 FROM pg_trigger WHERE tgname IN ('memory_vector_memory_v2','memory_vector_append_v2') AND tgenabled='O' AND tgrelid IN ('managed_memory'::regclass,'memory_append_v03'::regclass)) AND to_regclass('public.memory_embedding_value_v2') IS NOT NULL AND has_table_privilege(current_user,'public.memory_embedding_value_v2','SELECT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','INSERT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','UPDATE') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','DELETE')`)).rows.length>0;}catch{return false;}}
  async view(agent:string){
   await this.assertAgent(agent);const c=await this.config(agent),r=await this.resolved();
   const inspector=await this.resolved('inspector');
@@ -90,7 +90,7 @@ export class MemoryRetrievalService{
    return(await db.execute(sql`UPDATE memory_embedding_usage_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},inflight_token=${token},inflight_until=now()+interval '30 seconds' WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND (inflight_until IS NULL OR inflight_until<now()) AND requests<${p.c.daily_requests} AND reserved_tokens+${tokens}<=${p.c.daily_tokens} RETURNING agent_id`)).rows.length>0;
   });
  }
- async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal,expected?:{version:number;fingerprint:string}){
+ async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal,expected?:{version:number;fingerprint:string},beforeOutbound?:()=>Promise<void>){
   const p=await this.permitted(agent,scope);if(expected&&(p?.c.version!==expected.version||p.r.fingerprint!==expected.fingerprint))throw new EmbeddingError('embedding_config_changed');if(!p||!this.secrets)throw new EmbeddingError('embedding_not_authorized');
   const token=ulid();
   if(estimateTokens(text)>8192)throw new EmbeddingError('embedding_input_limit');if(!await this.reserve(agent,estimateTokens(text),scope,token))throw new EmbeddingError('embedding_quota_or_consent');
@@ -100,6 +100,8 @@ export class MemoryRetrievalService{
   // Recheck immediately before outbound; revoke cannot retract already delivered requests.
   const beforeSend=await this.permitted(agent,scope);
   if(beforeSend?.r.fingerprint!==p.r.fingerprint||beforeSend.c.version!==p.c.version||signal?.aborted)throw new EmbeddingError('embedding_not_authorized');
+  await beforeOutbound?.();
+  if(signal?.aborted)throw new EmbeddingError('embedding_not_authorized');
   const result=await embed({baseUrl:p.r.base,key,selection:p.r.model.selection!,text,signal},this.fetcher);
   validateVector(result.vector,p.r.model.verified_dimensions!);
   if(result.tokens!==null)await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET actual_tokens=actual_tokens+${result.tokens} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`);

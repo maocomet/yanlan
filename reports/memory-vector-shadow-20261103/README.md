@@ -2,6 +2,10 @@
 
 状态：独立开发分支交付，**未合并、未部署、未操作生产库、未启用active自动向量召回**。
 
+## 本轮复审状态
+
+PR #11 Review `5751131501` 的两项高优先级问题和模型选择UI问题已修复，逐项证据及当前验证见 [review-fixes.md](review-fixes.md)。下方初次交付的53项/15项结果为历史记录；复审版本为58项专项与22项真实浏览器检查，以当前HEAD的CI为最终准据。
+
 ## 基线与范围
 
 基线 `b67fceae141358ef02a6e17a6976c551baad6d82`，即 PR #10 最新复审/UI文档，完整继承 `dev@a383eb9`。独立分支 `codex/yanlan-memory-vector-shadow-v2`。原PR #9/#10及旧分支保留。本PR叠在 #10 文档分支之上，避免强行合并未获确认的文档PR；待 #10 获批合入dev后可正常改目标，不重写历史。
@@ -38,7 +42,7 @@
 
 新增迁移 `0037_memory_vector_shadow.sql`，六张核心表：功能模型、伙伴检索设置、索引元数据、失效队列、用量/并发租约、影子运行记录。核心迁移完全不依赖扩展。`schema/index.ts`与迁移校验器同步到38项、80张核心表。
 
-可选派生值表由 `ops/memory-vector/provision.sql` 明确执行：先独立安装/批准pgvector再provision；**应用不自动安装扩展或提权**。有效应用角色授权见 `grant-application.sql`，避免“迁移管理员可用而应用42501”。角色权限不满足则vector_available=false。
+可选派生值表由 `ops/memory-vector/provision.sql` 明确执行：先独立安装/批准pgvector再provision；**应用不自动安装扩展或提权**。0037先创建并禁用触发器；`grant-application.sql`在同一事务中完成应用角色授权、派生索引失效和触发器激活，激活前向量能力不可用，避免“迁移管理员可用而应用42501”。角色权限不满足则vector_available=false。
 
 所有管理接口有现有设备登录与单主账号归属验证、agent有效性验证，私密响应 `private, no-store`：
 

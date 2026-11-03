@@ -12,7 +12,7 @@ import{createDb}from'../src/db/db.js';
 import{ulid}from'../src/types/ulid.js';
 let t:TestDb,s:MemoryRetrievalService,w:MemoryRetrievalWorker,m:ManagedMemoryService,a:string,calls:string[],afterRequest:(()=>Promise<void>)|undefined;
 const secrets=new InMemorySecretStore(Buffer.alloc(32,17).toString('base64'));
-beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);await t.pool.query('CREATE EXTENSION IF NOT EXISTS vector');await t.pool.query(readFileSync('ops/memory-vector/provision.sql','utf8'));});
+beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);await t.pool.query('CREATE EXTENSION IF NOT EXISTS vector');await t.pool.query(readFileSync('ops/memory-vector/provision.sql','utf8'));await t.pool.query('ALTER TABLE managed_memory ENABLE TRIGGER memory_vector_memory_v2; ALTER TABLE memory_append_v03 ENABLE TRIGGER memory_vector_append_v2');});
 afterAll(async()=>t.pool.end());
 beforeEach(async()=>{await t.truncateAll();calls=[];afterRequest=undefined;a=(await new ActorRepository(t.db).create({slug:'vector-fixture',name:'虚构伙伴'})).id;m=new ManagedMemoryService(t.db);await m.saveSettings(a,{memory:'managed',tools:{}});s=new MemoryRetrievalService(t.db,secrets,async(_u,init)=>{const wire=JSON.parse(String(init?.body));expect(wire).not.toHaveProperty('dimensions');calls.push(wire.input);await afterRequest?.();return Response.json({data:[{index:0,embedding:[1,.5,0]}],usage:{total_tokens:8}});});w=new MemoryRetrievalWorker(s);});
 async function model(){const c=await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'虚构向量',baseUrl:'https://fictional.example/v1',keyRef:'fixture:key',apiKeyCiphertext:Buffer.from(await secrets.encrypt('fixture-secret'))});await s.saveModel('embedding',{connection_id:c.id,model:'fixture-vector'},0);await s.verify(true);return c;}
@@ -54,4 +54,20 @@ it('effective nonsuperuser application role can read/write new state but cannot 
  }finally{await client.query('RESET ROLE');client.release();}
  const rolePool=new pg.Pool({connectionString:resolveTestDatabaseUrl(),options:'-c role=fixture_memory_app'});
  try{const roleService=new MemoryRetrievalService(createDb(rolePool));expect(await roleService.vectorAvailable()).toBe(true);expect((await roleService.view(a)).config.version).toBe(1);await t.pool.query('REVOKE INSERT ON memory_embedding_value_v2 FROM fixture_memory_app');expect(await roleService.vectorAvailable()).toBe(false);}finally{await t.pool.query('GRANT INSERT ON memory_embedding_value_v2 TO fixture_memory_app');await rolePool.end();}
+});
+
+it.each(['update','delete','clear','lease','revision'] as const)('blocks stale private outbound after projection and key resolution: %s',async kind=>{
+ await model();await configure();const x=await memory('不得外发的旧虚构正文');
+ let reached!:()=>void,resume!:()=>void;const paused=new Promise<void>(r=>{reached=r;}),release=new Promise<void>(r=>{resume=r;});
+ const worker=new MemoryRetrievalWorker(s,async()=>{reached();await release;});const before=calls.length;const running=worker.indexOne();await paused;
+ try{
+  if(kind==='update'||kind==='delete')await m.mutate(a,kind,{id:x.id,expected_version:1,...(kind==='update'?{content:'新虚构正文'}:{})});
+  // Fictional SQL fixture exercises the same clear epoch/content transition; ordinary RECALL has no public clear operation.
+  if(kind==='clear')await t.pool.query("UPDATE managed_memory SET content='',append_epoch=append_epoch+1,version=version+1 WHERE id=$1",[x.id]);
+  if(kind==='lease')await t.pool.query("UPDATE memory_embedding_job_v2 SET lease_until=now()-interval '1 second' WHERE memory_id=$1",[x.id]);
+  if(kind==='revision')await t.pool.query("UPDATE memory_embedding_job_v2 SET revision=revision+1,status='queued',lease_token=NULL WHERE memory_id=$1",[x.id]);
+ }finally{resume();await running;}
+ expect(calls).toHaveLength(before);expect((await t.pool.query('SELECT * FROM memory_embedding_index_v2')).rowCount).toBe(0);
+ if(kind==='update'||kind==='delete'||kind==='clear'||kind==='revision')expect((await t.pool.query('SELECT status FROM memory_embedding_job_v2 WHERE memory_id=$1',[x.id])).rows[0].status).toBe('queued');
+ else expect((await t.pool.query('SELECT error_code FROM memory_embedding_job_v2 WHERE memory_id=$1',[x.id])).rows[0].error_code).toBe('embedding_lease_changed');
 });

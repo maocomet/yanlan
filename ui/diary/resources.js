@@ -436,7 +436,9 @@
       form.insertAdjacentHTML('beforeend',field('实际模型 ID','model',model.selection?.model||'')+(purpose==='embedding'?'<label>输出维度（可留空）<input name="dimensions" type="number" min="1" max="16000" value="'+esc(model.selection?.dimensions||'')+'"></label>':'')+'<button class="primary">保存模型</button><p class="fineprint" data-model-state role="status"></p>');
       const note=form.querySelector('[data-model-state]');
       form.elements.model.required=false;
-      let inspectorModel=null;
+      let inspectorModel=null,probeDetails=null;
+      const resetProbe=dirty=>{if(!probeDetails)return;probeDetails.querySelector('[data-probe-consent]').checked=false;probeDetails.querySelector('[data-probe]').disabled=dirty;probeDetails.querySelector('[data-probe-state]').textContent='';};
+      if(purpose==='embedding')provider.addEventListener('change',()=>{form.elements.model.value='';form.elements.dimensions.value='';note.textContent='尚未保存 · 请填写实际模型 ID';resetProbe(true);});
       if(purpose==='inspector'){
         form.elements.model.closest('label').remove();const target=document.createElement('div');form.insertBefore(target,form.firstChild.nextSibling);
         const draw=()=>{target.replaceChildren();inspectorModel=window.YanlanSettings.choice(target,'模型',[['','未选择'],...(data.connections.find(c=>c.id===provider.value)?.models||[]).map(m=>[m.id,m.name])],model.selection?.model||'');};provider.addEventListener('change',draw);draw();
@@ -445,13 +447,15 @@
       note.textContent=purpose==='inspector'?'仅保存配置，夜间体检尚未启用':({verified:'已验证',unverified:'能力未验证',connection_unavailable:'连接已失效',unconfigured:'未配置'}[model.status]);
       if(purpose==='embedding'){
         const details=window.YanlanSettings.fold(body,'能力校验');
+        probeDetails=details;
         details.innerHTML='<p class="fineprint">只发送一条虚构校验文本，可能产生费用。保存模型不会调用接口。其他预置连接的 Embedding 能力尚未适配，可添加兼容连接。</p><label class="switch">同意本次校验调用<input type="checkbox" data-probe-consent></label><button type="button" data-probe>校验能力</button><p class="fineprint" data-probe-state role="status"></p>';
         details.querySelector('[data-probe]').onclick=async()=>{const button=details.querySelector('button'),state=details.querySelector('[data-probe-state]');if(!details.querySelector('input').checked){state.textContent='请先同意本次校验';return;}button.disabled=true;try{const result=await host.api('/function-models/memory/verify',{method:'POST',body:{confirm:true}});model=result.models.find(m=>m.purpose===purpose);state.textContent='已验证 · '+model.dimensions+' 维';note.textContent='已验证';}catch(e){state.textContent=e.message;}finally{button.disabled=false;}};
       }
+      if(purpose==='embedding')for(const input of form.querySelectorAll('input'))input.addEventListener('input',()=>{resetProbe(true);note.textContent='尚未保存';});
       form.onsubmit=async e=>{e.preventDefault();const value=purpose==='inspector'?inspectorModel.value:form.elements.model.value.trim(),dim=form.elements.dimensions?.value;if(provider.value&&!value){note.textContent='请选择或填写实际模型 ID';return;}const selection=provider.value&&value?{connection_id:provider.value,model:value,...(dim?{dimensions:Number(dim)}:{})}:null;
         const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='保存中…';
-        try{const result=await host.api('/function-models/memory/'+purpose,{method:'PUT',body:{selection,version:model.version}});model=result.models.find(m=>m.purpose===purpose);note.textContent=purpose==='embedding'?'已保存 · 尚未验证':'已保存 · 夜间体检尚未启用';}
-        catch(error){note.textContent=error.message;try{const current=await host.api('/function-models/memory');model=current.models.find(m=>m.purpose===purpose);provider.value=model.selection?.connection_id||'';if(form.elements.model)form.elements.model.value=model.selection?.model||'';else provider.dispatchEvent(new Event('change'));if(form.elements.dimensions)form.elements.dimensions.value=model.selection?.dimensions||'';}catch{/* Keep failed edits visible offline. */}}
+        try{const result=await host.api('/function-models/memory/'+purpose,{method:'PUT',body:{selection,version:model.version}});model=result.models.find(m=>m.purpose===purpose);resetProbe(false);note.textContent=purpose==='embedding'?'已保存 · 尚未验证':'已保存 · 夜间体检尚未启用';}
+        catch(error){note.textContent=error.message;try{const current=await host.api('/function-models/memory');model=current.models.find(m=>m.purpose===purpose);provider.value=model.selection?.connection_id||'';if(form.elements.model)form.elements.model.value=model.selection?.model||'';else provider.dispatchEvent(new Event('change'));if(form.elements.dimensions)form.elements.dimensions.value=model.selection?.dimensions||'';resetProbe(false);}catch{/* Keep failed edits visible offline. */}}
         finally{controls.forEach(n=>n.disabled=false);}
       };
     }

@@ -73,3 +73,8 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER memory_vector_memory_v2 AFTER INSERT OR UPDATE ON managed_memory FOR EACH ROW EXECUTE FUNCTION memory_vector_invalidate_v2();
 CREATE TRIGGER memory_vector_append_v2 AFTER INSERT OR UPDATE OR DELETE ON memory_append_v03 FOR EACH ROW EXECUTE FUNCTION memory_vector_invalidate_v2();
+
+--> statement-breakpoint
+-- Stage inert triggers. Activation and application grants MUST commit atomically.
+ALTER TABLE managed_memory DISABLE TRIGGER memory_vector_memory_v2;
+ALTER TABLE memory_append_v03 DISABLE TRIGGER memory_vector_append_v2;
