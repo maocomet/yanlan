@@ -20,6 +20,12 @@ export async function stageNativeWrite(service:RotationService,call:NormalizedTo
    const agent=String(row.agent_id),settings=await service.memory.settings(agent);
    if(settings.memory!=='managed'||settings.tools[call.toolName]===false)throw new AppError('forbidden',{message:'记忆工具当前未授权'});
    const args=validateMemoryArguments(call.toolName,call.arguments??{}),memory=new ManagedMemoryService(db);
+   if(call.toolName==='memory_create'&&args.related_to&&settings.tools.memory_link===false)throw new AppError('forbidden',{message:'当前助手未授权关联工具'});
+   if(['memory_link','memory_split','memory_merge'].includes(call.toolName)||call.toolName==='memory_create'&&args.related_to){
+    const operation=call.toolName==='memory_create'?'create_related':call.toolName.slice(7);
+    const staged=await new MemoryReviewService(db).stage(String(row.task_id),{kind:'modify',payload:{entity:'memory_relation',operation,request:args}});
+    return{...staged,id:staged.id??null,staged:true,pending_review:true,formal_memory_modified:false};
+   }
    let kind:'create'|'append'|'modify'|'delete',payload:Record<string,unknown>,target:string|undefined,version:number|undefined;
    if(call.toolName.startsWith('memory_')){
     const action=call.toolName.slice(7);kind=action==='create'?'create':action==='append'?'append':action==='delete'?'delete':'modify';

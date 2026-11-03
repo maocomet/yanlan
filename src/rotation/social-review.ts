@@ -5,7 +5,7 @@ import{ManagedMemoryService}from'../managed-memory/service.js';
 import type{ReviewRow,ProposalKind}from'./review.js';
 const invalid=(message:string):never=>{throw new AppError('validation_error',{message});};
 export function socialEntity(payload:Record<string,unknown>):'person'|'event'|undefined{
- if(payload.entity===undefined||payload.entity==='memory')return;
+ if(payload.entity===undefined||payload.entity==='memory'||payload.entity==='memory_relation')return;
  if(payload.entity==='person'||payload.entity==='event')return payload.entity;
  return invalid('未知记忆归属');
 }
