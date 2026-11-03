@@ -260,6 +260,13 @@
       "when": 1793538000000,
       "tag": "0036_tts_voice_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793703600000,
+      "tag": "0037_memory_vector_shadow",
+      "breakpoints": true
     }
   ]
 }
