@@ -323,7 +323,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -1585,6 +1585,7 @@
       tools,
       memory,
       settings,
+      "memory-todos":()=>page("记忆待办","",'<div data-memory-todos></div>'),
       "memory-retrieval":()=>page("记忆设置","",'<div data-memory-retrieval></div>'),
       "function-models":()=>page("功能模型","",'<div data-function-models></div>'),
       providers,

@@ -84,7 +84,7 @@ if (window.Capacitor?.isNativePlatform()) {
   async sync(){if(!online)return;let cursor=await get('sync.cursor');const r=await fetch('/api/v1/sync/'+(cursor?'changes?since='+encodeURIComponent(cursor):'bootstrap'));if(!r.ok)throw new Error('同步未完成');const {sync}=await r.json();return sync;},
  };
  void plugin.addListener('transfer',e=>{if(e.total>0)message(`附件上传 ${Math.min(100,Math.floor(e.sent*100/e.total))}% · 上传完成仍需服务器确认`);});
- void plugin.addListener('locked',()=>{document.querySelectorAll('dialog[open]').forEach(d=>d.close());window.YanlanStatus?.set('locked');ready=false;online=false;document.body.dataset.nativeLocked='true';message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
+ void plugin.addListener('locked',()=>{window.YanlanMemoryChecks?.clearPrivateState();document.querySelectorAll('dialog[open]').forEach(d=>d.close());window.YanlanStatus?.set('locked');ready=false;online=false;document.body.dataset.nativeLocked='true';message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
  void plugin.addListener('push',e=>void push.handle(e.eventId));
  void plugin.addListener('resumed',()=>{if(!ready)message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
  document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const url=new URL(a.href,location.href);if(url.origin!==location.origin||!/^\/api\/v1\/attachments\/[A-Za-z0-9_-]+\/content$/.test(url.pathname))return;e.preventDefault();e.stopImmediatePropagation();void plugin.downloadFile({path:url.pathname}).then(()=>showFiles()).catch(()=>message('下载未完成；已保存的文件和云端原件不变'));},true);

@@ -98,6 +98,7 @@
     window.YanlanV03?.clearPrivateState();
     window.YanlanReading?.close();
     window.YanlanMemoryScene?.clearPrivateState();
+    window.YanlanMemoryChecks?.clearPrivateState();
     for (const key of [
       "partners",
       "conversations",
@@ -482,10 +483,10 @@
       (t) => t.kind === "builtin",
     );
     p._locals = locals;
-    const names={list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
+    const names={list_memory_todos:"查看记忆待办",get_memory_todo:"待办详情",resolve_memory_todo:"处理待办",list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
     const groups=[];
     for(const t of locals){
-      const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
       let group=groups.find(g=>g.id===key);
       if(!group){group={id:key,name:key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
       group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
@@ -670,6 +671,7 @@
     await serial.catch(() => {});
     window.YanlanReading?.close();
     window.YanlanMemoryScene?.clearPrivateState();
+    window.YanlanMemoryChecks?.clearPrivateState();
     window.YanlanV03?.clearPrivateState();
     // These global lists must not depend on every partner's history, avatar or
     // tool catalog. A slow unrelated read previously made their buttons appear inert.
@@ -958,7 +960,7 @@
           const p = state.partners.find((p) => p.id === pid);
           if (type === "memory") {
             const names = p._catalog.filter((t) =>
-              /^(memory_|social_)/.test(t.name),
+              /^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name),
             );
             await saveGrants(
               pid,
@@ -1221,6 +1223,7 @@
         if(ids.has(state.last))state.last=state.conversations[0]?.id||null;
         window.YanlanReading?.close();
     window.YanlanMemoryScene?.clearPrivateState();
+    window.YanlanMemoryChecks?.clearPrivateState();
         window.YanlanRecallPanels?.clearPrivateState();
         state.memories=state.memories.filter(m=>m.partner!==id && m.agent_id!==id);
         state.people=state.people.filter(p=>p.partner!==id && p.agent_id!==id);
@@ -2059,9 +2062,10 @@
       root.innerHTML=window.YanlanNative?'<p>檐岚 Android Preview</p><button class="quiet" disabled>检查 APK 更新</button><p class="fineprint">在线 APK 更新尚未提供。</p>':'<section class="pwa-info"><img src="/pwa/icon-192.png" width="80" height="80" alt="檐岚手绘小屋图标"><button class="quiet" data-pwa-install>安装 PWA</button><p data-pwa-status class="fineprint"></p></section>';window.YanlanInstall?.refresh();
     }
     window.YanlanStatus?.paint();
-    if(route.page==='memory-retrieval')await window.YanlanDiaryResources.memorySettings(root.querySelector('[data-memory-retrieval]'),route.pid,{api,ui});
+    if(route.page==='memory-retrieval'){const target=root.querySelector('[data-memory-retrieval]');await window.YanlanDiaryResources.memorySettings(target,route.pid,{api,ui});await window.YanlanMemoryChecks.settings(target,route.pid,{api,ui});}
+    if(route.page==='memory-todos')await window.YanlanMemoryChecks.todos(root.querySelector('[data-memory-todos]'),route.pid,{api,ui});
     if (route.page === "memory") {
-      const settingsButton=document.createElement('button');settingsButton.type='button';settingsButton.className='row';settingsButton.textContent='记忆设置';settingsButton.onclick=()=>ui.go('memory-retrieval',{pid:route.pid});root.append(settingsButton);
+      const settingsButton=document.createElement('button');settingsButton.type='button';settingsButton.className='row';settingsButton.textContent='记忆设置';settingsButton.onclick=()=>ui.go('memory-retrieval',{pid:route.pid});root.append(settingsButton);const todosButton=document.createElement('button');todosButton.type='button';todosButton.className='row';todosButton.textContent='记忆待办';todosButton.onclick=()=>ui.go('memory-todos',{pid:route.pid});root.append(todosButton);
       root
         .querySelectorAll(".memory-dots,.memory-pins,.social-graph,.muted")
         .forEach((n) => n.remove());
@@ -2350,7 +2354,7 @@
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,
     nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
-    nativeBack: () => { if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
+    nativeBack: () => { if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,
