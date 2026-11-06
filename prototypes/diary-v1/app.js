@@ -1224,6 +1224,11 @@
     );
   }
   function serverTools(s) {
+    // Shared catalog names are deduplicated during concurrent loading, but
+    // availability belongs to the selected partner, never the first responder.
+    if (live && partner()?._catalog)
+      return partner()._catalog.filter(t => t.kind === "mcp" && t.server_id === s.id)
+        .map(t => ({id: t.name, name: t.name, available: t.available, reason: t.unavailable_reason}));
     return (
       s.tools ||
       (["s1", "s2"].includes(s.id)

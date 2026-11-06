@@ -90,6 +90,10 @@
   }
   const turns = new Map();
   function privateClear() {
+    cachedFunctionModels = null;
+    pendingStreamPaints.clear();
+    if (streamPaintRaf) cancelAnimationFrame(streamPaintRaf);
+    streamPaintRaf = null;
     window.YanlanNewMessages?.reset();
     window.YanlanStatus?.set("offline");
     usageTracker?.stop();
@@ -129,6 +133,7 @@
     document.querySelectorAll("dialog[open]").forEach((d) => d.close());
   }
   async function request(path, options = {}, retry = true, observationTrace) {
+    const requestEpoch = sessionEpoch;
     if (!path.startsWith("/") || path.startsWith("//"))
       throw new Error("接口路径无效");
     const headers = new Headers(options.headers || {});
@@ -220,6 +225,10 @@
       e.status = response.status;
       e.requestId = error.request_id;
       throw e;
+    }
+    if (requestEpoch === sessionEpoch) {
+      if (path === "/function-models") cachedFunctionModels = data;
+      else if (!reading && /^\/provider-connections(?:\/|$)/.test(path)) cachedFunctionModels = null;
     }
     if(authenticated&&!window.YanlanNative)window.YanlanStatus?.set("connected");
     return data;

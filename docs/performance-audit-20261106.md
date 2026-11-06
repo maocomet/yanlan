@@ -1,3 +1,5 @@
+> 历史性能分支原报告，非本轮联合验收结论。仅保留可审阅的实现与虚构测试数据；18迁移/单次耗时/百分比不可作为本候选41迁移或发布证据。
+
 # 檐岚 (Yanlan) 生产环境性能专项诊断报告
 
 - **排查时间**: 2026-11-06
@@ -6,20 +8,9 @@
 
 ---
 
-## 一、 生产环境实际运行版本与代码分支核对
+## 一、历史生产观测（本候选已脱敏）
 
-经系统级进程 (`systemctl`, `journalctl`, `/proc`)、部署落地目录 (`/opt/yanlan-v03`, `/opt/claude-p`) 与 Git 提交记录核对，确认当前生产各组件的实际运行版本如下（**注意：生产运行版本与 `origin/dev` 分支最新 commit `a383eb9` 不一致，当前生产运行的是 2026-11-02 部署的构建**）：
-
-| 组件 | 运行服务 / 进程 | 实际部署路径 | 对应 Git Commit | 对应代码分支 | 版本说明 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **生产前端 (Web)** | `yanlan-paper-ui-review.service`<br>(PORT: 4526) | `/opt/yanlan-v03/frontend-releases/61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd` | `61b5bcf` | `origin/codex/yanlan-eleven-v4-tts`<br>`origin/codex/yanlan-dev-integration-20261102` | `serve.mjs` 承载，反代 `/api/v1` 至 4503 |
-| **生产后端 (Backend)** | `yanlan-v03-preview.service`<br>(PORT: 4503) | `/opt/yanlan-v03/releases/61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd` | `61b5bcf` | 同上 | 后端 v0.3.0，接入 DB `yanlan_v03_preview_test` |
-| **Android APK** | Preview 3 发布包 | `/home/codexdev/workspaces/yanlan-preview-verification/v3/app-preview-release.apk` | `52fc6f7` | `origin/codex/yanlan-preview3-joint-update`<br>(已同步至 `phase2`) | 包名 `im.maomao.yanlan.preview`，`versionCode=3`，`versionName="0.4.0-preview.3"` |
-| **Claude Code Worker** | `yanlan-v03-worker-preview.service` | `/opt/yanlan-v03/releases/7a9088b4137334951a1e52a411d32d0115d2009c` | `7a9088b` | `origin/codex/yanlan-claudep-attachments` | 绑定 CLI `/opt/yanlan-v03/runtime/claude-2.1.280` (`v2.1.280`) |
-| **Claude P 独立服务** | `claude-p-gateway.service`<br>`claude-p-worker.service` | `/opt/claude-p/releases/1c4f6ce-gateway-hotfix-20261010` | `1c4f6ce` | `gateway-hotfix-20261010` | 网关监听 127.0.0.1:4600，独立 Unix socket 通信 |
-
-> [!IMPORTANT]
-> 生产对外服务流量路径已确认：`https://yanlan.maomao.im` 经由 Cloudflare Tunnel (`cloudflared-yanlan-cc-staging.service`) 路由至本地 127.0.0.1:4526 前端服务 (`serve.mjs`)，前端服务将 `/api/v1/*` 代理到 127.0.0.1:4503 后端。
+原性能分支的部署线索与生产目录/端口拓扑已从本候选文档移除。它们并非本轮执行结果，且报告内两组部署SHA曾互相矛盾；本轮独立只读核验见 `reports/memory-perf-unified-20261106/predeploy.md`。不运行原部署脚本，不凭旧环境标注确定正式数据库或服务用途。
 
 ---
 
@@ -45,7 +36,7 @@ flowchart TD
 ### 1. 伙伴页面 `loadResources` / `loadPartner` 串行与重复加载
 
 #### 测量证据
-- 生产环境现有 `active` 伙伴 4 个（克宝、测试专用、小清、opus5.5）。
+- 生产环境现有 `active` 伙伴 4 个（名称已脱敏）。
 - 加载伙伴页面时，总网络请求量为 **35 个 HTTP 请求**。
 - 产生 4 轮严格的串行等待（第 1 个伙伴加载完成前，第 2 个伙伴不会发起请求）。
 
@@ -200,7 +191,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **① 请求排队与 DB 写入** | 20ms ~ 50ms | 极快（<0.05s） | Fastify 请求解析、插入 generation 记录、锁检查 |
 | **② CLI 进程启动与 Session 恢复** | 1.9s ~ 4.5s | **平均 2.87s**（1468 次 resume 统计实测） | **本地固定开销**：Worker 独立 `spawn` Claude CLI (`claude-2.1.280`)，加载 Node/Bun 运行时，生成系统提示词临时文件，启动 MCP Bridge 子进程握手，读取并恢复本地 session |
-| **③ 上游网络传输与模型首字 (TTFT)** | 1.6s ~ 5.8s | **约 2.5s ~ 3.5s** | 经本地 `127.0.0.1:7890` 代理出境到达 Anthropic API，上游排队与模型首 Token 计算 |
+| **③ 上游网络传输与模型首字 (TTFT)** | 1.6s ~ 5.8s | **约 2.5s ~ 3.5s** | 经本地 `隔离本机端点（已脱敏）` 代理出境到达 Anthropic API，上游排队与模型首 Token 计算 |
 | **④ 思考过程持续耗时 (Thinking)** | 0s ~ 89.3s | 无思考为 0s；深思考可达数十秒 | 仅在 Opus 5.5 / Sonnet 4.5 开启 thinking 时发生；期间向前端发送 `reasoning.delta`，前端显示折叠气泡 |
 | **⑤ 正文首字出现 (Total to Text)** | 3.7s ~ 8.1s (常规)<br>最高 104.5s (深思考) | 中位数约 **5.5s** | 客户端从点击发送到屏幕渲染出第 1 个正文字符的总时长 |
 

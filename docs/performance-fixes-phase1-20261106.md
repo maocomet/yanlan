@@ -1,3 +1,5 @@
+> 历史性能分支原报告，非本轮联合验收结论。仅保留可审阅的实现与虚构测试数据；18迁移/单次耗时/百分比不可作为本候选41迁移或发布证据。
+
 # Yanlan 第一轮性能修复与最终预发布验收报告（Phase 1）
 
 - **报告日期**：2026-11-06
@@ -7,17 +9,9 @@
 
 ---
 
-## 一、生产环境与代码版本核对
+## 一、历史生产观测（本候选已脱敏）
 
-1. **统一入口与路由确认**：
-   - 经核对 Cloudflare Tunnel 运行配置（`cloudflared-yanlan-cc-staging.service`，隧道 ID `1135cefa-d72b-4afb-bc6b-313d31eb4ff0`），生产域名 `https://miao.maomao.im` 与 `https://yanlan.maomao.im` 均路由至同一本地前端服务端口 `http://127.0.0.1:4526`（`yanlan-paper-ui-review.service`），前端代理转发至后端 `http://127.0.0.1:4503`（`yanlan-v03-preview.service`）。两域名完全对应同一套前端与后端，无版本分化。
-2. **生产前端与后端实际运行版本**：
-   - 生产前端（`4526`）：`/home/codexdev/workspaces/yanlan-paper-ui-releases/5450444db93a6136e9308acd5dae31f1a9f524b7`（通过 `ops/diary/update-paper-ui-review.py` 发布）。
-   - 生产后端（`4503`）：`/opt/yanlan-v03/current` -> `/opt/yanlan-v03/releases/565873e42ca6a716fe168bf2aeec5f2257c85d25`（通过 `ops/v03/update-preview.py` 发布）。
-   - 本轮优化工作分支 `codex/yanlan-perf-phase1` 基于 `af2f8fc` 切出并完成深度加固。
-3. **Android APK 对应代码**：
-   - 生产 Android Preview 3 APK 对应提交 `52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd`，版本号 `0.4.0-preview.3`（`versionCode: 3`）。
-   - Android 客户端采用离线本地资产打包（`apps/android-client/scripts/bundle-assets.mjs` 打包 510 个本地文件），本次暂不发布 Android Preview 4。
+原性能分支的部署线索与生产目录/端口拓扑已从本候选文档移除。它们并非本轮执行结果，且报告内两组部署SHA曾互相矛盾；本轮独立只读核验见 `reports/memory-perf-unified-20261106/predeploy.md`。不运行原部署脚本，不凭旧环境标注确定正式数据库或服务用途。
 
 ---
 
@@ -68,9 +62,9 @@
 ### 1. Staging 隔离环境拓扑
 - **独立数据库集群**：使用 `initdb` 在 `/tmp/yanlan-staging-phase1-20261106/pgdata` 初始化全新的临时 PostgreSQL 16 实例（Unix Socket 隔离，独立端口 `5591`，库名 `yanlan_staging_phase1_test`），完整执行全部 18 个 Drizzle SQL 迁移，**与生产数据库零连接、零交集**。
 - **独立服务实例**：
-  - 隔离后端：`127.0.0.1:4591`
-  - 候选前端（`codex/yanlan-perf-phase1`）：`127.0.0.1:4592`
-  - 基线前端（`af2f8fc` 原始代码快照）：`127.0.0.1:4593`
+  - 隔离后端：`隔离本机端点（已脱敏）`
+  - 候选前端（`codex/yanlan-perf-phase1`）：`隔离本机端点（已脱敏）`
+  - 基线前端（`af2f8fc` 原始代码快照）：`隔离本机端点（已脱敏）`
 - **真实浏览器与测试数据集**：
   - 使用 Playwright 驱动真实 Chromium（视口 `390×844` 移动设备尺寸）；
   - 预置 4 个活跃伙伴、1 个含 **320 条完整消息**（`seq 1..320`，交替 user/assistant 消息与思考内容，并在 `#251` 与 `#319` 挂载真实 PNG 图片附件）的长会话。
@@ -193,38 +187,9 @@ Ran 6 tests in 0.002s (apk_report_test.py) - OK
 
 ---
 
-## 五、正式生产发布方案与一键回滚方案（待授权后执行）
+## 五、历史纯前端发布草案不适用于统一候选
 
-> [!CAUTION]
-> **当前尚未执行任何生产部署。以下方案仅在您明确授权后执行。**
-
-### 1. 生产环境现状记录（回滚基线）
-- **生产前端服务**（`yanlan-paper-ui-review.service`，监听 `127.0.0.1:4526`，承载 `miao.maomao.im` 与 `yanlan.maomao.im`）：
-  - 当前运行目录：`/home/codexdev/workspaces/yanlan-paper-ui-releases/5450444db93a6136e9308acd5dae31f1a9f524b7`
-- **备用前端服务**（`yanlan-diary-connected.service`，监听 `127.0.0.1:4518`）：
-  - 当前运行目录：`/home/codexdev/workspaces/yanlan-diary-live-releases/3e7bb54a32c2d617c94c9205cf7a6974734a24cb`
-- **生产后端服务**（`yanlan-v03-preview.service`，监听 `127.0.0.1:4503`）：
-  - 当前软链接：`/opt/yanlan-v03/current` -> `/opt/yanlan-v03/releases/565873e42ca6a716fe168bf2aeec5f2257c85d25`
-  - **说明**：Phase 1 为纯前端与代理层面的性能优化（未修改后端代码与数据库 Schema），**发布时无需重启后端 `yanlan-v03-preview.service`、无需执行数据库迁移，也完全不触碰 Xray、Claude P Gateway、Worker 和 Cloudflare Tunnel**。
-
-### 2. 正式发布步骤（获得授权后执行）
-本仓库已内置原子化前端发布脚本 `ops/diary/update-paper-ui-review.py`，它会从指定 Git 提交构建全新不可变目录 `/home/codexdev/workspaces/yanlan-paper-ui-releases/<commit_sha>`，更新 systemd unit 并平滑重启 `4526` 前端静态服务，同时保留历史 release 目录供秒级回滚：
-
-```bash
-# 1. 确认目标提交 SHA（当前分支最新 HEAD）
-git -C /home/codexdev/workspaces/yanlan rev-parse codex/yanlan-perf-phase1
-
-# 2. 使用官方发布脚本将 4526 前端切换至新构建目录并完成冒烟校验
-python3 /home/codexdev/workspaces/yanlan/ops/diary/update-paper-ui-review.py <TARGET_COMMIT_SHA>
-```
-
-### 3. 秒级无损回滚方案（Rollback Plan）
-由于未改动任何数据库表结构或后端状态，一旦线上观察到任何异常，可在 **3 秒内** 原地切回当前生产版本 `5450444db93a6136e9308acd5dae31f1a9f524b7`：
-
-```bash
-# 一键切回原生产前端 release（目录已保留在磁盘，无需重新构建）
-python3 /home/codexdev/workspaces/yanlan/ops/diary/update-paper-ui-review.py 5450444db93a6136e9308acd5dae31f1a9f524b7
-```
+原分支的纯前端切换脚本与“3秒回滚”不能用于包含记忆v2、0037–0040和新权限的联合候选。此处不提供可误执行的正式发布命令；兼容降级、数据保留和另行审批要求以本轮 `reports/memory-perf-unified-20261106/rollback.md` 为准。
 
 ---
 
