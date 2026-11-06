@@ -1,0 +1,16 @@
+{
+  "reviewed_candidate": "fa1eebf2c4b42ec79fee7a2973b7542037c49d0b",
+  "task_pr": 19,
+  "task_head": "cd70fc0872c1e2708e89dde2bc17cd374ee2d7f1",
+  "upstream_ci": "https://github.com/maocomet/yanlan/actions/runs/42264461368",
+  "upstream_ci_scope": "historical reviewed candidate, not a new release rehearsal",
+  "production_mutations_performed": false,
+  "production_database_journal_entries": 37,
+  "pending_migrations": [
+    "0037_memory_vector_shadow",
+    "0038_memory_hybrid_recall",
+    "0039_memory_relations",
+    "0040_memory_checkup_todos"
+  ],
+  "runtime_source_changes": []
+}

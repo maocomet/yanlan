@@ -1,0 +1,23 @@
+name: Memory production read-only preflight safety
+on:
+  push:
+    branches: [codex/yanlan-memory-perf-production-release-20261106]
+  pull_request:
+    branches: [codex/yanlan-memory-perf-unified-20261106]
+permissions:
+  contents: read
+concurrency:
+  group: memory-release-preflight-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  readonly-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python3 -m py_compile ops/v03/memory-v2-release-preflight.py tests/memory-release-preflight-test.py
+      - run: python3 tests/memory-release-preflight-test.py -v
+      # Fictional fixtures only. No SSH, deployment environment, DB credentials,
+      # production probe, signing, APK build, backup or service operations in CI.

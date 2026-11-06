@@ -1,0 +1,75 @@
+{
+  "checked_at": "2026-11-06T18:32:26.676016+00:00",
+  "checks": [
+    {
+      "host": "miao.maomao.im",
+      "path": "/healthz",
+      "http_status": 200,
+      "total_ms": 371,
+      "resource_shas": [],
+      "curl_exit": 0
+    },
+    {
+      "host": "miao.maomao.im",
+      "path": "/connection-check-v2",
+      "http_status": 200,
+      "total_ms": 251,
+      "resource_shas": [
+        "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+      ],
+      "curl_exit": 0
+    },
+    {
+      "host": "yanlan.maomao.im",
+      "path": "/healthz",
+      "http_status": 200,
+      "total_ms": 240,
+      "resource_shas": [],
+      "curl_exit": 0
+    },
+    {
+      "host": "yanlan.maomao.im",
+      "path": "/connection-check-v2",
+      "http_status": 200,
+      "total_ms": 483,
+      "resource_shas": [
+        "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+      ],
+      "curl_exit": 0
+    }
+  ],
+  "units": [
+    {
+      "unit": "yanlan-paper-ui-review.service",
+      "state": "active",
+      "substate": "running",
+      "pid_matches_preflight": true
+    },
+    {
+      "unit": "yanlan-diary-connected.service",
+      "state": "active",
+      "substate": "running",
+      "pid_matches_preflight": true
+    },
+    {
+      "unit": "yanlan-v03-preview.service",
+      "state": "active",
+      "substate": "running",
+      "pid_matches_preflight": true
+    },
+    {
+      "unit": "yanlan-v03-worker-preview.service",
+      "state": "active",
+      "substate": "running",
+      "pid_matches_preflight": true
+    },
+    {
+      "unit": "cloudflared-yanlan-cc-staging.service",
+      "state": "active",
+      "substate": "running",
+      "pid_matches_preflight": true
+    }
+  ],
+  "paid_model_calls": 0,
+  "deployment_performed": false
+}
