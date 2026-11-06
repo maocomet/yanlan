@@ -39,7 +39,7 @@ const targets = [
 const report = {environment: {database: 'isolated UTF8 PG16; 41 migrations', browser: 'Chromium 390x844 touch emulation', network: 'loopback, no artificial RTT; mocked Provider first delta 100ms, each response completion 2000ms', sample_order: 'rotated across three trees; one browser context at a time', physical_phone: false, paid_calls: 0}, samples: [], assertions: []};
 const pass = (label, ok) => {assert.ok(ok, label); report.assertions.push(label);};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let app, browser; const servers = []; let sentModelInput;
+let app, browser; const servers = []; let sentModelInput, firstUpstreamDeltaAt;
 try {
   await mkdir(out, {recursive: true}); await migrate(drizzle(pool), {migrationsFolder: 'drizzle'});
   const registry = new RuntimeRegistry().register('openai-compatible', () => {
@@ -51,7 +51,7 @@ try {
         {choices: [{delta: {content: '联合首字 $x^2$ '}, finish_reason: null}]},
         {choices: [{delta: {tool_calls: [{index: 0, id: 'fictional-search', type: 'function', function: {name: 'memory_search', arguments: '{"query":"不存在的虚构主题"}'}}]}, finish_reason: 'tool_calls'}]},
       ] : [{choices: [{delta: {content: '联合后段 $E=mc^2$ <script>window.__bad=true</script>'}, finish_reason: 'stop'}], usage: {prompt_tokens: 12000, completion_tokens: 30}}];
-      const stream = new ReadableStream({async start(controller) {await sleep(100); for (const f of frames) controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(f) + '\n\n')); await sleep(1900); controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); controller.close();}});
+      const stream = new ReadableStream({async start(controller) {await sleep(100); if (first) firstUpstreamDeltaAt = Date.now(); for (const f of frames) controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(f) + '\n\n')); await sleep(1900); controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); controller.close();}});
       return new Response(stream, {headers: {'content-type': 'text/event-stream'}});
     }});
   });
@@ -128,17 +128,25 @@ try {
     await page.locator('#messages').evaluate(el => {el.scrollTop = el.scrollHeight;});
     await page.evaluate(() => {window.__measuring = true;});
     await page.locator('.composer textarea').fill('联合测试：请读取现有记忆工具并回复。');
-    const before = requests.length; await page.locator('.composer button.send').click();
+    const before = requests.length, cpuStart = process.cpuUsage(); firstUpstreamDeltaAt = null; await page.locator('.composer button.send').click();
     await page.waitForFunction(() => !!window.__measure.firstText, {timeout: 20000});
     await page.waitForFunction(() => document.querySelector('.composer button.send')?.dataset.action === 'send', {timeout: 20000});
     const post = requests.slice(before).find(r => r.method === 'POST' && r.path.endsWith('/messages'));
     const stream = requests.slice(before).find(r => r.path.endsWith('/stream'));
     const measure = await page.evaluate(() => {window.__measuring = false; return window.__measure;});
     row.post_to_stream_ms = stream ? stream.time - post.time : null; row.stream_observation = stream ? 'opened' : 'completed_before_subscription'; row.post_to_visible_text_ms = measure.firstText - post.time;
+    const latest = (await pool.query('SELECT status,finished_at FROM generation WHERE conversation_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1', [conv.id])).rows[0];
+    pass('server generation actually completed ' + target.name + n, latest?.status === 'completed' && latest.finished_at);
+    row.post_to_generation_complete_ms = new Date(latest.finished_at).getTime() - post.time;
+    row.post_to_ui_idle_ms = Date.now() - post.time;
+    row.post_to_mock_first_delta_ms = firstUpstreamDeltaAt - post.time;
+    row.backend_node_rss_bytes = process.memoryUsage().rss;
+    const cpu = process.cpuUsage(cpuStart); row.backend_node_cpu_ms = (cpu.user + cpu.system) / 1000;
     row.pre_stream_history_reads = requests.slice(before).filter(r => r.time < (stream?.time ?? measure.firstText) && r.method === 'GET' && r.path.endsWith('/messages')).length;
     row.frame_gap_max_ms = Math.max(0, ...measure.gaps); row.frames_over_50ms = measure.gaps.filter(n => n > 50).length; row.long_tasks = measure.longTasks;
     pass('model still sees first history despite frontend pagination ' + target.name + n, JSON.stringify(sentModelInput).includes('虚构历史消息 #1'));
     pass('multiple assistant segments and final math survive ' + target.name + n, await page.locator('.message-text').filter({hasText: '联合首字'}).count() === 1 && await page.locator('.message-text').filter({hasText: '联合后段'}).count() === 1);
+    if (target.name !== 'memory16') pass('completion really typesets both math segments ' + target.name + n, await page.locator('.message-text .katex').count() >= 2);
     pass('sanitizer preserved ' + target.name + n, !await page.evaluate(() => window.__bad) && await page.locator('.message-text script').count() === 0);
     if (target.name !== 'memory16') pass('zero blocking history reads before stream ' + target.name + n, row.pre_stream_history_reads === 0);
     pass('no browser exception ' + target.name + n, errors.length === 0);
@@ -168,7 +176,7 @@ try {
     await ctx.close();
   }
   const percentile = (xs, p) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * p) - 1];
-  report.summary = targets.map(t => ({target: t.name, samples: report.samples.filter(x => x.target === t.name).length, metrics: Object.fromEntries(['boot_ms', 'post_to_stream_ms', 'post_to_visible_text_ms', 'boot_message_requests', 'initial_articles', 'frame_gap_max_ms', 'frames_over_50ms'].map(key => {const values = report.samples.filter(x => x.target === t.name).map(x => x[key]).filter(Number.isFinite); return [key, {observed: values.length, p50: values.length ? percentile(values, .5) : null, p95: values.length ? percentile(values, .95) : null}];}))}));
+  report.summary = targets.map(t => ({target: t.name, samples: report.samples.filter(x => x.target === t.name).length, metrics: Object.fromEntries(['boot_ms', 'post_to_stream_ms', 'post_to_visible_text_ms', 'post_to_generation_complete_ms', 'post_to_ui_idle_ms', 'post_to_mock_first_delta_ms', 'backend_node_rss_bytes', 'backend_node_cpu_ms', 'boot_message_requests', 'initial_articles', 'frame_gap_max_ms', 'frames_over_50ms'].map(key => {const values = report.samples.filter(x => x.target === t.name).map(x => x[key]).filter(Number.isFinite); return [key, {observed: values.length, p50: values.length ? percentile(values, .5) : null, p95: values.length ? percentile(values, .95) : null}];}))}));
   await writeFile(out + '/comparison.json', JSON.stringify(report, null, 2) + '\n');
 } finally {
   await browser?.close(); for (const server of servers) {server.closeAllConnections(); await new Promise(r => server.close(r));}

@@ -92,6 +92,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser/memory-vector.browser.mjs && node tests/browser/memory-relations.browser.mjs && node tests/browser/memory-checkup.browser.mjs
       - run: node ui/diary/browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node --test ui/diary/cache.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/preferences.test.mjs
+      - name: Reading notes and voice bubbles use the same incremental chat frontend
+        run: node tests/browser/reading-notes.browser.mjs && node tests/browser/tts.browser.mjs
       - name: Same-backend three-tree comparison (fictional data; no real models)
         run: |
           git worktree add --detach /tmp/yanlan-unified-memory16 09a737d6aee8772acef6128a880ffb767330c5d0
