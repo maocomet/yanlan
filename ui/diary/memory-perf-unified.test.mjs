@@ -37,3 +37,18 @@ test('private clear cancels queued stream paints and clears cached settings with
   vm.runInNewContext(source.slice(start, end) + '\nglobalThis.clear=privateClear', context); context.clear();
   assert.equal(cancelled, 9); assert.equal(context.pendingStreamPaints.size, 0); assert.equal(context.cachedFunctionModels, null); assert.equal(cleared, 1); assert.equal(context.authenticated, false);
 });
+
+test('last-turn menus bind once to surviving paginated nodes and cannot edit a different last message', async () => {
+  const context = {window: {}, setTimeout, clearTimeout};
+  vm.runInNewContext(await readFile(new URL('./last-turn.js', import.meta.url), 'utf8'), context);
+  const listeners = {}, article = {dataset: {message: 'latest'}, addEventListener(name, fn) {(listeners[name] ??= []).push(fn);}};
+  const root = {querySelectorAll: selector => selector === 'article.message.user' ? [article] : []};
+  let shown = 0, current = {cid: 'cid', turn: {message_id: 'latest'}};
+  const ui = new context.window.YanlanLastTurnUI({current: () => current, ui: {showSheet() {shown++;}}});
+  const turn = {supported: true, message_id: 'latest', versions: []};
+  ui.bind(root, turn, 'cid'); ui.bind(root, turn, 'cid');
+  assert.equal(listeners.contextmenu.length, 1);
+  listeners.contextmenu[0]({preventDefault() {}, stopPropagation() {}}); assert.equal(shown, 1);
+  current = {cid: 'cid', turn: {message_id: 'newer'}};
+  listeners.contextmenu[0]({preventDefault() {throw Error('old message should keep its native menu');}}); assert.equal(shown, 1);
+});

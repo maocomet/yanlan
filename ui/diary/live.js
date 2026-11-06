@@ -1840,6 +1840,16 @@
       if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
+      // The server's last-turn CAS state is still authoritative. Refresh only
+      // this small DTO in parallel; never block the SSE handshake on history.
+      if (state.partners.find(p => p.id === c?.partner)?._runtime?.runtime_type !== "external") {
+        void api("/conversations/" + enc(cid) + "/last-turn").then(turn => {
+          if (epoch !== sessionEpoch || flows.get(cid) !== flow || flow._finishing || turn.message_id !== current.message.id) return;
+          turns.set(cid, turn);
+          if (ui.route().page === "chat" && ui.route().cid === cid)
+            lastTurnUI?.bind(document.querySelector("#app"), turn, cid);
+        }).catch(report);
+      }
       attempts.delete(cid);
       saveAttempt();
       if (ui.route().cid === cid) {

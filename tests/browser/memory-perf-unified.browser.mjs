@@ -157,8 +157,8 @@ try {
       }, {provider: provider.id, agent});
       pass('actual saved function-model changes reach partner without reload', changed.enabled && changed.disabled && changed.todos === 3);
       const soft = await new ConversationRepository(db).create({agentId: agent, title: '虚构软删除空页'});
-      await pool.query(`INSERT INTO message(id,conversation_id,conversation_seq,author_kind,role,content,status,deleted_at)
-        SELECT $1||'-soft-'||n,$2,n,'user','user','虚构空页 #'||n,'complete',CASE WHEN n>70 THEN now() ELSE NULL END FROM generate_series(1,120)n`, [base, soft.id]);
+      await pool.query(`INSERT INTO message(id,conversation_id,conversation_seq,author_kind,role,content,status,created_at,deleted_at)
+        SELECT $1||'-soft-'||n,$2,n,'user','user','虚构空页 #'||n,'complete',now(),CASE WHEN n>70 THEN now() ELSE NULL END FROM generate_series(1,120)n`, [base, soft.id]);
       await page.evaluate(event => window.YanlanDiaryLive.nativeOpenNotification(event), {conversation_id: soft.id, agent_id: agent});
       await page.waitForFunction(cid => window.YanlanDiaryLive.state.conversations.find(c => c.id === cid)?.messages.length === 50, soft.id);
       pass('real soft-deleted latest page advances to older visible messages', await page.locator('article.message').last().innerText().then(t => t.includes('虚构空页 #70')));

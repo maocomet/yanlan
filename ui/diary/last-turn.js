@@ -6,6 +6,7 @@
       this.edits = new Map();
       this.busy = new Set();
       this.attempts = new Map();
+      this.boundArticles = new WeakSet();
     }
     clear() {
       this.edits.clear();
@@ -20,7 +21,11 @@
       );
       if (article) {
         article.tabIndex = 0;
+        if (!this.boundArticles.has(article)) {
+        this.boundArticles.add(article);
         const menu = (e) => {
+          const current = this.host.current();
+          if (current.cid !== cid || current.turn?.message_id !== article.dataset.message) return;
           if (e) {
             e.preventDefault();
             e.stopPropagation();
@@ -66,6 +71,7 @@
         ["pointerup", "pointercancel", "pointerleave"].forEach((e) =>
           article.addEventListener(e, cancel),
         );
+        }
         if (this.edits.has(cid)) this.paintEditor(article, turn, cid);
       }
       const versions = turn.versions || [],
