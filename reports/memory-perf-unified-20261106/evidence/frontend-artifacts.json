@@ -1,0 +1,24 @@
+[
+  {
+    "unit": "yanlan-paper-ui-review.service",
+    "entry_candidates": 1,
+    "entry_sha256": "c658daac7a6ec8388090182d914a04512015c778856eefd9b3257ba27e7521db",
+    "readable_entry": true,
+    "fixed_listen_configuration_present": false,
+    "proxy_configuration_present": true,
+    "matches_historical_primary_role": false,
+    "matches_historical_backup_role": false,
+    "proxy_matches_historical_backend": true
+  },
+  {
+    "unit": "yanlan-diary-connected.service",
+    "entry_candidates": 1,
+    "entry_sha256": "cb531964e4d818b8f224b365936641fdc1f046aaa0f5739f4ec838c55abcd420",
+    "readable_entry": true,
+    "fixed_listen_configuration_present": true,
+    "proxy_configuration_present": true,
+    "matches_historical_primary_role": false,
+    "matches_historical_backup_role": true,
+    "proxy_matches_historical_backend": true
+  }
+]

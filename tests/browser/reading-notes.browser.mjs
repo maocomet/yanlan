@@ -45,8 +45,12 @@ try{
  const mark=page.locator('.reading-mark[data-notes]').first();await mark.click();const overlay=page.getByRole('dialog',{name:'批注',exact:true});await overlay.waitFor();
  pass('only selected text opens quote and author comment',await overlay.locator('blockquote').innerText()===Array.from(paragraph.text).slice(0,5).join('')&&await overlay.locator('.reading-note-card p').innerText()==='虚构批注，点击选中的文字才能看到'&&await overlay.locator('.reading-note-author .avatar').count()===1);
  const folder='/tmp/yanlan-reading-notes-screenshots';await mkdir(folder,{recursive:true});
- for(const width of [360,390,430,1024]){await page.setViewportSize({width,height:844});await page.waitForTimeout(100);pass('annotation bubbles fit '+width,await overlay.evaluate(el=>[...el.querySelectorAll('blockquote,article')].every(n=>{const r=n.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.width>=200;})&&el.scrollWidth<=innerWidth));await page.screenshot({path:folder+'/note-'+width+'.png'});}
- await page.setViewportSize({width:390,height:844});await page.mouse.click(5,600);await overlay.waitFor({state:'detached'});pass('tap outside bubbles returns to reading without opening chat',!await root.evaluate(el=>el.classList.contains('chrome-open')));
+ // A viewport acknowledgement precedes ResizeObserver's next-frame pagination.
+ // Wait for the real column geometry before tapping the resized page; otherwise
+ // a center tap can still be classified with the previous desktop stride.
+ const resize = async width => {await page.setViewportSize({width,height:844});await page.waitForFunction(()=>{const stage=document.querySelector('.reading-pages'),text=document.querySelector('.reading-text');return stage&&text&&Math.abs(parseFloat(text.style.columnWidth)-Math.max(1,stage.clientWidth-48))<1;});};
+ for(const width of [360,390,430,1024]){await resize(width);pass('annotation bubbles fit '+width,await overlay.evaluate(el=>[...el.querySelectorAll('blockquote,article')].every(n=>{const r=n.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.width>=200;})&&el.scrollWidth<=innerWidth));await page.screenshot({path:folder+'/note-'+width+'.png'});}
+ await resize(390);await page.mouse.click(5,600);await overlay.waitFor({state:'detached'});pass('tap outside bubbles returns to reading without opening chat',!await root.evaluate(el=>el.classList.contains('chrome-open')));
  // A center tap on ordinary text opens discussion, not annotation detail.
  await page.mouse.click(195,600);await page.waitForFunction(()=>document.querySelector('.reading-reader').classList.contains('chrome-open'));pass('ordinary center tap still opens discussion',await page.locator('.reading-note-overlay').count()===0);
  await page.mouse.dblclick(195,600);await page.waitForFunction(()=>!document.querySelector('.reading-reader').classList.contains('chrome-open'));

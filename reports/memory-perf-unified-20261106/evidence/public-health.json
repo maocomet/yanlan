@@ -1,0 +1,41 @@
+{
+  "curl": [
+    {
+      "host": "miao.maomao.im",
+      "path": "/healthz",
+      "http_status": 200,
+      "total_ms": 189,
+      "resource_sha": [],
+      "curl_exit": 0
+    },
+    {
+      "host": "miao.maomao.im",
+      "path": "/connection-check-v2",
+      "http_status": 200,
+      "total_ms": 320,
+      "resource_sha": [
+        "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+      ],
+      "curl_exit": 0
+    },
+    {
+      "host": "yanlan.maomao.im",
+      "path": "/healthz",
+      "http_status": 200,
+      "total_ms": 275,
+      "resource_sha": [],
+      "curl_exit": 0
+    },
+    {
+      "host": "yanlan.maomao.im",
+      "path": "/connection-check-v2",
+      "http_status": 200,
+      "total_ms": 266,
+      "resource_sha": [
+        "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+      ],
+      "curl_exit": 0
+    }
+  ],
+  "python_urllib_attempt": "HTTP errors from this client; curl actual statuses recorded separately; not proof of user access"
+}

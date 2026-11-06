@@ -1,0 +1,61 @@
+{
+  "scope": "existing authorized Cloudflare token; GET metadata only",
+  "requests": [
+    {
+      "resource": "zones",
+      "status": 200,
+      "success": true
+    },
+    {
+      "resource": "zones",
+      "status": 200,
+      "success": true
+    },
+    {
+      "resource": "accounts",
+      "status": 200,
+      "success": true
+    },
+    {
+      "resource": "zones",
+      "status": 200,
+      "success": true
+    },
+    {
+      "resource": "accounts",
+      "status": 200,
+      "success": true
+    }
+  ],
+  "managed_ingress": {
+    "two_hosts_present": true,
+    "same_target": true,
+    "matching_frontend_units": [],
+    "listener_pid_matches": {
+      "yanlan-paper-ui-review.service": false,
+      "yanlan-diary-connected.service": false,
+      "yanlan-v03-preview.service": false
+    },
+    "listener_present": true
+  },
+  "dns": [
+    {
+      "host": "miao.maomao.im",
+      "records": [
+        {
+          "type": "CNAME",
+          "proxied": true
+        }
+      ]
+    },
+    {
+      "host": "yanlan.maomao.im",
+      "records": [
+        {
+          "type": "CNAME",
+          "proxied": true
+        }
+      ]
+    }
+  ]
+}

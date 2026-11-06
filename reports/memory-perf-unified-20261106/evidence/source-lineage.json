@@ -1,0 +1,27 @@
+{
+  "runtime_tree_roots": [
+    "src",
+    "drizzle",
+    "ui",
+    "prototypes",
+    "apps/android-client"
+  ],
+  "protected_tree_signature_7f56019": "bd6906e45be3945c631bcc96d58b256fd27dcf4e71fdd535624f87186f396119",
+  "protected_tree_signature_current": "bd6906e45be3945c631bcc96d58b256fd27dcf4e71fdd535624f87186f396119",
+  "same_source_for_local_and_ci": true,
+  "unchanged_backend_sql_android_since_pr16": true,
+  "production_versions": {
+    "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd": {
+      "ancestor_of_candidate": true,
+      "changed_file_count": 191
+    },
+    "3e7bb54a32c2d617c94c9205cf7a6974734a24cb": {
+      "ancestor_of_candidate": true,
+      "changed_file_count": 866
+    },
+    "7a9088b4137334951a1e52a411d32d0115d2009c": {
+      "ancestor_of_candidate": true,
+      "changed_file_count": 345
+    }
+  }
+}
