@@ -1,0 +1,100 @@
+{
+  "units": [
+    {
+      "unit": "yanlan-paper-ui-review.service",
+      "os_user": "codexdev",
+      "state": "active",
+      "sub_state": "running",
+      "exec_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+      "cwd_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+      "process_cmdline_readable": false,
+      "memory_current_bytes": "38154240",
+      "memory_peak_bytes": "101789696",
+      "cpu_usage_ns": "362997668000"
+    },
+    {
+      "unit": "yanlan-diary-connected.service",
+      "os_user": "codexdev",
+      "state": "active",
+      "sub_state": "running",
+      "exec_sha": "3e7bb54a32c2d617c94c9205cf7a6974734a24cb",
+      "cwd_sha": "3e7bb54a32c2d617c94c9205cf7a6974734a24cb",
+      "process_cmdline_readable": false,
+      "memory_current_bytes": "7913472",
+      "memory_peak_bytes": "21442560",
+      "cpu_usage_ns": "137704751000"
+    },
+    {
+      "unit": "yanlan-v03-preview.service",
+      "os_user": "yanlan-v03",
+      "state": "active",
+      "sub_state": "running",
+      "exec_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+      "cwd_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+      "process_cmdline_readable": false,
+      "memory_current_bytes": "89473024",
+      "memory_peak_bytes": "390770688",
+      "cpu_usage_ns": "18210215295000"
+    },
+    {
+      "unit": "yanlan-v03-worker-preview.service",
+      "os_user": "yanlan-v03-cc",
+      "state": "active",
+      "sub_state": "running",
+      "exec_sha": "7a9088b4137334951a1e52a411d32d0115d2009c",
+      "cwd_sha": "7a9088b4137334951a1e52a411d32d0115d2009c",
+      "process_cmdline_readable": false,
+      "memory_current_bytes": "41476096",
+      "memory_peak_bytes": "670425088",
+      "cpu_usage_ns": "1900059737000"
+    },
+    {
+      "unit": "cloudflared-yanlan-cc-staging.service",
+      "os_user": "cloudflared-yanlan",
+      "state": "active",
+      "sub_state": "running",
+      "exec_sha": null,
+      "cwd_sha": null,
+      "process_cmdline_readable": false,
+      "memory_current_bytes": "18571264",
+      "memory_peak_bytes": "36937728",
+      "cpu_usage_ns": "4453327325000"
+    }
+  ],
+  "routing": {
+    "config_discovered": true,
+    "readable": false,
+    "source": "Cloudflare authorized remote-managed GET; see cloudflare-readonly.json",
+    "direct_pid_to_socket_owner": "not visible; no claim of a negative match"
+  },
+  "volumes": [
+    {
+      "scope": "workspace",
+      "available_gib": 22.1
+    },
+    {
+      "scope": "deployment",
+      "available_gib": 22.1
+    },
+    {
+      "scope": "persistent",
+      "available_gib": 22.1
+    }
+  ],
+  "production_database_catalog": "not_accessed; credentials/config not retrieved",
+  "private_paths_ports_and_credentials": "omitted",
+  "database_configuration_access": [
+    {
+      "unit": "yanlan-v03-preview.service",
+      "configured_env_file_count": 2,
+      "readable_env_files": 0,
+      "contents_read": false
+    },
+    {
+      "unit": "yanlan-v03-worker-preview.service",
+      "configured_env_file_count": 3,
+      "readable_env_files": 0,
+      "contents_read": false
+    }
+  ]
+}

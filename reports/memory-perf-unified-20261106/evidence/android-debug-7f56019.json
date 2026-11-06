@@ -1,0 +1,28 @@
+{
+  "build_sha": "7f56019fd55908737d59b6666fc2b867ffa946c5",
+  "ci_url": "https://github.com/maocomet/yanlan/actions/runs/42244285328",
+  "tasks": [
+    "testDevelopmentDebugUnitTest",
+    "assembleDevelopmentDebug",
+    "lintDevelopmentDebug"
+  ],
+  "result": "BUILD SUCCESSFUL",
+  "asset_count": 510,
+  "node_tests": 8,
+  "python_tests": 6,
+  "application_id": "im.maomao.yanlan.debug",
+  "version_code": 3,
+  "version_name": "0.4.0-debug.3",
+  "signer_certificate_sha256": "b4c479ec734b0d6639cb3ddb174fba27dd34d51bb5a08495cffa2b3014a5cf7c",
+  "apk_sha256": "31ffd49ff7ec0600aeaa4e1376d89cd9279719a20dab290d967c0f59901d9c89",
+  "official_verification": [
+    "apksigner verify --print-certs",
+    "aapt dump badging",
+    "sha256sum"
+  ],
+  "preview_identity_used": false,
+  "published": false,
+  "physical_device_tested": false,
+  "firebase_or_real_push_tested": false,
+  "warning": "Ephemeral development debug signing; cannot cover-install Preview. No APK distribution. CI action Node20 deprecation and flatDir warnings retained."
+}

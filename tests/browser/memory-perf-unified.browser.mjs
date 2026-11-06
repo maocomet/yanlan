@@ -123,6 +123,7 @@ try {
       while (await page.locator('[data-action=load-older]').count()) {const count = await page.locator('article.message').count(); await page.locator('[data-action=load-older]').evaluate(button => button.click()); await page.waitForFunction(old => document.querySelectorAll('article.message').length > old, count);}
     }
     pass('all 320 historical messages remain readable ' + target.name + n, await page.locator('article.message').count() === 320);
+    pass('historical message IDs remain unique and in causal order ' + target.name + n, JSON.stringify(await page.locator('article.message').evaluateAll(nodes => nodes.map(n => n.dataset.message))) === JSON.stringify(Array.from({length: 320}, (_, i) => base + '-m-' + (i + 1))));
     row.anchor_shift_px = anchorShift;
     if (target.name === 'unified') pass('older prepend preserves visual anchor ' + n, anchorShift < 2);
     await page.locator('#messages').evaluate(el => {el.scrollTop = el.scrollHeight;});
@@ -144,7 +145,7 @@ try {
     const cpu = process.cpuUsage(cpuStart); row.backend_node_cpu_ms = (cpu.user + cpu.system) / 1000;
     row.pre_stream_history_reads = requests.slice(before).filter(r => r.time < (stream?.time ?? measure.firstText) && r.method === 'GET' && r.path.endsWith('/messages')).length;
     row.frame_gap_max_ms = Math.max(0, ...measure.gaps); row.frames_over_50ms = measure.gaps.filter(n => n > 50).length; row.long_tasks = measure.longTasks;
-    pass('model still sees first history despite frontend pagination ' + target.name + n, JSON.stringify(sentModelInput).includes('虚构历史消息 #1'));
+    pass('model still sees first history despite frontend pagination ' + target.name + n, /虚构历史消息 #1(?!\d)/.test(JSON.stringify(sentModelInput)));
     pass('multiple assistant segments and final math survive ' + target.name + n, await page.locator('.message-text').filter({hasText: '联合首字'}).count() === 1 && await page.locator('.message-text').filter({hasText: '联合后段'}).count() === 1);
     if (target.name !== 'memory16') pass('completion really typesets both math segments ' + target.name + n, await page.locator('.message-text .katex').count() >= 2);
     pass('sanitizer preserved ' + target.name + n, !await page.evaluate(() => window.__bad) && await page.locator('.message-text script').count() === 0);
