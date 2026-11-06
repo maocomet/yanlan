@@ -19,5 +19,6 @@ jobs:
         with: {python-version: '3.12'}
       - run: python3 -m py_compile ops/v03/memory-v2-release-preflight.py tests/memory-release-preflight-test.py
       - run: python3 tests/memory-release-preflight-test.py -v
+      - run: python3 tests/memory-private-backup-test.py -v && python3 tests/memory-release-sql-test.py -v && python3 tests/memory-local-auth-test.py -v && python3 tests/memory-safe-release-test.py -v
       # Fictional fixtures only. No SSH, deployment environment, DB credentials,
       # production probe, signing, APK build, backup or service operations in CI.

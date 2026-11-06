@@ -1,6 +1,6 @@
 import {chromium} from '../../../node_modules/playwright-core/index.mjs';
 import http from 'node:http';import fs from 'node:fs/promises';import path from 'node:path';import assert from 'node:assert/strict';
-const www=path.resolve('apps/android-client/www');const server=http.createServer(async(req,res)=>{try{const p=new URL(req.url,'http://localhost').pathname;const file=path.join(www,p==='/'?'index.html':p);if(!file.startsWith(www+'/'))throw Error();const data=await fs.readFile(file);res.setHeader('Content-Type',p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.woff2')?'font/woff2':'text/html');res.end(data);}catch{res.statusCode=404;res.end();}});
+const www=path.resolve(process.env.ANDROID_TEST_WWW||'apps/android-client/www');const server=http.createServer(async(req,res)=>{try{const p=new URL(req.url,'http://localhost').pathname;const file=path.join(www,p==='/'?'index.html':p);if(!file.startsWith(www+'/'))throw Error();const data=await fs.readFile(file);res.setHeader('Content-Type',p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.woff2')?'font/woff2':'text/html');res.end(data);}catch{res.statusCode=404;res.end();}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin=`http://127.0.0.1:${server.address().port}`;
 const browser=await chromium.launch({headless:true});
 try{

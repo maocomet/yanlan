@@ -614,6 +614,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       testHooks: opts.attachmentMutationTestHooks,
     });
     app.addHook('onReady', async () => {
+      if(config.readOnlyMode)return;
       const recovered = await attachmentService.reconcilePending();
       if (recovered.published + recovered.deleted + recovered.failed + recovered.expiredTemps > 0) {
         app.log.info({ recovered }, 'attachment recovery completed');
@@ -634,7 +635,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccSessionBindingRepo,
     });
     const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false'}):undefined;
-    if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test')voice.start();app.addHook('onClose',()=>voice.close());}
+    if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test'&&!config.readOnlyMode)voice.start();app.addHook('onClose',()=>voice.close());}
     registerMessageRoutes(app, {
       voice,
       conversationRepo,

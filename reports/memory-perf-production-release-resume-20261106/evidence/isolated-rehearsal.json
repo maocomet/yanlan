@@ -1,0 +1,28 @@
+{
+  "fixture": "new isolated PG16, synthetic data only",
+  "checks": [
+    "injected activation failure rolls back roles, extension, all four migrations and permissions; existing app writer stays usable",
+    "exact production 0036 prefix -> 0037\u20130040 + pgvector 0.8.7 + grants/trigger activation committed atomically",
+    "transactional cutover gate blocks generation insertion before dispatch with 55000; removed without changing rows",
+    "actual independent role connections: reader cannot write; worker only checkup state; neither can assume app or mutate authoritative memory",
+    "scoped local peer map authenticates only intended DB roles; unrelated identity denied; original HBA/ident restored without restart",
+    "real concurrent writer, failed permission activation, 42501 window and compatible re-upgrade rehearsal",
+    "relations migration and superseded compatibility",
+    "checkup restricted roles, dump/restore and feature-off compatibility",
+    "all-table fictional dump/restore, CAS, append epochs, relations, todo privacy and data-preserving re-upgrade",
+    "production-mode compatible read-only fallback has no attachment recovery or TTS scheduler; new-data preserving re-upgrade",
+    "actual compiled entrypoint cutover normal -> compatible read-only -> normal, login/CAS/data/defaults preserved using restricted app role"
+  ],
+  "production_database_accessed": false,
+  "paid_requests": 0,
+  "pgvector_version": "0.8.7",
+  "source_file_hashes": {
+    "ops/v03/rehearse-memory-v2-release.py": "16e0c572d877b23a600236bc229440df799771f8be7d2ad2f57dd4928596f4ae",
+    "ops/v03/memory-v2-release-sql.py": "ecd69862183c61d9975f96b41761483f2bc5d8be978213ba063ebd7878db5d2b",
+    "ops/v03/memory-v2-write-gate.py": "381db5aae2d1d08cf555972758531f04255ec668ba8e13a31c053e9521a74c48",
+    "ops/v03/memory-v2-local-auth.py": "69ec476ec3e7c1e3ced78585eaec1e90d1c1e63943f80e819d73384a3fe26334",
+    "ops/v03/memory-v2-safe-release.py": "c79f4e4b6e23016ffad7d291abed37ea1ce5e3cf2a160e77f233faab65d56b83",
+    "tests/memory-release-process.mjs": "6ae7b754af735fe0ba6cabc05e9806af0d3e5a7d007242939e0263b0a4abb4cb",
+    "src/server/app.ts": "80afce95be37c0648a6b1fc99ec662dbdfa38e8b9e02df131c486aabff9191f4"
+  }
+}
