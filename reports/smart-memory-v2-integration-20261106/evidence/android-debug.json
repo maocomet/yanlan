@@ -58,5 +58,7 @@
   "python_tests": 6,
   "physical_device": "not tested",
   "real_fcm": "not tested",
-  "preview_signing": "untouched"
+  "preview_signing": "untouched",
+  "local_build_source_commit": "687ac31790b1344c6735e001848671f0c57ad9ce",
+  "candidate_source_difference": "Later integration commits change tests, CI and reports only; final HEAD CI rebuilds and verifies its own Debug APK, whose checksum is in its job log. This local checksum is not a Preview release checksum."
 }

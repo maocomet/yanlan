@@ -26,7 +26,7 @@
 | 真实前端/API/PG | 模型/授权25、关系38、待办37；360/390/430/1024、触摸/键盘/焦点/Esc、稳定点、搜索/密集列表、海洋、湖泊审批、CAS/断网、失效正文屏蔽 | PASS；Chromium触控模拟，非手机/屏幕阅读器 |
 | 原聊天与设置前端 | diary/browser、resource-navigation，cache/diagnostics-hooks/preferences | PASS，聊天174检查、资源导航、Web单元3项；evidence/web-tests.json。mock HTTP，不使用真实聊天 |
 | Android本地包 | 510资源、本地离线启动/已缓存聊天草稿/恢复、SSE握手/失败、私有待办缓存排除、锁定清UI、通知设置/路由/前台抑制mock | PASS；原生桥mock，不证明真机网络/推送 |
-| Android Debug | Java21/SDK36，DevelopmentDebug unit/assemble/lint；JVM16、Node8、Python6，官方apksigner/aapt/SHA | PASS；21项Lint warning、0 error，详见android-debug.json；不是Preview签名或升级测试 |
+| Android Debug | Java21/SDK36，DevelopmentDebug unit/assemble/lint；JVM16、Node8、Python6，官方apksigner/aapt/SHA | PASS；21项Lint warning、0 error，详见android-debug.json；不是Preview签名或升级测试；JSON为本机687ac31业务基线调试包，最终HEAD CI另构建并在日志验证自己的SHA/签名，不把两份文件哈希混用 |
 | 生产只读 | 公开health200/资源SHA、本机3个运行单元元数据及workspace可用空间；CC连接别名缺失 | 部分通过，**入口映射/前端版本差异/DB/角色/备份容量与恢复未验证，阻断发布** |
 | 真实模型/外发/手机 | 未调用、未读取真实私人数据 | 未验证，等待独立授权及真机人工验收 |
 

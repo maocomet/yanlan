@@ -108,6 +108,13 @@ jobs:
       - name: No Preview or production signing; development Debug only
         working-directory: apps/android-client/android
         run: ./gradlew :app:testDevelopmentDebugUnitTest :app:assembleDevelopmentDebug :app:lintDevelopmentDebug --no-daemon --max-workers=2
+      - name: Verify this HEAD's debug identity and checksum without publishing an APK
+        run: |
+          apk=apps/android-client/android/app/build/outputs/apk/development/debug/app-development-debug.apk
+          git rev-parse HEAD
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | sed -n '1p'
+          sha256sum "$apk"
       - run: npx playwright install --with-deps chromium
       - run: node apps/android-client/test/offline-browser.mjs && node apps/android-client/test/notifications-browser.mjs
       # No APK publishing, artifact quota consumption, signing environment or deployment secrets.
