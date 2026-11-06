@@ -14,7 +14,7 @@ import {createDb} from '../../dist/db/db.js';
 import {buildApp} from '../../dist/server/app.js';
 import {loadConfig} from '../../dist/config/load.js';
 import {InMemorySecretStore} from '../../dist/secret/SecretStore.js';
-import {ActorRepository, AgentProfileRepository, ConversationRepository, RuntimeConfigRepository, UserAccountRepository, DeviceSessionRepository, ProviderConnectionRepository, AttachmentAssetRepository, MessageAttachmentRepository} from '../../dist/repository/index.js';
+import {ActorRepository, AgentProfileRepository, ConversationRepository, RuntimeConfigRepository, UserAccountRepository, DeviceSessionRepository, ProviderConnectionRepository, ProviderModelRepository, AttachmentAssetRepository, MessageAttachmentRepository} from '../../dist/repository/index.js';
 import {DeviceSessionService} from '../../dist/auth/device-session.js';
 import {ManagedMemoryService} from '../../dist/managed-memory/service.js';
 import {RuntimeRegistry} from '../../dist/runtime/registry.js';
@@ -74,6 +74,7 @@ try {
     const user = await new UserAccountRepository(db).create({username: 'fictional-unified-owner', passwordHash: 'unused'});
     const session = await new DeviceSessionService(new DeviceSessionRepository(db)).issue(user.id, {});
     const provider = await new ProviderConnectionRepository(db).create({provider: 'openai-compatible', name: '虚构模型', baseUrl: 'https://fictional.example/v1', keyRef: 'fixture', apiKeyCiphertext: Buffer.from('fixture')});
+    await new ProviderModelRepository(db).upsertMany(provider.id, [{modelId: 'fictional-chat', supportsStreaming: true, contextLength: 131072}], new Date());
     let agent, runtime;
     for (let i = 0; i < 4; i++) {
       const a = await new ActorRepository(db).create({slug: 'fictional-unified-' + i, name: '虚构伙伴' + i});
@@ -111,13 +112,15 @@ try {
     let anchorShift = null;
     if (target.name !== 'memory16') {
       pass('first screen is 50, not all history ' + target.name + n, row.initial_articles === 50 && row.boot_message_requests === 1);
-      await page.locator('#messages').evaluate(el => {el.scrollTop = 0;});
+      // Keep the viewport away from the <=40px auto-fetch threshold. DOM click
+      // measures prepend itself, excluding Playwright's scroll-into-view side effect.
+      await page.locator('#messages').evaluate(el => {el.scrollTop = 300;});
       const anchor = base + '-m-281'; await page.locator(`[data-message="${anchor}"]`).evaluate(el => {window.__anchor = el; window.__anchorY = el.getBoundingClientRect().y;});
-      await page.locator('[data-action=load-older]').click(); await page.waitForFunction(() => document.querySelectorAll('article.message').length === 100);
+      await page.locator('[data-action=load-older]').evaluate(button => button.click()); await page.waitForFunction(() => document.querySelectorAll('article.message').length === 100);
       await page.locator('#messages img').evaluateAll(images => Promise.all(images.map(i => i.decode().catch(() => {}))));
       anchorShift = await page.evaluate(() => Math.abs(window.__anchor.getBoundingClientRect().y - window.__anchorY));
       pass('older prepend keeps existing image nodes ' + target.name + n, await page.locator(`[data-message="${base}-m-319"] img`).count() === 1 && await page.locator(`[data-message="${base}-m-251"] img`).count() === 1);
-      while (await page.locator('[data-action=load-older]').count()) {const count = await page.locator('article.message').count(); await page.locator('[data-action=load-older]').click(); await page.waitForFunction(old => document.querySelectorAll('article.message').length > old, count);}
+      while (await page.locator('[data-action=load-older]').count()) {const count = await page.locator('article.message').count(); await page.locator('[data-action=load-older]').evaluate(button => button.click()); await page.waitForFunction(old => document.querySelectorAll('article.message').length > old, count);}
     }
     pass('all 320 historical messages remain readable ' + target.name + n, await page.locator('article.message').count() === 320);
     row.anchor_shift_px = anchorShift;
@@ -140,7 +143,29 @@ try {
     if (target.name !== 'memory16') pass('zero blocking history reads before stream ' + target.name + n, row.pre_stream_history_reads === 0);
     pass('no browser exception ' + target.name + n, errors.length === 0);
     if (target.name === 'unified' && n === 0) {await page.screenshot({path: out + '/chat-390.png'}); for (const width of [360, 430, 1024]) {await page.setViewportSize({width, height: 844}); pass('no horizontal overflow ' + width, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await page.screenshot({path: out + '/chat-' + width + '.png'});}}
-    report.samples.push(row); console.log(JSON.stringify(row)); await ctx.close();
+    report.samples.push(row); console.log(JSON.stringify(row));
+    if (target.name === 'unified' && n === 0) {
+      // Actual browser API adapter + real saved configuration, not a copied cache function.
+      const changed = await page.evaluate(async ({provider, agent}) => {
+        const live = window.YanlanDiaryLive; let settings = await live.api('/function-models');
+        settings = await live.api('/function-models', {method: 'PUT', body: {selection: {connection_id: provider, model: 'fictional-chat'}, version: settings.version}});
+        await live.beforeNavigate('local-tools', {pid: agent});
+        const enabled = live.state.partners.find(p => p.id === agent)._toolboxReady;
+        await live.api('/function-models', {method: 'PUT', body: {selection: null, version: settings.version}});
+        await live.beforeNavigate('local-tools', {pid: agent});
+        return {enabled, disabled: !live.state.partners.find(p => p.id === agent)._toolboxReady, todos: live.state.partners.find(p => p.id === agent)._catalog.filter(t => ['list_memory_todos','get_memory_todo','resolve_memory_todo'].includes(t.name)).length};
+      }, {provider: provider.id, agent});
+      pass('actual saved function-model changes reach partner without reload', changed.enabled && changed.disabled && changed.todos === 3);
+      const soft = await new ConversationRepository(db).create({agentId: agent, title: '虚构软删除空页'});
+      await pool.query(`INSERT INTO message(id,conversation_id,conversation_seq,author_kind,role,content,status,deleted_at)
+        SELECT $1||'-soft-'||n,$2,n,'user','user','虚构空页 #'||n,'complete',CASE WHEN n>70 THEN now() ELSE NULL END FROM generate_series(1,120)n`, [base, soft.id]);
+      await page.evaluate(event => window.YanlanDiaryLive.nativeOpenNotification(event), {conversation_id: soft.id, agent_id: agent});
+      await page.waitForFunction(cid => window.YanlanDiaryLive.state.conversations.find(c => c.id === cid)?.messages.length === 50, soft.id);
+      pass('real soft-deleted latest page advances to older visible messages', await page.locator('article.message').last().innerText().then(t => t.includes('虚构空页 #70')));
+      await page.evaluate(cid => window.YanlanDiaryLive.loadOlderMessages(cid), soft.id);
+      pass('soft-delete pagination keeps all visible messages once', await page.locator('article.message').count() === 70 && await page.locator('article.message').first().innerText().then(t => t.includes('虚构空页 #1')));
+    }
+    await ctx.close();
   }
   const percentile = (xs, p) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * p) - 1];
   report.summary = targets.map(t => ({target: t.name, samples: report.samples.filter(x => x.target === t.name).length, metrics: Object.fromEntries(['boot_ms', 'post_to_stream_ms', 'post_to_visible_text_ms', 'boot_message_requests', 'initial_articles', 'frame_gap_max_ms', 'frames_over_50ms'].map(key => {const values = report.samples.filter(x => x.target === t.name).map(x => x[key]).filter(Number.isFinite); return [key, {observed: values.length, p50: values.length ? percentile(values, .5) : null, p95: values.length ? percentile(values, .95) : null}];}))}));
