@@ -2492,6 +2492,7 @@
         if (route.page !== "chat" || route.cid !== cid) return;
         const list = document.getElementById("messages");
         if (!list) return;
+        thoughtObservers.splice(0).forEach((observer) => observer.disconnect());
         const oldScrollHeight = list.scrollHeight;
         const oldScrollTop = list.scrollTop;
         const c = conv();

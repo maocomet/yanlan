@@ -604,10 +604,13 @@
       const minSeq = raw[0].seq ?? 0;
       const existingIds = new Set(raw.map((m) => m.id));
       const olderInMem = c.messages.filter(
-        (m) => !existingIds.has(m.id) && (m.seq ?? 0) < minSeq && !hidden.has(m.id)
+        (m) => !existingIds.has(m.id) && typeof m.seq === "number" && m.seq > 0 && m.seq < minSeq && !hidden.has(m.id)
       );
-      if (olderInMem.length > 0) {
-        c.messages = [...olderInMem, ...raw];
+      const pendingInMem = c.messages.filter(
+        (m) => !existingIds.has(m.id) && (typeof m.seq !== "number" || m.seq <= 0 || m.seq >= minSeq) && !hidden.has(m.id)
+      );
+      if (olderInMem.length > 0 || pendingInMem.length > 0) {
+        c.messages = [...olderInMem, ...raw, ...pendingInMem];
       } else {
         c.messages = raw;
         c._olderCursor = page.next_cursor || null;
@@ -661,6 +664,7 @@
         .filter((m) => !m.deleted_at && !hidden.has(m.id) && !existingIds.has(m.id))
         .sort((a, b) => a.conversation_seq - b.conversation_seq)
         .map(mapMessage);
+      c._loadingOlder = false;
       if (older.length > 0) {
         c.messages = [...older, ...c.messages];
         if (ui && ui.route().cid === cid) {
@@ -674,6 +678,10 @@
         ui.render();
       }
       return c._hasOlder;
+    } catch (err) {
+      c._loadingOlder = false;
+      if (ui && ui.route().cid === cid) ui.render();
+      throw err;
     } finally {
       c._loadingOlder = false;
     }
