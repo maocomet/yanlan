@@ -1,9 +1,9 @@
 name: Memory production read-only preflight safety
 on:
   push:
-    branches: [codex/yanlan-memory-perf-production-release-20261106]
+    branches: [codex/yanlan-memory-perf-production-release-20261106, codex/yanlan-memory-perf-release-resume-20261106]
   pull_request:
-    branches: [codex/yanlan-memory-perf-unified-20261106]
+    branches: [codex/yanlan-memory-perf-unified-20261106, codex/yanlan-memory-perf-production-release-20261106]
 permissions:
   contents: read
 concurrency:
