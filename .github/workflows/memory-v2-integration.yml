@@ -1,0 +1,93 @@
+name: Memory v2 cumulative integration acceptance
+on:
+  push:
+    branches: [codex/yanlan-memory-v2-integration-20261106]
+  pull_request:
+    branches: [codex/yanlan-memory-checkup-todos-v2]
+permissions:
+  contents: read
+concurrency:
+  group: memory-v2-integration-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [memory, chat]
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_memory_integration_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_integration_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_memory_integration_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_integration_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/migrate.js
+      - run: node scripts/test-memory-v2-integration.mjs ${{ matrix.suite }}
+        env:
+          HYBRID_PERF_REPORT: /tmp/hybrid-performance.json
+      - name: Performance evidence (fictional local database, not upstream latency)
+        if: matrix.suite == 'memory'
+        run: cat /tmp/hybrid-performance.json
+  recovery-and-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_memory_recovery_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_recovery_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_memory_recovery_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_recovery_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci && npm run build && npm run build:scripts
+      - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - run: node tests/memory-vector-migration.mjs && node tests/memory-relations-migration.mjs && node tests/memory-checkup-migration.mjs && node tests/memory-v2-integration-restore.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/memory-vector.browser.mjs && node tests/browser/memory-relations.browser.mjs && node tests/browser/memory-checkup.browser.mjs
+      - run: node ui/diary/browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node --test ui/diary/cache.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/preferences.test.mjs
+  android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: android-actions/setup-android@v3
+      - run: npm ci && npm ci --prefix apps/android-client
+      - run: npm run sync --prefix apps/android-client && npm test --prefix apps/android-client
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: No Preview or production signing; development Debug only
+        working-directory: apps/android-client/android
+        run: ./gradlew :app:testDevelopmentDebugUnitTest :app:assembleDevelopmentDebug :app:lintDevelopmentDebug --no-daemon --max-workers=2
+      - run: npx playwright install --with-deps chromium
+      - run: node apps/android-client/test/offline-browser.mjs && node apps/android-client/test/notifications-browser.mjs
+      # No APK publishing, artifact quota consumption, signing environment or deployment secrets.
