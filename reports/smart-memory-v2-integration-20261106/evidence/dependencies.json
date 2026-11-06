@@ -1,0 +1,199 @@
+{
+  "reviewed_base": "687ac31790b1344c6735e001848671f0c57ad9ce",
+  "dev_difference": "0\t25",
+  "prs": [
+    {
+      "baseRefName": "dev",
+      "headRefName": "codex/yanlan-smart-memory-v2-audit-20261103",
+      "headRefOid": "b67fceae141358ef02a6e17a6976c551baad6d82",
+      "isDraft": false,
+      "number": 10,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T09:32:01Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41611353750/job/125833846217",
+          "name": "debug-candidate",
+          "startedAt": "2026-11-03T09:29:07Z",
+          "status": "COMPLETED",
+          "workflowName": "Android baseline verification"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T09:29:49Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41611353662/job/125833763553",
+          "name": "dependency-security",
+          "startedAt": "2026-11-03T09:28:55Z",
+          "status": "COMPLETED",
+          "workflowName": "Context rotation and memory review v1"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T09:40:32Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41611353662/job/125833763891",
+          "name": "regression",
+          "startedAt": "2026-11-03T09:28:55Z",
+          "status": "COMPLETED",
+          "workflowName": "Context rotation and memory review v1"
+        }
+      ],
+      "url": "https://github.com/maocomet/yanlan/pull/10",
+      "baseRefOid": "a383eb90c04e9c4286444cdd675a8be01ed5f742",
+      "head_is_ancestor_of_candidate": true
+    },
+    {
+      "baseRefName": "codex/yanlan-smart-memory-v2-audit-20261103",
+      "headRefName": "codex/yanlan-memory-vector-shadow-v2",
+      "headRefOid": "1fe8f8c24132b0ec753b4f3ab2c06a779a438bc2",
+      "isDraft": false,
+      "number": 11,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T11:31:57Z",
+          "conclusion": "CANCELLED",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41628049115/job/125890311295",
+          "name": "isolated",
+          "startedAt": "2026-11-03T11:30:25Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory vector shadow phase 2"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T11:34:26Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41628057127/job/125891046651",
+          "name": "isolated",
+          "startedAt": "2026-11-03T11:32:00Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory vector shadow phase 2"
+        }
+      ],
+      "url": "https://github.com/maocomet/yanlan/pull/11",
+      "baseRefOid": "b67fceae141358ef02a6e17a6976c551baad6d82",
+      "head_is_ancestor_of_candidate": true
+    },
+    {
+      "baseRefName": "codex/yanlan-memory-vector-shadow-v2",
+      "headRefName": "codex/yanlan-memory-hybrid-recall-v2",
+      "headRefOid": "da662e025f7b4016d458d20e10aa5c983c26a0ac",
+      "isDraft": false,
+      "number": 12,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T16:04:34Z",
+          "conclusion": "CANCELLED",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41670402972/job/126036926805",
+          "name": "isolated",
+          "startedAt": "2026-11-03T16:04:31Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory hybrid recall phase 3"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T16:07:34Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41670412251/job/126036966368",
+          "name": "isolated",
+          "startedAt": "2026-11-03T16:04:45Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory hybrid recall phase 3"
+        }
+      ],
+      "url": "https://github.com/maocomet/yanlan/pull/12",
+      "baseRefOid": "1fe8f8c24132b0ec753b4f3ab2c06a779a438bc2",
+      "head_is_ancestor_of_candidate": true
+    },
+    {
+      "baseRefName": "codex/yanlan-memory-hybrid-recall-v2",
+      "headRefName": "codex/yanlan-memory-relations-v2",
+      "headRefOid": "215d8a4da97140095dc09e82d375f1357423f6ef",
+      "isDraft": false,
+      "number": 13,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T20:36:43Z",
+          "conclusion": "CANCELLED",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41713924005/job/126188848882",
+          "name": "isolated",
+          "startedAt": "2026-11-03T20:35:12Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory relations phase 4"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-03T20:40:24Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/41713931785/job/126189691433",
+          "name": "isolated",
+          "startedAt": "2026-11-03T20:36:47Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory relations phase 4"
+        }
+      ],
+      "url": "https://github.com/maocomet/yanlan/pull/13",
+      "baseRefOid": "da662e025f7b4016d458d20e10aa5c983c26a0ac",
+      "head_is_ancestor_of_candidate": true
+    },
+    {
+      "baseRefName": "codex/yanlan-memory-relations-v2",
+      "headRefName": "codex/yanlan-memory-checkup-todos-v2",
+      "headRefOid": "687ac31790b1344c6735e001848671f0c57ad9ce",
+      "isDraft": false,
+      "number": 14,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-06T12:29:58Z",
+          "conclusion": "CANCELLED",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/42217912026/job/127892443709",
+          "name": "isolated",
+          "startedAt": "2026-11-06T12:28:26Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory checkup and todos phase 5"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-11-06T12:32:44Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/maocomet/yanlan/actions/runs/42217920740/job/127893133577",
+          "name": "isolated",
+          "startedAt": "2026-11-06T12:30:02Z",
+          "status": "COMPLETED",
+          "workflowName": "Memory checkup and todos phase 5"
+        }
+      ],
+      "url": "https://github.com/maocomet/yanlan/pull/14",
+      "baseRefOid": "215d8a4da97140095dc09e82d375f1357423f6ef",
+      "head_is_ancestor_of_candidate": true
+    },
+    {
+      "baseRefName": "codex/yanlan-memory-checkup-todos-v2",
+      "headRefName": "docs/yanlan-memory-v2-integration-audit-20261106",
+      "headRefOid": "e39efcfc98936e336173f2b9485a0dabbda920f5",
+      "isDraft": true,
+      "number": 15,
+      "reviewDecision": "",
+      "state": "OPEN",
+      "statusCheckRollup": [],
+      "url": "https://github.com/maocomet/yanlan/pull/15",
+      "baseRefOid": "687ac31790b1344c6735e001848671f0c57ad9ce",
+      "head_is_ancestor_of_candidate": false
+    }
+  ]
+}

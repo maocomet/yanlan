@@ -1,0 +1,183 @@
+{
+  "scope": "real isolated UTF8 PostgreSQL; mock Provider/Claude Worker/FCM",
+  "total": 310,
+  "passed": 310,
+  "failed": 0,
+  "retry": 0,
+  "files": [
+    {
+      "file": "android-push.test.ts",
+      "status": "passed",
+      "tests": 7,
+      "duration_ms": 1337.282958984375
+    },
+    {
+      "file": "attachment-parts.unit.test.ts",
+      "status": "passed",
+      "tests": 27,
+      "duration_ms": 38.607177734375
+    },
+    {
+      "file": "cc-attachments.test.ts",
+      "status": "passed",
+      "tests": 8,
+      "duration_ms": 516.59375
+    },
+    {
+      "file": "cc-session-coordinator.test.ts",
+      "status": "passed",
+      "tests": 5,
+      "duration_ms": 56.9013671875
+    },
+    {
+      "file": "cc-upgrade-context.db.test.ts",
+      "status": "passed",
+      "tests": 1,
+      "duration_ms": 8231.236328125
+    },
+    {
+      "file": "cc-worker-protocol.test.ts",
+      "status": "passed",
+      "tests": 20,
+      "duration_ms": 36.034423828125
+    },
+    {
+      "file": "cc-worker-server.test.ts",
+      "status": "passed",
+      "tests": 17,
+      "duration_ms": 879.477294921875
+    },
+    {
+      "file": "context-assembler.db.test.ts",
+      "status": "passed",
+      "tests": 6,
+      "duration_ms": 18806.16259765625
+    },
+    {
+      "file": "context-auto-rotation-cc.db.test.ts",
+      "status": "passed",
+      "tests": 3,
+      "duration_ms": 29691.7861328125
+    },
+    {
+      "file": "context-auto-rotation.db.test.ts",
+      "status": "passed",
+      "tests": 34,
+      "duration_ms": 275202.3005371094
+    },
+    {
+      "file": "context-budget.test.ts",
+      "status": "passed",
+      "tests": 6,
+      "duration_ms": 18.165283203125
+    },
+    {
+      "file": "context-continuity.db.test.ts",
+      "status": "passed",
+      "tests": 14,
+      "duration_ms": 87894.23046875
+    },
+    {
+      "file": "context-migrations.db.test.ts",
+      "status": "passed",
+      "tests": 1,
+      "duration_ms": 153.701171875
+    },
+    {
+      "file": "context-runtime-boundaries.test.ts",
+      "status": "passed",
+      "tests": 3,
+      "duration_ms": 77.054443359375
+    },
+    {
+      "file": "gate4a-attachment-context.db.test.ts",
+      "status": "passed",
+      "tests": 17,
+      "duration_ms": 64925.7109375
+    },
+    {
+      "file": "generation-abort-race.test.ts",
+      "status": "passed",
+      "tests": 3,
+      "duration_ms": 12752.31640625
+    },
+    {
+      "file": "generation-abort.test.ts",
+      "status": "passed",
+      "tests": 9,
+      "duration_ms": 39982.828369140625
+    },
+    {
+      "file": "generation-create.test.ts",
+      "status": "passed",
+      "tests": 26,
+      "duration_ms": 102085.27856445312
+    },
+    {
+      "file": "generation-failure-isolation.db.test.ts",
+      "status": "passed",
+      "tests": 2,
+      "duration_ms": 6455.09326171875
+    },
+    {
+      "file": "generation-lifecycle.test.ts",
+      "status": "passed",
+      "tests": 16,
+      "duration_ms": 83365.20239257812
+    },
+    {
+      "file": "generation-retry.test.ts",
+      "status": "passed",
+      "tests": 12,
+      "duration_ms": 52521.057861328125
+    },
+    {
+      "file": "mcp-bridge-service.test.ts",
+      "status": "passed",
+      "tests": 5,
+      "duration_ms": 27.4384765625
+    },
+    {
+      "file": "mcp-bridge-stdio.test.ts",
+      "status": "passed",
+      "tests": 6,
+      "duration_ms": 56.00634765625
+    },
+    {
+      "file": "plain-text-attachments.test.ts",
+      "status": "passed",
+      "tests": 6,
+      "duration_ms": 27.35986328125
+    },
+    {
+      "file": "tool-transcript.test.ts",
+      "status": "passed",
+      "tests": 4,
+      "duration_ms": 39.591064453125
+    },
+    {
+      "file": "wakeup-cc.db.test.ts",
+      "status": "passed",
+      "tests": 1,
+      "duration_ms": 12802.328857421875
+    },
+    {
+      "file": "wakeup-control.test.ts",
+      "status": "passed",
+      "tests": 2,
+      "duration_ms": 7.007080078125
+    },
+    {
+      "file": "wakeup-schedule.test.ts",
+      "status": "passed",
+      "tests": 8,
+      "duration_ms": 52.543212890625
+    },
+    {
+      "file": "wakeup.db.test.ts",
+      "status": "passed",
+      "tests": 41,
+      "duration_ms": 192316.82788085938
+    }
+  ]
+}
