@@ -95,14 +95,13 @@ jobs:
       - run: node ui/diary/browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node --test ui/diary/cache.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/preferences.test.mjs
       - name: Reading notes and voice bubbles use the same incremental chat frontend
         run: node tests/browser/reading-notes.browser.mjs && node tests/browser/tts.browser.mjs
-      - name: Verify the existing Preview 3 Draft APK (no signing or new APK release)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Reproduce verified Preview 3 APK resources without Draft release permissions
         run: |
-          mkdir -p /tmp/yanlan-preview3-compat
-          gh release download untagged-aa8826e80305ee819fb6 --repo maocomet/yanlan --pattern app-preview-release.apk --dir /tmp/yanlan-preview3-compat
-          node scripts/extract-preview3-compat.mjs /tmp/yanlan-preview3-compat/app-preview-release.apk /tmp/yanlan-preview3-compat/www
-          ANDROID_TEST_WWW=/tmp/yanlan-preview3-compat/www node apps/android-client/test/offline-browser.mjs
+          git worktree add --detach /tmp/yanlan-preview3-source 52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd
+          npm ci --ignore-scripts --prefix /tmp/yanlan-preview3-source/apps/android-client
+          (cd /tmp/yanlan-preview3-source && npm run assets --prefix apps/android-client)
+          node scripts/verify-preview3-assets.mjs /tmp/yanlan-preview3-source/apps/android-client/www
+          ANDROID_TEST_WWW=/tmp/yanlan-preview3-source/apps/android-client/www node apps/android-client/test/offline-browser.mjs
       - name: Same-backend three-tree comparison (fictional data; no real models)
         run: |
           git worktree add --detach /tmp/yanlan-unified-memory16 09a737d6aee8772acef6128a880ffb767330c5d0
@@ -113,7 +112,7 @@ jobs:
           UNIFIED_BASE_ROOT: /tmp/yanlan-unified-memory16
           UNIFIED_PERF_ROOT: /tmp/yanlan-unified-gemini
           UNIFIED_BROWSER_SAMPLES: '3'
-          ANDROID_PREVIEW3_WWW: /tmp/yanlan-preview3-compat/www
+          ANDROID_PREVIEW3_WWW: /tmp/yanlan-preview3-source/apps/android-client/www
   android-debug:
     runs-on: ubuntu-latest
     timeout-minutes: 30

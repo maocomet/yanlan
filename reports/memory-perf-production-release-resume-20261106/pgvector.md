@@ -1,3 +1,14 @@
+# 后续模块核验：PASS（历史 NO-GO 已解除）
+
+已安装官方 PGDG 签名渠道的 `postgresql-16-pgvector=0.8.7-1.pgdg22.04+1`。先验证官方 InRelease 签名、签名索引和二进制哈希，再核对依赖与 hook。Noble 构建需要更新 LLVM，已拒绝；Jammy 构建的声明依赖与本机 PG16/LLVM17 满足，且同版本服务器二进制的私有隔离实例上已实际验证 ABI、JIT、HNSW、IVFFlat 和事务回滚。不是绕过 dpkg 依赖强装。
+
+包 SHA256：`57cfb7332d21d96605d14c40131628742fc01005e2bac0051574f31166f8a19d`。APT 仅新增此包，不添加持久软件源、不更新 PostgreSQL 主包；needrestart 仅本次受控调用暂停，安装后原运行服务 PID 与 PG 二进制不变。真实备份恢复已在安装前完成。
+
+见 `evidence/pgdg-reviewed-module.json`、`evidence/production-post-module.json`。安装模块不等于生产 CREATE EXTENSION 或业务迁移已经执行；后者仍须完整发布门禁。
+
+---
+以下保留第一次检查的历史记录，不代表当前模块状态。
+
 # pgvector 包安全：FAIL
 
 ## 已执行的无生产写入检查

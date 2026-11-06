@@ -1,0 +1,2021 @@
+{
+  "commit": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+  "files": [
+    {
+      "path": "app.js",
+      "sha256": "bfd768a19556d16ee6a031c18311e1b00b226bae8c0c8829664f5ce87b021ec3"
+    },
+    {
+      "path": "diagnostics.css",
+      "sha256": "c5703d492d35ec36dc2f73f4d8603a9cd734f885371f894397e52740e42fcc5d"
+    },
+    {
+      "path": "diagnostics.js",
+      "sha256": "bfb5923b94960374327323b15a2eab6e303446e4d414b039cd34881b48ee1283"
+    },
+    {
+      "path": "fonts/400.css",
+      "sha256": "05878e854d5bfee18bc92ff6c5b85b3fd8ea10e3960a839423ff905d7df2b56f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-100.woff2",
+      "sha256": "ed12464f4f3b64c5f778a1f6cb2f8d1c3fc37d1d5df8c7e342c5db61ec6f25fa"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-101.woff2",
+      "sha256": "4c6610e8fba09efbed383ab8f497873d8e0fbaf3306dc2b39aee5b9a88c6e0bd"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-102.woff2",
+      "sha256": "d0ff138da1d5e5becd2aef31e3497519ea8aaf371a8ebb8ae5ebb79a00d20823"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-103.woff2",
+      "sha256": "5b1f92cc9622f526f597a49ade6939625e829622baf3ef39ec9dee07a11a8d98"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-104.woff2",
+      "sha256": "848229017d5dd1e6cdf2a18a21e25479d1ef22edc44fc016b33061aecd1a9325"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-105.woff2",
+      "sha256": "acb1358e136ecb6d3a08d8aad776cf428c2a16b806f344b650a7b8e9d533c812"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-106.woff2",
+      "sha256": "5c5273bb131b3d79263ddf41871ebd07d548e867361576745f0378f8f68668a5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-107.woff2",
+      "sha256": "c3b3fadf6f4379d0d2a7eef2c7701f8f45604f16a2c3c6677f408cbcf71dbb26"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-108.woff2",
+      "sha256": "71b3dcabd6057d9c42bf5e3f791e69923097d00f69c7dab4a6939d7d4bd9899f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-109.woff2",
+      "sha256": "4a73982b82d950f4bd99bc43e927d5aaf2bd92c2d152d3e168b4ffe745ba40b6"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-110.woff2",
+      "sha256": "f5b23fa35b1c64e1fac8d68117b1d9c8d42186598cbf1e8a48fc451b3578fd54"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-111.woff2",
+      "sha256": "30b090d3db2ff74ef43f2a027725eda29472a6bab652b1082b7e7766ba9b4df6"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-112.woff2",
+      "sha256": "98efe6d51509d50acbd1a5a94893ede9c62fc74187930e397ace273116d57e21"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-113.woff2",
+      "sha256": "4ed462f12bf26b041de10e8cd5f494df522233dac4f3709a962a154c04c86fe8"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-114.woff2",
+      "sha256": "bf95ee002643919e46a7b578b99b9d74142b2899b383a1de70a7c3e3cf9ef682"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-115.woff2",
+      "sha256": "2e38294e4175b4847a69724ffa09cdc851e4cd81725e3c4675a1d35826ec14de"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-116.woff2",
+      "sha256": "a48d699b33c5c94dda699ddda56800a5d96a7acce49f6b9586b0373e29a8b5a8"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-117.woff2",
+      "sha256": "6d25c10667c6e89127df46e42627a0e052dfa4b53f42eaab923b89db1f0f3292"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-118.woff2",
+      "sha256": "f29c89cd7420937450ecf9ba3c2f23268673a107dfe84c63243769cc0a12c418"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-119.woff2",
+      "sha256": "2e7b09ef00f5e8f2398d73d885b96e8ef8693e5c382750205c1d9efaa527c580"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-21.woff2",
+      "sha256": "5e8abbc13e24198885a7ece6ee5997c1882ca877064ea382d52e05a4f5d82641"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-22.woff2",
+      "sha256": "ab9c0078234bfbbd0ea504c0c71a3bd12870f5c182ff132c8eb71962832d2d04"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-23.woff2",
+      "sha256": "c4b231d5b8db3ec57d02fc33b98800913ac60700953da11758874b6cd61da656"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-24.woff2",
+      "sha256": "9bed5de310fadab61e19e885323aa50e9b1b65239d264792236e635789d902b4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-25.woff2",
+      "sha256": "be4d6ccbfd0a56709ffa6b7d432f7c24141b36ab17f3244a31cb359a9cb5b3b5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-26.woff2",
+      "sha256": "60c4742d61d3ffa6704dbf6336338876d7b98571a1764f180055dc9b4dd5e996"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-27.woff2",
+      "sha256": "3850e1583d12da1285f5d53eb664f8765607bf51a9c161ce929734a1c5587a51"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-28.woff2",
+      "sha256": "2308cc77c655cc4ec938160f06e42a7542c61050e9af21dc8e2ab10db2156f0f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-29.woff2",
+      "sha256": "795d07570b485e6846494369f4ed84a1d555d852b298daccf26669026c943a62"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-30.woff2",
+      "sha256": "4ddbde8572767e48e6d5b36d78a8ed321478cd03f002be4f9763fbcde4802e87"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-31.woff2",
+      "sha256": "08eef328158785685c54e33e5bc365c0bc8195ac902f543b2328bcb5eabc37f0"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-32.woff2",
+      "sha256": "b30f46bef003854e5a04678832e9bfef9e77d91809f650e0b1602d4f2049b45a"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-33.woff2",
+      "sha256": "5c047fe5521df0947ec3a446006647fd7457d275feca5f963cdf2fb083b8303a"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-34.woff2",
+      "sha256": "96a7994e1a5fc95dcae7501245db26957a6b10c0d2b8223fc348e30109812be1"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-35.woff2",
+      "sha256": "ac88c668bdb248d3d265a040d7c9297a6bf0c61408f152cb67fa20ee3e359d12"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-36.woff2",
+      "sha256": "450f815b57df7060d4f438d32c007e50e25c35426f73816453486b77d77e90f1"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-37.woff2",
+      "sha256": "62ebf393fb64e4d0443de9d9cf395040c67fadc67ec8625624a256a158d07479"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-38.woff2",
+      "sha256": "eb03e2f2fb780947699f8f346cab96075c4872fa4bd2dfc6d4453c0b08224c50"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-39.woff2",
+      "sha256": "7d361c9b44d97e25ac35d74b4782db3af2d4372712f00eac72a9c5f78c7fce44"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-4.woff2",
+      "sha256": "5b2e31780544ce1be16c88f696f01a9a171b0a873271d935a4281dd6699b58f5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-40.woff2",
+      "sha256": "a9f5b65f07d996e0b61d575ffa2cf8f9d04d4c9218261c6525bacdae17603ce1"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-41.woff2",
+      "sha256": "94846ea770eab5c3cca8a73262106faab670f6a8b3b7cfeb5739dc3fc182772b"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-42.woff2",
+      "sha256": "7506b9cb435fcbac32c4f00417308e390a06de2220658e7b6b1807a1d318e225"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-43.woff2",
+      "sha256": "706f02636bf717a22aafc0da34bfa35f73b4e24060b3a6bcb85525c076f264f4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-44.woff2",
+      "sha256": "9ba69b599da877b9ec8071d8d50a4d719d4f0094c67de6812ddc5c67bfc2eb65"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-45.woff2",
+      "sha256": "f0ba799d44f58a771cd5b1af478a73f99b3dd6442b1d4783512c8b8d2081c05f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-46.woff2",
+      "sha256": "aad1b4e5913a71a4ed71acc6ac7f999a0eadff8e42c120af5ab4b5d860cda991"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-47.woff2",
+      "sha256": "a842d6c20a9e611ff83885987995b1f1d061312b633ba1239add1521d70df9d9"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-48.woff2",
+      "sha256": "36606f24ab7ef45a6eb2823c4c5eafa67a3ba9a42e83c2d015ebcacbc1798fd0"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-49.woff2",
+      "sha256": "98b93bf514ed454668074de074cc9d51c8b5e605f94831a408b7c07353b53ce7"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-5.woff2",
+      "sha256": "532a50eb83e758562b7cb78f3d6397fe06e53c1ae663d6277a31904325eb9650"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-50.woff2",
+      "sha256": "7d850e4923677a2b4e014be9298eafe644b116d2b3bee36f33ce8ceb60904a00"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-51.woff2",
+      "sha256": "85af093f64d48cace81749d5929f1b05da212728c313a5d2938222f841dafbfe"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-52.woff2",
+      "sha256": "bcb7275795c80a9cc48bcf012d2cdda460a6f659f6244f9903df527394e6522f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-53.woff2",
+      "sha256": "662c996f29d7167fd745f74fbaa21cddf11eea250978d823298677854f9f100b"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-54.woff2",
+      "sha256": "af93c49435e3d4b061987a3f91847dd12b7d090a76f244b83cbc4b445c67e2d5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-55.woff2",
+      "sha256": "7fc968034f0715addb5d14f356521ade99344a186c03f4f98799d32bd351435d"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-56.woff2",
+      "sha256": "904b629c281101718d3c17b8ef0b055e42d7db11b7c69cf35690fe4327b73b40"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-57.woff2",
+      "sha256": "aa0a6b3bbb2cdbc70a24cef10a092cb974dc7ebe8419730d2085eed40a9a1139"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-58.woff2",
+      "sha256": "66df70c6073751fcfb863bd873f0aba129e1c2198c898715d73e80c6299b876d"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-59.woff2",
+      "sha256": "2f0c0507d7b454652d14cf2f5da00eb9cfcf0906cc46d5e8aabd1958ab2bf6f5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-6.woff2",
+      "sha256": "fdac24f6747e94ff1f33de9ec409574ae98db97797b6388fb18f72fdde920dd4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-60.woff2",
+      "sha256": "a6af1ca335eca7d247d073c49f39b55974331480523ec1d4bcfdaedc68ef032a"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-61.woff2",
+      "sha256": "d8ba73188b5e1e3264485b778bb53f5cca7de9dd316183a260cb77993ea69d05"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-62.woff2",
+      "sha256": "b5476aea510ea89ca0e101c79cf3062aac8c7a5095594c15ef6956be0813fa0b"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-63.woff2",
+      "sha256": "34625cbffd7ed80f3ea3050ec1b86a8be64198a811eccb4e153e4dcd70228876"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-64.woff2",
+      "sha256": "56a9ff6e85b23cf479343572224ad0243ebeb2b0d12c4249ca48a9ddda2ff837"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-65.woff2",
+      "sha256": "f66af0c236f8845268685309e08e3dd9047139167d83f4d062d3e821daa69367"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-66.woff2",
+      "sha256": "fe6cb69290e66ece56d80bae8927c924ff597b913025ad4a4cea487a826cce55"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-67.woff2",
+      "sha256": "d3a0fd64bf440e5dee1f34ee53611174227de6f95e3abae7a2cb6cb40c183a42"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-68.woff2",
+      "sha256": "252b9643e52b21851dc49b86f2467856c1e3d07eef5ac517dd4ef7613569f296"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-69.woff2",
+      "sha256": "3dd17220af5da96db5bb8ac3490adf3e77477a5eb0897ef3c96349cc58eb8595"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-70.woff2",
+      "sha256": "7a014303f98547cee228820dc6ff1d7ca9430b065ca15eb1697d41e27d85395c"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-71.woff2",
+      "sha256": "bb4d08beb320660bfaef77f5cca74e0fdc333b6ad9de64ac08e700ce1edd9a66"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-72.woff2",
+      "sha256": "910ebb06fd48c5e3ad53fd1e261e07c768280660cc31ae680de7a3a3df25cf0c"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-73.woff2",
+      "sha256": "88c2747926fc8416110cbdebb4ce4e36daebad0d53318958c78c646adc3f5258"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-74.woff2",
+      "sha256": "1ea20cc2bd0cf5708659b9760147b56c04936a9966729186638515564637ae34"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-75.woff2",
+      "sha256": "8d0b47e1b0fa318cf71e2da6a66b1a1245e6b205a6c383ee6cd6c4a1c777957d"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-76.woff2",
+      "sha256": "82197fa5073023d65cf6b829d8ad72d759870894a6d448a72ed95fd03f3357d5"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-77.woff2",
+      "sha256": "cb801efa400d53a570a0c9e03c3971f89b7971c900ee6f89110fcaa70cfc7f7f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-78.woff2",
+      "sha256": "b63426437debd55c72355f9426f795165f245f113cd32d2e7c3ccaf8ccc1cafa"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-79.woff2",
+      "sha256": "f08571150b483814f995f72848ef92c9013c2bb8bd8ad85780fe4d1674c46eb6"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-80.woff2",
+      "sha256": "f0ed0e2051f3851b4741ec8907537a932f8efffc2a1ab98ea838aa9a30466bf9"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-81.woff2",
+      "sha256": "946758d5951efbb9df0cd009b497162e60bc0caacb97c389d8b50d58b621b44f"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-82.woff2",
+      "sha256": "a0a3ac104ffba726b45e8e5bd2f080f10bd7bc56d4a2fcc1d1f48c0268ca2ef8"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-83.woff2",
+      "sha256": "abbefb23d1c2c71907003c6ef2ebb0388fbb87ecb3171c11f57d212d6eb9c880"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-84.woff2",
+      "sha256": "d4b2719db6af08f2b001f50ae7b73894ef312c5b78dbf7416bc689bfa6bf2799"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-85.woff2",
+      "sha256": "9367fa9045a674dce4ff4eb3ec2b00e5ea03c12f2f5e2dd958346828b078495b"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-86.woff2",
+      "sha256": "66406edba7be92b9be2bd1db2acea1d0c1fc3e86d0195b486351098e9ced60b4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-87.woff2",
+      "sha256": "70a64b62ffcf6f6ae49062b617f4527f147dab89e9e082068e8e3a2d456debb4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-88.woff2",
+      "sha256": "9117ba3b341792d6b986b3db41884e4cb1d5bac1ffcd265d17d3e490073408e4"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-89.woff2",
+      "sha256": "648fc44e73d442049fef8e5ecf952b9c16094c58d59c46dbe29a41f2598338f7"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-90.woff2",
+      "sha256": "ad3555a9140d3b7ccbffb4aa671b6ef1537ff0e4921e05a6a67f38303df979a3"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-91.woff2",
+      "sha256": "be66d21c1a9d1360b0c024f6e036e4da1027b08b2510ee6dc0f3f74abb867dd8"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-97.woff2",
+      "sha256": "20c5e3c87ee276fba79c2728d9a8f1e114d6a76fed7b9b30b06b69abf788aa05"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-98.woff2",
+      "sha256": "f17f580693b03ac2027ea97ead43e379c66270d76cd752c8e5ba98d9b51df869"
+    },
+    {
+      "path": "fonts/files/lxgwwenkai-regular-subset-99.woff2",
+      "sha256": "fe33789fdb79e507b2d2cd22f2ca403bdea11f942c109486a78b7e184c67eac5"
+    },
+    {
+      "path": "index.html",
+      "sha256": "2d641848405c9e11d771b94688610e0d87b00cb5ce880fd00cbf1783c5b0481f"
+    },
+    {
+      "path": "last-turn.js",
+      "sha256": "59d4960ab3c7f5f11197491f2f7fc30d40ceed94bea769e994bf63523bb3f10d"
+    },
+    {
+      "path": "live.css",
+      "sha256": "4b04f515b1603b598e74508302633f7a1ed363640fd2e0b60360c9668162731b"
+    },
+    {
+      "path": "live.js",
+      "sha256": "7cf323315245d9636233b09c1217d68d963b9b45b74a400132d132ede19441ba"
+    },
+    {
+      "path": "memory.css",
+      "sha256": "aaa880183f0639d917919fd3d5871be6fbe2d2d2e830888eb9a5431a48bf504b"
+    },
+    {
+      "path": "memory.js",
+      "sha256": "62036509a32433f5fa45cf67ed405e67b441f3ac7fe8adfe7a4bb833487173b7"
+    },
+    {
+      "path": "native.css",
+      "sha256": "c191cba539723102e68cc0e37e9575bf589000d1d2da31ba3216780f11c55f43"
+    },
+    {
+      "path": "native.js",
+      "sha256": "7cde223356c56327ca961cae0607815cbcdc06ad2b23c2d3ce9e0d16f592c205"
+    },
+    {
+      "path": "new-messages.js",
+      "sha256": "a1c03f346d099ae861fa6b4eb04c5912457eb94a87827ccd1b9f3da2cb4e222d"
+    },
+    {
+      "path": "pencil-switch.js",
+      "sha256": "2b06004d497dde20003b81967c2e55c1a4e38865d8948378e8c5d8ffc094d81d"
+    },
+    {
+      "path": "pwa/icon-192.png",
+      "sha256": "9b4ddf6dc6c06920fb7d71988983707fcf65a549107373042345c53e8e5f5ea1"
+    },
+    {
+      "path": "pwa/icon-512.png",
+      "sha256": "63b25442d7b501bf46f59fdd07cd8e344ed7afda6808639f7ce87ceb740fd764"
+    },
+    {
+      "path": "pwa/icon.svg",
+      "sha256": "f0734b9c681aab51aa5faa1afa48e2933b780784aac01430f59fb3ed4f0d9bd8"
+    },
+    {
+      "path": "recall-panels.js",
+      "sha256": "e549695d18a79fbe3f9b33b694dc0216c15d07988dc0a1cdd6f9423ad00f21c2"
+    },
+    {
+      "path": "resources.js",
+      "sha256": "43d62871e80f5fa7a1b9de987b2302377c5398aa025dc8e66a3364a8be3d3fe9"
+    },
+    {
+      "path": "room.svg",
+      "sha256": "ca49415b138c41dcbffcd3a00ec08524399df59b6a273622ccfe331d8e023764"
+    },
+    {
+      "path": "rotation.css",
+      "sha256": "1cf3aceec2d376fff169bc66574062cc3990705653004c297731a09b56a9e02b"
+    },
+    {
+      "path": "rotation.js",
+      "sha256": "df9cd1504e30f123b35361e01333f54098dae50e0a0c5f8da96a0d3c99d65d22"
+    },
+    {
+      "path": "settings.css",
+      "sha256": "1823f3650b52e114b939f0d408d73cc9de9fb936d7af177c6508d3dfcf383ddd"
+    },
+    {
+      "path": "settings.js",
+      "sha256": "baae1c36d9adcd3f9898a485ce6ebe55dac29bd0636dac3fcd438db945b5dbd9"
+    },
+    {
+      "path": "shared/paper-stream.js",
+      "sha256": "1ab2d3224e91a2c9c391d3a1b349ea0c2c7d0a63a0ee2075fb1c9586deb978fa"
+    },
+    {
+      "path": "shared/relationship-stars.js",
+      "sha256": "60f187f4581f1c8a69254180f101d1538212fe7c84ccbb1c5a486c69c9701664"
+    },
+    {
+      "path": "shared/reply-usage.js",
+      "sha256": "6d553fbea42e634ffab9715f7eab035f3d173c5f7265d2480728984ff4dd3be5"
+    },
+    {
+      "path": "shared/richtext.js",
+      "sha256": "6429de4096537ea47a1c1a695cdc5ac3c975b91e6b8c7d294d27c563fa6ed4de"
+    },
+    {
+      "path": "shared/star-save.js",
+      "sha256": "a159d02e729d073a52f3bfad00098e012a634ee6e4769c9225345c1dc41ea163"
+    },
+    {
+      "path": "shared/vendor/README.md",
+      "sha256": "f7e050a6ae9791ebc084088f8aa65bfc7bb06bcdc24603c4b52c2bd4c80d9d4b"
+    },
+    {
+      "path": "shared/vendor/dompurify/purify.min.js",
+      "sha256": "89e1fa7647cb495370d3a997ace4387f5d15d9f4c5af12352c53daa400956287"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/400.css",
+      "sha256": "05878e854d5bfee18bc92ff6c5b85b3fd8ea10e3960a839423ff905d7df2b56f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-100.woff2",
+      "sha256": "ed12464f4f3b64c5f778a1f6cb2f8d1c3fc37d1d5df8c7e342c5db61ec6f25fa"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-101.woff2",
+      "sha256": "4c6610e8fba09efbed383ab8f497873d8e0fbaf3306dc2b39aee5b9a88c6e0bd"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-102.woff2",
+      "sha256": "d0ff138da1d5e5becd2aef31e3497519ea8aaf371a8ebb8ae5ebb79a00d20823"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-103.woff2",
+      "sha256": "5b1f92cc9622f526f597a49ade6939625e829622baf3ef39ec9dee07a11a8d98"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-104.woff2",
+      "sha256": "848229017d5dd1e6cdf2a18a21e25479d1ef22edc44fc016b33061aecd1a9325"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-105.woff2",
+      "sha256": "acb1358e136ecb6d3a08d8aad776cf428c2a16b806f344b650a7b8e9d533c812"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-106.woff2",
+      "sha256": "5c5273bb131b3d79263ddf41871ebd07d548e867361576745f0378f8f68668a5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-107.woff2",
+      "sha256": "c3b3fadf6f4379d0d2a7eef2c7701f8f45604f16a2c3c6677f408cbcf71dbb26"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-108.woff2",
+      "sha256": "71b3dcabd6057d9c42bf5e3f791e69923097d00f69c7dab4a6939d7d4bd9899f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-109.woff2",
+      "sha256": "4a73982b82d950f4bd99bc43e927d5aaf2bd92c2d152d3e168b4ffe745ba40b6"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-110.woff2",
+      "sha256": "f5b23fa35b1c64e1fac8d68117b1d9c8d42186598cbf1e8a48fc451b3578fd54"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-111.woff2",
+      "sha256": "30b090d3db2ff74ef43f2a027725eda29472a6bab652b1082b7e7766ba9b4df6"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-112.woff2",
+      "sha256": "98efe6d51509d50acbd1a5a94893ede9c62fc74187930e397ace273116d57e21"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-113.woff2",
+      "sha256": "4ed462f12bf26b041de10e8cd5f494df522233dac4f3709a962a154c04c86fe8"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-114.woff2",
+      "sha256": "bf95ee002643919e46a7b578b99b9d74142b2899b383a1de70a7c3e3cf9ef682"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-115.woff2",
+      "sha256": "2e38294e4175b4847a69724ffa09cdc851e4cd81725e3c4675a1d35826ec14de"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-116.woff2",
+      "sha256": "a48d699b33c5c94dda699ddda56800a5d96a7acce49f6b9586b0373e29a8b5a8"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-117.woff2",
+      "sha256": "6d25c10667c6e89127df46e42627a0e052dfa4b53f42eaab923b89db1f0f3292"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-118.woff2",
+      "sha256": "f29c89cd7420937450ecf9ba3c2f23268673a107dfe84c63243769cc0a12c418"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-119.woff2",
+      "sha256": "2e7b09ef00f5e8f2398d73d885b96e8ef8693e5c382750205c1d9efaa527c580"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-21.woff2",
+      "sha256": "5e8abbc13e24198885a7ece6ee5997c1882ca877064ea382d52e05a4f5d82641"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-22.woff2",
+      "sha256": "ab9c0078234bfbbd0ea504c0c71a3bd12870f5c182ff132c8eb71962832d2d04"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-23.woff2",
+      "sha256": "c4b231d5b8db3ec57d02fc33b98800913ac60700953da11758874b6cd61da656"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-24.woff2",
+      "sha256": "9bed5de310fadab61e19e885323aa50e9b1b65239d264792236e635789d902b4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-25.woff2",
+      "sha256": "be4d6ccbfd0a56709ffa6b7d432f7c24141b36ab17f3244a31cb359a9cb5b3b5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-26.woff2",
+      "sha256": "60c4742d61d3ffa6704dbf6336338876d7b98571a1764f180055dc9b4dd5e996"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-27.woff2",
+      "sha256": "3850e1583d12da1285f5d53eb664f8765607bf51a9c161ce929734a1c5587a51"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-28.woff2",
+      "sha256": "2308cc77c655cc4ec938160f06e42a7542c61050e9af21dc8e2ab10db2156f0f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-29.woff2",
+      "sha256": "795d07570b485e6846494369f4ed84a1d555d852b298daccf26669026c943a62"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-30.woff2",
+      "sha256": "4ddbde8572767e48e6d5b36d78a8ed321478cd03f002be4f9763fbcde4802e87"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-31.woff2",
+      "sha256": "08eef328158785685c54e33e5bc365c0bc8195ac902f543b2328bcb5eabc37f0"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-32.woff2",
+      "sha256": "b30f46bef003854e5a04678832e9bfef9e77d91809f650e0b1602d4f2049b45a"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-33.woff2",
+      "sha256": "5c047fe5521df0947ec3a446006647fd7457d275feca5f963cdf2fb083b8303a"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-34.woff2",
+      "sha256": "96a7994e1a5fc95dcae7501245db26957a6b10c0d2b8223fc348e30109812be1"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-35.woff2",
+      "sha256": "ac88c668bdb248d3d265a040d7c9297a6bf0c61408f152cb67fa20ee3e359d12"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-36.woff2",
+      "sha256": "450f815b57df7060d4f438d32c007e50e25c35426f73816453486b77d77e90f1"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-37.woff2",
+      "sha256": "62ebf393fb64e4d0443de9d9cf395040c67fadc67ec8625624a256a158d07479"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-38.woff2",
+      "sha256": "eb03e2f2fb780947699f8f346cab96075c4872fa4bd2dfc6d4453c0b08224c50"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-39.woff2",
+      "sha256": "7d361c9b44d97e25ac35d74b4782db3af2d4372712f00eac72a9c5f78c7fce44"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-4.woff2",
+      "sha256": "5b2e31780544ce1be16c88f696f01a9a171b0a873271d935a4281dd6699b58f5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-40.woff2",
+      "sha256": "a9f5b65f07d996e0b61d575ffa2cf8f9d04d4c9218261c6525bacdae17603ce1"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-41.woff2",
+      "sha256": "94846ea770eab5c3cca8a73262106faab670f6a8b3b7cfeb5739dc3fc182772b"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-42.woff2",
+      "sha256": "7506b9cb435fcbac32c4f00417308e390a06de2220658e7b6b1807a1d318e225"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-43.woff2",
+      "sha256": "706f02636bf717a22aafc0da34bfa35f73b4e24060b3a6bcb85525c076f264f4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-44.woff2",
+      "sha256": "9ba69b599da877b9ec8071d8d50a4d719d4f0094c67de6812ddc5c67bfc2eb65"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-45.woff2",
+      "sha256": "f0ba799d44f58a771cd5b1af478a73f99b3dd6442b1d4783512c8b8d2081c05f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-46.woff2",
+      "sha256": "aad1b4e5913a71a4ed71acc6ac7f999a0eadff8e42c120af5ab4b5d860cda991"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-47.woff2",
+      "sha256": "a842d6c20a9e611ff83885987995b1f1d061312b633ba1239add1521d70df9d9"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-48.woff2",
+      "sha256": "36606f24ab7ef45a6eb2823c4c5eafa67a3ba9a42e83c2d015ebcacbc1798fd0"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-49.woff2",
+      "sha256": "98b93bf514ed454668074de074cc9d51c8b5e605f94831a408b7c07353b53ce7"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-5.woff2",
+      "sha256": "532a50eb83e758562b7cb78f3d6397fe06e53c1ae663d6277a31904325eb9650"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-50.woff2",
+      "sha256": "7d850e4923677a2b4e014be9298eafe644b116d2b3bee36f33ce8ceb60904a00"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-51.woff2",
+      "sha256": "85af093f64d48cace81749d5929f1b05da212728c313a5d2938222f841dafbfe"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-52.woff2",
+      "sha256": "bcb7275795c80a9cc48bcf012d2cdda460a6f659f6244f9903df527394e6522f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-53.woff2",
+      "sha256": "662c996f29d7167fd745f74fbaa21cddf11eea250978d823298677854f9f100b"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-54.woff2",
+      "sha256": "af93c49435e3d4b061987a3f91847dd12b7d090a76f244b83cbc4b445c67e2d5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-55.woff2",
+      "sha256": "7fc968034f0715addb5d14f356521ade99344a186c03f4f98799d32bd351435d"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-56.woff2",
+      "sha256": "904b629c281101718d3c17b8ef0b055e42d7db11b7c69cf35690fe4327b73b40"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-57.woff2",
+      "sha256": "aa0a6b3bbb2cdbc70a24cef10a092cb974dc7ebe8419730d2085eed40a9a1139"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-58.woff2",
+      "sha256": "66df70c6073751fcfb863bd873f0aba129e1c2198c898715d73e80c6299b876d"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-59.woff2",
+      "sha256": "2f0c0507d7b454652d14cf2f5da00eb9cfcf0906cc46d5e8aabd1958ab2bf6f5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-6.woff2",
+      "sha256": "fdac24f6747e94ff1f33de9ec409574ae98db97797b6388fb18f72fdde920dd4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-60.woff2",
+      "sha256": "a6af1ca335eca7d247d073c49f39b55974331480523ec1d4bcfdaedc68ef032a"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-61.woff2",
+      "sha256": "d8ba73188b5e1e3264485b778bb53f5cca7de9dd316183a260cb77993ea69d05"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-62.woff2",
+      "sha256": "b5476aea510ea89ca0e101c79cf3062aac8c7a5095594c15ef6956be0813fa0b"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-63.woff2",
+      "sha256": "34625cbffd7ed80f3ea3050ec1b86a8be64198a811eccb4e153e4dcd70228876"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-64.woff2",
+      "sha256": "56a9ff6e85b23cf479343572224ad0243ebeb2b0d12c4249ca48a9ddda2ff837"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-65.woff2",
+      "sha256": "f66af0c236f8845268685309e08e3dd9047139167d83f4d062d3e821daa69367"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-66.woff2",
+      "sha256": "fe6cb69290e66ece56d80bae8927c924ff597b913025ad4a4cea487a826cce55"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-67.woff2",
+      "sha256": "d3a0fd64bf440e5dee1f34ee53611174227de6f95e3abae7a2cb6cb40c183a42"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-68.woff2",
+      "sha256": "252b9643e52b21851dc49b86f2467856c1e3d07eef5ac517dd4ef7613569f296"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-69.woff2",
+      "sha256": "3dd17220af5da96db5bb8ac3490adf3e77477a5eb0897ef3c96349cc58eb8595"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-70.woff2",
+      "sha256": "7a014303f98547cee228820dc6ff1d7ca9430b065ca15eb1697d41e27d85395c"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-71.woff2",
+      "sha256": "bb4d08beb320660bfaef77f5cca74e0fdc333b6ad9de64ac08e700ce1edd9a66"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-72.woff2",
+      "sha256": "910ebb06fd48c5e3ad53fd1e261e07c768280660cc31ae680de7a3a3df25cf0c"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-73.woff2",
+      "sha256": "88c2747926fc8416110cbdebb4ce4e36daebad0d53318958c78c646adc3f5258"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-74.woff2",
+      "sha256": "1ea20cc2bd0cf5708659b9760147b56c04936a9966729186638515564637ae34"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-75.woff2",
+      "sha256": "8d0b47e1b0fa318cf71e2da6a66b1a1245e6b205a6c383ee6cd6c4a1c777957d"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-76.woff2",
+      "sha256": "82197fa5073023d65cf6b829d8ad72d759870894a6d448a72ed95fd03f3357d5"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-77.woff2",
+      "sha256": "cb801efa400d53a570a0c9e03c3971f89b7971c900ee6f89110fcaa70cfc7f7f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-78.woff2",
+      "sha256": "b63426437debd55c72355f9426f795165f245f113cd32d2e7c3ccaf8ccc1cafa"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-79.woff2",
+      "sha256": "f08571150b483814f995f72848ef92c9013c2bb8bd8ad85780fe4d1674c46eb6"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-80.woff2",
+      "sha256": "f0ed0e2051f3851b4741ec8907537a932f8efffc2a1ab98ea838aa9a30466bf9"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-81.woff2",
+      "sha256": "946758d5951efbb9df0cd009b497162e60bc0caacb97c389d8b50d58b621b44f"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-82.woff2",
+      "sha256": "a0a3ac104ffba726b45e8e5bd2f080f10bd7bc56d4a2fcc1d1f48c0268ca2ef8"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-83.woff2",
+      "sha256": "abbefb23d1c2c71907003c6ef2ebb0388fbb87ecb3171c11f57d212d6eb9c880"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-84.woff2",
+      "sha256": "d4b2719db6af08f2b001f50ae7b73894ef312c5b78dbf7416bc689bfa6bf2799"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-85.woff2",
+      "sha256": "9367fa9045a674dce4ff4eb3ec2b00e5ea03c12f2f5e2dd958346828b078495b"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-86.woff2",
+      "sha256": "66406edba7be92b9be2bd1db2acea1d0c1fc3e86d0195b486351098e9ced60b4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-87.woff2",
+      "sha256": "70a64b62ffcf6f6ae49062b617f4527f147dab89e9e082068e8e3a2d456debb4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-88.woff2",
+      "sha256": "9117ba3b341792d6b986b3db41884e4cb1d5bac1ffcd265d17d3e490073408e4"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-89.woff2",
+      "sha256": "648fc44e73d442049fef8e5ecf952b9c16094c58d59c46dbe29a41f2598338f7"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-90.woff2",
+      "sha256": "ad3555a9140d3b7ccbffb4aa671b6ef1537ff0e4921e05a6a67f38303df979a3"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-91.woff2",
+      "sha256": "be66d21c1a9d1360b0c024f6e036e4da1027b08b2510ee6dc0f3f74abb867dd8"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-97.woff2",
+      "sha256": "20c5e3c87ee276fba79c2728d9a8f1e114d6a76fed7b9b30b06b69abf788aa05"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-98.woff2",
+      "sha256": "f17f580693b03ac2027ea97ead43e379c66270d76cd752c8e5ba98d9b51df869"
+    },
+    {
+      "path": "shared/vendor/fonts/lxgw-wenkai/files/lxgwwenkai-regular-subset-99.woff2",
+      "sha256": "fe33789fdb79e507b2d2cd22f2ca403bdea11f942c109486a78b7e184c67eac5"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/400.css",
+      "sha256": "8f86e8ecd2b32bf7da09337c8b1c979c2dc37b24a09c06a88052e519e0ff53ae"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-100-400-normal.woff2",
+      "sha256": "f406eaa3c16dd480d6238d94cffac170e4f41ba2eba26f890a3922f7f63b2122"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-101-400-normal.woff2",
+      "sha256": "d6f064123d7571750d1ce225ec89b68870eb9b69bcefa8a4e07531ccbf6bbd93"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-102-400-normal.woff2",
+      "sha256": "9c32d1c03f08843a4135a99b7e9299c142585e5003abebef594fbda01262210d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-103-400-normal.woff2",
+      "sha256": "d41f02a799553a5ef865b779650be4edd4f097f4c36265bc6b9266b8ca1b322e"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-104-400-normal.woff2",
+      "sha256": "6730a937bf21386e7fbd7527876a9086397eee390d2b42b226f62a4983cde57d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-105-400-normal.woff2",
+      "sha256": "64da41d858411b55e64da8a182c8885f55573536844a6be912bfc21a4cb38746"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-106-400-normal.woff2",
+      "sha256": "90ca2e2bf0f96a69243ffc1fc100c4cf872df4629dcd7aad72ea70d0fa182c97"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-107-400-normal.woff2",
+      "sha256": "10627094775b168b1bc131c396e046c5e0bdb94bae0d799f25f7692ab7355f49"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-108-400-normal.woff2",
+      "sha256": "a9de86caa561df0e686f399364f7a8ee5123ee5988990b99f4d438aa6fe7a30b"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-109-400-normal.woff2",
+      "sha256": "0c866314266e5702beb0efcc0f62d49999a8ca92a9e9511773ddac5408a9e6ed"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-110-400-normal.woff2",
+      "sha256": "2ad06fda15487aecccfd1d493322d4c465c76b5540d19d5cd470f42ce893d324"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-111-400-normal.woff2",
+      "sha256": "8359620e3193f4e0b89840aa9f9165c2c3f0c461697951ff6045a53974d85d0c"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-112-400-normal.woff2",
+      "sha256": "e34b97e6b5d1b7ea2640d44ae3647d3a089bca08f646dd1ca0f7718c0c3c0c0b"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-113-400-normal.woff2",
+      "sha256": "4fe6863d9a4ebab667afecf1f0688777a6e626770f78a6172d8bc2ebaa55efa7"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-114-400-normal.woff2",
+      "sha256": "b6f0589ac7637fe6a4c26bb8bea00d37701e0ac6a20fccc75d02ed10beb4d712"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-115-400-normal.woff2",
+      "sha256": "6586430140cfe839bcd6078bb9ab49ca71a9951603f67b996bbd43d899ee6008"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-116-400-normal.woff2",
+      "sha256": "6d591f3ffd19f09e60dd3e6e3b7a98f6f4e60ed9273902f21d9356f64727c754"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-117-400-normal.woff2",
+      "sha256": "dc2de4f3a3b7b161c7dc68c413096dadbf933e9f1022d7f1b54f2236437a2f94"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-118-400-normal.woff2",
+      "sha256": "a09372b4095fd049459d3bc8fdf0630bf35f74c3c58784dcc373c8ac2e3f4738"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-119-400-normal.woff2",
+      "sha256": "68c9268189e99cbd30e8bb4033e1b945766b59d960367e1a6f5359ca9fdccb4f"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-21-400-normal.woff2",
+      "sha256": "a288c3d22f3033fc9778a84b89771dbb8c7cecb5a2390a2fd280054b5e41eed2"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-22-400-normal.woff2",
+      "sha256": "53df95b17d597e8708713333244d966df3c186e8db409f62be06bf8db3f9334d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-23-400-normal.woff2",
+      "sha256": "332a32b85904e800fe438bc4b2e3bdf34b3412a55930303c3a19f1f275078d88"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-24-400-normal.woff2",
+      "sha256": "b681bd527c641c41dc6794d7bea7a3b9f2eda4a9c5d751f28b9a8d16ecf5b2e2"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-25-400-normal.woff2",
+      "sha256": "ef9251ab9861d7dc1d6100c0a8a46c4ccb2637dbdb4e170aebdcd8366880b910"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-26-400-normal.woff2",
+      "sha256": "cd1e6a882aecb75243fb908e02e08254e65e994bcee1bd6cafcd7b446d12ce31"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-27-400-normal.woff2",
+      "sha256": "b530dba0518f102ab1b01e0a922d4c1258071a15ecd9020d752a8032ab1231ef"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-28-400-normal.woff2",
+      "sha256": "466185ae2b6751ca264cb9389b5e12b5afab7b893bb6e5000c3c2cd3d01f8a46"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-29-400-normal.woff2",
+      "sha256": "a95a1be67bce807357661b1c206d69c9e5c315fa3e8f4efae826660a9f07c894"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-30-400-normal.woff2",
+      "sha256": "fa847826a13097826314e5443475a4969cdde74e99e15a828f21173df8881002"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-31-400-normal.woff2",
+      "sha256": "a00ac2a547a60e7299c6f10e34973043cd9f7f2523917acb004f9600c12ef09b"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-32-400-normal.woff2",
+      "sha256": "6386cfdf4f2de74e7dfff884b3aff74cd78d7d883f1fa3de5cd6be7813ab0715"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-33-400-normal.woff2",
+      "sha256": "353d6f988c032f79a18990125dec65bf8860bacf77f21e6d1bc1d6aedda04715"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-34-400-normal.woff2",
+      "sha256": "2ed5b85397b5bf2198605ea76119261a0083ee9a8897bbb9827d6e6b75cd3c22"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-35-400-normal.woff2",
+      "sha256": "5174b30c7fa8aafcfe37105165d9334ef0ff87f07f8e1bd829c12989abc7694e"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-36-400-normal.woff2",
+      "sha256": "6441637e2cb2b3c83bea571f2dd110114f2acfb08a7be4cc34a4919045450648"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-37-400-normal.woff2",
+      "sha256": "6fea5c7c5c82554046c657122110685e1c0cd3f1384b3f90cc07697da01f0e07"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-38-400-normal.woff2",
+      "sha256": "223aaa4c15ba97c69a0fd499c63169f927685a233291d2a7554078c478abf6c1"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-39-400-normal.woff2",
+      "sha256": "be929ed3666b860dfd915043d5cc9ab847b9947bcec01abe75f776f36d62a2a9"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-40-400-normal.woff2",
+      "sha256": "7c4301547830b753a6f426b6215da88b96513e7c250085c51c372fb8a0824f0b"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-41-400-normal.woff2",
+      "sha256": "1d91f946ee168a1fde139dd945ee8716c79460d89e9b7b50d363921bbf41e2a2"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-42-400-normal.woff2",
+      "sha256": "0e63ec3fbd44a406491b153587f8496362ae7fb033004fad1a1f3162f49dfef8"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-43-400-normal.woff2",
+      "sha256": "df35f81cbeefb2a83b8ad23fac92a3cecac8bfa77ed2fb666439be849403d8ad"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-44-400-normal.woff2",
+      "sha256": "2f7927682acff6d03112fffe1a91b2aba4ae7f74f95b85b4c0fe35acdd085adc"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-45-400-normal.woff2",
+      "sha256": "505fb901e15bac88267b755bef54e48b800bfd58390d232f976c75e0ce121296"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-46-400-normal.woff2",
+      "sha256": "27c90a898ec9a0601b7bd4d94df5d207f9348741c543f5f9cffd49bdf95624fc"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-47-400-normal.woff2",
+      "sha256": "61d674ac54d2f99301b6832bd8d2882ef3c64ff1c2b34943446c7b0ff14442c4"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-48-400-normal.woff2",
+      "sha256": "c3c4edc822ed98c5886aecaab3ec63a66eaf7e4e0d72148cb155526b6ff9f10c"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-49-400-normal.woff2",
+      "sha256": "dfc1769d2b2db5e5b30a822acaeb43078e28c1d1fc517597cd97d5f28e9f6135"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-5-400-normal.woff2",
+      "sha256": "d4af350b1a8d28e02ad004d884872a1e162624002b197253da59916c2d0d9136"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-50-400-normal.woff2",
+      "sha256": "305c414d779d8e777348bb0658c60b489abcaa0163dbd5f1f399dcc3c955b393"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-51-400-normal.woff2",
+      "sha256": "525e408e31445bde6aabed0328410ddfd7c2387e11817aacc6a84efed82b1efd"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-52-400-normal.woff2",
+      "sha256": "040d7403cfe0d70045e03904958b46aa33ef9f25dbc32397fe01f4f2a05f15f7"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-53-400-normal.woff2",
+      "sha256": "6522eb25a599f1d0f5e94e046c46a746971883013e53bb2a0a9ca125a9c8c6d1"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-54-400-normal.woff2",
+      "sha256": "ab595019fcb4dcbe2c414dae74482c7a75ef8e7833a844e51054e76a2816e560"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-55-400-normal.woff2",
+      "sha256": "f31fd2f8051d96d090359cc8177dc21524fb90d34422be432a04172814f2e9fc"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-56-400-normal.woff2",
+      "sha256": "75a931709b36c1bdd1ef0b6da41a7c5ae172429d3c5853841bc522b6187dbea8"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-57-400-normal.woff2",
+      "sha256": "dc7f63a297731d5c95a6a62700bdf9f97061b48558c2ae9336efbd2740f2745d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-58-400-normal.woff2",
+      "sha256": "d04a728286db767c8bf80068d469daa57c531ae08f7e970ec433b3651fc65d23"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-59-400-normal.woff2",
+      "sha256": "89c9e6b728278576aa46dec314198cf0a818a8db25aab34d7febca6609035fa8"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-6-400-normal.woff2",
+      "sha256": "118b45748443f3ac4825bf4f9a9c7f58f856d4f881064d5ea5f5820c7fe8cf4d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-60-400-normal.woff2",
+      "sha256": "4873d83737501e120d39ce9a93dfc315807e38679c6f4cb7a65579f8237a5830"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-61-400-normal.woff2",
+      "sha256": "993e9ac1a7983b1f635d0833c64a2ef506e6c2c8408c3588a9be28e7d801072a"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-62-400-normal.woff2",
+      "sha256": "3814db2c5d769fbb5509bf012e7f245e394f6980b7cf7f2b24ed4fbd761db5d0"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-63-400-normal.woff2",
+      "sha256": "22a96f3eb076ac942757a257d29e3cee932683d5abeba43669a6fb2745261d89"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-64-400-normal.woff2",
+      "sha256": "57a033b3217533f8a6c9116c40d63a37f21067e399313617e6c376753fca3196"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-65-400-normal.woff2",
+      "sha256": "ef947c7edd0f5dccc4ff8d635440d11206bb754b29a71cd9bc823364b97fabc1"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-66-400-normal.woff2",
+      "sha256": "ee5c0d507dcd1ed26a9d67b3147bfbe7bbb3d451b713941ae2d0fd4abc64cf2d"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-67-400-normal.woff2",
+      "sha256": "75544c3efcd839735bf8674c8e33177feb84d9c65eb11a89eb37776e8b704eaf"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-68-400-normal.woff2",
+      "sha256": "5e2cd5ef9d63bab6697b2218e109f119d3944538930995435bc2a8e28d70df18"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-69-400-normal.woff2",
+      "sha256": "49dc2a1db856b068ee634ba8c0c50cd3e5647a37144dfbe9ffff6d3f97c5d8d8"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-70-400-normal.woff2",
+      "sha256": "62aad60afbf821e8a67077794c659a28dbb1ee606cedd12038c976caba804994"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-71-400-normal.woff2",
+      "sha256": "ee4a4cc75244976fc7f848b0fc5c5d473404303bb0697f23e705571f57c94067"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-72-400-normal.woff2",
+      "sha256": "7c66b3ac669513c9fd1b296a526486e5e359f039d690298c4492910c0e7dae3f"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-73-400-normal.woff2",
+      "sha256": "19bf47b45c63e1414fff41697d5019d4d49be3c2a81c253d05d9454f06f1d7c5"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-74-400-normal.woff2",
+      "sha256": "861cf665bae22b3ed40d5f258848a8a5d2c3a6c54d83650998cb3bf296e2c0e9"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-75-400-normal.woff2",
+      "sha256": "9be66760284d7d74d0cc0c47e2214e97bf2268e5168bafd3cbe0e5ef7c58aa75"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-76-400-normal.woff2",
+      "sha256": "2938185053205346a5c1df4edcd999e9587cac67dce9e5a5952d3307d7d2a3f8"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-77-400-normal.woff2",
+      "sha256": "8fbb258ff7a26175025df708868cf16fa6e7b73653a16f9457a16787db7144e7"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-78-400-normal.woff2",
+      "sha256": "04cdeb963b70e6e4f70d1cb620a2d8f7f6df337ca788b629934fdf3c1ce84a1f"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-79-400-normal.woff2",
+      "sha256": "2fb6df4255f33d3651ede39014ead8ff00df477a13c7593ec42cf322d8d49583"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-80-400-normal.woff2",
+      "sha256": "acfc38000cd66742b9121d421b8f5362b0dbea0ee2b682e704c724343c340953"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-81-400-normal.woff2",
+      "sha256": "0adcba422524b9ed52bf6093c805580f002d74f32d2d652255f8477279b21866"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-82-400-normal.woff2",
+      "sha256": "7d11f7188636124415855e8c6286576fef89394afd083f2bbeece732e4a742c4"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-83-400-normal.woff2",
+      "sha256": "f9898442fe9a1813c7056b11b5ad570a97ecfbbdd215f58b5ab13df43bae4137"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-84-400-normal.woff2",
+      "sha256": "ab3e84b6c5bcdf723ec2dcd414fbe1afd75781953ae69ce6958254176d7a7e88"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-85-400-normal.woff2",
+      "sha256": "739fc15843933a633b28f4e48422662b3175b0d825a162e6cf92c10db7ecb1bf"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-90-400-normal.woff2",
+      "sha256": "0ff73108a2b22dd4af52652cc3e596ff7a0d4ab63a0e50b092686cd2abc99505"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-91-400-normal.woff2",
+      "sha256": "1f61948391b3d6640fe11f4e7520b02c5c247be80d6292cdd75d7db2e1f4e905"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-97-400-normal.woff2",
+      "sha256": "ed792ebaffe09a31ad8b125bc82d914862255d024abef06aed97db5f03eb976b"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-99-400-normal.woff2",
+      "sha256": "1b7ba347561df0b9ddd29ce6a98ddb43003172e93cc7ec1dc7dfdb0d7d2ef7c5"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-chinese-simplified-400-normal.woff2",
+      "sha256": "b9d416b65858c92f31b4447d119bec2ef31c883f0764604f353c3a641f156dcb"
+    },
+    {
+      "path": "shared/vendor/fonts/ma-shan-zheng/files/ma-shan-zheng-latin-400-normal.woff2",
+      "sha256": "df49851677530f8bc60ee14b32a002acdea0bcb7b4120933290f7cee663195a2"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/400.css",
+      "sha256": "8c5a9e33460d6db6e5827872e529b3c41f585f8065c3933ca0c459882d533947"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-100-400-normal.woff2",
+      "sha256": "a48d5f597cc4093018263f57d5edc8e6f21453f5fa13e7766287d81a654bdc08"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-101-400-normal.woff2",
+      "sha256": "c796dc6cac59c38b7135a8c3b1b48b00af63bc3bfa347d047dde8ff5b5b5da89"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-102-400-normal.woff2",
+      "sha256": "2e81fa51156cbda440ea2d0d6891d25b74e3e2a34d52d8cf57419f71569fdf40"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-103-400-normal.woff2",
+      "sha256": "319e845d08ff5bc3931b0b6404f5fe6e39a26bd5bebda828e3a963c54e5bc08e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-104-400-normal.woff2",
+      "sha256": "d5ff7f90723bf3168a2adede0af67cef54be8071ee3da0ef3b84a12809920180"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-105-400-normal.woff2",
+      "sha256": "b475980ed920aa0e151183a71506fa50726cd17912ed54bd04b45c6467fecefd"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-106-400-normal.woff2",
+      "sha256": "ddce3dcd66963ec0d15dc4f6238faf244998ed20768c1134044018fc971ced16"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-107-400-normal.woff2",
+      "sha256": "fe1e8a73e7ccdf110494dc44d4c3fa61d5de9df55d806ccce140d6118a8e415e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-108-400-normal.woff2",
+      "sha256": "062f8a4a5553e55063b89536440b18994a3b22c9435424d6a7feb60e62506508"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-109-400-normal.woff2",
+      "sha256": "9f55fe2e6929343a0f127e364a6158765dff6e51a456a1f99591d1c3be0512f4"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-110-400-normal.woff2",
+      "sha256": "9b99f9d417df404383fe0d53fbaf958439f75516b85b04153747a03bdc393f62"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-111-400-normal.woff2",
+      "sha256": "d837c5a0f0afe1beea5933fe42344e2178cb64d1bbe021a46c2cf4bb2628868d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-112-400-normal.woff2",
+      "sha256": "5ebfa748e32a7e3bf293b603908d2e3e69d49e2f221088bb9eabd47026c55690"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-113-400-normal.woff2",
+      "sha256": "5a5fb66456deb3e1a57f39e8e98782f22452ca8419d18d66479c639498e95031"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-114-400-normal.woff2",
+      "sha256": "c8a2c68b38a84412555ae552deec9bf558b84040fab27429e76b32640265fa34"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-115-400-normal.woff2",
+      "sha256": "af6fd31db835a2667298300afb23a537064b728ea5518e5312db2c5426d46ced"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-116-400-normal.woff2",
+      "sha256": "49c4cf12d995402df3dc78f829e7d361a4daaab3aa6322727dd00997da8570bb"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-117-400-normal.woff2",
+      "sha256": "9bc28daf373c049c0f6d3610616fcb6204efdc8d30763acbe4750d5ee821cb63"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-118-400-normal.woff2",
+      "sha256": "4ac3f50830c112701068034ae0a4531f983ca546d487727fd8c7601850b3e95e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-119-400-normal.woff2",
+      "sha256": "86e27a322f874ffca0f3ed3677de3230fd002c34f24ef5b9177b9b8825fc00e8"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-21-400-normal.woff2",
+      "sha256": "0e01745c1a8cdfb8e7dc84ec04cc027cebf2e1f5994cc8f47d2a5788b7435dc8"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-22-400-normal.woff2",
+      "sha256": "09deec223314eefec89c9314967838cc5dc33a1614dfdfccbbab85ecbfedb91a"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-23-400-normal.woff2",
+      "sha256": "fb321c37db0677c2366b4b7b0c2b1b33a7f52849e83d6ca297cc144a39abc4d1"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-24-400-normal.woff2",
+      "sha256": "626722d3fad982986c9431c6e8f0b21b90c10f7a2e212e6a96d1df1b5bcf4feb"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-25-400-normal.woff2",
+      "sha256": "7ca217b6ed728e77e65b4d9509ca67967e4b98ed048acc97ad14d7d20ce2b508"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-26-400-normal.woff2",
+      "sha256": "42fb3f786841fbf1275de8f6dc381a68bd0caeb62b4f5b087f98351a2b573ff9"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-27-400-normal.woff2",
+      "sha256": "6bf9de0012ed6f4f2495bc3efe0ea490df17c0067555925a915ee3e942fc27a5"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-28-400-normal.woff2",
+      "sha256": "8065f494c9f5339b4a99d582ddde08aed323a2eea3cbb2d1d2caf043f5e8820a"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-29-400-normal.woff2",
+      "sha256": "3150fb4fc7e3591cdc03bc96f8e5f7517abda1ab2f64ccfa274fe2e16372a234"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-30-400-normal.woff2",
+      "sha256": "4db439721a98be30f40c11535ffca8bfbd85d30dd78de91bb2813b09a6180ee6"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-31-400-normal.woff2",
+      "sha256": "946939c9b0e3c1547a76099a8ab066c8eea1b733a77be2bd2f0081616d728aae"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-32-400-normal.woff2",
+      "sha256": "b321917450f8771a4248f5cb5b71991a61bab30426557b5b8914983ea8d26b93"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-33-400-normal.woff2",
+      "sha256": "756553f6a4df9ff215266f8898ac489a99126840234a5f50cf1d82293618e3f6"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-34-400-normal.woff2",
+      "sha256": "bce4023cbcc00e63fbd2c7af4040305aafb10cd0e2fbf82ddc63ca3be72239b8"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-35-400-normal.woff2",
+      "sha256": "c53f0f4e5607f698b2266d8e4b27164afdf5b65d5bc96486bcc9f42cde20ea1b"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-36-400-normal.woff2",
+      "sha256": "6faadbe36032f458a0c283cc87c436cee9db33ef5fbc373c643288ced4193e01"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-37-400-normal.woff2",
+      "sha256": "6df0ff03b6368faa9646e58d897880277236e3b3e3fd0c701eeb49fc46197e94"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-38-400-normal.woff2",
+      "sha256": "12c3e6751105d8c7735c777d30da34765fea628e2a996b8ea65d8aaeac07c4da"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-39-400-normal.woff2",
+      "sha256": "e961edb478d974731d26e548031c09e89209fed23f07470d9ce9987ba8c50f03"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-40-400-normal.woff2",
+      "sha256": "c469c06367c57bfe52e111a79ea6e2403197a5fc6dba284168e9f0d24ef3b60d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-41-400-normal.woff2",
+      "sha256": "64a5b89d0ef6092c4d80646c6a867ba0c449ef9b8d8325a5c3125b9098581937"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-42-400-normal.woff2",
+      "sha256": "560c9a377dd12b3cb1052ed004b61e36a248857e481cdd1d4e62ac18be0f15f4"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-43-400-normal.woff2",
+      "sha256": "7fe6c0bfd3048c7470e40e8dc1b3d7aff65210ac6dd1a0b1bfffe9492ce4659e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-44-400-normal.woff2",
+      "sha256": "a147072b9b3f9a7f1a0022573bb198f0409fe410499d17da0d3e9c9839dc9756"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-45-400-normal.woff2",
+      "sha256": "f20acb183fffcd5268f796eeb37c7ed3bab3e786ad8e49135f88830399cc1ffc"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-46-400-normal.woff2",
+      "sha256": "03949c4feb9d9bd1a042842dc02f5663c958848aab371c950dae982a661b153d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-47-400-normal.woff2",
+      "sha256": "e13f11fe35ae73e78fea8aac09d45760de255436fc55c40e357c9e500057e1ee"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-48-400-normal.woff2",
+      "sha256": "0c55c725eba720e2701e1122528cbc092a6f76e0bb6ce246fec3c515503c4338"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-49-400-normal.woff2",
+      "sha256": "1034dae0e969375fc51ab3445afad1560adddadab5637b7a037d74ea1a97eb31"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-5-400-normal.woff2",
+      "sha256": "4b66025813a0210626bba508fe4d62072b3d83610ad8e0a04013e7e302b15e49"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-50-400-normal.woff2",
+      "sha256": "c8712269f9e9905cbb682bff1b12f6bfd4c66559e3b1c41418a18747e6109b2b"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-51-400-normal.woff2",
+      "sha256": "36c6c0958b8fba1e68889151fbebb9c4c1877c260d87e75c9eb1fc72f2f2e3b1"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-52-400-normal.woff2",
+      "sha256": "59298b09e4c031a57871100ab96db8a9705501e88952f910faa3661b9ac15094"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-53-400-normal.woff2",
+      "sha256": "676deb80cafa95255964264effd7b89a1d74d7b34b2d3d1bc558230a3ddf7add"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-54-400-normal.woff2",
+      "sha256": "dd1087c8214dc159b5bf7e4798ccadcdb63aa256379a48886a95d6d1e11469d4"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-55-400-normal.woff2",
+      "sha256": "155f1d8b15817389eac8901cdb239e9ce639346d876df7a4f4277067ab99042e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-56-400-normal.woff2",
+      "sha256": "0b9f4b49180f87a336424a286bd42f282f8406888b8284aa9686e621f35504a8"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-57-400-normal.woff2",
+      "sha256": "ec1d38d52b050a47ae60fe905402a3be309a7a2f666ff3d4deb6e919ac193a03"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-58-400-normal.woff2",
+      "sha256": "642d8909b1dea87486a07dfa46de11bd6841bc1890ca71ebee68e61c83639111"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-59-400-normal.woff2",
+      "sha256": "af7a0801c0bde8e83d8d2d4434757d51a41c856c60e4d2b7ff6c16475a534d28"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-6-400-normal.woff2",
+      "sha256": "be0b8ff08b64c79b5c6703f96c5d3852bf3016441b5fd1bcd71fc69a914b868d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-60-400-normal.woff2",
+      "sha256": "1b5fa99443e28bb81a3d0fbbc70ace07a54a26180e7adc4da90a4086129843ac"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-61-400-normal.woff2",
+      "sha256": "e11503b326790748ac06e26fd792c57e67899fb0fdfa66daddc27c7abc3db2c4"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-62-400-normal.woff2",
+      "sha256": "255bc423e7389e0d40b12014bda4591d1a21db70fc7ebad6cf6880d46166d2f4"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-63-400-normal.woff2",
+      "sha256": "a1f9de26d600fba96537e5ed425b990f0154329f68ab5a9aeeb430892da1e49d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-64-400-normal.woff2",
+      "sha256": "f350f9689de1b2f633c9b632195fca4e21870d292143486107da07cc3e156864"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-65-400-normal.woff2",
+      "sha256": "be70c49071ed5730e374f2227c2d187d503c84f9d3a46ec406ff16c88131331d"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-66-400-normal.woff2",
+      "sha256": "9e62419c7df42f86ed077049f275dd6586f37036780d65e94d76248c0c2a275c"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-67-400-normal.woff2",
+      "sha256": "d6f14e2587d0f1cf0110d740c212fd96de8598e7cd4a31994109e9cc31a83372"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-68-400-normal.woff2",
+      "sha256": "cbc3a162acd7de73edb5b1c94f7baea7edc9131d3b59e741f7a13746d386298a"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-69-400-normal.woff2",
+      "sha256": "cef6736227fe9db745db6fdbb3f34c34342a29d8256507d5b350d9a4fe7d1da9"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-70-400-normal.woff2",
+      "sha256": "af06f6b5f36887f4b97f29dc4fa1031b863f1eac1838cacdf651b8e90906dd29"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-71-400-normal.woff2",
+      "sha256": "bff5bc70f7703a1339d6d1a797f6f2b28fae7e765869aad0bfde7cc5a45472ab"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-72-400-normal.woff2",
+      "sha256": "7112f6c20c461f8833335e78b0ada4074b671401738ec8fef946c81a64064e84"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-73-400-normal.woff2",
+      "sha256": "6bb0353f8580ca7aec8ed76a43c1371203a7cfe3c49348edc22bbe3acff3b693"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-74-400-normal.woff2",
+      "sha256": "d6b8e946f61f4f3694a254ccc8b5baa481579988af8bc0b2c584643f76a5bd05"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-75-400-normal.woff2",
+      "sha256": "3b83f4576f5521bb31f2e53b88a00b5a3d747f624ff6900234fb22b642f61fb5"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-76-400-normal.woff2",
+      "sha256": "5e77039f09e382d8201ce5d581cbebf4face8bfb379bb166d845a5df2ec461e5"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-77-400-normal.woff2",
+      "sha256": "4a6321e274b52e848da9cedd1c281c0684aefd69cdeb964e2b3cddbff61ec01f"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-78-400-normal.woff2",
+      "sha256": "a7b96d5d6dc5279de77442866b24bf6fbfd141eb36c7cba29a1a8e8379d6647b"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-79-400-normal.woff2",
+      "sha256": "c12b38aeaf33f932d81352019591aa875792c7bce277d1285ba74b4a54d91f1b"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-80-400-normal.woff2",
+      "sha256": "1b1e535f88b88d60a03b13f77ff3093efdde4163c5c65f8bcd5db5abb9b0e26e"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-81-400-normal.woff2",
+      "sha256": "ca37dd0b7c905e7d2dd11753a7bdcbd2c5e066393b107e4931048ba9abcf7166"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-82-400-normal.woff2",
+      "sha256": "fea316fd0b6251e463c1b50ab489118f9ba9245bbbabddeb2f9a0f0efa885ad3"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-83-400-normal.woff2",
+      "sha256": "92cbfe7e35b6d6ea31f6d25fe525dc38ec3889e7a2b29c3caf085b023ffdcf53"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-84-400-normal.woff2",
+      "sha256": "6081898a76a9c6bcaca76a4638910f2c8345e154e04508ad96ced2183daad3ee"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-85-400-normal.woff2",
+      "sha256": "d114ad95d33eb16a2d2e786408ea52f87272e367e7df4059a8ea9562807372bb"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-90-400-normal.woff2",
+      "sha256": "aa63ef45585aa5daeb8e5f8703e7cef6674ed1b976624219e286c674ea708576"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-91-400-normal.woff2",
+      "sha256": "8fba7a9625245a2ec8519ec47586ebf9cc95c57e22587ebfa195f58acba96ccc"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-97-400-normal.woff2",
+      "sha256": "a901be4dd40a8990d46aea6989cc8c7e4a1c0c3405e85831afe4feea2f2db9cb"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-99-400-normal.woff2",
+      "sha256": "ac12356e430a2146000d26f54b2375d93b090f49d55fbe3b648aac65a0198cbc"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-chinese-simplified-400-normal.woff2",
+      "sha256": "5febfff2764577508c8f840de0af02063fb42c7f82f82d3f099d3302a0fbc2ca"
+    },
+    {
+      "path": "shared/vendor/fonts/zcool-kuaile/files/zcool-kuaile-latin-400-normal.woff2",
+      "sha256": "8f92ab79e8f708d6f5a27c04c4ddd9500ff526d4e5ee40c68b3a2f56a55b7199"
+    },
+    {
+      "path": "shared/vendor/highlight/github.min.css",
+      "sha256": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066"
+    },
+    {
+      "path": "shared/vendor/highlight/highlight.min.js",
+      "sha256": "c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381"
+    },
+    {
+      "path": "shared/vendor/katex/contrib/auto-render.min.js",
+      "sha256": "bb53eb953394531aae36fdd537065c4244eb8542901a3ce914601d932675b8ac"
+    },
+    {
+      "path": "shared/vendor/katex/contrib/mhchem.min.js",
+      "sha256": "9f87e5e9c384a160472d0045035a8641f6013358eddb3ece708634a50f946a40"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_AMS-Regular.ttf",
+      "sha256": "68534840bcfdd2bffb6f0e8deb48684dd01e7f04ea2813267577afb906de1d13"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_AMS-Regular.woff",
+      "sha256": "30da91e84c893f875e252689faebdc590b2871145e8adc7f9a9d4dbd8ce0b251"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_AMS-Regular.woff2",
+      "sha256": "0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Bold.ttf",
+      "sha256": "07d8e303ce4fc12b4bb54f1004170dd190a1f3db45d400fe68060df3e0897268"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff",
+      "sha256": "1ae6bd7475590e97e7f145a89e09ccde322f7a6bc0b91607b1c8b8ee28290fed"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2",
+      "sha256": "de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Regular.ttf",
+      "sha256": "ed0b74372feefcbb9c0666b2e210da37b7e49fa7fbbf3eeb11db5f693dacfbb7"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff",
+      "sha256": "3398dd02302557a793f2863f88e02d96ce10df2abffa07c8e9fa90775116e65c"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2",
+      "sha256": "5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Bold.ttf",
+      "sha256": "9163df9c7122432e6495b4229fa9071cf9ae86a758ae5efc4924ec2e1a6dbce1"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff",
+      "sha256": "9be7ceb88004ab8ad124082246fbfcca4091e36385d4ec6ed1df67375dad50fb"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2",
+      "sha256": "74444efd593c005e3f4573b44524704c0af0a937fe911cca9e94068d0d140d3f"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Regular.ttf",
+      "sha256": "1e6f9579e90e2cac37f8f60a597c436e075c114385652b7cbeb0dec0421291b3"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff",
+      "sha256": "5e28753be717dac97f559f49bc10be9cf3c124ddcabda6659d11cb68febc6463"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2",
+      "sha256": "51814d270d06ff0255dba0799994fa4d8c84d11f09951d47595f4abb1f3602dc"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Bold.ttf",
+      "sha256": "138ac28d1663b3037e9c5f52371fa5c63d8324f4a38d22cd573e6ea3a3fd0cf8"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Bold.woff",
+      "sha256": "c76c5d696297d51b9cb1639c7da4334f0e7dec81b42b11213b5e25ef671bb822"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Bold.woff2",
+      "sha256": "0f60d1b897938ec918c8ce073092411baf9438f6739465693ff18b0f9d20b021"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-BoldItalic.ttf",
+      "sha256": "70ee1f64a20f2048c21940ef46d0144fd215baa953ca69afd1e31e98544f708f"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff",
+      "sha256": "a6f7ec0d846ac7ad975adb8959c37ed49b94acbc4ae436db9ce9e20287e4a64c"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2",
+      "sha256": "99cd42a3c072d918f2f44984a807cf7aa16e13545fd0875fc07c6c65f99e715b"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Italic.ttf",
+      "sha256": "0d85ae7cc30f23790a7f1a58c4a112fdca8aae769b6ba11429af1d98b1b6cb3a"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Italic.woff",
+      "sha256": "f1d6ef86f3b11a528bd5185199bd2443ecb2b0dead96d88674b5a2c12be24bdf"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Italic.woff2",
+      "sha256": "97479ca6cce906abc961ecac96faa5f9ca2e61b8e7670d475826bcdee9a7c267"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Regular.ttf",
+      "sha256": "d0332f52868370fd83ae7fa46470f90c8f2eab2fcf12bc4f88080b340c95a830"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Regular.woff",
+      "sha256": "c6368d87e8a1a3a5d337623d83d8dc4b868f242a9ad476237d6f8d1e0f168cdc"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Main-Regular.woff2",
+      "sha256": "c2342cd8b869e01752a9321dc17213fc40d4d04c79688c1d43f2cf316abd7866"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-BoldItalic.ttf",
+      "sha256": "f9377ab0271cda59af24bcffbd46a4d0c8a3572ffafdbb38de2ad5ea7b0d5ee5"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff",
+      "sha256": "850c0af5c2238497febaf5e461d880bf458c341f42f4f330f1b1ab5698b1998e"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2",
+      "sha256": "dc47344dbb6cb5b655c8460d561f4df5f501b90c804ad3c6cec65fe322351ab1"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-Italic.ttf",
+      "sha256": "08ce98e51b04d58945a301e639e02b6998af29fdfd61a7b8afdd07bbfc479d4a"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-Italic.woff",
+      "sha256": "8a8d244581371912b8f3f5a23e2437cb2a59cd9bcaebb0346e722c05737a2571"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Math-Italic.woff2",
+      "sha256": "7af58c5ec8f132a2ddde9027c6d7814decce4d3b822a11192a42a20e2e973264"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Bold.ttf",
+      "sha256": "1ece03f79f95277d57dc7f6b435a74e1379b0d46104a8530286b60ff49369ea0"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff",
+      "sha256": "ece03cfd83e22c212cdef66feb8442d25a083beb988db3f1883f3f9738d750ba"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2",
+      "sha256": "e99ae51144bf1232efcc1bfe5add36262c6866b0faab24fa75740e1b98577a62"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Italic.ttf",
+      "sha256": "3931dd81faed86ba021bb2bbdc36f5bed9a38d6b4f4077aca59b265aa1b02083"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff",
+      "sha256": "91ee67500cc0129aa0ace3ac5c61ff1692102f0f31d02b69347fba35dcb75bf2"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2",
+      "sha256": "00b26ac825e2095056396e0553b8ac26d3f8ad158c3826e28b4c45b385c4714a"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Regular.ttf",
+      "sha256": "f36ea897e19f4a2e571d1e900e4e3710e438deb05a842486045ba0a3e616a4ad"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff",
+      "sha256": "11e4dc8a6471ff6d6ee561d53d10fde8f7489e798257ff449c5d37c197435605"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2",
+      "sha256": "68e8c73ef42afd3ccec58bf0fba302cce448938e7fc020a5e31f8a952eee1342"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Script-Regular.ttf",
+      "sha256": "1c67f068fea8bb09bf099c088b1cf64bd27516a6e07f4684344873564bb66a67"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Script-Regular.woff",
+      "sha256": "d96cdf2b3bdd4d64a8fd5f74a4c467f123a8a73931cd435889f08ffaf9bf947a"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Script-Regular.woff2",
+      "sha256": "036d4e95149b69ff9bcc0cd55771efeb25ffa3947293e69acd78d5ac328c684b"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size1-Regular.ttf",
+      "sha256": "95b6d2f1a50173bfedb8c63e1d1c99b10427d0a4df4201cb44513b226951a22b"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size1-Regular.woff",
+      "sha256": "c943cc986384f59e86bea5fd7dc50a9c4dfe567a7c05eb40d6790720dead97c9"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size1-Regular.woff2",
+      "sha256": "6b47c40166b6dbe21a5dfca7718413f2147fd2399be1ba605d8ad39cedf25dfe"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size2-Regular.ttf",
+      "sha256": "a6b2099fb555c60e3a0db3a08842ebf1d732c6eb4e4bf44913613bed4fc4e39b"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size2-Regular.woff",
+      "sha256": "2014c523c3210bcc166648c4d4cc57f05b747df07a24277bf71c51e67dc79e3d"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size2-Regular.woff2",
+      "sha256": "d04c54219f9eaec6d4d4fd42dfb28785975a4794d6b2fc71e566b9cd6db842dd"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size3-Regular.ttf",
+      "sha256": "500e04d54f0d51666332c9d2089aa803be22aa878eca539e59fa53c6e522b082"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size3-Regular.woff",
+      "sha256": "6ab6b62e9b62dae2c00dd90f791bd10950be0ecc3490d7d6045f51c2e8fe0949"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size3-Regular.woff2",
+      "sha256": "73d591271b1604960cb10bb90fee021670af7297017e0e98480b332d11f51995"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size4-Regular.ttf",
+      "sha256": "c647367d1dd4e162468717d020e1fc0f1dc5c26ebfdffbe55261713bf88c5877"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size4-Regular.woff",
+      "sha256": "99f9c6750b489c9462bf04900bd3f939df9b829339daaaaa99ef5495cdddea58"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Size4-Regular.woff2",
+      "sha256": "a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Typewriter-Regular.ttf",
+      "sha256": "f01f3e87d9c6a61c0c081ceb577abd864eb00a612f7ac1620dd6915fad2ef5aa"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff",
+      "sha256": "e14fed02b1aba7ce9f5afd5844b5d0321b22351febc720e0de8b8723527609f7"
+    },
+    {
+      "path": "shared/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2",
+      "sha256": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b"
+    },
+    {
+      "path": "shared/vendor/katex/katex.min.css",
+      "sha256": "19095127357ed6d29fe0a63a6b000c913a89f7f1963b765dd3715e97c9852e75"
+    },
+    {
+      "path": "shared/vendor/katex/katex.min.js",
+      "sha256": "e8d885505949f3a5f4abdd5dd0d53696bd1371ad26ffbf4f310dcd77c8cdae89"
+    },
+    {
+      "path": "shared/vendor/licenses/DOMPurify-Apache-2.0-or-MPL-2.0.txt",
+      "sha256": "1b02e03c3fb4f87d476c128f0eb9def1f5a1709d28b180465228bd41574623b7"
+    },
+    {
+      "path": "shared/vendor/licenses/KaTeX-MIT.txt",
+      "sha256": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3"
+    },
+    {
+      "path": "shared/vendor/licenses/LXGW-WenKai-OFL-1.1.txt",
+      "sha256": "fe4ddef88d2705569740a4b6c59e1a73315e1a55fb0a0d054bd791977681f8cb"
+    },
+    {
+      "path": "shared/vendor/licenses/Lucide-ISC.txt",
+      "sha256": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc"
+    },
+    {
+      "path": "shared/vendor/licenses/Ma-Shan-Zheng-OFL-1.1.txt",
+      "sha256": "18aabf190848725e2576eefb5c29ba06aac1029d02132252a7f312eac2e50cf3"
+    },
+    {
+      "path": "shared/vendor/licenses/ZCOOL-KuaiLe-OFL-1.1.txt",
+      "sha256": "18aabf190848725e2576eefb5c29ba06aac1029d02132252a7f312eac2e50cf3"
+    },
+    {
+      "path": "shared/vendor/licenses/highlight.js-BSD-3-Clause.txt",
+      "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490"
+    },
+    {
+      "path": "shared/vendor/licenses/markdown-it-MIT.txt",
+      "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473"
+    },
+    {
+      "path": "shared/vendor/licenses/markdown-it-task-lists-ISC.txt",
+      "sha256": "e7cefb44454d371c9eddb390fb829d34fc6ffa79e63776873c34f8413bf3268b"
+    },
+    {
+      "path": "shared/vendor/lucide/lucide.min.js",
+      "sha256": "6386cddcdc1f124b8be53cf1719ff19141c269e72435f9919109b13f9fe7c33e"
+    },
+    {
+      "path": "shared/vendor/markdown-it/markdown-it-task-lists.min.js",
+      "sha256": "4f3b23f41bb3787957da2602fbccc4df0d017928c1fce62583159e096b832a81"
+    },
+    {
+      "path": "shared/vendor/markdown-it/markdown-it.min.js",
+      "sha256": "38c70a1e7ca91ab40e2d9e6e60129851a717ed1c7d4acbbdd41bf9503791cf68"
+    },
+    {
+      "path": "skills.css",
+      "sha256": "f5cfc03a9701e0e375982296b44bce6cc5b0d258f85ba5284f40ef4347e4821b"
+    },
+    {
+      "path": "skills.js",
+      "sha256": "1310f942da9bfaa4a999126cd0235b46862248da89c5dac235acb35bed349530"
+    },
+    {
+      "path": "spark-pet.js",
+      "sha256": "1c1d8cc9a9b50eaf41974e13c66f27630705636ea1d4846b6d07a85ee590830a"
+    },
+    {
+      "path": "splash.css",
+      "sha256": "3c44c2750e26598ebfc02fcc826d1d7483b01bc13131abdbb99856eec7b60c8e"
+    },
+    {
+      "path": "splash.js",
+      "sha256": "6898d4fdf09b3d9c8010d215b958784b0fde73aeb15956a2edc115b0c3f7a931"
+    },
+    {
+      "path": "status.js",
+      "sha256": "2ef850fba31a87599c30a163286701cce8c0e77148fb301b6ac49269dc83f2e7"
+    },
+    {
+      "path": "style.css",
+      "sha256": "5517ec5aaf767c80190971712e99db791c2c65f01cab031e945ee8e38f462acd"
+    },
+    {
+      "path": "usage.js",
+      "sha256": "202a2a308372f753d04c5a4de944c43883397d4bcb7db53505494a636db1414a"
+    },
+    {
+      "path": "vendor/RoughNotation-LICENSE",
+      "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71"
+    },
+    {
+      "path": "vendor/rough-notation.js",
+      "sha256": "4e790618ede946a0ae3ca985e7d04ef5c016836e1530a1d37e0ba9c2b88aaacb"
+    },
+    {
+      "path": "wakeup.css",
+      "sha256": "8e2299ba680715887cae0461c8c74500fbe9ef19711207e76764d4bd53a63cd6"
+    },
+    {
+      "path": "wakeup.js",
+      "sha256": "d5c285f47f255d06b14d4f323b50e585bf80bd0c22ee9f63b1f0eaddef75cef8"
+    }
+  ]
+}
