@@ -670,16 +670,15 @@
       })
       .catch(() => {});
   }
-  function hydrateChat() {
-    const c = conv();
-    app.querySelectorAll(".message.assistant").forEach((article) => {
-      const m = c.messages[Number(article.dataset.index)];
-      if (!m) return;
-      renderChatText(article.querySelector(".message-text"), m.text, false, m.voiceSegments, m.id);
-      const shell = article.querySelector(".thought-shell");
-      if (shell) {
-        const content = shell.querySelector(".thought");
-        renderChatText(content, m.thought);
+  function hydrateArticle(article, m) {
+    if (!article || !m || m.role !== "assistant") return;
+    renderChatText(article.querySelector(".message-text"), m.text, false, m.voiceSegments, m.id);
+    const shell = article.querySelector(".thought-shell");
+    if (shell) {
+      const content = shell.querySelector(".thought");
+      renderChatText(content, m.thought);
+      if (!content.dataset.followBound) {
+        content.dataset.followBound = "true";
         content.addEventListener(
           "scroll",
           () => {
@@ -689,6 +688,8 @@
           },
           { passive: true },
         );
+      }
+      if (!content._thoughtObserver) {
         const observer = new ResizeObserver(() => {
           if (
             !shell.hidden &&
@@ -700,8 +701,17 @@
             animateThought(shell, true);
         });
         observer.observe(content);
+        content._thoughtObserver = observer;
         thoughtObservers.push(observer);
       }
+    }
+  }
+  function hydrateChat() {
+    const c = conv();
+    app.querySelectorAll(".message.assistant").forEach((article) => {
+      const m = c.messages[Number(article.dataset.index)];
+      if (!m) return;
+      hydrateArticle(article, m);
     });
     fitComposer(app.querySelector(".composer textarea"));
   }
@@ -2487,23 +2497,66 @@
       setGeneration: (value) => {
         generation = value;
         syncGenerationMarker();
+        const c = conv();
+        const btn = typeof document !== "undefined" ? document.querySelector(".composer button.send") : null;
+        if (btn && c) {
+          const active = generation?.cid === c.id;
+          btn.setAttribute("aria-label", active ? "停止生成" : "发送消息");
+          btn.dataset.action = active ? "stop" : "send";
+          btn.type = active ? "button" : "submit";
+          btn.textContent = active ? "×" : "↗";
+        }
       },
       prependOlder(cid) {
         if (route.page !== "chat" || route.cid !== cid) return;
         const list = document.getElementById("messages");
         if (!list) return;
-        thoughtObservers.splice(0).forEach((observer) => observer.disconnect());
         const oldScrollHeight = list.scrollHeight;
         const oldScrollTop = list.scrollTop;
         const c = conv();
         const olderBanner = c._hasOlder
           ? `<div class="load-older-banner"><button type="button" class="load-older-trigger quiet" data-action="load-older" ${c._loadingOlder ? "disabled" : ""}>${c._loadingOlder ? "正在翻到更早…" : "查看更早的消息"}</button></div>`
           : "";
-        list.innerHTML = olderBanner + c.messages.map(message).join("");
-        hydrateChat();
-        syncGenerationMarker();
+        const firstExistingArticle = typeof list.insertAdjacentHTML === "function" ? list.querySelector?.("article.message") : null;
+        if (firstExistingArticle && typeof firstExistingArticle.insertAdjacentHTML === "function") {
+          const existingById = new Map();
+          for (const a of list.querySelectorAll("article.message")) {
+            if (a.dataset.message) existingById.set(a.dataset.message, a);
+          }
+          const oldBanner = list.querySelector(".load-older-banner");
+          if (c._hasOlder) {
+            if (oldBanner) oldBanner.outerHTML = olderBanner;
+            else list.insertAdjacentHTML("afterbegin", olderBanner);
+          } else {
+            oldBanner?.remove();
+          }
+          const newMessages = c.messages.filter((m) => m.id && !existingById.has(m.id));
+          if (newMessages.length > 0) {
+            firstExistingArticle.insertAdjacentHTML(
+              "beforebegin",
+              newMessages.map((m, idx) => message(m, idx)).join(""),
+            );
+            const updatedArticles = new Map();
+            for (const a of list.querySelectorAll("article.message")) {
+              if (a.dataset.message) updatedArticles.set(a.dataset.message, a);
+            }
+            for (const m of newMessages) {
+              const art = updatedArticles.get(m.id);
+              if (art) hydrateArticle(art, m);
+            }
+          }
+          syncGenerationMarker();
+          live?.decorateChat?.(cid);
+        } else {
+          thoughtObservers.splice(0).forEach((observer) => observer.disconnect());
+          list.innerHTML = olderBanner + c.messages.map(message).join("");
+          hydrateChat();
+          syncGenerationMarker();
+          live?.decorateChat?.(cid);
+        }
         const newScrollHeight = list.scrollHeight;
         list.scrollTop = oldScrollTop + (newScrollHeight - oldScrollHeight);
+        chatFollow = false;
       },
       paint(cid, activeMessageId) {
         if (route.page !== "chat" || route.cid !== cid) return;
@@ -2526,29 +2579,30 @@
               const index = c.messages.indexOf(m);
               list.insertAdjacentHTML("beforeend", message(m, index >= 0 ? index : c.messages.length - 1));
               article = list.lastElementChild;
-              hydrateChat();
+              hydrateArticle(article, m);
               if (!reduced() && m.text)
                 article
                   .querySelector(".message-text")
                   ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
             }
+            syncGenerationMarker();
             if (article) {
+              const isStreaming = Boolean(m.streaming || m.pending);
               if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
                 renderChatText(
                   article.querySelector(".message-text"),
                   m.text,
-                  true,
+                  isStreaming,
                   m.voiceSegments,
                   m.id,
                 );
               const thought = article.querySelector(".thought");
               if (thought) {
                 const follow = thought._follow !== false;
-                renderChatText(thought, m.thought || "", true);
+                renderChatText(thought, m.thought || "", isStreaming);
                 if (follow && thought.dataset.panel !== "recall") thought.scrollTop = thought.scrollHeight;
               }
             }
-            syncGenerationMarker();
             window.YanlanRecallPanels?.refresh();
             if (chatFollow) list.scrollTop = list.scrollHeight;
             return;
@@ -2566,30 +2620,32 @@
             list.insertAdjacentHTML("beforeend", message(m, index));
             article = list.lastElementChild;
             existingArticles.set(key, article);
-            hydrateChat();
+            hydrateArticle(article, m);
             if (!reduced() && m.text)
               article
                 .querySelector(".message-text")
                 ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
           }
+          syncGenerationMarker();
           if (article) {
+            const isStreaming = Boolean(m.streaming || m.pending);
             if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
               renderChatText(
                 article.querySelector(".message-text"),
                 m.text,
-                false,
+                isStreaming,
                 m.voiceSegments,
                 m.id,
               );
             const thought = article.querySelector(".thought");
             if (thought) {
               const follow = thought._follow !== false;
-              renderChatText(thought, m.thought || "", false);
+              renderChatText(thought, m.thought || "", isStreaming);
               if (follow && thought.dataset.panel !== "recall") thought.scrollTop = thought.scrollHeight;
             }
           }
         });
-        syncGenerationMarker();
+        live?.decorateChat?.(cid);
         window.YanlanRecallPanels?.refresh();
         if (chatFollow) list.scrollTop = list.scrollHeight;
       },

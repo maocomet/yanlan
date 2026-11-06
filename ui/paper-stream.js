@@ -76,12 +76,13 @@
   function render(element, raw, animate = false, options = {}) {
     if (!element) return;
     const source = String(raw || "");
-    if (sources.get(element) === source) return;
+    const cacheKey = (options?.skipMath ? "1:" : "0:") + source;
+    if (sources.get(element) === cacheKey) return;
     const draft = document.createElement("div");
     if (window.YanlanRichText) window.YanlanRichText.renderInto(draft, source, options);
     else draft.textContent = source;
     reconcile(element, draft, animate);
-    sources.set(element, source);
+    sources.set(element, cacheKey);
   }
   window.YanlanPaperStream = Object.freeze({ render, reset(element) { sources.delete(element); } });
 })();
