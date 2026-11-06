@@ -744,5 +744,14 @@ html[data-reduced="true"] .relationship-stars * {
 .memory-lights .memory-empty{position:absolute;inset:35% 12%;text-align:center}
 @media(prefers-reduced-motion:reduce){.memory-relations line,.memory-lights .memory-light{transition:none}}
 /* Keep the floating pet behind full memory interaction surfaces; its setting is unchanged. */
-body:has(.memory-scene,.memory-lake) #floatingSpark{visibility:hidden;pointer-events:none}
+body:has(.memory-scene,.memory-lake,.memory-todo-stars) #floatingSpark{visibility:hidden;pointer-events:none}
 [data-relations] .memory-card-actions small{display:block;color:var(--muted,var(--ink));font-size:12px;line-height:1.6;padding:0 10px 10px;overflow-wrap:anywhere}
+/* Checkup issues are a separate, quiet paper star field, never lake review proposals. */
+.memory-check-settings{margin-top:20px}.memory-check-form{min-width:0}.memory-check-form input{box-sizing:border-box;max-width:100%}
+.memory-todo-filters{display:grid;grid-template-columns:1fr 1fr;gap:12px}.memory-todo-stars{position:relative;height:380px;margin:8px 0;background:radial-gradient(ellipse at center,#f1eee580,transparent 70%);border-radius:34% 40% 32% 38%}
+.memory-todo-star{position:absolute;transform:translate(-50%,-50%);width:48px;height:48px;border:0!important;background:none!important;color:#aa955e;font-size:24px;cursor:pointer;padding:0!important}
+.memory-todo-star:active{transform:translate(-50%,-50%) scale(.97)}
+.memory-todo-star:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.memory-todo-list button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;min-height:44px}
+.memory-todo-mask{position:fixed;inset:0;z-index:900;background:#383a372b;backdrop-filter:blur(5px);display:flex;justify-content:center;align-items:center;padding:24px 20px}.memory-todo-card{max-width:480px!important;width:100%;max-height:85dvh;overflow:auto;box-sizing:border-box;background:var(--paper)!important;color:var(--ink);animation:memory-enter .18s ease both}.memory-todo-card h2{font-size:17px;font-weight:400}.memory-todo-card textarea,.memory-todo-card input{width:100%;box-sizing:border-box;max-width:100%}.memory-todo-card button{min-height:44px;background:none;border:0;color:inherit;font:inherit;cursor:pointer}.memory-todo-card small{color:var(--muted)}.memory-todo-reference{padding:10px 0;border-bottom:1px solid var(--line,#bbb8aa)}.memory-todo-evidence{line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}.memory-todo-actions{display:grid;grid-template-columns:1fr 1fr;gap:4px}.memory-todo-card:focus{outline:none}.memory-todo-card :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){.memory-todo-card{animation:none!important}}
+.memory-check-settings .fineprint,[data-memory-todos] .fineprint{font-family:inherit}

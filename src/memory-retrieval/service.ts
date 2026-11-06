@@ -33,7 +33,7 @@ export class MemoryRetrievalService{
  async modelsView(){
   const connections=await Promise.all((await new ProviderConnectionRepository(this.db).listEnabled()).filter(c=>['openai-compatible','openrouter','glm','deepseek'].includes(c.provider)).map(async c=>({id:c.id,name:c.name,embedding_adapter:c.provider==='openai-compatible',provider:c.provider,models:(await new ProviderModelRepository(this.db).listAvailableByConnectionId(c.id)).map(m=>({id:m.modelId,name:m.displayName??m.modelId}))})));
   const views=await Promise.all((['embedding','inspector'] as const).map(async purpose=>{const m=await this.model(purpose),r=await this.resolved(purpose);return{purpose,selection:m.selection,version:m.version,status:!m.selection?'unconfigured':!r?'connection_unavailable':r.verified?'verified':'unverified',dimensions:r?.verified?m.verified_dimensions:null,fingerprint:r?.fingerprint??null};}));
-  return{models:views,connections,inspector_runtime_enabled:false};
+  return{models:views,connections,inspector_runtime_enabled:true};
  }
  async saveModel(purpose:Purpose,selection:EmbeddingSelection|null,version:number){
   if(!Number.isInteger(version)||version<0||selection===undefined||selection!==null&&(!selection||Array.isArray(selection)))fail('模型配置无效');
@@ -65,7 +65,7 @@ export class MemoryRetrievalService{
   const jobs=(await this.db.execute(sql`SELECT status,count(*)::int AS n FROM memory_embedding_job_v2 WHERE agent_id=${agent} GROUP BY status`)).rows;
   const automatic=(await this.db.execute(sql`SELECT id AS generation_id,created_at,runtime_snapshot->'memory_recall'->'retrieval' AS metrics FROM generation WHERE agent_id=${agent} AND runtime_snapshot->'memory_recall'->'retrieval' IS NOT NULL ORDER BY created_at DESC LIMIT 5`)).rows;
   const recent=(await this.db.execute(sql`SELECT status,metrics,created_at FROM memory_shadow_run_v2 WHERE agent_id=${agent} ORDER BY created_at DESC LIMIT 5`)).rows;
-  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:true,inspector_runtime_enabled:false};
+  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:true,inspector_runtime_enabled:true};
  }
  async save(agent:string,input:{version:number;mode:string;consents:Record<string,boolean>;daily_tokens:number;daily_requests:number}){
   if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||!['off','shadow','active'].includes(input.mode)||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('检索配置无效；请选择关闭、影子或自动混合召回');

@@ -1,3 +1,8 @@
+import {MemoryCheckService} from '../memory-checkup/service.js';
+import {MemoryCheckWorker} from '../memory-checkup/worker.js';
+import {inspectorRuntime,type InspectorRunner} from '../memory-checkup/inspector.js';
+import {registerMemoryCheckRoutes} from '../memory-checkup/routes.js';
+import {MEMORY_TODO_TOOLS,TODO_TOOL_NAMES,registerTodoTools} from '../memory-checkup/tools.js';
 import {HybridRecallService} from '../memory-retrieval/hybrid.js';
 import {MemoryRetrievalService} from '../memory-retrieval/service.js';
 import {MemoryRetrievalWorker} from '../memory-retrieval/worker.js';
@@ -430,6 +435,8 @@ export interface BuildAppOptions {
    */
   skillFetch?: import('../skills/github.js').SkillFetch;
   memoryEmbeddingFetch?: typeof fetch;
+  memoryCheckDatabases?:{reader:Database;writer:Database;close?:()=>Promise<void>};
+  memoryInspectorRunner?:InspectorRunner;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
   /** Gate 7 R4：OAuth 本地事务 commit 前失败注入，仅供隔离 DB 路由测试。 */
   mcpOauthTestHooks?: { beforeCommit?: (event: 'authorized' | 'revoked' | 'invalid_grant') => Promise<void> };
@@ -686,6 +693,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerManagedMemoryRoutes(app, managedMemory);
     const memoryRetrieval=new MemoryRetrievalService(opts.db,opts.secretStore,opts.memoryEmbeddingFetch);
     registerMemoryRetrievalRoutes(app,memoryRetrieval);
+    let checkWorker:MemoryCheckWorker|undefined;
+    const checkService=new MemoryCheckService(opts.db,opts.db,!!opts.memoryCheckDatabases,()=>checkWorker?.health??'not_configured');
+    registerMemoryCheckRoutes(app,checkService);
+    if(opts.memoryCheckDatabases){
+      const low=opts.memoryCheckDatabases;checkWorker=new MemoryCheckWorker(low.reader,low.writer,opts.memoryInspectorRunner??inspectorRuntime(new MemoryRetrievalService(low.reader),()=>registry));
+      if(config.nodeEnv!=='test'&&!config.readOnlyMode)checkWorker.start();
+      app.addHook('onClose',async()=>{await checkWorker!.close();await low.close?.();});
+    }
     const memoryVectorWorker=new MemoryRetrievalWorker(memoryRetrieval);
     if(config.nodeEnv!=='test'&&!config.readOnlyMode)memoryVectorWorker.start();
     app.addHook('onClose',()=>memoryVectorWorker.close());
@@ -719,7 +734,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,...READING_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
+        ...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS,...READING_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
       ];
       const tools = local.map((t) => ({
         name: t.name,
@@ -728,15 +743,15 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         server_id: null as string | null,
         read_only: t.read_only_hint ?? false,
         available:
-          !t.name.startsWith("reading_") ? ((!t.name.startsWith("memory_") && !t.name.startsWith("social_")) || settings.memory === "managed") : reading.enabled,
+          !t.name.startsWith("reading_") ? ((!t.name.startsWith("memory_") && !t.name.startsWith("social_") && !TODO_TOOL_NAMES.has(t.name)) || settings.memory === "managed") : reading.enabled,
         unavailable_reason:
-          t.name.startsWith("reading_") && !reading.enabled ? "共读暂未启用" : (t.name.startsWith("memory_") || t.name.startsWith("social_")) &&
+          t.name.startsWith("reading_") && !reading.enabled ? "共读暂未启用" : (t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) &&
           settings.memory !== "managed"
             ? "记忆未启用"
             : "",
         effective:
           settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
-          (!(t.name.startsWith("memory_") || t.name.startsWith("social_")) ||
+          (!(t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) ||
             settings.memory === "managed"),
       }));
       for (const server of servers)
@@ -773,7 +788,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const tools = await resolveAgentTools(agentId, { mcpLinkRepo, mcpServerRepo, searchConfigRepo });
       const runtime=await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
       if((runtime?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true)tools.push(...HISTORY_TOOL_DECLARATIONS);
-      if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS);
+      if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS);
       tools.push(...await skills.declarations(agentId));
       if(reading.enabled)tools.push(...READING_TOOLS);
       tools.push(WAKEUP_DECIDE);
@@ -901,6 +916,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
       registerMemoryTools(toolRegistry, managedMemory);
+      registerTodoTools(toolRegistry,checkService);
       registerWakeupTool(toolRegistry,opts.db);
       skills.register(toolRegistry);
       readingTools.register(toolRegistry);

@@ -281,6 +281,13 @@
       "when": 1793720000000,
       "tag": "0039_memory_relations",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793730000000,
+      "tag": "0040_memory_checkup_todos",
+      "breakpoints": true
     }
   ]
 }

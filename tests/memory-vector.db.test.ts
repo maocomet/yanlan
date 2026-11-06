@@ -44,7 +44,7 @@ it('shadow compares real exact vectors, never mutates frozen input/session and e
 });
 it('independent query/index consent combinations never send the other scope or launch inspector',async()=>{
  await model();for(const index of[false,true])for(const query of[false,true]){await configure({index,query});for(const scope of ['index','query'] as const){const before=calls.length;if(scope==='index'?index:query)await s.request(a,scope,'虚构独立范围');else await expect(s.request(a,scope,'不允许发送的虚构内容')).rejects.toThrow();expect(calls.length-before).toBe((scope==='index'?index:query)?1:0);}}
- expect((await s.modelsView()).inspector_runtime_enabled).toBe(false);
+ expect((await s.modelsView()).inspector_runtime_enabled).toBe(true);
  const connection=(await new ProviderConnectionRepository(t.db).listEnabled())[0]!;const catalog=new ProviderModelRepository(t.db);await catalog.upsertMany(connection.id,[{modelId:'fictional-inspector'}],new Date());await s.saveModel('inspector',{connection_id:connection.id,model:'fictional-inspector'},0);const n=calls.length;await configure({inspector:true});expect(calls).toHaveLength(n);expect(await s.permitted(a,'query')).toBeNull();await catalog.markMissingUnavailable(connection.id,[],new Date());expect((await s.modelsView()).models.find(x=>x.purpose==='inspector')?.status).toBe('connection_unavailable');
 });
 it('effective nonsuperuser application role can read/write new state but cannot install extensions',async()=>{

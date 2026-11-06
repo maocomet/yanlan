@@ -1,0 +1,47 @@
+name: Memory checkup and todos phase 5
+on:
+  push:
+    branches: [codex/yanlan-memory-checkup-todos-v2]
+  pull_request:
+    branches: [codex/yanlan-memory-relations-v2]
+permissions:
+  contents: read
+concurrency:
+  group: memory-checkup-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_memory_checkup_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_checkup_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_memory_checkup_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_checkup_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build
+      - name: Apply and reapply isolated migrations
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
+          const p=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
+          JS
+      # Follow-up scope: todo DTO/lifecycle privacy, real tool/API/Claude bridge, and the affected UI.
+      # Full phase-5 migration/restore and 111-test baseline: Actions 41741240870.
+      - run: npm test -- tests/memory-todo-privacy.db.test.ts tests/memory-checkup.db.test.ts tests/memory-todo-runtime.db.test.ts --retry 0
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/memory-checkup.browser.mjs
