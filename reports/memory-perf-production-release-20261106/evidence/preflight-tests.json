@@ -1,0 +1,27 @@
+{
+  "suite": "tests/memory-release-preflight-test.py",
+  "tests": 18,
+  "passed": 18,
+  "fixtures": "temporary fictional migration SQL and metadata; no production connections",
+  "checks": [
+    "test_app_admin_capability_is_not_accepted_as_least_privilege",
+    "test_authority_credentials_and_tls_policy_preserved",
+    "test_available_module_and_exact_prefix_pass_only_readonly_prerequisites",
+    "test_different_pg_or_encoding_requires_new_rehearsal",
+    "test_empty_or_unreadable_journal_is_not_a_clean_install",
+    "test_generation_in_progress_cannot_be_forcibly_ignored",
+    "test_historical_sql_hash_cannot_be_silently_replaced",
+    "test_minimal_environment_keeps_system_clients_resolvable_without_credentials_in_argv",
+    "test_missing_active_state_is_not_zero",
+    "test_missing_vector_is_hard_no_go_even_when_new_external_features_are_off",
+    "test_passing_metadata_cannot_claim_a_backup_or_release_is_verified",
+    "test_process_movement_and_incomplete_inventory_block",
+    "test_raw_exception_and_credentials_are_never_printed",
+    "test_remote_or_unidentified_database_does_not_trigger_a_connection",
+    "test_service_not_running_blocks",
+    "test_timestamp_mismatch_rejected",
+    "test_unix_socket_query_credentials_decode_once_and_reads_are_bounded",
+    "test_unknown_later_migration_rejected"
+  ],
+  "python_compile_check": true
+}

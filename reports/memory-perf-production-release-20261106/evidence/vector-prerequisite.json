@@ -1,0 +1,9 @@
+{
+  "checked_at": "2026-11-06T18:30:45.823996+00:00",
+  "inspection": "read-only package and matching PG16 extension-file metadata",
+  "pg16_config_present": true,
+  "production_mutations_performed": false,
+  "vector_control_present": false,
+  "vector_library_present": false,
+  "distribution_pg16_vector_package_installed": false
+}
