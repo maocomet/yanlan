@@ -297,6 +297,7 @@ const backend = http.createServer(async (req, res) => {
       data.links[id] = [{ mcp_server_id: "s1", enabled: input.enabled }];
       return answer(res, 200, { mcp_link: data.links[id][0] });
     }
+    if(suffix==='/memory-relations')return answer(res,200,{relations:[]});
     if(suffix==='/memory-proposals')return answer(res,200,{proposals:data.fixtureProposals||[]});
     const decision=suffix.match(/^\/memory-proposals\/([^/]+)\/(confirm|reject)$/);
     if(decision&&req.method==='POST'){
@@ -1160,12 +1161,12 @@ try {
       ),
   );
   await p.locator('[data-slot=AI_PROFILE]').click();await p.locator('.memory-text').waitFor();
-  await p.locator('.memory-card-actions summary').click();await p.locator('[data-history]').click();
+  await p.locator('.memory-card-actions summary').filter({hasText:'记录与历史'}).click();await p.locator('[data-history]').click();
   await p.locator('[data-history-list] details').first().waitFor();await p.locator('[data-history-list] summary').first().click();
   await p.screenshot({path:'/tmp/yanlan-memory-history-phone.png'});
   await p.locator('[data-history-more]').click();await p.waitForFunction(()=>document.querySelectorAll('[data-history-list]>details').length===12);
   check('memory history reads older pages on demand',await p.locator('[data-history-list]>details').count()===12);
-  await p.locator('[data-history-list]>details').first().getByRole('button',{name:'恢复修改后版本'}).click();
+  await p.locator('[data-history-list]>details').first().getByRole('button',{name:'恢复修改后版本为当前记忆',exact:true}).click();
   await p.waitForFunction(()=>document.querySelector('.memory-text')?.textContent==='虚构历史修改后 12');
   check('history restore sends the displayed current version and affects only the selected memory',data.fixtureRestoreRequest.expected_version===13&&data.memories.find(m=>m.id==='fixture-USER_PROFILE').content==='虚构当前资料');
   await p.keyboard.press('Escape');await p.locator('[data-proposals]').click();
