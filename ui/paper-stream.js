@@ -73,12 +73,12 @@
     }
     for (let i = next.length; i < old.length; i++) old[i].remove();
   }
-  function render(element, raw, animate = false) {
+  function render(element, raw, animate = false, options = {}) {
     if (!element) return;
     const source = String(raw || "");
     if (sources.get(element) === source) return;
     const draft = document.createElement("div");
-    if (window.YanlanRichText) window.YanlanRichText.renderInto(draft, source);
+    if (window.YanlanRichText) window.YanlanRichText.renderInto(draft, source, options);
     else draft.textContent = source;
     reconcile(element, draft, animate);
     sources.set(element, source);

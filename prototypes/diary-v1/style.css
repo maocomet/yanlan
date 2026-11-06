@@ -291,6 +291,35 @@ small,
   padding: 38px 40px 20px;
   scroll-behavior: auto;
 }
+.load-older-banner {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 0 20px;
+}
+.load-older-trigger {
+  min-height: 48px;
+  min-width: 140px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 20px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #647a6a;
+  background: rgba(255, 255, 255, 0.45);
+  border: 1px dashed rgba(100, 122, 106, 0.35);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: opacity 0.2s, background 0.2s;
+}
+.load-older-trigger:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.75);
+}
+.load-older-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .message {
   margin-bottom: 30px;
   max-width: 580px;

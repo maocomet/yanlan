@@ -594,8 +594,8 @@
     if(segments?.length&&window.YanlanVoice)return window.YanlanVoice.render(element,raw,segments,streaming,renderChatText,messageId);
     if(element?._reasoningElement)element=element._reasoningElement;
     if (window.YanlanPaperStream)
-      return window.YanlanPaperStream.render(element, raw, streaming);
-    if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw);
+      return window.YanlanPaperStream.render(element, raw, streaming, { skipMath: streaming });
+    if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw, { skipMath: streaming });
     else element.textContent = raw;
   }
   function fitComposer(input) {
@@ -826,9 +826,12 @@
     route.pid = c.partner;
     state.last = c.id;
     persist();
+    const olderBanner = c._hasOlder
+      ? `<div class="load-older-banner"><button type="button" class="load-older-trigger quiet" data-action="load-older" ${c._loadingOlder ? "disabled" : ""}>${c._loadingOlder ? "正在翻到更早…" : "查看更早的消息"}</button></div>`
+      : "";
     return (
       header(partner().name) +
-      `<div class="chat-layout"><aside class="page-margin" aria-hidden="true"><span>留一点空白</span><div class="day">慢慢</div><span>把今天写在这里</span><p>不必每一页，<br>都有答案。</p><svg class="tiny-flower" viewBox="0 0 80 150" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M40 140V40m0 70q-35-20-29-37 26 0 29 37m0-30q32-18 27-32-25 0-27 32M40 40q-30-12-19-24 12-12 19 7 8-22 21-10 12 13-21 27m0 0q-18 15-28 0 6-14 28 0m0 0q25-15 31 0-12 15-31 0"/></svg></aside><section class="conversation" aria-label="当前会话"><div class="messages" id="messages" data-cid="${c.id}">${c.messages.map(message).join("")}</div><div class="composer">${attachment ? `<span class="attachment">附件示例：${esc(attachment)} <button data-action="remove-file" aria-label="移除示例附件">×</button></span>` : ""}<form data-form="send"><button type="button" class="icon" data-action="attach" aria-label="添加示例附件">＋</button><textarea aria-label="消息" name="message" rows="1" placeholder="写一句，或者慢慢说…">${esc(state.drafts[c.id] || "")}</textarea><button class="send" aria-label="${generation?.cid === c.id ? "停止生成" : "发送消息"}" data-action="${generation?.cid === c.id ? "stop" : "send"}" type="${generation?.cid === c.id ? "button" : "submit"}">${generation?.cid === c.id ? "×" : "↗"}</button></form><div class="composer-note">${generation?.cid === c.id ? "示例回复中，点 × 可以停止" : "此处仅演示交互，不调用模型。草稿保存在本浏览器。"}</div></div></section></div>`
+      `<div class="chat-layout"><aside class="page-margin" aria-hidden="true"><span>留一点空白</span><div class="day">慢慢</div><span>把今天写在这里</span><p>不必每一页，<br>都有答案。</p><svg class="tiny-flower" viewBox="0 0 80 150" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M40 140V40m0 70q-35-20-29-37 26 0 29 37m0-30q32-18 27-32-25 0-27 32M40 40q-30-12-19-24 12-12 19 7 8-22 21-10 12 13-21 27m0 0q-18 15-28 0 6-14 28 0m0 0q25-15 31 0-12 15-31 0"/></svg></aside><section class="conversation" aria-label="当前会话"><div class="messages" id="messages" data-cid="${c.id}">${olderBanner}${c.messages.map(message).join("")}</div><div class="composer">${attachment ? `<span class="attachment">附件示例：${esc(attachment)} <button data-action="remove-file" aria-label="移除示例附件">×</button></span>` : ""}<form data-form="send"><button type="button" class="icon" data-action="attach" aria-label="添加示例附件">＋</button><textarea aria-label="消息" name="message" rows="1" placeholder="写一句，或者慢慢说…">${esc(state.drafts[c.id] || "")}</textarea><button class="send" aria-label="${generation?.cid === c.id ? "停止生成" : "发送消息"}" data-action="${generation?.cid === c.id ? "stop" : "send"}" type="${generation?.cid === c.id ? "button" : "submit"}">${generation?.cid === c.id ? "×" : "↗"}</button></form><div class="composer-note">${generation?.cid === c.id ? "示例回复中，点 × 可以停止" : "此处仅演示交互，不调用模型。草稿保存在本浏览器。"}</div></div></section></div>`
     );
   }
   function sessions() {
@@ -1639,6 +1642,10 @@
           chatFollow =
             messages.scrollHeight - messages.scrollTop - messages.clientHeight <
             56;
+          const current = conv();
+          if (messages.scrollTop <= 40 && current._hasOlder && !current._loadingOlder && live?.loadOlderMessages) {
+            void live.loadOlderMessages(current.id);
+          }
         },
         { passive: true },
       );
@@ -2481,7 +2488,23 @@
         generation = value;
         syncGenerationMarker();
       },
-      paint(cid) {
+      prependOlder(cid) {
+        if (route.page !== "chat" || route.cid !== cid) return;
+        const list = document.getElementById("messages");
+        if (!list) return;
+        const oldScrollHeight = list.scrollHeight;
+        const oldScrollTop = list.scrollTop;
+        const c = conv();
+        const olderBanner = c._hasOlder
+          ? `<div class="load-older-banner"><button type="button" class="load-older-trigger quiet" data-action="load-older" ${c._loadingOlder ? "disabled" : ""}>${c._loadingOlder ? "正在翻到更早…" : "查看更早的消息"}</button></div>`
+          : "";
+        list.innerHTML = olderBanner + c.messages.map(message).join("");
+        hydrateChat();
+        syncGenerationMarker();
+        const newScrollHeight = list.scrollHeight;
+        list.scrollTop = oldScrollTop + (newScrollHeight - oldScrollHeight);
+      },
+      paint(cid, activeMessageId) {
         if (route.page !== "chat" || route.cid !== cid) return;
         const list = document.getElementById("messages");
         if (!list) return;
@@ -2493,34 +2516,75 @@
         if (!window.YanlanRecallPanels?.active && waitingOpen && c.messages.at(-1)?.role === "assistant")
           expandedThoughts.add(c.messages.at(-1).id);
         list.querySelector("[data-waiting]")?.remove();
+
+        if (activeMessageId) {
+          const m = c.messages.find((msg) => msg.id === activeMessageId) || c.messages.at(-1);
+          if (m) {
+            let article = list.querySelector(`article[data-message="${m.id}"]`);
+            if (!article) {
+              const index = c.messages.indexOf(m);
+              list.insertAdjacentHTML("beforeend", message(m, index >= 0 ? index : c.messages.length - 1));
+              article = list.lastElementChild;
+              hydrateChat();
+              if (!reduced() && m.text)
+                article
+                  .querySelector(".message-text")
+                  ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+            }
+            if (article) {
+              if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
+                renderChatText(
+                  article.querySelector(".message-text"),
+                  m.text,
+                  true,
+                  m.voiceSegments,
+                  m.id,
+                );
+              const thought = article.querySelector(".thought");
+              if (thought) {
+                const follow = thought._follow !== false;
+                renderChatText(thought, m.thought || "", true);
+                if (follow && thought.dataset.panel !== "recall") thought.scrollTop = thought.scrollHeight;
+              }
+            }
+            syncGenerationMarker();
+            window.YanlanRecallPanels?.refresh();
+            if (chatFollow) list.scrollTop = list.scrollHeight;
+            return;
+          }
+        }
+
+        const existingArticles = new Map();
+        for (const a of list.querySelectorAll("article")) {
+          if (a.dataset.message) existingArticles.set(a.dataset.message, a);
+        }
         c.messages.forEach((m, index) => {
-          let article = [...list.querySelectorAll("article")].find(
-            (a) => a.dataset.message === (m.id || `${c.id}-${index}`),
-          );
+          const key = m.id || `${c.id}-${index}`;
+          let article = existingArticles.get(key);
           if (!article) {
             list.insertAdjacentHTML("beforeend", message(m, index));
             article = list.lastElementChild;
+            existingArticles.set(key, article);
             hydrateChat();
             if (!reduced() && m.text)
               article
                 .querySelector(".message-text")
-                .animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+                ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
           }
-          syncGenerationMarker();
           if (article) {
             if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
               renderChatText(
                 article.querySelector(".message-text"),
                 m.text,
-                true,
+                false,
                 m.voiceSegments,
                 m.id,
               );
             const thought = article.querySelector(".thought");
             if (thought) {
               const follow = thought._follow !== false;
-              renderChatText(thought, m.thought || "", true);
-              if (follow && thought.dataset.panel!=="recall") thought.scrollTop = thought.scrollHeight;
+              renderChatText(thought, m.thought || "", false);
+              if (follow && thought.dataset.panel !== "recall") thought.scrollTop = thought.scrollHeight;
             }
           }
         });

@@ -72,7 +72,22 @@
   function report(e) {
     ui?.notice(e.message || "操作未完成，请重试");
   }
-  let usageTracker, lastTurnUI;
+  let usageTracker, lastTurnUI, cachedFunctionModels = null;
+  async function pMap(items, fn, concurrency = 2) {
+    const results = [];
+    const executing = new Set();
+    for (const item of items) {
+      const p = Promise.resolve().then(() => fn(item));
+      results.push(p);
+      executing.add(p);
+      const clean = () => executing.delete(p);
+      p.then(clean, clean);
+      if (executing.size >= concurrency) {
+        await Promise.race(executing);
+      }
+    }
+    return Promise.all(results);
+  }
   const turns = new Map();
   function privateClear() {
     window.YanlanNewMessages?.reset();
@@ -354,7 +369,7 @@
   }
   async function loadResources() {
     const epoch = sessionEpoch;
-    const [agents, connections, externals, servers, avatars, me, pref] =
+    const [agents, connections, externals, servers, avatars, me, pref, functionModels] =
       await Promise.all([
         all("/agents", "agents"),
         api("/provider-connections"),
@@ -363,9 +378,11 @@
         all("/avatar-assets", "avatar_assets"),
         api("/me/avatar"),
         api("/me/preferences"),
+        api("/function-models").catch(() => ({})),
       ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
+    cachedFunctionModels = functionModels;
     preferences = pref.preferences;
     state.profile = {
       name: prefs().profile?.name || "猫猫",
@@ -401,11 +418,11 @@
         servers: {},
         _agent: a,
       }));
-    for (const p of state.partners) {
-      // Independent reads: one network round trip rather than two per partner.
-      // Keep partners sequential because the shared server catalog is populated here.
-      await Promise.all([loadPartner(p.id), loadConversations(p.id)]);
-    }
+    await pMap(
+      state.partners,
+      (p) => Promise.all([loadPartner(p.id), loadConversations(p.id)]),
+      2,
+    );
     state.last =
       prefs().last && state.conversations.some((c) => c.id === prefs().last)
         ? prefs().last
@@ -422,7 +439,7 @@
       api(base + "/settings"),
       api(base + "/mcp-links"),
       api(base + "/avatar"),
-      api("/function-models"),
+      cachedFunctionModels ? Promise.resolve(cachedFunctionModels) : api("/function-models").catch(() => ({})),
     ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
@@ -465,12 +482,19 @@
       const tools = p._catalog.filter(
         (t) => t.kind === "mcp" && t.server_id === s.id,
       );
-      s.tools = tools.map((t) => ({
-        id: t.name,
-        name: t.name,
-        available: t.available,
-        reason: t.unavailable_reason,
-      }));
+      s.tools ??= [];
+      const existingToolIds = new Set(s.tools.map((t) => t.id));
+      for (const t of tools) {
+        if (!existingToolIds.has(t.name)) {
+          s.tools.push({
+            id: t.name,
+            name: t.name,
+            available: t.available,
+            reason: t.unavailable_reason,
+          });
+          existingToolIds.add(t.name);
+        }
+      }
       p.servers[s.id] = {
         on: (links.mcp_links || []).some(
           (l) => l.mcp_server_id === s.id && !!l.enabled,
@@ -551,31 +575,52 @@
     const epoch = sessionEpoch;
     const c = state.conversations.find((c) => c.id === cid);
     if (!c) return;
-    const rows = await all(
-      "/conversations/" + enc(cid) + "/messages",
-      "messages",
-    );
-    if (epoch !== sessionEpoch || !authenticated)
-      throw new Error("旧会话读取已取消");
     const partner = state.partners.find((p) => p.id === c.partner);
-    let turn = { supported: false, hidden_message_ids: [] };
-    if (partner?._runtime?.runtime_type !== "external") {
-      try {
-        turn = await api("/conversations/" + enc(cid) + "/last-turn");
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
-    }
+    const needTurn = partner?._runtime?.runtime_type !== "external";
+
+    const [page, turnRes, recoveryRes] = await Promise.all([
+      api("/conversations/" + enc(cid) + "/messages?limit=50"),
+      needTurn
+        ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
+            if (error.status !== 404) throw error;
+            return { supported: false, hidden_message_ids: [] };
+          })
+        : Promise.resolve({ supported: false, hidden_message_ids: [] }),
+      api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
+    ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
+
+    const turn = turnRes || { supported: false, hidden_message_ids: [] };
     turns.set(cid, turn);
     const hidden = new Set(turn.hidden_message_ids || []);
-    c.messages = rows
+
+    const raw = (page.messages || [])
       .filter((m) => !m.deleted_at && !hidden.has(m.id))
       .sort((a, b) => a.conversation_seq - b.conversation_seq)
       .map(mapMessage);
-    const recovery = await api("/conversations/" + enc(cid) + "/generation-state");
-    if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+
+    if (c.messages?.length > 0 && raw.length > 0) {
+      const minSeq = raw[0].seq ?? 0;
+      const existingIds = new Set(raw.map((m) => m.id));
+      const olderInMem = c.messages.filter(
+        (m) => !existingIds.has(m.id) && (m.seq ?? 0) < minSeq && !hidden.has(m.id)
+      );
+      if (olderInMem.length > 0) {
+        c.messages = [...olderInMem, ...raw];
+      } else {
+        c.messages = raw;
+        c._olderCursor = page.next_cursor || null;
+        c._hasOlder = Boolean(page.next_cursor);
+      }
+    } else {
+      c.messages = raw;
+      c._olderCursor = page.next_cursor || null;
+      c._hasOlder = Boolean(page.next_cursor);
+    }
+    c._loadingOlder = false;
+
+    const recovery = recoveryRes || {};
     const active = recovery.active_generation || turn.versions?.find(
       (v) =>
         v.generation_id === turn.selected_generation_id &&
@@ -594,6 +639,43 @@
         if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id, phase: f.phase });
         void follow(f).catch(report);
       }
+    }
+  }
+  async function loadOlderMessages(cid) {
+    const epoch = sessionEpoch;
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c || !c._olderCursor || c._loadingOlder) return false;
+    c._loadingOlder = true;
+    if (ui && ui.route().cid === cid) ui.render();
+    try {
+      const page = await api(
+        "/conversations/" + enc(cid) + "/messages?limit=50&cursor=" + enc(c._olderCursor)
+      );
+      if (epoch !== sessionEpoch || !authenticated) return false;
+      c._olderCursor = page.next_cursor || null;
+      c._hasOlder = Boolean(page.next_cursor);
+      const turn = turns.get(cid) || { hidden_message_ids: [] };
+      const hidden = new Set(turn.hidden_message_ids || []);
+      const existingIds = new Set(c.messages.map((m) => m.id));
+      const older = (page.messages || [])
+        .filter((m) => !m.deleted_at && !hidden.has(m.id) && !existingIds.has(m.id))
+        .sort((a, b) => a.conversation_seq - b.conversation_seq)
+        .map(mapMessage);
+      if (older.length > 0) {
+        c.messages = [...older, ...c.messages];
+        if (ui && ui.route().cid === cid) {
+          if (typeof ui.prependOlder === "function") {
+            ui.prependOlder(cid);
+          } else {
+            ui.render();
+          }
+        }
+      } else if (ui && ui.route().cid === cid) {
+        ui.render();
+      }
+      return c._hasOlder;
+    } finally {
+      c._loadingOlder = false;
     }
   }
   async function loadModels(r) {
@@ -1075,6 +1157,10 @@
   }
 
   function action(a, id, b) {
+    if (a === "load-older") {
+      const cid = ui.route().cid;
+      if (cid) return handled(() => loadOlderMessages(cid));
+    }
     if(a==='wake-record')return handled(()=>ui.go('wakeup-run',{pid:state.conversations.find(c=>c.id===ui.route().cid)?.partner,wid:id}));
     if (a === "last-turn-edit") return handled(() => lastTurnUI.edit());
     const p = state.partners.find((p) => p.id === ui.route().pid);
@@ -1622,7 +1708,15 @@
         ).message;
       if (epoch !== sessionEpoch || !authenticated) return;
       saveAttempt();
-      await loadChat(cid);
+      if (c && current.message) {
+        const optimisticIndex = c.messages.findIndex((m) => m.id === optimisticId);
+        const mapped = mapMessage(current.message);
+        if (optimisticIndex >= 0) {
+          c.messages[optimisticIndex] = mapped;
+        } else if (!c.messages.some((m) => m.id === mapped.id)) {
+          c.messages.push(mapped);
+        }
+      }
       state.drafts[cid] = "";
       if (ui.route().cid === cid) ui.render();
       if (flow.cancel) {
@@ -1661,7 +1755,6 @@
       if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
-      await loadChat(cid).catch(report);
       attempts.delete(cid);
       saveAttempt();
       if (ui.route().cid === cid) {
@@ -1797,6 +1890,29 @@
     void savePreferences({ active: { [f.cid]: null } }).catch(report);
     return true;
   }
+  let streamPaintRaf = null, pendingPaintCid = null, pendingPaintMid = null;
+  function scheduleStreamPaint(cid, messageId, immediate = false) {
+    if (!ui) return;
+    pendingPaintCid = cid;
+    pendingPaintMid = messageId;
+    if (immediate) {
+      if (streamPaintRaf) {
+        cancelAnimationFrame(streamPaintRaf);
+        streamPaintRaf = null;
+      }
+      ui.paint(cid, messageId);
+      return;
+    }
+    if (streamPaintRaf) return;
+    streamPaintRaf = requestAnimationFrame(() => {
+      streamPaintRaf = null;
+      const targetCid = pendingPaintCid;
+      const targetMid = pendingPaintMid;
+      pendingPaintCid = null;
+      pendingPaintMid = null;
+      if (targetCid) ui.paint(targetCid, targetMid);
+    });
+  }
   function processEvent(f, event, data, id) {
     if (flows.get(f.cid) !== f) return;
     if (id && Number(id) <= f.lastSeq) return;
@@ -1836,7 +1952,11 @@
       }
       if (event === "message.completed" && typeof data.content === "string")
         m.text = data.content;
-      ui.paint(f.cid);
+      if (typeof scheduleStreamPaint === "function") {
+        scheduleStreamPaint(f.cid, data.message_id, event === "message.completed");
+      } else {
+        ui.paint(f.cid, data.message_id);
+      }
     }
     if(event==='tool.completed'&&data.result?.invitation_message_id){
       const invitationId=data.result.invitation_message_id,epoch=sessionEpoch;
@@ -1844,7 +1964,7 @@
         if(epoch!==sessionEpoch||!authenticated)return;
         const invitation=result.messages?.find(m=>m.id===invitationId&&m.source_event?.kind==='reading_invitation');
         const current=state.conversations.find(c=>c.id===f.cid);
-        if(invitation&&current&&!current.messages.some(m=>m.id===invitation.id)){current.messages.push(mapMessage(invitation));ui.paint(f.cid);}
+        if(invitation&&current&&!current.messages.some(m=>m.id===invitation.id)){current.messages.push(mapMessage(invitation));ui.paint(f.cid,invitation.id);}
       }).catch(()=>{});
     }
     if (event.startsWith("tool.") && ui.route().cid === f.cid)
@@ -2346,6 +2466,7 @@
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
     bootstrap,
+    loadOlderMessages,
     accountEpoch:()=>sessionEpoch,
     notificationPreference:()=>prefs().inAppNotifications,
     flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),

@@ -138,7 +138,7 @@
     return global.DOMPurify.sanitize(parsed, SANITIZE_CONFIG);
   }
 
-  function renderInto(element, raw) {
+  function renderInto(element, raw, options) {
     if (!(element instanceof global.Element)) throw new TypeError('renderInto 需要 DOM Element');
     const source = String(raw ?? '');
     element.classList.remove('richtext-fallback', 'richtext-math-warning');
@@ -153,7 +153,7 @@
       return { ok: false, stage: 'markdown', error };
     }
 
-    if (typeof global.renderMathInElement === 'function') {
+    if (!options?.skipMath && typeof global.renderMathInElement === 'function') {
       try {
         global.renderMathInElement(element, MATH_OPTIONS);
       } catch (error) {
