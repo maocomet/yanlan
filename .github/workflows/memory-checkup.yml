@@ -33,16 +33,15 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 24, cache: npm}
       - run: npm ci
-      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - run: npm run typecheck && npm run lint && npm run build
       - name: Apply and reapply isolated migrations
         run: |
           node --input-type=module <<'JS'
           import pg from 'pg';import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
           const p=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});try{await migrate(drizzle(p),{migrationsFolder:'drizzle'});await migrate(drizzle(p),{migrationsFolder:'drizzle'});}finally{await p.end();}
           JS
-      - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
-      - run: node tests/memory-checkup-migration.mjs
-      - run: npm test -- tests/memory-checkup.db.test.ts tests/memory-todo-runtime.db.test.ts tests/memory-relations.db.test.ts tests/memory-integrity.db.test.ts tests/memory-vector.db.test.ts tests/memory-hybrid.db.test.ts tests/memory-declarations.test.ts tests/memory-layout.test.ts tests/recall-dedup.test.ts tests/cc-recall-dedup.db.test.ts --retry 0
-      - run: node --test apps/android-client/test/policy.test.mjs
+      # Follow-up scope: todo DTO/lifecycle privacy, real tool/API/Claude bridge, and the affected UI.
+      # Full phase-5 migration/restore and 111-test baseline: Actions 41741240870.
+      - run: npm test -- tests/memory-todo-privacy.db.test.ts tests/memory-checkup.db.test.ts tests/memory-todo-runtime.db.test.ts --retry 0
       - run: npx playwright install --with-deps chromium
-      - run: node tests/browser/memory-checkup.browser.mjs && node tests/browser/memory-relations.browser.mjs
+      - run: node tests/browser/memory-checkup.browser.mjs

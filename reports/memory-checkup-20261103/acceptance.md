@@ -35,3 +35,7 @@ node tests/browser/memory-checkup.browser.mjs
 ```
 
 完整专项CI见 `.github/workflows/memory-checkup.yml`，不触发Android构建。相关已有回归包括memory-integrity/relations/vector/hybrid/recall-dedup/cc-recall-dedup，以及原四域38项浏览器检查。迁移/权限/回退见 `ops/memory-checkup/README.md`。
+
+## PR #14 Review补修验收
+
+新建待办后再删除或拆分取代来源：新工具详情及页面不得出现旧正文、旧追加、旧basis或旧resolution，只显示失效元数据。kept不得成功，deleted/superseded也不得handled假完成；使用详情给出的当前版本可明确expired。卡片仅用户点击“查看历史”后才通过现有认证接口读取历史快照。普通正文改写及固定卡清空也应使旧依据隐藏；同版本旧格式数据哈希变化同样受保护。本轮新增证据见 `review-followup.md`、`review-browser-checks.json` 与 `screenshots/todo-redacted-{360,390,430}.png`。

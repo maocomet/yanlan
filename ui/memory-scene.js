@@ -117,7 +117,8 @@
     panel.setAttribute("aria-label", "伙伴记忆");
     document.body.append(panel);
     await render();
-    if(options.memoryId)await memoryCard(options.memoryId);
+    if(options.historyId)await memoryHistory(options.historyId);
+    else if(options.memoryId)await memoryCard(options.memoryId);
   }
   async function render() {
     starCleanup?.();starCleanup=null;

@@ -27,7 +27,21 @@ export class MemoryCheckService{
   return{items:rows.slice(0,limit).map(x=>({id:x.id,kinds:x.kinds,status:x.status,version:x.version,titles:x.memory_refs.map(r=>r.title),checked_at:x.checked_at,created_at:x.created_at})),next_cursor:rows.length>limit?rows[limit-1]!.id:null,...await this.stats(agent)};
  }
  async todo(agent:string,id:string,db:DbClient=this.db):Promise<Todo>{const t=(await db.execute<Todo>(sql`SELECT * FROM memory_todo_v2 WHERE agent_id=${agent} AND id=${id}`)).rows[0];if(!t)throw new AppError('not_found',{message:'待办不存在'});return t;}
- async get(agent:string,id:string){await new MemoryRetrievalService(this.db).assertAgent(agent);const t=await this.todo(agent,id),current=await sources(this.reader,agent,t.memory_refs.map(r=>r.id),true);return{todo:t,current_memories:current.map(m=>({id:m.id,title:m.title,section:m.section,version:m.version,lifecycle_state:m.lifecycle_state,deleted:!!m.deleted_at,excerpt:Array.from(m.body).slice(0,1200).join(''),truncated:m.char_count>1200})),needs_revalidation:t.memory_refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash&&m.lifecycle_state==='active'&&!m.deleted_at))};}
+ /** Same safe DTO for UI and tools. Historical bodies remain in protected history, never in stale todo details. */
+ async get(agent:string,id:string){return this.reader.transaction(async db=>{
+  await db.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+  await new MemoryRetrievalService(this.reader).assertAgent(agent,db);
+  const t=await this.todo(agent,id,db),current=await sources(db,agent,t.memory_refs.map(r=>r.id),true);
+  const currentMemories=current.map(m=>{
+   const frozen=t.memory_refs.find(r=>r.id===m.id)!;
+   const reason=m.deleted_at?'deleted':m.lifecycle_state!=='active'?'superseded':m.version!==frozen.version?'version_changed':m.content_hash!==frozen.content_hash?'content_changed':null;
+   return{id:m.id,title:m.title,section:m.section,version:m.version,lifecycle_state:m.lifecycle_state,deleted:!!m.deleted_at,content_available:reason===null,revalidation_reason:reason,...(reason===null?{excerpt:Array.from(m.body).slice(0,1200).join(''),truncated:m.char_count>1200}:{})};
+  });
+  const needsRevalidation=t.memory_refs.some(r=>!currentMemories.some(m=>m.id===r.id&&m.content_available));
+  // Whitelist instead of spreading the persisted row: old basis, excerpts and free-text resolutions can quote withdrawn prose.
+  return{todo:{id:t.id,agent_id:t.agent_id,kinds:t.kinds,memory_refs:t.memory_refs.map(r=>({id:r.id,title:r.title,version:r.version})),status:t.status,version:t.version,created_at:t.created_at,checked_at:t.checked_at,defer_until:t.defer_until,resolved_at:t.resolved_at,evidence:needsRevalidation?{}:t.evidence},current_memories:currentMemories,needs_revalidation:needsRevalidation,evidence_withheld:needsRevalidation};
+ });}
+
  /** Only inserts/refreshes neutral issues. This method never calls a memory mutation. */
  async publish(db:DbClient,run:CheckRun,c:Candidate,now:Date):Promise<'saved'|'duplicate'|'full'> {
   await checkLock(db,run.agent_id);const refs=[...c.refs].sort((a,b)=>a.id.localeCompare(b.id)),key=refs.map(r=>r.id).join(':'),fingerprint=digest({refs,kinds:[...c.kinds].sort()});
@@ -50,6 +64,7 @@ export class MemoryCheckService{
    if(x.outcome==='kept'&&changed)bad('关联记忆已变化，请重新体检或将旧待办标为过期');
    if(x.outcome==='expired'&&!changed)bad('当前依据仍有效，可选择保留原样或暂缓；不能无依据标为过期');
    if(x.outcome==='handled'){
+    if(current.some(m=>m.deleted_at||m.lifecycle_state!=='active'))bad('关联记忆已删除或被取代，请将旧待办标为过期');
     const audit=(await db.execute(sql`SELECT 1 FROM memory_mutation_v03 h WHERE h.agent_id=${agent} AND h.memory_id IN(SELECT jsonb_array_elements_text(${JSON.stringify(t.memory_refs.map(r=>r.id))}::jsonb)) AND h.created_at>=${t.created_at} AND h.action IN ('update','append','clear','delete','change_opinion','restore','supersede') AND h.before_state->>'format'='2' AND (h.before_state->'before'->'content' IS DISTINCT FROM h.before_state->'after'->'content' OR h.before_state->'before'->'lifecycle_state' IS DISTINCT FROM h.before_state->'after'->'lifecycle_state' OR h.before_state->'before'->'deleted_at' IS DISTINCT FROM h.before_state->'after'->'deleted_at' OR (SELECT jsonb_agg(a->>'content') FROM jsonb_array_elements(COALESCE(h.before_state->'before'->'appends','[]'::jsonb))a) IS DISTINCT FROM (SELECT jsonb_agg(a->>'content') FROM jsonb_array_elements(COALESCE(h.before_state->'after'->'appends','[]'::jsonb))a)) AND EXISTS(SELECT 1 FROM managed_memory m WHERE m.id=h.memory_id AND m.agent_id=h.agent_id AND (h.before_state->'after'->>'version')::integer=m.version) LIMIT 1`)).rows.length;
     if(!changed||!audit)bad('尚无对应的真实记忆变更；无需修改时请选择保留原样');
    }

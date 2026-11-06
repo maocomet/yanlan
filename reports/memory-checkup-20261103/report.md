@@ -51,3 +51,7 @@ UI主文件 `ui/diary/memory-checks.js`、memory.css，接入live/resources/serv
 只有将来经明确批准：先备份并隔离恢复，再管理员增量迁移，显式授予真实应用角色新表权限及专用角色最小权限，配置连接，最后逐伙伴授权/开启。不得把普通业务owner连接充当体检reader/worker。
 
 回退采用兼容关闭：停执行器与新外发、保留五表/全部新待办和事件，继续用保留阶段4 superseded、append epoch、CAS保护的代码读取；不删除迁移表列、不恢复旧备份覆盖新增真实资料。当前未做生产迁移，不存在本轮生产回滚操作。详细可执行准备见ops说明，手机步骤见 `acceptance.md`。
+
+## 2026-11-06 Review补修
+
+Review `5765361865` 指出的失效来源正文/旧证据旁路已按同一PR修复，详情见 [review-followup.md](review-followup.md)。新增详情DTO过滤、失效来源处理状态门禁及显式用户历史入口；无数据库迁移、生产部署或付费调用。本次HEAD测试和截图记录见补修报告及PR当前CI，原111项/60项为首轮基线记录。
