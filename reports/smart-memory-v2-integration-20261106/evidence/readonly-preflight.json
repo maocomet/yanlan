@@ -1,0 +1,31 @@
+{
+  "observed_local_systemd_only": true,
+  "units": [
+    {
+      "unit": "yanlan-diary-connected.service",
+      "os_user": "codexdev",
+      "active": "active",
+      "sub_state": "running",
+      "working_directory_sha": "3e7bb54a32c2d617c94c9205cf7a6974734a24cb"
+    },
+    {
+      "unit": "yanlan-v03-preview.service",
+      "os_user": "yanlan-v03",
+      "active": "active",
+      "sub_state": "running",
+      "working_directory_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+    },
+    {
+      "unit": "yanlan-v03-worker-preview.service",
+      "os_user": "yanlan-v03-cc",
+      "active": "active",
+      "sub_state": "running",
+      "working_directory_sha": "7a9088b4137334951a1e52a411d32d0115d2009c"
+    }
+  ],
+  "workspace_filesystem_available_gib": 22.05,
+  "public_frontend_resource_sha": "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd",
+  "public_health_http": 200,
+  "production_routing_identity_verified": false,
+  "production_db_catalog_checked": false
+}

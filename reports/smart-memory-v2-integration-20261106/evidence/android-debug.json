@@ -1,0 +1,64 @@
+{
+  "channel": "development Debug only; not Preview upgrade",
+  "package": "im.maomao.yanlan.debug",
+  "version_code": 3,
+  "version_name": "0.4.0-debug.3",
+  "apk_sha256": "a867a0328974b9c779702bc7ceec5e74503d9400c0b0a3299feeb7081cc94349",
+  "certificate_sha256": "5c803c16cf49e9ffce94e84c2457e003c2481981a8fdcdd3b48ff4765567dc08",
+  "official_apksigner_verify": "passed",
+  "build_and_lint": "passed",
+  "lint_errors": 0,
+  "lint_warnings": 21,
+  "assets": 510,
+  "jvm_suites": [
+    {
+      "name": "im.maomao.yanlan.NetworkPolicyTest",
+      "tests": "2",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "im.maomao.yanlan.ScreenshotPolicyTest",
+      "tests": "2",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "im.maomao.yanlan.PushPolicyTest",
+      "tests": "3",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "im.maomao.yanlan.CancellationRegistryTest",
+      "tests": "3",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "com.getcapacitor.myapp.ExampleUnitTest",
+      "tests": "1",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "im.maomao.yanlan.CipherEnvelopeTest",
+      "tests": "5",
+      "skipped": "0",
+      "failures": "0",
+      "errors": "0"
+    }
+  ],
+  "node_tests": 8,
+  "python_tests": 6,
+  "physical_device": "not tested",
+  "real_fcm": "not tested",
+  "preview_signing": "untouched",
+  "local_build_source_commit": "687ac31790b1344c6735e001848671f0c57ad9ce",
+  "candidate_source_difference": "Later integration commits change tests, CI and reports only; final HEAD CI rebuilds and verifies its own Debug APK, whose checksum is in its job log. This local checksum is not a Preview release checksum."
+}

@@ -14,7 +14,7 @@ const source=new URL(process.env.TEST_DATABASE_URL||'');assert.match(source.path
 const suffix=randomBytes(5).toString('hex'),name='yanlan_memory_upgrade_'+suffix+'_test',role='fixture_old_writer_'+suffix;
 const admin=new pg.Pool({connectionString:source.href}),folder=await mkdtemp('/tmp/yanlan-vector-upgrade-');let pool;
 try{
- await admin.query('CREATE DATABASE '+pg.escapeIdentifier(name));source.pathname='/'+name;pool=new pg.Pool({connectionString:source.href});
+ await admin.query('CREATE DATABASE '+pg.escapeIdentifier(name)+" TEMPLATE template0 ENCODING 'UTF8'");source.pathname='/'+name;pool=new pg.Pool({connectionString:source.href});
  await cp('drizzle',folder+'/drizzle',{recursive:true});const path=folder+'/drizzle/meta/_journal.json',journal=JSON.parse(await readFile(path,'utf8'));journal.entries=journal.entries.filter(e=>e.idx<37);await writeFile(path,JSON.stringify(journal));await migrate(drizzle(pool),{migrationsFolder:folder+'/drizzle'});
  const db=createDb(pool),actor=await new ActorRepository(db).create({slug:'fictional-upgrade',name:'虚构升级伙伴'}),memories=new ManagedMemoryService(db);await memories.saveSettings(actor.id,{memory:'managed',tools:{}});const memory=await memories.mutate(actor.id,'create',{section:'DAILY',title:'虚构升级',content:'原始虚构内容',read_policy:'RECALL',keywords:['升级']});
  await admin.query('CREATE ROLE '+pg.escapeIdentifier(role)+' NOSUPERUSER NOCREATEDB');await pool.query('GRANT USAGE ON SCHEMA public TO '+pg.escapeIdentifier(role));await pool.query('GRANT SELECT,INSERT,UPDATE ON managed_memory,memory_append_v03 TO '+pg.escapeIdentifier(role));
