@@ -72,7 +72,22 @@
   function report(e) {
     ui?.notice(e.message || "操作未完成，请重试");
   }
-  let usageTracker, lastTurnUI;
+  let usageTracker, lastTurnUI, cachedFunctionModels = null;
+  async function pMap(items, fn, concurrency = 2) {
+    const results = [];
+    const executing = new Set();
+    for (const item of items) {
+      const p = Promise.resolve().then(() => fn(item));
+      results.push(p);
+      executing.add(p);
+      const clean = () => executing.delete(p);
+      p.then(clean, clean);
+      if (executing.size >= concurrency) {
+        await Promise.race(executing);
+      }
+    }
+    return Promise.all(results);
+  }
   const turns = new Map();
   function privateClear() {
     window.YanlanNewMessages?.reset();
@@ -354,7 +369,7 @@
   }
   async function loadResources() {
     const epoch = sessionEpoch;
-    const [agents, connections, externals, servers, avatars, me, pref] =
+    const [agents, connections, externals, servers, avatars, me, pref, functionModels] =
       await Promise.all([
         all("/agents", "agents"),
         api("/provider-connections"),
@@ -363,9 +378,11 @@
         all("/avatar-assets", "avatar_assets"),
         api("/me/avatar"),
         api("/me/preferences"),
+        api("/function-models").catch(() => ({})),
       ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
+    cachedFunctionModels = functionModels;
     preferences = pref.preferences;
     state.profile = {
       name: prefs().profile?.name || "猫猫",
@@ -401,11 +418,11 @@
         servers: {},
         _agent: a,
       }));
-    for (const p of state.partners) {
-      // Independent reads: one network round trip rather than two per partner.
-      // Keep partners sequential because the shared server catalog is populated here.
-      await Promise.all([loadPartner(p.id), loadConversations(p.id)]);
-    }
+    await pMap(
+      state.partners,
+      (p) => Promise.all([loadPartner(p.id), loadConversations(p.id)]),
+      2,
+    );
     state.last =
       prefs().last && state.conversations.some((c) => c.id === prefs().last)
         ? prefs().last
@@ -422,7 +439,7 @@
       api(base + "/settings"),
       api(base + "/mcp-links"),
       api(base + "/avatar"),
-      api("/function-models"),
+      cachedFunctionModels ? Promise.resolve(cachedFunctionModels) : api("/function-models").catch(() => ({})),
     ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
@@ -465,12 +482,19 @@
       const tools = p._catalog.filter(
         (t) => t.kind === "mcp" && t.server_id === s.id,
       );
-      s.tools = tools.map((t) => ({
-        id: t.name,
-        name: t.name,
-        available: t.available,
-        reason: t.unavailable_reason,
-      }));
+      s.tools ??= [];
+      const existingToolIds = new Set(s.tools.map((t) => t.id));
+      for (const t of tools) {
+        if (!existingToolIds.has(t.name)) {
+          s.tools.push({
+            id: t.name,
+            name: t.name,
+            available: t.available,
+            reason: t.unavailable_reason,
+          });
+          existingToolIds.add(t.name);
+        }
+      }
       p.servers[s.id] = {
         on: (links.mcp_links || []).some(
           (l) => l.mcp_server_id === s.id && !!l.enabled,
@@ -551,31 +575,77 @@
     const epoch = sessionEpoch;
     const c = state.conversations.find((c) => c.id === cid);
     if (!c) return;
-    const rows = await all(
-      "/conversations/" + enc(cid) + "/messages",
-      "messages",
-    );
-    if (epoch !== sessionEpoch || !authenticated)
-      throw new Error("旧会话读取已取消");
     const partner = state.partners.find((p) => p.id === c.partner);
-    let turn = { supported: false, hidden_message_ids: [] };
-    if (partner?._runtime?.runtime_type !== "external") {
-      try {
-        turn = await api("/conversations/" + enc(cid) + "/last-turn");
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
-    }
+    const needTurn = partner?._runtime?.runtime_type !== "external";
+
+    const [page, turnRes, recoveryRes] = await Promise.all([
+      api("/conversations/" + enc(cid) + "/messages?limit=50"),
+      needTurn
+        ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
+            if (error.status !== 404) throw error;
+            return { supported: false, hidden_message_ids: [] };
+          })
+        : Promise.resolve({ supported: false, hidden_message_ids: [] }),
+      api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
+    ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
+
+    const turn = turnRes || { supported: false, hidden_message_ids: [] };
     turns.set(cid, turn);
     const hidden = new Set(turn.hidden_message_ids || []);
-    c.messages = rows
+
+    let currentPage = page;
+    let raw = (currentPage.messages || [])
       .filter((m) => !m.deleted_at && !hidden.has(m.id))
       .sort((a, b) => a.conversation_seq - b.conversation_seq)
       .map(mapMessage);
-    const recovery = await api("/conversations/" + enc(cid) + "/generation-state");
-    if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+    let safety = 0;
+    while (raw.length === 0 && currentPage.next_cursor && safety++ < 10) {
+      currentPage = await api(
+        "/conversations/" + enc(cid) + "/messages?limit=50&cursor=" + enc(currentPage.next_cursor),
+      );
+      if (epoch !== sessionEpoch || !authenticated)
+        throw new Error("旧会话读取已取消");
+      raw = (currentPage.messages || [])
+        .filter((m) => !m.deleted_at && !hidden.has(m.id))
+        .sort((a, b) => a.conversation_seq - b.conversation_seq)
+        .map(mapMessage);
+    }
+
+    if (c.messages?.length > 0 && raw.length > 0) {
+      const minSeq = raw[0].seq ?? 0;
+      const existingIds = new Set(raw.map((m) => m.id));
+      const activeFlow = flows.get(cid);
+      const olderInMem = c.messages.filter(
+        (m) => !existingIds.has(m.id) && typeof m.seq === "number" && m.seq > 0 && m.seq < minSeq && !hidden.has(m.id)
+      );
+      const pendingInMem = c.messages.filter(
+        (m) =>
+          !existingIds.has(m.id) &&
+          (typeof m.seq !== "number" || m.seq <= 0) &&
+          !hidden.has(m.id) &&
+          (!m.generationId || (activeFlow && !activeFlow._finishing && activeFlow.id === m.generationId))
+      );
+      if (olderInMem.length > 0 || pendingInMem.length > 0) {
+        c.messages = [...olderInMem, ...raw, ...pendingInMem];
+        if (olderInMem.length === 0) {
+          c._olderCursor = currentPage.next_cursor || null;
+          c._hasOlder = Boolean(currentPage.next_cursor);
+        }
+      } else {
+        c.messages = raw;
+        c._olderCursor = currentPage.next_cursor || null;
+        c._hasOlder = Boolean(currentPage.next_cursor);
+      }
+    } else {
+      c.messages = raw;
+      c._olderCursor = currentPage.next_cursor || null;
+      c._hasOlder = Boolean(currentPage.next_cursor);
+    }
+    c._loadingOlder = false;
+
+    const recovery = recoveryRes || {};
     const active = recovery.active_generation || turn.versions?.find(
       (v) =>
         v.generation_id === turn.selected_generation_id &&
@@ -594,6 +664,68 @@
         if (ui.route().cid === cid) ui.setGeneration({ cid, id: f.id, phase: f.phase });
         void follow(f).catch(report);
       }
+    }
+  }
+  async function loadOlderMessages(cid) {
+    const epoch = sessionEpoch;
+    const c = state.conversations.find((c) => c.id === cid);
+    if (!c || !c._olderCursor || c._loadingOlder) return false;
+    c._loadingOlder = true;
+    if (ui && ui.route().cid === cid && typeof document !== "undefined") {
+      const btn = document.querySelector(".load-older-trigger");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "正在翻到更早…";
+      }
+    }
+    try {
+      const turn = turns.get(cid) || { hidden_message_ids: [] };
+      const hidden = new Set(turn.hidden_message_ids || []);
+      const existingIds = new Set(c.messages.map((m) => m.id));
+      let older = [];
+      let safety = 0;
+      while (older.length === 0 && c._olderCursor && safety++ < 10) {
+        const page = await api(
+          "/conversations/" + enc(cid) + "/messages?limit=50&cursor=" + enc(c._olderCursor)
+        );
+        if (epoch !== sessionEpoch || !authenticated) return false;
+        c._olderCursor = page.next_cursor || null;
+        c._hasOlder = Boolean(page.next_cursor);
+        older = (page.messages || [])
+          .filter((m) => !m.deleted_at && !hidden.has(m.id) && !existingIds.has(m.id))
+          .sort((a, b) => a.conversation_seq - b.conversation_seq)
+          .map(mapMessage);
+      }
+      c._loadingOlder = false;
+      if (older.length > 0) {
+        c.messages = [...older, ...c.messages];
+        if (ui && ui.route().cid === cid) {
+          if (typeof ui.prependOlder === "function") {
+            ui.prependOlder(cid);
+          } else {
+            ui.render();
+          }
+        }
+      } else if (ui && ui.route().cid === cid) {
+        if (typeof ui.prependOlder === "function") {
+          ui.prependOlder(cid);
+        } else {
+          ui.render();
+        }
+      }
+      return c._hasOlder;
+    } catch (err) {
+      c._loadingOlder = false;
+      if (ui && ui.route().cid === cid && typeof document !== "undefined") {
+        const btn = document.querySelector(".load-older-trigger");
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "查看更早的消息";
+        }
+      }
+      throw err;
+    } finally {
+      c._loadingOlder = false;
     }
   }
   async function loadModels(r) {
@@ -1075,6 +1207,10 @@
   }
 
   function action(a, id, b) {
+    if (a === "load-older") {
+      const cid = ui.route().cid;
+      if (cid) return handled(() => loadOlderMessages(cid));
+    }
     if(a==='wake-record')return handled(()=>ui.go('wakeup-run',{pid:state.conversations.find(c=>c.id===ui.route().cid)?.partner,wid:id}));
     if (a === "last-turn-edit") return handled(() => lastTurnUI.edit());
     const p = state.partners.find((p) => p.id === ui.route().pid);
@@ -1607,9 +1743,23 @@
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
     if (ui.route().cid === cid) {
-      ui.setGeneration({ cid, phase: "sending" });
-      ui.render();
-      pendingStatus("发送中…");
+      const list = typeof document !== "undefined" ? document.getElementById("messages") : null;
+      if (list && typeof ui.paint === "function") {
+        const ta = document.querySelector('.composer textarea[name="message"]');
+        if (ta) {
+          ta.value = "";
+          ta.style.height = "auto";
+        }
+        ui.setGeneration({ cid, phase: "sending" });
+        ui.paint(cid, optimisticId);
+        decorateChat(cid, optimisticId);
+        list.scrollTop = list.scrollHeight;
+        pendingStatus("发送中…");
+      } else {
+        ui.setGeneration({ cid, phase: "sending" });
+        ui.render();
+        pendingStatus("发送中…");
+      }
     }
     try {
       if (!current.message)
@@ -1622,9 +1772,29 @@
         ).message;
       if (epoch !== sessionEpoch || !authenticated) return;
       saveAttempt();
-      await loadChat(cid);
+      if (c && current.message) {
+        const optimisticIndex = c.messages.findIndex((m) => m.id === optimisticId);
+        const mapped = mapMessage(current.message);
+        if (optimisticIndex >= 0) {
+          c.messages[optimisticIndex] = mapped;
+        } else if (!c.messages.some((m) => m.id === mapped.id)) {
+          c.messages.push(mapped);
+        }
+      }
       state.drafts[cid] = "";
-      if (ui.route().cid === cid) ui.render();
+      if (ui.route().cid === cid) {
+        const list = typeof document !== "undefined" ? document.getElementById("messages") : null;
+        const optArticle = list?.querySelector?.(`article[data-message="${optimisticId}"]`);
+        if (optArticle && current.message) {
+          optArticle.dataset.message = current.message.id;
+          decorateChat(cid, current.message.id);
+        } else if (list && current.message && typeof ui.paint === "function") {
+          ui.paint(cid, current.message.id);
+          decorateChat(cid, current.message.id);
+        } else {
+          ui.render();
+        }
+      }
       if (flow.cancel) {
         const cancelled = await api("/conversations/" + enc(cid) + "/messages/" + enc(current.message.id) + "/cancel-send", { method: "POST", body: {} });
         if (epoch !== sessionEpoch || !authenticated) return;
@@ -1661,12 +1831,17 @@
       if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
-      await loadChat(cid).catch(report);
       attempts.delete(cid);
       saveAttempt();
       if (ui.route().cid === cid) {
         ui.setGeneration({ cid, id: flow.id, phase: flow.phase });
-        ui.render();
+        const list = typeof document !== "undefined" ? document.getElementById("messages") : null;
+        if (list) {
+          document.querySelectorAll?.(".live-uploads")?.forEach((n) => n.remove());
+          pendingStatus("正在回复，点 × 停止");
+        } else {
+          ui.render();
+        }
       }
       void savePreferences({ active: { [cid]: flow.id } }).catch(report);
       if (flow.cancel) await stopFlow(flow);
@@ -1781,6 +1956,12 @@
     }
     if (flows.get(f.cid) !== f) return true;
     if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq,code:snapshot.error?.code,source:"backend" });f.diagnosticTerminal = true; }
+    f._finishing = true;
+    pendingStreamPaints.delete(f.cid);
+    if (!pendingStreamPaints.size && streamPaintRaf) {
+      cancelAnimationFrame(streamPaintRaf);
+      streamPaintRaf = null;
+    }
     await loadChat(f.cid);
     if (flows.get(f.cid) !== f) return true;
     f.controller?.abort();
@@ -1796,6 +1977,44 @@
     }
     void savePreferences({ active: { [f.cid]: null } }).catch(report);
     return true;
+  }
+  let streamPaintRaf = null;
+  const pendingStreamPaints = new Map();
+  function flushStreamPaints() {
+    if (streamPaintRaf) {
+      cancelAnimationFrame(streamPaintRaf);
+      streamPaintRaf = null;
+    }
+    if (!ui || !pendingStreamPaints.size) return;
+    const batches = [...pendingStreamPaints.entries()];
+    pendingStreamPaints.clear();
+    for (const [targetCid, mids] of batches) {
+      if (mids.has(null)) {
+        ui.paint(targetCid);
+      } else {
+        for (const mid of mids) {
+          ui.paint(targetCid, mid);
+        }
+      }
+    }
+  }
+  function scheduleStreamPaint(cid, messageId = null, immediate = false) {
+    if (!ui || !cid) return;
+    let mids = pendingStreamPaints.get(cid);
+    if (!mids) {
+      mids = new Set();
+      pendingStreamPaints.set(cid, mids);
+    }
+    mids.add(messageId || null);
+    if (immediate) {
+      flushStreamPaints();
+      return;
+    }
+    if (streamPaintRaf) return;
+    streamPaintRaf = requestAnimationFrame(() => {
+      streamPaintRaf = null;
+      flushStreamPaints();
+    });
   }
   function processEvent(f, event, data, id) {
     if (flows.get(f.cid) !== f) return;
@@ -1818,9 +2037,10 @@
       data.message_id
     ) {
       if (!m) {
-        m = { id: data.message_id, role: "assistant", text: "", thought: "", generationId:f.id };
+        m = { id: data.message_id, role: "assistant", text: "", thought: "", generationId: f.id, streaming: true };
         c.messages.push(m);
       }
+      m.streaming = event !== "message.completed";
       if(data.segments)m.voiceSegments=data.segments;
       if (event === "text.delta") {
         f.texts ??= {};
@@ -1836,7 +2056,11 @@
       }
       if (event === "message.completed" && typeof data.content === "string")
         m.text = data.content;
-      ui.paint(f.cid);
+      if (typeof scheduleStreamPaint === "function") {
+        scheduleStreamPaint(f.cid, data.message_id, event === "message.completed");
+      } else {
+        ui.paint(f.cid, data.message_id);
+      }
     }
     if(event==='tool.completed'&&data.result?.invitation_message_id){
       const invitationId=data.result.invitation_message_id,epoch=sessionEpoch;
@@ -1844,7 +2068,11 @@
         if(epoch!==sessionEpoch||!authenticated)return;
         const invitation=result.messages?.find(m=>m.id===invitationId&&m.source_event?.kind==='reading_invitation');
         const current=state.conversations.find(c=>c.id===f.cid);
-        if(invitation&&current&&!current.messages.some(m=>m.id===invitation.id)){current.messages.push(mapMessage(invitation));ui.paint(f.cid);}
+        if(invitation&&current&&!current.messages.some(m=>m.id===invitation.id)){
+          current.messages.push(mapMessage(invitation));
+          if (typeof scheduleStreamPaint === "function") scheduleStreamPaint(f.cid, invitation.id, true);
+          else ui.paint(f.cid, invitation.id);
+        }
       }).catch(()=>{});
     }
     if (event.startsWith("tool.") && ui.route().cid === f.cid)
@@ -2136,18 +2364,9 @@
         pending:!!f&&(waiting||m?.generationId===f.id),reasoning:m?.thought||''};
     }});
     if (route.page === "chat") {
-      for (const m of state.conversations.find((c) => c.id === route.cid)
-        ?.messages || []) {
-        if (m.role !== "assistant" || (!m.generationId && !m.createdAt)) continue;
-        const article = [...root.querySelectorAll("article.message")].find(
-          (n) => n.dataset.message === m.id,
-        );
-        if (article && !(flows.get(route.cid) && ((flows.get(route.cid).id && flows.get(route.cid).id === m.generationId) || article.querySelector(".ink-status")))) window.YanlanReplyUsage.footer(article, m.usage, m.createdAt, !!m.generationId);
-      }
-      void api('/reading/parent/'+enc(route.cid)).then(data=>{if(!root.isConnected||!data.tasks?.length)return;const card=document.createElement('aside');card.className='reading-main-card';for(const task of data.tasks){const b=document.createElement('button');b.type='button';b.className='quiet reading-summary-link';b.textContent='共读 · '+task.title+' · '+({active:'进行中',queued:'等待阅读',closing:'正在收尾',summary_ready:'摘要待投递',error:'需要查看'}[task.status]||task.status);b.onclick=()=>ui.go('reading');card.append(b);}root.querySelector('.conversation')?.insertBefore(card,root.querySelector('.composer'));}).catch(()=>{});
-      for(const m of state.conversations.find(c=>c.id===route.cid)?.messages||[]){if(!m.readingSummary)continue;const article=[...root.querySelectorAll('[data-message]')].find(e=>e.dataset.message===m.id);if(article&&!article.querySelector('.reading-summary-link')){const link=document.createElement('button');link.type='button';link.className='quiet reading-summary-link';link.textContent='共读摘要 · 查看书房记录';link.onclick=()=>ui.go('reading');article.append(link);}}
+      decorateChat(route.cid);
+      void api('/reading/parent/'+enc(route.cid)).then(data=>{if(!root.isConnected||!data.tasks?.length)return;root.querySelectorAll('.reading-main-card').forEach(n=>n.remove());const card=document.createElement('aside');card.className='reading-main-card';for(const task of data.tasks){const b=document.createElement('button');b.type='button';b.className='quiet reading-summary-link';b.textContent='共读 · '+task.title+' · '+({active:'进行中',queued:'等待阅读',closing:'正在收尾',summary_ready:'摘要待投递',error:'需要查看'}[task.status]||task.status);b.onclick=()=>ui.go('reading');card.append(b);}root.querySelector('.conversation')?.insertBefore(card,root.querySelector('.composer'));}).catch(()=>{});
       if(route.mid){const target=[...root.querySelectorAll('[data-message]')].find(n=>n.dataset.message===route.mid);if(target)requestAnimationFrame(()=>{target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});target.tabIndex=-1;target.focus({preventScroll:true});});}
-      lastTurnUI?.bind(root, turns.get(route.cid), route.cid);
       const f = flows.get(route.cid);
       if (f) ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
       const note = document.querySelector(".composer-note");
@@ -2169,37 +2388,77 @@
           );
         document.querySelector(".composer").prepend(node);
       }
-      for (const m of state.conversations.find((c) => c.id === route.cid)
-        ?.messages || []) {
-        const article = [...document.querySelectorAll("article.message")].find(
-          (a) => a.dataset.message === m.id,
-        );
-        if (!article) continue;
-        const attachmentSignature=JSON.stringify(m.attachments||[]);
-        const previousFiles=article.querySelector('[data-message-attachments]');
-        if(previousFiles?.dataset.signature===attachmentSignature)continue;
+    }
+  }
+  function decorateChat(cid, targetMessageId = null) {
+    if (!authenticated || typeof document === "undefined") return;
+    const root =
+      document.querySelector("#app main") ||
+      document.querySelector("#app .conversation");
+    if (!root) return;
+    const c = state.conversations.find((item) => item.id === cid);
+    if (!c) return;
+    const articleById = new Map();
+    if (targetMessageId) {
+      const targetArt = root.querySelector(`article[data-message="${targetMessageId}"]`);
+      if (targetArt) articleById.set(targetMessageId, targetArt);
+    } else {
+      for (const a of root.querySelectorAll("article.message")) {
+        if (a.dataset.message) articleById.set(a.dataset.message, a);
+      }
+    }
+    const f = flows.get(cid);
+    const messagesToDecorate = targetMessageId
+      ? (c.messages || []).filter((m) => m.id === targetMessageId)
+      : c.messages || [];
+    for (const m of messagesToDecorate) {
+      const article = articleById.get(m.id);
+      if (!article) continue;
+      if (m.role === "assistant" && (m.generationId || m.createdAt)) {
+        if (!(f && ((f.id && f.id === m.generationId) || article.querySelector(".ink-status")))) {
+          window.YanlanReplyUsage?.footer(article, m.usage, m.createdAt, !!m.generationId);
+        }
+      }
+      if (m.readingSummary && !article.querySelector(".reading-summary-link")) {
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "quiet reading-summary-link";
+        link.textContent = "共读摘要 · 查看书房记录";
+        link.onclick = () => ui.go("reading");
+        article.append(link);
+      }
+      const attachmentSignature = JSON.stringify(m.attachments || []);
+      const previousFiles = article.querySelector("[data-message-attachments]");
+      if (previousFiles?.dataset.signature !== attachmentSignature) {
         previousFiles?.remove();
-        const files=document.createElement('div');files.className='message-attachments';files.dataset.messageAttachments='';files.dataset.signature=attachmentSignature;
+        const files = document.createElement("div");
+        files.className = "message-attachments";
+        files.dataset.messageAttachments = "";
+        files.dataset.signature = attachmentSignature;
         for (const a of m.attachments || []) {
-          if (
-            !/^\/api\/v1\/attachments\/[^/]+\/content$/.test(
-              a.content_url || "",
-            )
-          )
-            continue;
+          if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || "")) continue;
           const link = document.createElement("a");
           link.href = a.content_url;
           link.title = a.original_name || "附件";
           link.target = "_blank";
           link.rel = "noopener";
-          if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
-            const image=document.createElement('img');image.src=a.content_url;image.alt=a.original_name||'图片';image.loading='lazy';image.decoding='async';link.classList.add('image-attachment');link.append(image);
-          }else link.textContent = "附件：" + a.original_name;
-          link.classList.add('live-attachment');files.append(link);
+          if (/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type || "")) {
+            const image = document.createElement("img");
+            image.src = a.content_url;
+            image.alt = a.original_name || "图片";
+            image.loading = "lazy";
+            image.decoding = "async";
+            link.classList.add("image-attachment");
+            link.append(image);
+          } else link.textContent = "附件：" + a.original_name;
+          link.classList.add("live-attachment");
+          files.append(link);
         }
-        if(files.childElementCount)article.insertBefore(files,article.querySelector('.user-message-meta')||null);
+        if (files.childElementCount)
+          article.insertBefore(files, article.querySelector(".user-message-meta") || null);
       }
     }
+    if (!targetMessageId) lastTurnUI?.bind(root, turns.get(cid), cid);
   }
   // The existing memory editor keeps its data rules; only add the diary home shortcut.
   const memoryObserver = new MutationObserver(() => {
@@ -2283,10 +2542,10 @@
       if (ui.route().cid === cid) ui.setGeneration({ cid, id });
       void follow(f).catch(report);
     }
-    void recoverConnection();
+    void recoverConnection(true);
   }
   let recovering = false;
-  async function recoverConnection() {
+  async function recoverConnection(initialBoot = false) {
     if (!authenticated || !ui || recovering || document.visibilityState === "hidden") return;
     recovering = true;
     try {
@@ -2295,7 +2554,7 @@
         try{await submitAttempt(pending);}catch(error){report(error);}
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
       const cid = ui.route().cid;
-      if (cid && !flows.has(cid)) {
+      if (cid && !flows.has(cid) && (!initialBoot || window.YanlanNative)) {
         await loadChat(cid);
         ui.render();
       }
@@ -2346,6 +2605,8 @@
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
     bootstrap,
+    loadOlderMessages,
+    decorateChat,
     accountEpoch:()=>sessionEpoch,
     notificationPreference:()=>prefs().inAppNotifications,
     flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
