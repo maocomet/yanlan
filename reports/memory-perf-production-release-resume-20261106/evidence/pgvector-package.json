@@ -1,0 +1,23 @@
+{
+  "checked_at": "2026-11-06T19:31:33.965690+00:00",
+  "signature_valid": true,
+  "authenticated_index_sha256_matches": true,
+  "package": {
+    "Package": "postgresql-16-pgvector",
+    "Version": "0.6.0-1",
+    "Architecture": "amd64",
+    "Depends": "postgresql-16, postgresql-16-jit-llvm (>= 17), libc6 (>= 2.14)",
+    "Size": "175000",
+    "Installed-Size": "423",
+    "SHA256": "38a62e892ba162570125ee5ba3041a79a50ee272c68c79817dee22f7a3b5817e"
+  },
+  "deb_sha256_matches_signed_index": true,
+  "maintainer_scripts_present": [],
+  "simulation_exit_code": 0,
+  "simulation_actions": [
+    "Inst postgresql-16-pgvector (0.6.0-1 Ubuntu:24.04/noble [amd64])",
+    "Conf postgresql-16-pgvector (0.6.0-1 Ubuntu:24.04/noble [amd64])"
+  ],
+  "security_gate": "FAIL: CVE-2026-3172; no verified distro fix evidence",
+  "mutations": "public package download to temporary directory only; no installation"
+}

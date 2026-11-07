@@ -8,5 +8,5 @@ class NetworkPolicyTest {
    try {NetworkPolicy.path(p);fail(p)}catch(_:IllegalArgumentException){}
   }
  }
- @Test fun noAuthOrSecretCache(){for(p in listOf("/api/v1/auth/session","/api/v1/auth/devices","/api/v1/mcp-servers/a/headers","/api/v1/generations/x/stream"))assertFalse(NetworkPolicy.cacheable(p));assertTrue(NetworkPolicy.cacheable("/api/v1/conversations/x/messages"))}
+ @Test fun noAuthOrSecretCache(){for(p in listOf("/api/v1/agents/a/memory-todos","/api/v1/agents/a/memory-todos/b","/api/v1/agents/a/memory-checks","/api/v1/auth/session","/api/v1/auth/devices","/api/v1/mcp-servers/a/headers","/api/v1/generations/x/stream"))assertFalse(NetworkPolicy.cacheable(p));assertTrue(NetworkPolicy.cacheable("/api/v1/conversations/x/messages"))}
 }

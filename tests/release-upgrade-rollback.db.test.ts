@@ -1,5 +1,7 @@
 import{pathToFileURL}from'node:url';
-import{it,expect}from'vitest';
+import{it,expect,vi}from'vitest';
+import{AttachmentService}from'../src/attachment/index.js';
+import{VoiceService}from'../src/tts/service.js';
 import pg from'pg';import{mkdtemp,cp,readFile,writeFile,rm}from'node:fs/promises';
 import{drizzle}from'drizzle-orm/node-postgres';import{migrate}from'drizzle-orm/node-postgres/migrator';
 import{createDb}from'../src/db/db.js';import{resolveTestDatabaseUrl}from'./helpers/test-db.js';
@@ -32,8 +34,12 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
   await skills.grant(uid,agent,installed.skill.id,true,'fixture','127.0.0.1');
   const fingerprints=async()=>{const result:Record<string,string>={};for(const row of(await pool!.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows){const t=pg.escapeIdentifier(row.tablename);result[row.tablename]=(await pool!.query(`SELECT md5(coalesce(string_agg(md5(row_to_json(x)::text),'' ORDER BY row_to_json(x)::text),'')) AS fingerprint FROM ${t} x`)).rows[0].fingerprint;}return result;};
   const fallbackStarter=process.env.TEST_FALLBACK_MODULE?(await import(pathToFileURL(process.env.TEST_FALLBACK_MODULE).href)).startReadOnlyApp as typeof startReadOnlyApp:startReadOnlyApp;
-  const before=await fingerprints();const fallback=await fallbackStarter(loadConfig({NODE_ENV:'test',AUTH_TOKEN:'fictional',DATABASE_URL:url.href,LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir+'/files',AVATAR_DATA_DIR:dir+'/avatars'}));
+  const before=await fingerprints();
+  const attachmentRecovery=vi.spyOn(AttachmentService.prototype,'reconcilePending');
+  const voiceStart=vi.spyOn(VoiceService.prototype,'start');
+  const fallback=await fallbackStarter(loadConfig({NODE_ENV:'production',SECRET_MASTER_KEY:Buffer.alloc(32,7).toString('base64'),AUTH_TOKEN:'fictional',DATABASE_URL:url.href,LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir+'/files',AVATAR_DATA_DIR:dir+'/avatars'}));
   try{
+   expect(attachmentRecovery).not.toHaveBeenCalled();expect(voiceStart).not.toHaveBeenCalled();
    const get=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}`,headers:{cookie}});expect(get.statusCode,get.body).toBe(200);expect(get.body).toContain('post-upgrade-fictional-body');expect(get.body).not.toContain('legacy-fictional-append');
    const history=await fallback.inject({url:`/api/v1/agents/${agent}/memories/${memory}/history`,headers:{cookie}});expect(history.statusCode).toBe(200);expect(history.body).toContain('legacy-fictional-append');
    const library=await fallback.inject({url:'/api/v1/skills',headers:{cookie}});expect(library.statusCode).toBe(200);expect(library.body).toContain('fictional-upgrade-skill');
@@ -42,7 +48,7 @@ it('upgrades actual v019 schema, preserves post-upgrade data through read-only f
    const chat=await fallback.inject({url:`/api/v1/conversations/${conv.id}/messages`,headers:{cookie}});expect(chat.statusCode).toBe(200);expect(chat.body).toContain('post-upgrade-fictional-chat');
    for(const [method,path]of [['POST',`/api/v1/conversations/${conv.id}/generations`],['PUT',`/api/v1/agents/${agent}/memories/${memory}`],['POST','/api/v1/auth/refresh'],['GET','/api/v1/mcp-oauth/callback?code=fictional'],['POST','/api/v1/attachments']]as const){const response=await fallback.inject({method,url:path,headers:{cookie},payload:method==='GET'?undefined:{}});expect(response.statusCode,path).toBe(503);}
    expect((await fallback.inject({url:'/healthz'})).json().mode).toBe('read-only');expect(await fingerprints()).toEqual(before);
-  }finally{await fallback.close();}
+  }finally{await fallback.close();attachmentRecovery.mockRestore();voiceStart.mockRestore();}
   await migrate(drizzle(pool),{migrationsFolder:'drizzle'});await service.mutate(agent,'update',{id:memory,expected_version:3,content:'after-reupgrade-fictional-body'},'user:fictional');
   expect(await skills.catalog(agent)).toHaveLength(1);expect(await skills.resource(uid,installed.skill.id,'SKILL.md')).toContain('Immutable fictional document');
   const now=await service.get(agent,memory);expect(now.version).toBe(4);expect(now.content).toBe('after-reupgrade-fictional-body');expect(JSON.stringify(now)).not.toContain('legacy-fictional-append');expect((await service.history(agent,memory)).items.length).toBeGreaterThanOrEqual(3);

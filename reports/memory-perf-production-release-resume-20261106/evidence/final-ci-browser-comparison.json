@@ -1,0 +1,661 @@
+{
+  "environment": {
+    "database": "isolated UTF8 PG16; 41 migrations",
+    "browser": "Chromium 390x844 touch emulation",
+    "network": "loopback, no artificial RTT; mocked Provider first delta 100ms, each response completion 2000ms",
+    "sample_order": "rotated across three trees; one browser context at a time",
+    "physical_phone": false,
+    "paid_calls": 0
+  },
+  "samples": [
+    {
+      "target": "memory16",
+      "source_sha": "09a737d6aee8772acef6128a880ffb767330c5d0",
+      "sample": 1,
+      "boot_ms": 1466,
+      "boot_message_requests": 6,
+      "function_model_requests": 4,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 2431,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 2673,
+      "post_to_generation_complete_ms": 5715,
+      "post_to_ui_idle_ms": 6281,
+      "post_to_mock_first_delta_ms": 1776,
+      "backend_node_rss_bytes": 335028224,
+      "backend_node_cpu_ms": 795.75,
+      "pre_stream_history_reads": 10,
+      "frame_gap_max_ms": 316.5999999999999,
+      "frames_over_50ms": 7,
+      "long_tasks": 8
+    },
+    {
+      "target": "gemini",
+      "source_sha": "e3f0225091447cb9a913a5c18b4e967d6459bd2b",
+      "sample": 1,
+      "boot_ms": 593,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 532,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 929,
+      "post_to_generation_complete_ms": 4597,
+      "post_to_ui_idle_ms": 5004,
+      "post_to_mock_first_delta_ms": 610,
+      "backend_node_rss_bytes": 336691200,
+      "backend_node_cpu_ms": 388.473,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    },
+    {
+      "target": "unified",
+      "source_sha": "c0419099453adb28ec80a32f957ef276778cd765",
+      "sample": 1,
+      "boot_ms": 588,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 558,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 793,
+      "post_to_generation_complete_ms": 4561,
+      "post_to_ui_idle_ms": 4967,
+      "post_to_mock_first_delta_ms": 631,
+      "backend_node_rss_bytes": 338055168,
+      "backend_node_cpu_ms": 333.586,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150.10000000000014,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    },
+    {
+      "target": "preview3",
+      "source_sha": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+      "sample": 1,
+      "boot_ms": 871,
+      "boot_message_requests": 6,
+      "function_model_requests": 0,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 1040,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 1308,
+      "post_to_generation_complete_ms": 4761,
+      "post_to_ui_idle_ms": 5179,
+      "post_to_mock_first_delta_ms": 836,
+      "backend_node_rss_bytes": 341884928,
+      "backend_node_cpu_ms": 427.863,
+      "pre_stream_history_reads": 8,
+      "frame_gap_max_ms": 249.89999999999998,
+      "frames_over_50ms": 6,
+      "long_tasks": 10
+    },
+    {
+      "target": "gemini",
+      "source_sha": "e3f0225091447cb9a913a5c18b4e967d6459bd2b",
+      "sample": 2,
+      "boot_ms": 641,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 514,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 746,
+      "post_to_generation_complete_ms": 4524,
+      "post_to_ui_idle_ms": 4929,
+      "post_to_mock_first_delta_ms": 597,
+      "backend_node_rss_bytes": 345092096,
+      "backend_node_cpu_ms": 447.497,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    },
+    {
+      "target": "unified",
+      "source_sha": "c0419099453adb28ec80a32f957ef276778cd765",
+      "sample": 2,
+      "boot_ms": 552,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 441,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 657,
+      "post_to_generation_complete_ms": 4445,
+      "post_to_ui_idle_ms": 4846,
+      "post_to_mock_first_delta_ms": 514,
+      "backend_node_rss_bytes": 347017216,
+      "backend_node_cpu_ms": 469.688,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    },
+    {
+      "target": "preview3",
+      "source_sha": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+      "sample": 2,
+      "boot_ms": 798,
+      "boot_message_requests": 6,
+      "function_model_requests": 0,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 1031,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 1245,
+      "post_to_generation_complete_ms": 4756,
+      "post_to_ui_idle_ms": 5180,
+      "post_to_mock_first_delta_ms": 792,
+      "backend_node_rss_bytes": 347312128,
+      "backend_node_cpu_ms": 389.95,
+      "pre_stream_history_reads": 8,
+      "frame_gap_max_ms": 266.60000000000014,
+      "frames_over_50ms": 5,
+      "long_tasks": 8
+    },
+    {
+      "target": "memory16",
+      "source_sha": "09a737d6aee8772acef6128a880ffb767330c5d0",
+      "sample": 2,
+      "boot_ms": 836,
+      "boot_message_requests": 6,
+      "function_model_requests": 4,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 1473,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 1847,
+      "post_to_generation_complete_ms": 5034,
+      "post_to_ui_idle_ms": 5775,
+      "post_to_mock_first_delta_ms": 1079,
+      "backend_node_rss_bytes": 348545024,
+      "backend_node_cpu_ms": 567.644,
+      "pre_stream_history_reads": 8,
+      "frame_gap_max_ms": 399.9000000000001,
+      "frames_over_50ms": 7,
+      "long_tasks": 9
+    },
+    {
+      "target": "unified",
+      "source_sha": "c0419099453adb28ec80a32f957ef276778cd765",
+      "sample": 3,
+      "boot_ms": 541,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 431,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 690,
+      "post_to_generation_complete_ms": 4445,
+      "post_to_ui_idle_ms": 4842,
+      "post_to_mock_first_delta_ms": 511,
+      "backend_node_rss_bytes": 349896704,
+      "backend_node_cpu_ms": 320.468,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    },
+    {
+      "target": "preview3",
+      "source_sha": "52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd",
+      "sample": 3,
+      "boot_ms": 789,
+      "boot_message_requests": 6,
+      "function_model_requests": 0,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 1095,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 1312,
+      "post_to_generation_complete_ms": 4784,
+      "post_to_ui_idle_ms": 5186,
+      "post_to_mock_first_delta_ms": 848,
+      "backend_node_rss_bytes": 351006720,
+      "backend_node_cpu_ms": 345.509,
+      "pre_stream_history_reads": 8,
+      "frame_gap_max_ms": 250.0999999999999,
+      "frames_over_50ms": 6,
+      "long_tasks": 8
+    },
+    {
+      "target": "memory16",
+      "source_sha": "09a737d6aee8772acef6128a880ffb767330c5d0",
+      "sample": 3,
+      "boot_ms": 836,
+      "boot_message_requests": 6,
+      "function_model_requests": 4,
+      "initial_articles": 320,
+      "anchor_shift_px": null,
+      "post_to_stream_ms": 1046,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 1303,
+      "post_to_generation_complete_ms": 4731,
+      "post_to_ui_idle_ms": 5164,
+      "post_to_mock_first_delta_ms": 806,
+      "backend_node_rss_bytes": 363261952,
+      "backend_node_cpu_ms": 360.532,
+      "pre_stream_history_reads": 8,
+      "frame_gap_max_ms": 233.4000000000001,
+      "frames_over_50ms": 7,
+      "long_tasks": 9
+    },
+    {
+      "target": "gemini",
+      "source_sha": "e3f0225091447cb9a913a5c18b4e967d6459bd2b",
+      "sample": 3,
+      "boot_ms": 556,
+      "boot_message_requests": 1,
+      "function_model_requests": 1,
+      "initial_articles": 50,
+      "anchor_shift_px": 0.59375,
+      "post_to_stream_ms": 418,
+      "stream_observation": "opened",
+      "post_to_visible_text_ms": 651,
+      "post_to_generation_complete_ms": 4437,
+      "post_to_ui_idle_ms": 4851,
+      "post_to_mock_first_delta_ms": 502,
+      "backend_node_rss_bytes": 374960128,
+      "backend_node_cpu_ms": 294.414,
+      "pre_stream_history_reads": 0,
+      "frame_gap_max_ms": 150,
+      "frames_over_50ms": 1,
+      "long_tasks": 2
+    }
+  ],
+  "assertions": [
+    "all 320 historical messages remain readable memory160",
+    "historical message IDs remain unique and in causal order memory160",
+    "server generation actually completed memory160",
+    "model still sees first history despite frontend pagination memory160",
+    "multiple assistant segments and final math survive memory160",
+    "sanitizer preserved memory160",
+    "no browser exception memory160",
+    "first screen is 50, not all history gemini0",
+    "older prepend keeps existing image nodes gemini0",
+    "all 320 historical messages remain readable gemini0",
+    "historical message IDs remain unique and in causal order gemini0",
+    "server generation actually completed gemini0",
+    "model still sees first history despite frontend pagination gemini0",
+    "multiple assistant segments and final math survive gemini0",
+    "completion really typesets both math segments gemini0",
+    "sanitizer preserved gemini0",
+    "zero blocking history reads before stream gemini0",
+    "no browser exception gemini0",
+    "first screen is 50, not all history unified0",
+    "older prepend keeps existing image nodes unified0",
+    "all 320 historical messages remain readable unified0",
+    "historical message IDs remain unique and in causal order unified0",
+    "older prepend preserves visual anchor 0",
+    "server generation actually completed unified0",
+    "model still sees first history despite frontend pagination unified0",
+    "multiple assistant segments and final math survive unified0",
+    "completion really typesets both math segments unified0",
+    "sanitizer preserved unified0",
+    "zero blocking history reads before stream unified0",
+    "no browser exception unified0",
+    "no horizontal overflow 360",
+    "no horizontal overflow 430",
+    "no horizontal overflow 1024",
+    "actual saved function-model changes reach partner without reload",
+    "real soft-deleted latest page advances to older visible messages",
+    "soft-delete pagination keeps all visible messages once",
+    "all 320 historical messages remain readable preview30",
+    "historical message IDs remain unique and in causal order preview30",
+    "server generation actually completed preview30",
+    "model still sees first history despite frontend pagination preview30",
+    "multiple assistant segments and final math survive preview30",
+    "sanitizer preserved preview30",
+    "no browser exception preview30",
+    "first screen is 50, not all history gemini1",
+    "older prepend keeps existing image nodes gemini1",
+    "all 320 historical messages remain readable gemini1",
+    "historical message IDs remain unique and in causal order gemini1",
+    "server generation actually completed gemini1",
+    "model still sees first history despite frontend pagination gemini1",
+    "multiple assistant segments and final math survive gemini1",
+    "completion really typesets both math segments gemini1",
+    "sanitizer preserved gemini1",
+    "zero blocking history reads before stream gemini1",
+    "no browser exception gemini1",
+    "first screen is 50, not all history unified1",
+    "older prepend keeps existing image nodes unified1",
+    "all 320 historical messages remain readable unified1",
+    "historical message IDs remain unique and in causal order unified1",
+    "older prepend preserves visual anchor 1",
+    "server generation actually completed unified1",
+    "model still sees first history despite frontend pagination unified1",
+    "multiple assistant segments and final math survive unified1",
+    "completion really typesets both math segments unified1",
+    "sanitizer preserved unified1",
+    "zero blocking history reads before stream unified1",
+    "no browser exception unified1",
+    "all 320 historical messages remain readable preview31",
+    "historical message IDs remain unique and in causal order preview31",
+    "server generation actually completed preview31",
+    "model still sees first history despite frontend pagination preview31",
+    "multiple assistant segments and final math survive preview31",
+    "sanitizer preserved preview31",
+    "no browser exception preview31",
+    "all 320 historical messages remain readable memory161",
+    "historical message IDs remain unique and in causal order memory161",
+    "server generation actually completed memory161",
+    "model still sees first history despite frontend pagination memory161",
+    "multiple assistant segments and final math survive memory161",
+    "sanitizer preserved memory161",
+    "no browser exception memory161",
+    "first screen is 50, not all history unified2",
+    "older prepend keeps existing image nodes unified2",
+    "all 320 historical messages remain readable unified2",
+    "historical message IDs remain unique and in causal order unified2",
+    "older prepend preserves visual anchor 2",
+    "server generation actually completed unified2",
+    "model still sees first history despite frontend pagination unified2",
+    "multiple assistant segments and final math survive unified2",
+    "completion really typesets both math segments unified2",
+    "sanitizer preserved unified2",
+    "zero blocking history reads before stream unified2",
+    "no browser exception unified2",
+    "all 320 historical messages remain readable preview32",
+    "historical message IDs remain unique and in causal order preview32",
+    "server generation actually completed preview32",
+    "model still sees first history despite frontend pagination preview32",
+    "multiple assistant segments and final math survive preview32",
+    "sanitizer preserved preview32",
+    "no browser exception preview32",
+    "all 320 historical messages remain readable memory162",
+    "historical message IDs remain unique and in causal order memory162",
+    "server generation actually completed memory162",
+    "model still sees first history despite frontend pagination memory162",
+    "multiple assistant segments and final math survive memory162",
+    "sanitizer preserved memory162",
+    "no browser exception memory162",
+    "first screen is 50, not all history gemini2",
+    "older prepend keeps existing image nodes gemini2",
+    "all 320 historical messages remain readable gemini2",
+    "historical message IDs remain unique and in causal order gemini2",
+    "server generation actually completed gemini2",
+    "model still sees first history despite frontend pagination gemini2",
+    "multiple assistant segments and final math survive gemini2",
+    "completion really typesets both math segments gemini2",
+    "sanitizer preserved gemini2",
+    "zero blocking history reads before stream gemini2",
+    "no browser exception gemini2"
+  ],
+  "summary": [
+    {
+      "target": "memory16",
+      "samples": 3,
+      "metrics": {
+        "boot_ms": {
+          "observed": 3,
+          "p50": 836,
+          "p95": 1466
+        },
+        "post_to_stream_ms": {
+          "observed": 3,
+          "p50": 1473,
+          "p95": 2431
+        },
+        "post_to_visible_text_ms": {
+          "observed": 3,
+          "p50": 1847,
+          "p95": 2673
+        },
+        "post_to_generation_complete_ms": {
+          "observed": 3,
+          "p50": 5034,
+          "p95": 5715
+        },
+        "post_to_ui_idle_ms": {
+          "observed": 3,
+          "p50": 5775,
+          "p95": 6281
+        },
+        "post_to_mock_first_delta_ms": {
+          "observed": 3,
+          "p50": 1079,
+          "p95": 1776
+        },
+        "backend_node_rss_bytes": {
+          "observed": 3,
+          "p50": 348545024,
+          "p95": 363261952
+        },
+        "backend_node_cpu_ms": {
+          "observed": 3,
+          "p50": 567.644,
+          "p95": 795.75
+        },
+        "boot_message_requests": {
+          "observed": 3,
+          "p50": 6,
+          "p95": 6
+        },
+        "initial_articles": {
+          "observed": 3,
+          "p50": 320,
+          "p95": 320
+        },
+        "frame_gap_max_ms": {
+          "observed": 3,
+          "p50": 316.5999999999999,
+          "p95": 399.9000000000001
+        },
+        "frames_over_50ms": {
+          "observed": 3,
+          "p50": 7,
+          "p95": 7
+        }
+      }
+    },
+    {
+      "target": "gemini",
+      "samples": 3,
+      "metrics": {
+        "boot_ms": {
+          "observed": 3,
+          "p50": 593,
+          "p95": 641
+        },
+        "post_to_stream_ms": {
+          "observed": 3,
+          "p50": 514,
+          "p95": 532
+        },
+        "post_to_visible_text_ms": {
+          "observed": 3,
+          "p50": 746,
+          "p95": 929
+        },
+        "post_to_generation_complete_ms": {
+          "observed": 3,
+          "p50": 4524,
+          "p95": 4597
+        },
+        "post_to_ui_idle_ms": {
+          "observed": 3,
+          "p50": 4929,
+          "p95": 5004
+        },
+        "post_to_mock_first_delta_ms": {
+          "observed": 3,
+          "p50": 597,
+          "p95": 610
+        },
+        "backend_node_rss_bytes": {
+          "observed": 3,
+          "p50": 345092096,
+          "p95": 374960128
+        },
+        "backend_node_cpu_ms": {
+          "observed": 3,
+          "p50": 388.473,
+          "p95": 447.497
+        },
+        "boot_message_requests": {
+          "observed": 3,
+          "p50": 1,
+          "p95": 1
+        },
+        "initial_articles": {
+          "observed": 3,
+          "p50": 50,
+          "p95": 50
+        },
+        "frame_gap_max_ms": {
+          "observed": 3,
+          "p50": 150,
+          "p95": 150
+        },
+        "frames_over_50ms": {
+          "observed": 3,
+          "p50": 1,
+          "p95": 1
+        }
+      }
+    },
+    {
+      "target": "unified",
+      "samples": 3,
+      "metrics": {
+        "boot_ms": {
+          "observed": 3,
+          "p50": 552,
+          "p95": 588
+        },
+        "post_to_stream_ms": {
+          "observed": 3,
+          "p50": 441,
+          "p95": 558
+        },
+        "post_to_visible_text_ms": {
+          "observed": 3,
+          "p50": 690,
+          "p95": 793
+        },
+        "post_to_generation_complete_ms": {
+          "observed": 3,
+          "p50": 4445,
+          "p95": 4561
+        },
+        "post_to_ui_idle_ms": {
+          "observed": 3,
+          "p50": 4846,
+          "p95": 4967
+        },
+        "post_to_mock_first_delta_ms": {
+          "observed": 3,
+          "p50": 514,
+          "p95": 631
+        },
+        "backend_node_rss_bytes": {
+          "observed": 3,
+          "p50": 347017216,
+          "p95": 349896704
+        },
+        "backend_node_cpu_ms": {
+          "observed": 3,
+          "p50": 333.586,
+          "p95": 469.688
+        },
+        "boot_message_requests": {
+          "observed": 3,
+          "p50": 1,
+          "p95": 1
+        },
+        "initial_articles": {
+          "observed": 3,
+          "p50": 50,
+          "p95": 50
+        },
+        "frame_gap_max_ms": {
+          "observed": 3,
+          "p50": 150,
+          "p95": 150.10000000000014
+        },
+        "frames_over_50ms": {
+          "observed": 3,
+          "p50": 1,
+          "p95": 1
+        }
+      }
+    },
+    {
+      "target": "preview3",
+      "samples": 3,
+      "metrics": {
+        "boot_ms": {
+          "observed": 3,
+          "p50": 798,
+          "p95": 871
+        },
+        "post_to_stream_ms": {
+          "observed": 3,
+          "p50": 1040,
+          "p95": 1095
+        },
+        "post_to_visible_text_ms": {
+          "observed": 3,
+          "p50": 1308,
+          "p95": 1312
+        },
+        "post_to_generation_complete_ms": {
+          "observed": 3,
+          "p50": 4761,
+          "p95": 4784
+        },
+        "post_to_ui_idle_ms": {
+          "observed": 3,
+          "p50": 5180,
+          "p95": 5186
+        },
+        "post_to_mock_first_delta_ms": {
+          "observed": 3,
+          "p50": 836,
+          "p95": 848
+        },
+        "backend_node_rss_bytes": {
+          "observed": 3,
+          "p50": 347312128,
+          "p95": 351006720
+        },
+        "backend_node_cpu_ms": {
+          "observed": 3,
+          "p50": 389.95,
+          "p95": 427.863
+        },
+        "boot_message_requests": {
+          "observed": 3,
+          "p50": 6,
+          "p95": 6
+        },
+        "initial_articles": {
+          "observed": 3,
+          "p50": 320,
+          "p95": 320
+        },
+        "frame_gap_max_ms": {
+          "observed": 3,
+          "p50": 250.0999999999999,
+          "p95": 266.60000000000014
+        },
+        "frames_over_50ms": {
+          "observed": 3,
+          "p50": 6,
+          "p95": 6
+        }
+      }
+    }
+  ]
+}

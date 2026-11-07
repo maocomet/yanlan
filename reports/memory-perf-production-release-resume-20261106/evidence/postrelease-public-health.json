@@ -1,0 +1,44 @@
+[
+  {
+    "host": "miao.maomao.im",
+    "path": "/healthz",
+    "status": 200,
+    "exact_resource_sha": null,
+    "cache_control": "no-store, no-transform"
+  },
+  {
+    "host": "miao.maomao.im",
+    "path": "/connection-check-v2",
+    "status": 200,
+    "exact_resource_sha": true,
+    "cache_control": "no-store, no-transform"
+  },
+  {
+    "host": "miao.maomao.im",
+    "path": "/",
+    "status": 200,
+    "exact_resource_sha": true,
+    "cache_control": "no-store, no-transform"
+  },
+  {
+    "host": "yanlan.maomao.im",
+    "path": "/healthz",
+    "status": 200,
+    "exact_resource_sha": null,
+    "cache_control": "no-store, no-transform"
+  },
+  {
+    "host": "yanlan.maomao.im",
+    "path": "/connection-check-v2",
+    "status": 200,
+    "exact_resource_sha": true,
+    "cache_control": "no-store, no-transform"
+  },
+  {
+    "host": "yanlan.maomao.im",
+    "path": "/",
+    "status": 200,
+    "exact_resource_sha": true,
+    "cache_control": "no-store, no-transform"
+  }
+]

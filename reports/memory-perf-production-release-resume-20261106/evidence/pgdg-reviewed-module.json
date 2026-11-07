@@ -1,0 +1,36 @@
+{
+  "checked_at": "2026-11-06T20:18:03.190850+00:00",
+  "source": "official PostgreSQL PGDG",
+  "key_fingerprint": "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+  "noble_candidate": {
+    "version": "0.8.7-1.pgdg24.04+1",
+    "breaks": "postgresql-16-jit-llvm <19",
+    "accepted": false
+  },
+  "reviewed_candidate": {
+    "version": "0.8.7-1.pgdg22.04+1",
+    "architecture": "amd64",
+    "breaks": "postgresql-16-jit-llvm <15",
+    "installed_pg16_jit_llvm": 17,
+    "sha256": "57cfb7332d21d96605d14c40131628742fc01005e2bac0051574f31166f8a19d",
+    "official_inrelease_verified": true,
+    "signed_packages_hash_verified": true,
+    "package_sha256_verified": true,
+    "maintainer_scripts": []
+  },
+  "isolated_checks": [
+    "Ubuntu Noble PG16 16.15 original binary, private copied prefix",
+    "CREATE EXTENSION 0.8.7",
+    "JIT optimization/inlining enabled query",
+    "HNSW + IVFFlat over 5002 synthetic rows",
+    "transaction rollback"
+  ],
+  "actual_install": {
+    "only_module_added": true,
+    "shared_postgres_binary_changed": false,
+    "all_previously_running_service_pids_changed": false,
+    "repository_added": false,
+    "production_create_extension": false
+  },
+  "limits": "cross-Ubuntu official PG16 build explicitly dependency/ABI/JIT tested; manual reviewed update channel, no permanent PGDG repository configured"
+}

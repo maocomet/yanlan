@@ -1,0 +1,72 @@
+{
+  "deployed": true,
+  "sha": "3ba46063d7dc36bba1c2a77b0329074acdd40eb1",
+  "units": [
+    {
+      "unit": "yanlan-paper-ui-review.service",
+      "state": "active",
+      "actual_process_path_shas": [
+        "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+      ],
+      "process_build_id": "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+    },
+    {
+      "unit": "yanlan-v03-preview.service",
+      "state": "active",
+      "actual_process_path_shas": [
+        "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+      ],
+      "process_build_id": "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+    },
+    {
+      "unit": "yanlan-v03-worker-preview.service",
+      "state": "active",
+      "actual_process_path_shas": [
+        "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+      ],
+      "process_build_id": "3ba46063d7dc36bba1c2a77b0329074acdd40eb1"
+    }
+  ],
+  "migration_count": 41,
+  "restricted_connections": {
+    "reader": true,
+    "worker": true
+  },
+  "new_outbound_and_checkup_off": true,
+  "temporary_write_gate_removed": true,
+  "data_restored_or_deleted": false,
+  "paid_smoke_calls": 0,
+  "legacy_override_ordering_corrected": true,
+  "frontend_readiness_waited": true,
+  "claude_identity_version_and_proxy_unchanged": true,
+  "exact_41_journal_hashes_match": true,
+  "independent_role_privileges": {
+    "reader": {
+      "can_write_memory": false,
+      "can_write_chat": false,
+      "can_write_check_state": false
+    },
+    "worker": {
+      "can_write_memory": false,
+      "can_write_chat": false,
+      "can_write_check_state": true
+    }
+  },
+  "unauthenticated_private_endpoint": 401,
+  "backend_readiness": 200,
+  "private_data_integrity_proof": {
+    "protected_original_tables_unchanged": 7,
+    "additional_chat_attachment_tables_unchanged": 5,
+    "compared_to_real_pre_migration_restore": true,
+    "private_bodies_printed": false
+  },
+  "shared_pg_not_restarted": true,
+  "protected_tunnel_and_backup_frontend_pids_unchanged": true,
+  "bounded_log_scan": {
+    "window_minutes": 5,
+    "permission_42501_occurrences": 0,
+    "allowlisted_error_codes": [
+      "authentication_error"
+    ]
+  }
+}

@@ -1,9 +1,9 @@
 name: Memory v2 and performance unified acceptance
 on:
   push:
-    branches: [codex/yanlan-memory-perf-unified-20261106]
+    branches: [codex/yanlan-memory-perf-unified-20261106, codex/yanlan-memory-perf-release-resume-20261106]
   pull_request:
-    branches: [codex/yanlan-memory-v2-integration-20261106]
+    branches: [codex/yanlan-memory-v2-integration-20261106, codex/yanlan-memory-perf-production-release-20261106]
 permissions:
   contents: read
 concurrency:
@@ -19,7 +19,7 @@ jobs:
         suite: [memory, chat]
     services:
       postgres:
-        image: pgvector/pgvector:0.8.2-pg16
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: fixture
           POSTGRES_PASSWORD: fixture-only
@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: pgvector/pgvector:0.8.2-pg16
+        image: pgvector/pgvector:0.8.7-pg16
         env:
           POSTGRES_USER: fixture
           POSTGRES_PASSWORD: fixture-only
@@ -78,7 +78,7 @@ jobs:
           client="${0##*/}"
           exec docker run --rm --network host --volume /tmp:/tmp \
             --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" --workdir "$GITHUB_WORKSPACE" \
-            --entrypoint "$client" pgvector/pgvector:0.8.2-pg16 "$@"
+            --entrypoint "$client" pgvector/pgvector:0.8.7-pg16 "$@"
           SH
           chmod +x "$PG_BIN/psql"
           ln -s psql "$PG_BIN/pg_dump"
@@ -87,6 +87,7 @@ jobs:
           "$PG_BIN/pg_dump" --version
           "$PG_BIN/pg_restore" --version
       - run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - run: node node_modules/vitest/vitest.mjs run tests/release-upgrade-rollback.db.test.ts --retry=0
       - run: node tests/memory-vector-migration.mjs && node tests/memory-relations-migration.mjs && node tests/memory-checkup-migration.mjs && node tests/memory-v2-integration-restore.mjs
       - run: node --test ui/diary/phase1-perf.test.mjs ui/diary/phase1-audit-deep.test.mjs ui/diary/memory-perf-unified.test.mjs
       - run: npx playwright install --with-deps chromium
@@ -94,6 +95,13 @@ jobs:
       - run: node ui/diary/browser.test.mjs && node ui/diary/resource-navigation.test.mjs && node --test ui/diary/cache.test.mjs ui/diary/diagnostics-hooks.test.mjs ui/diary/preferences.test.mjs
       - name: Reading notes and voice bubbles use the same incremental chat frontend
         run: node tests/browser/reading-notes.browser.mjs && node tests/browser/tts.browser.mjs
+      - name: Reproduce verified Preview 3 APK resources without Draft release permissions
+        run: |
+          git worktree add --detach /tmp/yanlan-preview3-source 52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd
+          npm ci --ignore-scripts --prefix /tmp/yanlan-preview3-source/apps/android-client
+          (cd /tmp/yanlan-preview3-source && npm run assets --prefix apps/android-client)
+          node scripts/verify-preview3-assets.mjs /tmp/yanlan-preview3-source/apps/android-client/www
+          ANDROID_TEST_WWW=/tmp/yanlan-preview3-source/apps/android-client/www node apps/android-client/test/offline-browser.mjs
       - name: Same-backend three-tree comparison (fictional data; no real models)
         run: |
           git worktree add --detach /tmp/yanlan-unified-memory16 09a737d6aee8772acef6128a880ffb767330c5d0
@@ -104,6 +112,7 @@ jobs:
           UNIFIED_BASE_ROOT: /tmp/yanlan-unified-memory16
           UNIFIED_PERF_ROOT: /tmp/yanlan-unified-gemini
           UNIFIED_BROWSER_SAMPLES: '3'
+          ANDROID_PREVIEW3_WWW: /tmp/yanlan-preview3-source/apps/android-client/www
   android-debug:
     runs-on: ubuntu-latest
     timeout-minutes: 30

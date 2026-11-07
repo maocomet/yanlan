@@ -1,9 +1,10 @@
 // Same real isolated backend/database, three frontend trees, sequential samples.
 // No real Provider/Embedding/Inspector, production credentials or private data.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {randomBytes, createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp, rm, mkdir, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, mkdir, writeFile, readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import pg from 'pg';
@@ -36,6 +37,7 @@ const targets = [
   {name: 'gemini', root: process.env.UNIFIED_PERF_ROOT, expected: 'e3f0225091447cb9a913a5c18b4e967d6459bd2b'},
   {name: 'unified', root: own},
 ];
+if(process.env.ANDROID_PREVIEW3_WWW) targets.push({name:'preview3',root:path.resolve(process.env.ANDROID_PREVIEW3_WWW),legacyAssets:true});
 const report = {environment: {database: 'isolated UTF8 PG16; 41 migrations', browser: 'Chromium 390x844 touch emulation', network: 'loopback, no artificial RTT; mocked Provider first delta 100ms, each response completion 2000ms', sample_order: 'rotated across three trees; one browser context at a time', physical_phone: false, paid_calls: 0}, samples: [], assertions: []};
 const pass = (label, ok) => {assert.ok(ok, label); report.assertions.push(label);};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -58,6 +60,15 @@ try {
   app = buildApp({db, logger: false, secretStore: new InMemorySecretStore(Buffer.alloc(32, 12).toString('base64')), runtimeRegistry: registry, memoryEmbeddingFetch: async () => {throw Error('forbidden real embedding');}, config: loadConfig({NODE_ENV: 'test', LOG_LEVEL: 'silent', YANLAN_ATTACHMENT_DIR: dir, AVATAR_DATA_DIR: dir + '/avatars'})});
   await app.listen({host: '127.0.0.1', port: 0});
   for (const target of targets) {
+    if(target.legacyAssets){
+      target.sha='52fc6f77b0803fdd3f9bd257e84b9e05d9d4d9bd';
+      const backendPort=app.server.address().port;
+      const server=http.createServer(async(req,res)=>{
+        if(req.url.startsWith('/api/v1/')){const upstream=http.request({hostname:'127.0.0.1',port:backendPort,path:req.url,method:req.method,headers:req.headers},response=>{res.writeHead(response.statusCode,response.headers);response.pipe(res);});upstream.on('error',()=>{res.statusCode=502;res.end();});req.pipe(upstream);return;}
+        try{const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);const file=path.resolve(target.root,'.'+(pathname==='/'?'/index.html':pathname));if(!file.startsWith(target.root+'/'))throw Error('path');const body=await readFile(file);res.setHeader('content-type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.woff2')?'font/woff2':'text/html');res.end(body);}catch{res.statusCode=404;res.end();}
+      });
+      await new Promise(r=>server.listen(0,'127.0.0.1',r));servers.push(server);target.origin='http://127.0.0.1:'+server.address().port;continue;
+    }
     assert.ok(target.root); target.sha = execFileSync('git', ['-C', target.root, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
     if (target.expected) assert.equal(target.sha, target.expected);
     const {makeConnectedServer} = await import(pathToFileURL(path.join(target.root, 'ui/diary/serve.mjs')));
@@ -110,7 +121,7 @@ try {
     const start = Date.now(); await page.goto(target.origin); await page.locator('.chat-layout').waitFor(); await page.locator('#yl-splash').waitFor({state: 'detached'}); await page.locator('article.message').first().waitFor();
     const row = {target: target.name, source_sha: target.sha, sample: n + 1, boot_ms: Date.now() - start, boot_message_requests: requests.filter(r => r.method === 'GET' && r.path.endsWith('/messages')).length, function_model_requests: requests.filter(r => r.path === '/api/v1/function-models').length, initial_articles: await page.locator('article.message').count()};
     let anchorShift = null;
-    if (target.name !== 'memory16') {
+    if (target.name !== 'memory16'&&!target.legacyAssets) {
       pass('first screen is 50, not all history ' + target.name + n, row.initial_articles === 50 && row.boot_message_requests === 1);
       // Keep the viewport away from the <=40px auto-fetch threshold. DOM click
       // measures prepend itself, excluding Playwright's scroll-into-view side effect.
@@ -147,9 +158,9 @@ try {
     row.frame_gap_max_ms = Math.max(0, ...measure.gaps); row.frames_over_50ms = measure.gaps.filter(n => n > 50).length; row.long_tasks = measure.longTasks;
     pass('model still sees first history despite frontend pagination ' + target.name + n, /虚构历史消息 #1(?!\d)/.test(JSON.stringify(sentModelInput)));
     pass('multiple assistant segments and final math survive ' + target.name + n, await page.locator('.message-text').filter({hasText: '联合首字'}).count() === 1 && await page.locator('.message-text').filter({hasText: '联合后段'}).count() === 1);
-    if (target.name !== 'memory16') pass('completion really typesets both math segments ' + target.name + n, await page.locator('.message-text .katex').count() >= 2);
+    if (target.name !== 'memory16'&&!target.legacyAssets) pass('completion really typesets both math segments ' + target.name + n, await page.locator('.message-text .katex').count() >= 2);
     pass('sanitizer preserved ' + target.name + n, !await page.evaluate(() => window.__bad) && await page.locator('.message-text script').count() === 0);
-    if (target.name !== 'memory16') pass('zero blocking history reads before stream ' + target.name + n, row.pre_stream_history_reads === 0);
+    if (target.name !== 'memory16'&&!target.legacyAssets) pass('zero blocking history reads before stream ' + target.name + n, row.pre_stream_history_reads === 0);
     pass('no browser exception ' + target.name + n, errors.length === 0);
     if (target.name === 'unified' && n === 0) {await page.screenshot({path: out + '/chat-390.png'}); for (const width of [360, 430, 1024]) {await page.setViewportSize({width, height: 844}); pass('no horizontal overflow ' + width, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await page.screenshot({path: out + '/chat-' + width + '.png'});}}
     report.samples.push(row); console.log(JSON.stringify(row));

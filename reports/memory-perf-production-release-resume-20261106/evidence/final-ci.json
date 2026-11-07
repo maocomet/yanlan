@@ -1,0 +1,17 @@
+{
+  "sha": "3ba46063d7dc36bba1c2a77b0329074acdd40eb1",
+  "preflight_safety_run": 42314902816,
+  "unified_acceptance_run": 42314902829,
+  "all_jobs_success": true,
+  "memory_tests": 125,
+  "chat_tests": 310,
+  "android_debug_build": "success",
+  "signed_preview_built": false,
+  "actual_phone_tested": false,
+  "paid_calls": 0,
+  "followup_ops_checks": {
+    "python_tests": 41,
+    "same_code_isolated_migration_recovery_rehearsal": true,
+    "business_artifact_redeployed": false
+  }
+}

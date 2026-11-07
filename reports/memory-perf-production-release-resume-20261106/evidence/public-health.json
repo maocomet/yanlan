@@ -1,0 +1,34 @@
+[
+  {
+    "host": "miao.maomao.im",
+    "endpoint": "/healthz",
+    "curl_exit": 0,
+    "http_and_seconds": "200 0.837464",
+    "build_shas": []
+  },
+  {
+    "host": "miao.maomao.im",
+    "endpoint": "/connection-check-v2",
+    "curl_exit": 0,
+    "http_and_seconds": "200 0.517776",
+    "build_shas": [
+      "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+    ]
+  },
+  {
+    "host": "yanlan.maomao.im",
+    "endpoint": "/healthz",
+    "curl_exit": 0,
+    "http_and_seconds": "200 0.205381",
+    "build_shas": []
+  },
+  {
+    "host": "yanlan.maomao.im",
+    "endpoint": "/connection-check-v2",
+    "curl_exit": 0,
+    "http_and_seconds": "200 0.303375",
+    "build_shas": [
+      "61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd"
+    ]
+  }
+]

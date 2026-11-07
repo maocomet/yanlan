@@ -1,0 +1,23 @@
+test_app_admin_capability_is_not_accepted_as_least_privilege (__main__.PreflightTest.test_app_admin_capability_is_not_accepted_as_least_privilege) ... ok
+test_authority_credentials_and_tls_policy_preserved (__main__.PreflightTest.test_authority_credentials_and_tls_policy_preserved) ... ok
+test_available_module_and_exact_prefix_pass_only_readonly_prerequisites (__main__.PreflightTest.test_available_module_and_exact_prefix_pass_only_readonly_prerequisites) ... ok
+test_different_pg_or_encoding_requires_new_rehearsal (__main__.PreflightTest.test_different_pg_or_encoding_requires_new_rehearsal) ... ok
+test_empty_or_unreadable_journal_is_not_a_clean_install (__main__.PreflightTest.test_empty_or_unreadable_journal_is_not_a_clean_install) ... ok
+test_generation_in_progress_cannot_be_forcibly_ignored (__main__.PreflightTest.test_generation_in_progress_cannot_be_forcibly_ignored) ... ok
+test_historical_sql_hash_cannot_be_silently_replaced (__main__.PreflightTest.test_historical_sql_hash_cannot_be_silently_replaced) ... ok
+test_minimal_environment_keeps_system_clients_resolvable_without_credentials_in_argv (__main__.PreflightTest.test_minimal_environment_keeps_system_clients_resolvable_without_credentials_in_argv) ... ok
+test_missing_active_state_is_not_zero (__main__.PreflightTest.test_missing_active_state_is_not_zero) ... ok
+test_missing_vector_is_hard_no_go_even_when_new_external_features_are_off (__main__.PreflightTest.test_missing_vector_is_hard_no_go_even_when_new_external_features_are_off) ... ok
+test_passing_metadata_cannot_claim_a_backup_or_release_is_verified (__main__.PreflightTest.test_passing_metadata_cannot_claim_a_backup_or_release_is_verified) ... ok
+test_process_movement_and_incomplete_inventory_block (__main__.PreflightTest.test_process_movement_and_incomplete_inventory_block) ... ok
+test_raw_exception_and_credentials_are_never_printed (__main__.PreflightTest.test_raw_exception_and_credentials_are_never_printed) ... ok
+test_remote_or_unidentified_database_does_not_trigger_a_connection (__main__.PreflightTest.test_remote_or_unidentified_database_does_not_trigger_a_connection) ... ok
+test_service_not_running_blocks (__main__.PreflightTest.test_service_not_running_blocks) ... ok
+test_timestamp_mismatch_rejected (__main__.PreflightTest.test_timestamp_mismatch_rejected) ... ok
+test_unix_socket_query_credentials_decode_once_and_reads_are_bounded (__main__.PreflightTest.test_unix_socket_query_credentials_decode_once_and_reads_are_bounded) ... ok
+test_unknown_later_migration_rejected (__main__.PreflightTest.test_unknown_later_migration_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.044s
+
+OK
