@@ -3,6 +3,22 @@ from pathlib import Path
 from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('release',Path(__file__).resolve().parents[1]/'ops/v03/memory-v2-safe-release.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class ReleaseSafety(unittest.TestCase):
+ def test_merged_entry_not_just_base_unit_must_match_before_start(self):
+  sha='a'*40;entry=Path('/fixture/releases')/sha/'dist/server/index.js'
+  with patch.object(m,'run',side_effect=[('node '+str(entry)).encode(),str(entry.parents[2]).encode()]):m.effective_entry('fixture',entry,sha)
+  with patch.object(m,'run',side_effect=[('node /fixture/releases/'+('b'*40)+'/dist/server/index.js').encode(),str(entry.parents[2]).encode()]):
+   with self.assertRaisesRegex(RuntimeError,'effective_entry_overridden'):m.effective_entry('fixture',entry,sha)
+  with patch.object(m,'run',side_effect=[('node '+str(entry)).encode(),b'/wrong-directory']):
+   with self.assertRaisesRegex(RuntimeError,'effective_entry_overridden'):m.effective_entry('fixture',entry,sha)
+ def test_release_override_sorts_after_legacy_z_chain(self):
+  self.assertGreater(m.DROPIN,'z'*120+'-legacy-release.conf')
+ def test_frontend_wait_requires_current_resources(self):
+  from unittest.mock import MagicMock
+  response=MagicMock();response.__enter__.return_value=response;response.status=200;response.read.return_value=('a'*40).encode()
+  with patch.object(m.urllib.request,'urlopen',return_value=response):m.frontend_ready('a'*40)
+  response.read.return_value=b'old frontend'
+  with patch.object(m.urllib.request,'urlopen',return_value=response),patch.object(m.time,'sleep'):
+   with self.assertRaisesRegex(RuntimeError,'frontend_resource_sha_not_ready'):m.frontend_ready('a'*40)
  def test_exact_head_success_is_required_for_each_workflow(self):
   sha='a'*40
   with patch.object(m,'run',return_value=b'[]'):

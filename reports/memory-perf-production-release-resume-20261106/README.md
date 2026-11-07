@@ -1,48 +1,44 @@
-# 续发进行中：模块阻断已解除，尚未切换新版
+# DEPLOYED：智能记忆 v2 + UI 性能优化
 
-2026-11-06 后续用户授权继续自行解决并在全部门禁通过后发布。下面保留第一次 NO-GO 证据；当前已从官方 PGDG 签名渠道验证并安装 `0.8.7-1.pgdg22.04+1`（与现有 Noble PG16/LLVM17 的兼容、JIT、HNSW/IVFFlat 已隔离验证）。没有持久添加仓库、升级 PostgreSQL 或重启任何服务。
+2026-11-07 UTC，已完成统一生产发布。**实际前端、后端及本次自有 Claude P Worker 均运行 `3ba46063d7dc36bba1c2a77b0329074acdd40eb1`**，来自进程入口/工作目录、BUILD_ID 与公开资源版本交叉核对，不是工作区 HEAD 推断。迁移由 37 条（0036）增至 41 条（0040），完整 SQL hash/时间戳匹配，pgvector 0.8.7。
 
-安装前真实加密备份与独立、无 TCP 的 PG 实例恢复已通过：75 张表的数据/ACL、2375 个文件与链接一致；FK 与期间漂移检查通过。只读预检现已通过前置条件，仍不是完整发布许可。
+新 Embedding 三项外发授权与午夜体检保持 OFF。没有付费模型烟测、真实私人记忆外发、数据还原覆盖、Session 删除、Claude 版本或代理变更、签名 APK 构建；没有合并 dev 或删除分支/tag。
 
-已新增受审范围的加密备份、受限安装、原子迁移/权限生成、精确 peer 规则、短维护门禁与专用兼容降级发布器。新角色不使用密码、不继承高权角色，不开放 TCP；规则只匹配本库、本机原服务用户与两个新角色。正式 auth 规则及数据库尚未修改。共享 PG 的配置 reload 只可在隔离预演、原规则保留与全量配置无未加载改动检查后进行，不重启 PG。
+## 验证与证据
 
-隔离迁移/权限、失败事务回滚、现有 writer 并发、版本保护、备份恢复与真实编译后进程正常→只读→正常演练通过；最终发布 SHA 联合 CI、旧 Preview3 对接及切换前新备份待完成。本候选补上只读入口不得启动附件恢复/语音队列，以及 Android 原生待办接口不得缓存的保护。没有生成/发布新的签名 APK。
+| 门禁 | 结果 |
+|---|---|
+| 官方模块签名/哈希、ABI/JIT/ANN、仅增模块，无 PG 升级/重启 | PASS |
+| 安装前及临近切换的真实加密备份、独立无 TCP 实例实际恢复 | PASS；最新 75 表/ACL/FK、2381 文件/链接一致 |
+| 原子 0037–0040/权限/writer 激活、失败回滚及独立最小权限角色 | PASS |
+| 正常→新 schema 只读→再升级，CAS/append epoch/新数据保留 | PASS |
+| 实际发布 SHA 完整 CI | PASS；记忆 125、聊天 310、恢复/UI/Android Debug |
+| 四套前端同一真实虚构后端，含旧 Preview 3 | PASS；每套 3 样本，117 断言 |
+| 生产运行版本、后端 ready、权限隔离、私有接口未登录拒绝 | PASS；ready 200，未登录 401 |
+| 两个现有公开入口首页/健康/诊断资源 | PASS；HTTP 200，资源版本均为实际发布 SHA |
+| 切换期间原始记忆、修订、Session、Epoch、聊天/附件保护 | PASS；与实际恢复库比较 12 表一致 |
+| 实体手机、真实 API/Claude 对话、新外发模型效果 | NOT_TESTED，待用户验收 |
 
-当前线上前后端仍为 `61b5bcf`。自有 Worker 的 `Requires=backend` 会让它随必要后端切换停止；发布器必须先确认其 active_runs=0，再只重启这个自有 Worker，保持 Claude 二进制、授权、代理与 Session 文件不变。独立 Gateway/Worker、Tunnel、Xray、GOST 不在变更范围。
+- [最终安全 CI](https://github.com/maocomet/yanlan/actions/runs/42314902816)
+- [最终完整 CI](https://github.com/maocomet/yanlan/actions/runs/42314902829)
+- [上线回执](evidence/actual-release-receipt.json)、[备份恢复](evidence/final-backup-restore.json)、[联合浏览器证据](evidence/final-ci-browser-comparison.json)、[公开入口](evidence/postrelease-public-health.json)。
+- 实际进程构建不包含后续运维脚本修正/报告提交；后续提交必须与已部署 SHA 区分，不以文档 HEAD 充当运行版本。
 
-最终状态以本报告后续的实际部署回执为准，不能把上述准备状态当作已上线。
+## 发布中发生的异常（未隐藏）
 
----
+第一次切换的 `zz-...` drop-in 被既有更晚排序的历史配置覆盖：新 schema 已提交，但旧入口仍生效，预设只读入口也被覆盖。发现后立即停止本次后端，以保全数据；改用本次专属、实际确认排序生效的 `~...` 文件，启动前核对 systemd 合并后的 ExecStart/WorkingDirectory，成功恢复新版本只读服务。
 
-# 联合发布续发检查：NO-GO / NOT DEPLOYED
+恢复过程中又命中前端重启后的版本检查竞态，补上“实际 HTTP 资源版本已就绪”条件；维护门禁结束阶段也曾失败，但首次没有保留足够详细的底层原因，**不将其认定为已证实的数据库锁故障**。保留门禁和只读保护，最终在应用暂停状态成功清理临时 DDL，再恢复正常服务。没有强停真实模型任务、恢复旧数据库或丢弃新记录。版本/权限/默认开关检查之后重新通过。
 
-2026-11-06，执行 PR #21 任务书。本次在安装前安全门禁停止；没有安装模块、备份真实正文、数据库写入、迁移、服务重启或生产切换。
+本分支追加运维修正和回归：覆盖文件优先级、启动前真实合并命令核验、前端就绪等待、结束门禁的空闲/暂停步骤、原始失败阶段保留。业务运行产物仍是已通过完整 CI 的 `3ba4606`。
 
-## 基线
+## 手机验收
 
-- PR #21 任务书：`7ab0f4351a4fc77a61e5d664792bdf574c1da316`，全文已阅读。
-- 独立执行分支以 PR #20 `f7bbc45af944ec37e854173541ccea164986532c` 为父提交，继承 PR #18 `fa1eebf2c4b42ec79fee7a2973b7542037c49d0b`。
-- 实际前端/后端：`61b5bcfc11ac2dcdc9b4985dcda7a92290dae0cd`；自有 Worker：`7a9088b4137334951a1e52a411d32d0115d2009c`。版本来自实际进程/公开诊断，不是工作区 HEAD。
-- 未合并 dev、未删除分支或 tag。业务代码、SQL、UI、Android 及原预检 fail-closed 逻辑未修改。
+1. 重新打开/刷新 `miao.maomao.im`，确认诊断资源版本 `3ba4606`；不用清站点数据。
+2. 新建虚构对话，分别检查普通 API、Claude P 的发送/流式/思考与回忆/停止/返回恢复；这些真实模型用量由用户自主触发。
+3. 打开伙伴记忆，查看四卡、星空/天空/海洋/湖泊、关联与待办设置，确认未主动打开新外发/体检。
+4. 长会话向上续读、共读、附件和语音检查；发现异常保留 request_id/generation_id。
 
-## 门禁
+本轮没有重签 APK。现有 Preview 3 的旧聊天/离线功能已自动验证兼容，但它的本地静态资源不会自动获得全部新版记忆页面；新版 UI 先用 PWA 验收。未冒充手机安装/真实 Provider/真实 FCM 验收。
 
-| 项目 | 结果 | 证据/限制 |
-|---|---|---|
-| APT 来源认证与二进制校验 | PASS | InRelease 签名 → Packages SHA256 → deb SHA256 完整匹配 |
-| 安装依赖模拟 | PASS（仅此子项） | 只新增 PG16 pgvector，无升级/删除；不是安装许可 |
-| 候选包安全 | FAIL | 0.6.0-1，CVE-2026-3172 未建立可信修复证据 |
-| 原只读预检 | FAIL | PGVECTOR_UNAVAILABLE；37 条旧 journal 为候选精确前缀 |
-| 安装前真实一致备份与隔离恢复 | BLOCKED / NOT_TESTED | 在候选安全门禁失败后停止，未复制私人数据 |
-| 模块安装及实际扩展 smoke | BLOCKED / NOT_TESTED | 未安装、不运行生产 CREATE EXTENSION |
-| 0037–0040 迁移、角色与兼容降级演练 | BLOCKED / NOT_TESTED | 不用旧环境结果代替本轮证据 |
-| 最终完整 CI / Android Preview 兼容 | BLOCKED / NOT_TESTED | 仅复跑适用的 18 项预检安全测试；不能作为发布全套绿灯 |
-| 生产切换和新版上线验收 | BLOCKED / NOT_TESTED | 当前入口 healthz 与诊断均 HTTP 200，仍是旧版本 |
-
-## 解除条件
-
-先为当前 PG16 确定一个经过全部相关公告审查、可验证签名及版本锁定的已修复二进制来源。当前配置的可信源只解析到 0.6.0-1。若方案需要新仓库/独立构建或共享 PG 变更，需另行审查授权；本轮没有擅自添加。0.8.2 修复本次 CVE，但不能据此认定它解决后续所有漏洞。
-
-取得安全模块后，仍须从安装前真实备份恢复开始完成任务书全部门禁，不能直接续跑部署。新外发三项同意及午夜体检将保持默认 OFF；本轮未启用任何新功能、未调用付费模型。
-
-详见 [模块安全](pgvector.md)、[备份](backup-restore.md)、[权限](migration-permissions.md)、[部署](deployment.md)、[回退](rollback.md)、[线上核验](postrelease.md) 及 evidence。本 PR 的 CI 只验证只读探针，不代表产品发布通过。
+详见 [模块](pgvector.md)、[备份](backup-restore.md)、[迁移权限](migration-permissions.md)、[切换](deployment.md)、[回退](rollback.md)、[线上检查](postrelease.md)。早期 NO-GO 原始证据保留在 Git 历史及 evidence，不代表最终未部署。

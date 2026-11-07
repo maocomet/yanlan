@@ -21,7 +21,7 @@
     "ops/v03/memory-v2-release-sql.py": "ecd69862183c61d9975f96b41761483f2bc5d8be978213ba063ebd7878db5d2b",
     "ops/v03/memory-v2-write-gate.py": "381db5aae2d1d08cf555972758531f04255ec668ba8e13a31c053e9521a74c48",
     "ops/v03/memory-v2-local-auth.py": "69ec476ec3e7c1e3ced78585eaec1e90d1c1e63943f80e819d73384a3fe26334",
-    "ops/v03/memory-v2-safe-release.py": "c79f4e4b6e23016ffad7d291abed37ea1ce5e3cf2a160e77f233faab65d56b83",
+    "ops/v03/memory-v2-safe-release.py": "42aa9bdeb785529e4098fb5adc9af2fa5957d312780c1da6d8a91b9d480e3c15",
     "tests/memory-release-process.mjs": "6ae7b754af735fe0ba6cabc05e9806af0d3e5a7d007242939e0263b0a4abb4cb",
     "src/server/app.ts": "80afce95be37c0648a6b1fc99ec662dbdfa38e8b9e02df131c486aabff9191f4"
   }

@@ -4,7 +4,7 @@
 
 包 SHA256：`57cfb7332d21d96605d14c40131628742fc01005e2bac0051574f31166f8a19d`。APT 仅新增此包，不添加持久软件源、不更新 PostgreSQL 主包；needrestart 仅本次受控调用暂停，安装后原运行服务 PID 与 PG 二进制不变。真实备份恢复已在安装前完成。
 
-见 `evidence/pgdg-reviewed-module.json`、`evidence/production-post-module.json`。安装模块不等于生产 CREATE EXTENSION 或业务迁移已经执行；后者仍须完整发布门禁。
+见 `evidence/pgdg-reviewed-module.json`、`evidence/production-post-module.json`。安装模块不等于生产 CREATE EXTENSION 或业务迁移已经执行；后者在完整发布门禁通过后已执行，见实际发布回执。
 
 ---
 以下保留第一次检查的历史记录，不代表当前模块状态。

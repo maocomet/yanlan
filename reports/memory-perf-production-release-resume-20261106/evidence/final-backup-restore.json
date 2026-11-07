@@ -1,0 +1,13 @@
+{
+  "utc": "20261107T000530Z",
+  "encrypted_backup": true,
+  "separate_instance_restore": true,
+  "no_tcp": true,
+  "all_table_multisets_and_acl_match": true,
+  "validated_foreign_keys": true,
+  "restored_tables": 75,
+  "restored_files": 2381,
+  "live_drift_check": true,
+  "production_database_writes": false,
+  "restore_stopped": true
+}

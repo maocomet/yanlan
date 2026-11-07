@@ -30,6 +30,7 @@ OWN_WORKER='yanlan-v03-worker-preview.service'
 BASE='fa1eebf2c4b42ec79fee7a2973b7542037c49d0b'
 READER='yanlan_memory_reader_v2';WORKER='yanlan_memory_worker_v2'
 STAGE='initial_checks'
+DROPIN='~yanlan-memory-v2-release.conf'
 
 def run(args, *, env=None, data=None, timeout=180):
     p=subprocess.run(args,input=data,env=env,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
@@ -174,10 +175,26 @@ def verify_units(target,sha):
             candidate=Path(directory)/unit;candidate.write_text(body)
             run(['systemd-analyze','verify',str(candidate)])
 
+def effective_entry(unit,entry,sha):
+    """Check systemd's merged command, including all inherited drop-ins."""
+    command=run(['systemctl','show',unit,'--property=ExecStart','--value']).decode()
+    directory=run(['systemctl','show',unit,'--property=WorkingDirectory','--value']).decode().strip()
+    if set(re.findall(r'\b[a-f0-9]{40}\b',command))!={sha} or str(entry) not in command or directory!=str(entry.parents[2]):
+        raise RuntimeError('effective_entry_overridden')
+
+def frontend_ready(sha):
+    for _ in range(50):
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:4526/connection-check-v2',timeout=2) as response:
+                if response.status==200 and sha.encode() in response.read(131072):return
+        except Exception:pass
+        time.sleep(.2)
+    raise RuntimeError('frontend_resource_sha_not_ready')
+
 def set_entry(unit,entry,sha,credentials=False):
     node=unit_command(unit,{BACKEND:'dist/server/index.js',OWN_WORKER:'dist/cc-worker/main.js',FRONTEND:'prototypes/paper-ui-review/serve.mjs'}[unit])
     folder=Path('/etc/systemd/system')/(unit+'.d');folder.mkdir(mode=0o755,exist_ok=True)
-    p=folder/'zz-yanlan-memory-v2-release.conf'
+    p=folder/DROPIN
     if p.exists() and not p.read_text().startswith('# Yanlan memory v2 reviewed release\n'):raise RuntimeError('foreign_dropin')
     body='# Yanlan memory v2 reviewed release\n[Service]\nWorkingDirectory='+str(entry.parents[2] if unit==BACKEND else entry.parents[2])+'\nExecStart=\nExecStart='+node+' '+str(entry)+'\nEnvironment=BUILD_ID='+sha+'\n'
     if credentials:body+='EnvironmentFile=/etc/yanlan-v03/memory-v2-checkup.env\n'
@@ -247,7 +264,10 @@ def apply(sha,stamp):
         cfg.write_text(''.join(k+'='+v+'\n' for k,v in urls.items()));cfg.chmod(0o600)
         STAGE='new_backend';set_entry(BACKEND,target/'dist/server/index.js',sha,True)
         set_entry(OWN_WORKER,target/'dist/cc-worker/main.js',sha)
-        run(['systemctl','daemon-reload']);run(['systemctl','start',BACKEND]);ready(port)
+        run(['systemctl','daemon-reload'])
+        effective_entry(BACKEND,target/'dist/server/index.js',sha)
+        effective_entry(OWN_WORKER,target/'dist/cc-worker/main.js',sha)
+        run(['systemctl','start',BACKEND]);ready(port)
         run(['systemctl','start',OWN_WORKER])
         for _ in range(30):
             try:
@@ -259,7 +279,8 @@ def apply(sha,stamp):
             if response.status!=200:raise RuntimeError('backend_not_ready')
         if backup.pg(env,'SELECT count(*) FROM drizzle.__drizzle_migrations').strip()!=b'41':raise RuntimeError('migration_journal_changed')
         STAGE='new_frontend';set_entry(FRONTEND,target/'prototypes/paper-ui-review/serve.mjs',sha)
-        run(['systemctl','daemon-reload']);run(['systemctl','restart',FRONTEND])
+        run(['systemctl','daemon-reload']);effective_entry(FRONTEND,target/'prototypes/paper-ui-review/serve.mjs',sha)
+        run(['systemctl','restart',FRONTEND]);frontend_ready(sha)
         fresh=probe.collect()
         for unit in (BACKEND,FRONTEND,OWN_WORKER):
             actual=next(x for x in fresh['units'] if x['unit']==unit)
@@ -274,16 +295,36 @@ def apply(sha,stamp):
         if backup.pg(env,'SELECT pg_postmaster_start_time()')!=start_time:raise RuntimeError('shared_pg_restarted')
         flags=backup.pg(env,"SELECT (SELECT count(*) FROM memory_retrieval_config_v2 WHERE mode<>'off' OR consents<>'{}'::jsonb)+(SELECT count(*) FROM memory_check_config_v2 WHERE enabled)").strip()
         if flags!=b'0':raise RuntimeError('new_outbound_not_off')
-        STAGE='finish_gate';backup.pg(env,gate.REMOVE);guard=False
+        STAGE='finish_gate_idle';backup.idle(env);worker_state()
+        # Remove maintenance DDL while only the task-owned app is quiescent.
+        # Never increase lock timeouts or terminate shared database sessions.
+        run(['systemctl','stop',FRONTEND]);run(['systemctl','stop',BACKEND])
+        STAGE='finish_gate_remove';backup.pg(env,gate.REMOVE);guard=False
+        STAGE='finish_gate_restart';run(['systemctl','start',BACKEND]);ready(port)
+        run(['systemctl','start',OWN_WORKER])
+        for _ in range(50):
+            try:
+                identity=worker_state()
+                if identity!=worker_before:raise RuntimeError('worker_identity_or_proxy_changed')
+                break
+            except (FileNotFoundError,ConnectionError,OSError):time.sleep(.2)
+        else:raise RuntimeError('own_worker_not_ready')
+        run(['systemctl','start',FRONTEND]);frontend_ready(sha)
+        fresh=probe.collect()
+        if any(next(x for x in fresh['units'] if x['unit']==unit)['actual_process_path_shas']!=[sha] for unit in (BACKEND,FRONTEND,OWN_WORKER)):
+            raise RuntimeError('final_running_artifact_mismatch')
         receipt={'deployed':True,'sha':sha,'frontend_sha':sha,'backend_sha':sha,'worker_sha':next(x['actual_process_path_shas'][0] for x in fresh['units'] if x['unit']=='yanlan-v03-worker-preview.service'),'migrations':41,'vector':'0.8.7','ci_runs':ci_ids,'protected_original_rows_unchanged':True,'shared_pg_not_restarted':True,'unrelated_service_pids_unchanged':True,'new_outbound_and_checkup_off':True,'own_worker_idle_dependency_restart':True,'claude_identity_version_and_proxy_unchanged':True,'auth':auth_report,'backup_and_separate_restore_verified':True,'paid_smoke_calls':0}
         (private/'release-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print(json.dumps(receipt))
-    except Exception:
+    except Exception as original_error:
         failed_stage=STAGE
-        print(json.dumps({'failed_stage':failed_stage,'data_restored_from_old_backup':False}),file=sys.stderr)
+        reason=str(original_error)
+        print(json.dumps({'failed_stage':failed_stage,'error_type':type(original_error).__name__,'reason_code':reason if re.fullmatch('[a-z_]{3,90}',reason) else 'protected_operation_failed','data_restored_from_old_backup':False}),file=sys.stderr)
         if changed:
             STAGE='compatible_readonly_fallback'
             set_entry(BACKEND,target/'dist/server/read-only-entry.js',sha,False)
-            run(['systemctl','daemon-reload']);run(['systemctl','restart',BACKEND]);ready(port,True)
+            run(['systemctl','daemon-reload']);effective_entry(BACKEND,target/'dist/server/read-only-entry.js',sha)
+            run(['systemctl','restart',BACKEND]);ready(port,True)
+            run(['systemctl','start',FRONTEND])
             # Keep generation gate while degraded. No old dump/code/schema rollback.
             print(json.dumps({'deployed':False,'safe_readonly_fallback':True,'new_data_preserved':True}),file=sys.stderr)
         else:
