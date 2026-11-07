@@ -6,9 +6,10 @@ import type { NormalizedInputMessage } from '../runtime/types.js';
 
 // Application transport limits, not claims about a model's context window.
 export const CC_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const CC_MAX_TOTAL_IMAGE_BYTES = 15 * 1024 * 1024;
+export const CC_MAX_TOTAL_IMAGE_BYTES = 30 * 1024 * 1024;
 export const CC_MAX_IMAGES = 20;
-export const CC_MAX_REQUEST_BYTES = 24 * 1024 * 1024;
+// 30 MiB of images expands to 40 MiB in base64; retain bounded room for text/JSON.
+export const CC_MAX_REQUEST_BYTES = 48 * 1024 * 1024;
 export type CcInputBlock = { type: 'text'; text: string } | ExternalImageInput;
 
 export function ccSupportsImages(model: string): boolean {
@@ -18,7 +19,7 @@ function invalid(): never {
   throw new AppError('attachment_invalid', { message: 'Invalid Claude P image input', userMessage: '图片内容或格式无效，请重新上传 PNG、JPEG 或 WebP 图片' });
 }
 function tooLarge(): never {
-  throw new AppError('attachment_too_large', { message: 'Claude P image transport limit exceeded', userMessage: 'Claude P 每张图片最多 5 MiB，每次最多 20 张、合计 15 MiB，请减少图片后重试' });
+  throw new AppError('attachment_too_large', { message: 'Claude P image transport limit exceeded', userMessage: 'Claude P 每张图片最多 5 MiB，每次最多 20 张、合计 30 MiB，请减少图片后重试' });
 }
 /** No URLs, paths or arbitrary content blocks cross this boundary. */
 export function validateCcImages(value: unknown): ExternalImageInput[] {

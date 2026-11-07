@@ -10,7 +10,7 @@ import { ExternalRuntimeAdapter } from '../src/external/adapter.js';
 import { CcWorkerServer, selectCcPromptMessages, serializeCcInput } from '../src/cc-worker/server.js';
 import { FakeCcRuntimeAdapter } from '../src/cc-worker/fake-adapter.js';
 import { ClaudeCliAdapter } from '../src/cc-worker/cli-adapter.js';
-import { CC_MAX_IMAGE_BYTES, ccMessageImages, validateCcImages } from '../src/cc-worker/input.js';
+import { CC_MAX_IMAGE_BYTES, CC_MAX_REQUEST_BYTES, ccMessageImages, validateCcImages } from '../src/cc-worker/input.js';
 import type { NormalizedGenerateRequest } from '../src/runtime/types.js';
 import { MIN_PNG } from './helpers/image-fixtures.js';
 
@@ -29,7 +29,10 @@ it('bounds per-file, aggregate bytes and count before invoking any model',()=>{
  expect(()=>validateCcImages(Array.from({length:21},()=>image))).toThrow('transport limit');
  const large=Buffer.alloc(CC_MAX_IMAGE_BYTES);MIN_PNG.copy(large);
  const block={...image,source:{...image.source,data:large.toString('base64')}};
- expect(()=>validateCcImages([block,block,block,block])).toThrow('transport limit');
+ const accepted=Array.from({length:6},()=>block);
+ expect(validateCcImages(accepted)).toHaveLength(6); // Exactly 30 MiB, above the former 15 MiB cap.
+ expect(Buffer.byteLength(JSON.stringify({messages:[{content:'x'.repeat(2*1024*1024),images:accepted}]}))).toBeLessThan(CC_MAX_REQUEST_BYTES);
+ expect(()=>validateCcImages([...accepted,image])).toThrow('transport limit');
  expect(()=>validateCcImages([{...image,source:{...image.source,data:block.source.data+'AAAA'}}])).toThrow('transport limit');
 });
 it.each(['new','resume','fork'] as const)('%s keeps message provenance, text file contents and only necessary image bytes',async mode=>{
