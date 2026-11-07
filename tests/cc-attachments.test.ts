@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExternalRuntimeAdapter } from '../src/external/adapter.js';
+import { unixSocketFetch } from '../src/external/unix-fetch.js';
 import { CcWorkerServer, selectCcPromptMessages, serializeCcInput } from '../src/cc-worker/server.js';
 import { FakeCcRuntimeAdapter } from '../src/cc-worker/fake-adapter.js';
 import { ClaudeCliAdapter } from '../src/cc-worker/cli-adapter.js';
@@ -19,6 +20,30 @@ const part = {type:'image' as const,attachmentId:'fictional-image',mimeType:'ima
 const request:NormalizedGenerateRequest={generationId:'01AAAAAAAAAAAAAAAAAAAAAAAA',conversationId:'01BBBBBBBBBBBBBBBBBBBBBBBB',agentId:'01CCCCCCCCCCCCCCCCCCCCCCCC',model:'claude-opus-5-5',systemPrompt:'fictional persona',params:{adapter:'claude-code',cc_session:{mode:'new'}},messages:[{messageId:'old',role:'user',content:'old diagram',parts:[part]},{messageId:'current',role:'user',content:'review',isTrigger:true,parts:[part,{type:'derived_text',source:'text_file',attachmentId:'fictional-text',processing_mode:'derived_text',text:'fictional HTML source <h1>cat</h1>'}]}]};
 const roots:string[]=[];const servers:CcWorkerServer[]=[];
 afterEach(async()=>{await Promise.all(servers.splice(0).map(server=>server.close()));for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
+
+it('establishes authenticated SSE before slow CLI initialization without inventing a started event',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'yanlan-cc-connect-'));roots.push(root);
+ const fake=new FakeCcRuntimeAdapter([{type:'delay',ms:500},{type:'event',value:{type:'system',subtype:'init',session_id:'fictional-session'}},{type:'event',value:{type:'result',subtype:'success',is_error:false,result:'done'}},{type:'exit',code:0}]);
+ const server=new CcWorkerServer({adapter:fake,serviceToken:'fictional-service-token',version:'fixture',dependencyReady:async()=>true});servers.push(server);const socket=join(root,'worker.sock');await server.listen(socket);
+ const adapter=new ExternalRuntimeAdapter({baseUrl:'http+unix://'+encodeURIComponent(socket),serviceToken:'fictional-service-token',requestTimeoutMs:150,fetchImpl:unixSocketFetch});
+ const events:string[]=[];const running=adapter.stream(structuredClone(request),{sink:async name=>{events.push(name);}});void running.catch(()=>undefined);
+ await new Promise(resolve=>setTimeout(resolve,250));
+ expect(fake.requests).toHaveLength(1);expect(events).not.toContain('generation.started');
+ await expect(running).resolves.toMatchObject({status:'completed'});
+});
+
+it('replays an 18-image 27 MiB fictional history over the actual Unix transport',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'yanlan-cc-large-history-'));roots.push(root);
+ const bytes=randomBytes(1536*1024);MIN_PNG.copy(bytes);const data=bytes.toString('base64');
+ const largePart={...part,dataUrl:'data:image/png;base64,'+data,sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+ const fake=new FakeCcRuntimeAdapter([{type:'event',value:{type:'system',subtype:'init',session_id:'fictional-session'}},{type:'event',value:{type:'result',subtype:'success',is_error:false,result:'done'}},{type:'exit',code:0}]);
+ const server=new CcWorkerServer({adapter:fake,serviceToken:'fictional-service-token',version:'fixture',dependencyReady:async()=>true});servers.push(server);const socket=join(root,'worker.sock');await server.listen(socket);
+ const adapter=new ExternalRuntimeAdapter({baseUrl:'http+unix://'+encodeURIComponent(socket),serviceToken:'fictional-service-token',fetchImpl:unixSocketFetch});
+ const input={...request,messages:Array.from({length:18},(_,i)=>({messageId:'fictional-'+i,role:'user' as const,content:'fictional history',parts:[largePart],isTrigger:i===17}))};
+ const start=performance.now();const result=await adapter.stream(input,{sink:async()=>{}});
+ expect(result.status).toBe('completed');expect(fake.requests[0]!.inputBlocks!.filter(b=>b.type==='image')).toHaveLength(18);
+ console.info(JSON.stringify({fixture:'fictional-27MiB-unix-replay',elapsed_ms:Math.round(performance.now()-start)}));
+},20_000);
 
 it('validates bytes, MIME and frozen hash without accepting URL/path sources',()=>{
  expect(ccMessageImages(request.messages[0]!)).toEqual([image]);

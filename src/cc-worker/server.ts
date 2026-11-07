@@ -146,6 +146,9 @@ export class CcWorkerServer {
     this.active.set(generationId, { conversationId, handle });
     this.conversations.set(conversationId, generationId);
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    // HTTP transport is ready now; CLI init has its own first-byte/run timeouts.
+    // Do not wait for Claude's first event or invent a session.started event.
+    res.flushHeaders();
     let started = false;
     let messageStarted = false;
     let text = '';
