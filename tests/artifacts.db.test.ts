@@ -977,9 +977,9 @@ it("real mobile shared UI: default-off group, CAS save/re-entry, file cards, fai
     });
     await p.locator('.topbar [data-action="back"]').tap();
     await p.locator('[data-action="local-tools"]').tap();
-    expect(await p.locator("[data-artifact-grant] input").isChecked()).toBe(
-      true,
-    );
+    await expect
+      .poll(() => p.locator("[data-artifact-grant] input").isChecked())
+      .toBe(true);
     await nav("chat");
     await p
       .locator(`[data-action="open-chat"][data-id="${cid}"]`)
