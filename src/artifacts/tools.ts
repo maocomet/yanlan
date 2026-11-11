@@ -29,7 +29,13 @@ export const ARTIFACT_TOOLS = [
     "Create a real file in this chat: pdf, md or txt. PDF uses your own HTML/CSS/inline SVG design, never a fixed template. Begin, append chunks, then finalize; do not invent download links. Only ordinary user-participating chats are allowed.",
     {
       format: { type: "string", enum: ["pdf", "md", "txt"] },
-      filename: { type: "string", minLength: 1, maxLength: 180 },
+      filename: {
+        type: "string",
+        minLength: 1,
+        maxLength: 180,
+        description:
+          "Download filename, not a path. Match the format extension; at most 180 characters / 240 UTF-8 bytes.",
+      },
       title: { type: "string", maxLength: 160 },
       page_size: { type: "string", enum: ["A4", "A5", "Letter"] },
     },

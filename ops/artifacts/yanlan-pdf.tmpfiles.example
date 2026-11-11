@@ -1,0 +1,2 @@
+# Apply only during a separately approved deployment; never broaden root secret-directory permissions.
+d /run/yanlan-pdf 0750 YANLAN_APP_USER YANLAN_APP_GROUP -

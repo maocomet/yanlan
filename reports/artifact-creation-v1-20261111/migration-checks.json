@@ -1,0 +1,11 @@
+{
+  "checks": [
+    "0041 DDL/GRANT injected failure rolls back atomically",
+    "0040 to 0041 and repeated runner apply exactly once",
+    "real non-admin application role has all three table privileges; default-OFF CAS table is writable",
+    "old memory and schema remain readable; feature-off is additive compatible rollback",
+    "actual pg_dump/pg_restore into another isolated database preserves old memory + new grant versions"
+  ],
+  "production_access": false,
+  "destructive_rollback": false
+}

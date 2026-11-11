@@ -1,0 +1,11 @@
+[Unit]
+Description=Yanlan isolated PDF socket (install only after separate approval)
+[Socket]
+ListenStream=/run/yanlan-pdf/pdf.sock
+SocketUser=YANLAN_APP_USER
+SocketGroup=YANLAN_APP_GROUP
+SocketMode=0660
+DirectoryMode=0750
+RemoveOnStop=true
+[Install]
+WantedBy=sockets.target

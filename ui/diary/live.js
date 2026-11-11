@@ -532,11 +532,17 @@
     return p;
   }
   async function fileCreationRow(root,pid){
-    const data=await api('/agents/'+enc(pid)+'/artifacts');if(!root.isConnected)return;
+    if(!root.isConnected)return;
     const row=document.createElement('div');row.className='permission-row';row.dataset.artifactGrant='';
     const name=document.createElement('span');name.className='resource-name';name.textContent='文件创造';
-    const label=document.createElement('label');label.className='switch';const input=document.createElement('input');input.type='checkbox';input.checked=data.enabled===true;input.disabled=!data.available&&!data.enabled;input.setAttribute('aria-label','允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天');label.append(input);row.append(name,label);(root.querySelector('.permission-list')||root).append(row);
-    const note=document.createElement('small');note.className='fineprint';note.setAttribute('role','status');note.textContent=data.available?('允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天'+(data.formats.pdf?'':'；PDF 安全渲染暂不可用')):data.reason;row.after(note);window.YanlanPencilSwitch?.enhance(row);
+    const label=document.createElement('label');label.className='switch';const input=document.createElement('input');input.type='checkbox';input.checked=false;input.disabled=true;input.setAttribute('aria-label','允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天');label.append(input);row.append(name,label);(root.querySelector('.permission-list')||root).append(row);
+    const note=document.createElement('small');note.className='fineprint';note.setAttribute('role','status');note.textContent='正在核对授权';row.after(note);window.YanlanPencilSwitch?.enhance(row);
+    let data;
+    try{data=await api('/agents/'+enc(pid)+'/artifacts');}catch{note.textContent='暂时无法核对文件授权';return;}
+    if(!root.isConnected)return;
+    input.checked=data.enabled===true;input.disabled=!data.available&&!data.enabled;
+    note.textContent=data.available?('允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天'+(data.formats.pdf?'':'；PDF 安全渲染暂不可用')):data.reason;
+    window.YanlanPencilSwitch?.sync(input);
     input.onchange=async event=>{event.stopPropagation();const wanted=input.checked;input.disabled=true;try{const saved=await api('/agents/'+enc(pid)+'/artifacts',{method:'PUT',body:{enabled:wanted,version:data.version}});Object.assign(data,saved);input.checked=saved.enabled===true;}catch(e){input.checked=!wanted;note.textContent=e.message;}finally{input.disabled=!data.available&&!data.enabled;window.YanlanPencilSwitch?.sync(input);}};
   }
   function mapMessage(m) {
@@ -2421,6 +2427,20 @@
       }
     }
   }
+  function attachmentLink(a) {
+    if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || '')) return null;
+    const link=document.createElement('a');link.href=a.content_url;link.title=a.original_name||'附件';link.className='live-attachment';
+    if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
+      link.target='_blank';link.rel='noopener';link.classList.add('image-attachment');
+      const image=document.createElement('img');image.src=a.content_url;image.alt=a.original_name||'图片';image.loading='lazy';image.decoding='async';link.append(image);
+    }else{
+      link.download=a.original_name||'文件';link.classList.add('file-attachment');
+      const filename=document.createElement('span');filename.textContent=a.original_name||'文件';
+      const detail=document.createElement('small'),extension=(a.original_name||'').split('.').pop().toUpperCase(),bytes=Number(a.size_bytes);
+      detail.textContent=extension+' · '+(bytes<1024?bytes+' B':(bytes/1024).toFixed(1)+' KiB')+' · 下载';link.append(filename,detail);
+    }
+    return link;
+  }
   function decorateChat(cid, targetMessageId = null) {
     if (!authenticated || typeof document === "undefined") return;
     const root =
@@ -2466,36 +2486,14 @@
         files.className = "message-attachments";
         files.dataset.messageAttachments = "";
         files.dataset.signature = attachmentSignature;
-        for (const a of m.attachments || []) {
-          if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || "")) continue;
-          const link = document.createElement("a");
-          link.href = a.content_url;
-          link.title = a.original_name || "附件";
-          link.target = "_blank";
-          link.rel = "noopener";
-          if (/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type || "")) {
-            const image = document.createElement("img");
-            image.src = a.content_url;
-            image.alt = a.original_name || "图片";
-            image.loading = "lazy";
-            image.decoding = "async";
-            link.classList.add("image-attachment");
-            link.append(image);
-          } else {
-            link.download=a.original_name||'文件';link.removeAttribute('target');
-            const filename=document.createElement('span');filename.textContent=a.original_name||'文件';
-            const detail=document.createElement('small');const extension=(a.original_name||'').split('.').pop().toUpperCase();detail.textContent=extension+' · '+(Number(a.size_bytes)<1024?Number(a.size_bytes)+' B':(Number(a.size_bytes)/1024).toFixed(1)+' KiB')+' · 下载';link.append(filename,detail);link.classList.add('file-attachment');
-          }
-          link.classList.add("live-attachment");
-          files.append(link);
-        }
+        for (const a of m.attachments || []) {const link=attachmentLink(a);if(link)files.append(link);}
         if (files.childElementCount)
-          article.insertBefore(files, article.querySelector(".user-message-meta") || null);
+          article.insertBefore(files, article.querySelector(".user-message-meta,.reply-footer") || null);
       }
     }
     root.querySelector('[data-artifact-recovery]')?.remove();
     const recoveryFiles=state.conversations.find(c=>c.id===cid)?.artifactRecovery||[];
-    if(recoveryFiles.length){const section=document.createElement('section');section.dataset.artifactRecovery='';section.className='message-attachments';section.setAttribute('aria-label','已生成的文件');for(const item of [...recoveryFiles].reverse()){const a=item.attachment;if(!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url||''))continue;const link=document.createElement('a');link.href=a.content_url;link.download=a.original_name;link.className='live-attachment file-attachment';link.textContent=a.original_name+' · 下载';section.append(link);}const conversation=state.conversations.find(c=>c.id===cid);if(conversation?.artifactNextCursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早的文件';more.onclick=async()=>{more.disabled=true;try{const page=await api('/conversations/'+enc(cid)+'/artifacts?before='+enc(conversation.artifactNextCursor));if(ui.route().cid!==cid)return;conversation.artifactRecovery.push(...(page.artifacts||[]).filter(a=>!conversation.artifactRecovery.some(old=>old.attachment.id===a.attachment.id)));conversation.artifactNextCursor=page.next_cursor||null;decorateChat(cid);}catch(e){more.textContent=e.message;more.disabled=false;}};section.append(more);}(root.querySelector('#messages')||root).append(section);}
+    if(recoveryFiles.length){const section=document.createElement('section');section.dataset.artifactRecovery='';section.className='message-attachments';section.setAttribute('aria-label','已生成的文件');for(const item of [...recoveryFiles].reverse()){const link=attachmentLink(item.attachment);if(link)section.append(link);}const conversation=state.conversations.find(c=>c.id===cid);if(conversation?.artifactNextCursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早的文件';more.onclick=async()=>{more.disabled=true;try{const page=await api('/conversations/'+enc(cid)+'/artifacts?before='+enc(conversation.artifactNextCursor));if(ui.route().cid!==cid)return;conversation.artifactRecovery.push(...(page.artifacts||[]).filter(a=>!conversation.artifactRecovery.some(old=>old.attachment.id===a.attachment.id)));conversation.artifactNextCursor=page.next_cursor||null;decorateChat(cid);}catch(e){more.textContent=e.message;more.disabled=false;}};section.append(more);}(root.querySelector('#messages')||root).append(section);}
     if (!targetMessageId) lastTurnUI?.bind(root, turns.get(cid), cid);
   }
   // The existing memory editor keeps its data rules; only add the diary home shortcut.

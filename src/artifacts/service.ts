@@ -222,6 +222,7 @@ export class ArtifactService {
       !["pdf", "md", "txt"].includes(format) ||
       typeof a.filename !== "string" ||
       a.filename.length > 180 ||
+      Buffer.byteLength(a.filename) > 240 ||
       !a.filename.trim() ||
       /[\\/\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|^\./.test(
         a.filename,
@@ -236,7 +237,10 @@ export class ArtifactService {
     )
       bad("文件格式或名称无效");
     const filename = a.filename.trim();
-    if (!filename.toLowerCase().endsWith("." + format))
+    if (
+      filename.startsWith(".") ||
+      !filename.toLowerCase().endsWith("." + format)
+    )
       bad("文件扩展名必须与格式一致");
     if (format === "pdf" && !(await this.renderer.available()))
       deny("PDF 安全渲染服务不可用；可创建 Markdown 或 TXT");

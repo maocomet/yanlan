@@ -1,0 +1,92 @@
+[
+  {
+    "package": "weasyprint",
+    "version": "70.0",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "brotli",
+    "version": "1.2.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "cffi",
+    "version": "2.1.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "cssselect2",
+    "version": "0.10.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "fonttools",
+    "version": "4.68.0",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "pillow",
+    "version": "13.0.0",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "pycparser",
+    "version": "3.12",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "pydyf",
+    "version": "0.13.0",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "pyphen",
+    "version": "0.18.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "tinycss2",
+    "version": "1.5.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "tinyhtml5",
+    "version": "2.1.0",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "webencodings",
+    "version": "0.6.1",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "zopfli",
+    "version": "0.4.3",
+    "vulnerabilities": [],
+    "source": "pypi-version-json"
+  },
+  {
+    "package": "pypdf",
+    "version": "7.0.1",
+    "scope": "test-only",
+    "source": "https://pypi.org/pypi/pypdf/json",
+    "vulnerabilities": [],
+    "replaced_test_parser": {
+      "version": "6.4.0",
+      "advisory_records": 107,
+      "reason": "test parser upgraded before delivery; old parser never used with private PDFs or in production"
+    }
+  }
+]

@@ -1,0 +1,64 @@
+name: Artifact creation V1 isolated acceptance
+on:
+  push:
+    branches: [codex/yanlan-artifact-creation-v1]
+  pull_request:
+    branches: [codex/yanlan-cc-image-transport-30mib-20261107]
+permissions:
+  contents: read
+concurrency:
+  group: artifact-v1-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  artifact-v1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_artifact_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U fixture -d yanlan_artifact_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_artifact_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_artifact_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - name: Public renderer dependencies in ephemeral runner only
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap libpango-1.0-0 libpangoft2-1.0-0 fonts-noto-cjk postgresql-client-16
+          mkdir -p .artifact-runtime/site-packages
+          python3 -m pip install --require-hashes --only-binary=:all: --target .artifact-runtime/site-packages -r ops/artifacts/requirements.lock
+      - run: python3 -m pip install --require-hashes --only-binary=:all: --target .artifact-runtime/test-site-packages -r ops/artifacts/test-requirements.lock
+      - run: npx playwright install --with-deps chromium
+      - name: Migrate fresh fixture database only
+        run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/migrate.js
+      - name: Actual sandbox, DB, API, Claude Bridge, recovery and phone browser
+        run: python3 ops/artifacts/run-fixture-tests.py
+      - run: python3 ops/artifacts/verify-samples.py
+      - name: Compatibility, permissions, actual dump and isolated restore
+        run: node tests/artifacts-migration.mjs
+      - name: Existing chat, tools, MCP, CC attachments and session contracts
+        run: npx vitest run tests/tool-set.test.ts tests/tool-loop.test.ts tests/tool-transcript.test.ts tests/attachment-mime.test.ts tests/attachment-storage.test.ts tests/mcp-bridge-service.test.ts tests/cc-attachments.test.ts tests/cc-cli-adapter.test.ts tests/cc-session-coordinator.test.ts --retry=0
+      - name: Shared Android resources and download contracts, no APK or signing
+        run: |
+          npm ci --ignore-scripts --prefix apps/android-client
+          node apps/android-client/scripts/bundle-assets.mjs
+          npm test --prefix apps/android-client
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Pure JVM native download and cache policy, no APK build
+        run: |
+          kotlinc apps/android-client/android/app/src/main/java/im/maomao/yanlan/NetworkPolicy.kt tests/android-artifact-policy.kt -include-runtime -d /tmp/artifact-policy.jar
+          java -jar /tmp/artifact-policy.jar
+      - run: npm audit --omit=dev --audit-level=high
