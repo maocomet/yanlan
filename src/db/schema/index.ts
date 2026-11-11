@@ -910,3 +910,27 @@ export const memoryTodoV2=pgTable('memory_todo_v2',{
 export const memoryTodoEventV2=pgTable('memory_todo_event_v2',{
  id:text('id').primaryKey(),agentId:text('agent_id').notNull(),todoId:text('todo_id').notNull(),eventKey:text('event_key').notNull(),requestHash:text('request_hash').notNull(),action:text('action').notNull(),actor:text('actor').notNull(),beforeState:jsonb('before_state'),afterState:jsonb('after_state').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
 },t=>[unique('memory_todo_event_v2_agent_id_event_key_key').on(t.agentId,t.eventKey),foreignKey({columns:[t.todoId,t.agentId],foreignColumns:[memoryTodoV2.id,memoryTodoV2.agentId]}).onDelete('cascade')]);
+
+// Explicit opt-in artifact group; new tables only (0041), no change to upload MIME policy.
+export const artifactGrantV1=pgTable('artifact_grant_v1',{
+  agentId:text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'cascade'}),
+  enabled:boolean('enabled').notNull().default(false),version:integer('version').notNull().default(1),
+  updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[check('artifact_grant_v1_version_check',sql`${t.version}>0`)]);
+export const artifactDraftV1=pgTable('artifact_draft_v1',{
+  id:text('id').primaryKey(),generationId:text('generation_id').notNull().references(()=>generation.id,{onDelete:'cascade'}),
+  agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),
+  ownerUserId:text('owner_user_id').notNull().references(()=>userAccount.id,{onDelete:'restrict'}),
+  grantVersion:integer('grant_version').notNull(),format:text('format').notNull(),filename:text('filename').notNull(),
+  title:text('title').notNull().default(''),pageSize:text('page_size').notNull().default('A4'),status:text('status').notNull().default('draft'),
+  nextSequence:integer('next_sequence').notNull().default(0),sourceBytes:integer('source_bytes').notNull().default(0),
+  assetId:text('asset_id').references(()=>attachmentAsset.id,{onDelete:'set null'}),storageKey:text('storage_key').notNull().unique(),
+  finalizeToken:text('finalize_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),cleanedAt:timestamp('cleaned_at',{withTimezone:true}),
+  createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull().default(sql`now()+interval '24 hours'`),
+},t=>[
+  unique().on(t.generationId,t.filename),index('artifact_draft_expiry_v1').on(t.expiresAt).where(sql`${t.status}<>'ready'`),index('artifact_draft_agent_v1').on(t.agentId,t.status),
+  check('artifact_draft_v1_format_check',sql`${t.format} IN ('pdf','md','txt')`),check('artifact_draft_v1_page_size_check',sql`${t.pageSize} IN ('A4','A5','Letter')`),check('artifact_draft_v1_status_check',sql`${t.status} IN ('draft','rendering','ready','aborted','failed')`),check('artifact_draft_v1_next_sequence_check',sql`${t.nextSequence}>=0`),check('artifact_draft_v1_source_bytes_check',sql`${t.sourceBytes} BETWEEN 0 AND 524288`),
+]);
+export const artifactChunkV1=pgTable('artifact_chunk_v1',{
+  draftId:text('draft_id').notNull().references(()=>artifactDraftV1.id,{onDelete:'cascade'}),sequence:integer('sequence').notNull(),content:text('content').notNull(),sha256:text('sha256').notNull(),
+},t=>[primaryKey({columns:[t.draftId,t.sequence]}),check('artifact_chunk_v1_sequence_check',sql`${t.sequence} BETWEEN 0 AND 255`),check('artifact_chunk_v1_content_check',sql`octet_length(${t.content})<=8192`)]);

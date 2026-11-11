@@ -71,7 +71,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
   })();
   const publicSnapshot = {
     ...snapshot,
-    ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;delete safe.toolbox_catalog;return safe;})}),
+    ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;delete safe.toolbox_catalog;delete safe.artifact_grant_version;return safe;})}),
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
   delete publicSnapshot.voice;

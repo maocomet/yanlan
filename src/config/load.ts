@@ -97,6 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   return {
+    artifactPdfSocket:nonEmpty(env.YANLAN_ARTIFACT_PDF_SOCKET),
     readingEnabled:parseBoolean(env.YANLAN_READING_ENABLED,false),
     androidPushEnabled:parseBoolean(env.ANDROID_PUSH_ENABLED,false),
     firebaseProjectId:nonEmpty(env.FIREBASE_PROJECT_ID),

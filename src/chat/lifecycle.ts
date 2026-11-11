@@ -1,3 +1,4 @@
+import {artifactAuditArguments} from '../artifacts/tools.js';
 import {toolboxHistory} from '../toolbox/core.js';
 import{captureDiagnostic,safeDiagnostic}from'../errors/diagnostic.js';
 import{safeCompletionDiagnostics}from'../runtime/completion-diagnostics.js';
@@ -477,6 +478,7 @@ export class GenerationLifecycleSink {
    * - 未装配 toolCallRepo（缺省场景）→ 回退 5.x 透传持久化 + 广播。
    */
   private async handleToolStarted(p: ToolStartedPayload): Promise<void> {
+    p={...p,arguments:artifactAuditArguments(p.tool_name,p.arguments)};
     if (this.deps.toolCallRepo === undefined) {
       await this.persistAndPublish('tool.started', p);
       return;
