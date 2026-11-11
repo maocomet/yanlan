@@ -215,6 +215,11 @@ it("UTF-8 >64KiB chunks, monotonic append, duplicate hash/finalize, durable byte
   const out = await h.call("artifact_finalize", { draft_id: id });
   expect(await h.call("artifact_finalize", { draft_id: id })).toEqual(out);
   expect(out.mime_type).toContain("text/markdown");
+  expect(out).toMatchObject({
+    attachment_id: out.id,
+    filename: "虚构长文件.md",
+    status: "ready",
+  });
   expect(JSON.stringify(out)).not.toMatch(/storage_key|中文内容|\/tmp\//);
   const a = (
     await t.pool.query("SELECT * FROM attachment_asset WHERE id=$1", [out.id])

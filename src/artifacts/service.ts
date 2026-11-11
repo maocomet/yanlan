@@ -371,7 +371,12 @@ export class ArtifactService {
           ));
         if (!asset) deny();
         return {
-          ready: { format: d.format, ...toAttachmentSummaryDto(asset) },
+          ready: {
+            format: d.format,
+            attachment_id: asset.id,
+            filename: asset.originalName,
+            ...toAttachmentSummaryDto(asset),
+          },
         };
       }
       if (d.status !== "draft" || !d.source_bytes)
@@ -493,7 +498,12 @@ export class ArtifactService {
         );
       });
       this.notify?.();
-      return { format: d.format, ...result };
+      return {
+        format: d.format,
+        attachment_id: result.id,
+        filename: result.original_name,
+        ...result,
+      };
     } catch (error) {
       // Deletion may cascade the draft while the isolated renderer is running.
       // Reconcile its orphan reservation too; cleanup markers survive process failure.

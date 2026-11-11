@@ -42,11 +42,11 @@
 ## 验证证据
 
 - TypeScript、完整 Lint、后端构建与部署脚本构建检查通过。
-- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 20 项输入与安全单元测试；最后增补项由 CI 再完整执行，结果记录见 PR checks。
+- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 20 项输入与安全单元测试；完整专项 CI 在 `f5bc735` 通过：[运行记录](https://github.com/maocomet/yanlan/actions/runs/43069949349)。最终 metadata 兼容补充另经 >64 KiB / 重复 finalize 专项验证，并由当前 PR CI 重跑。
 - 渲染 Socket 直接测试拒绝脚本、远程/本地资源、超量 SVG 与超过 30 页（不只是 Node 预过滤）；缺少沙箱/字体不是 skipped 绿灯。
 - 0040 → 0041、重复迁移、注入 DDL 失败事务回滚、非管理员实际应用角色读写权限、旧记忆保留、pg_dump 后实际恢复至另一个测试库均通过：[迁移证据](migration-checks.json)。
-- Android：510 个最新真实前端资源打包；9 项 JS/本地缓存与恢复测试及 6 项 APK 报告工具测试通过。原生缓存路径的纯 JVM 验证由本轮 CI 执行；不生成 APK、不操作签名。
-- 必要既有回归覆盖工具声明/循环/历史、MCP、附件 MIME/存储、CC 27 MiB 附件传输、CLI 及 Session。曾出现既有 150ms SSE 建连测试在批量运行中超时；未改阈值或生产代码，原基线和当前分支的独立复跑均通过。完整 CI 结果如实保留，不以旧 PR 的绿灯代替。
+- Android：510 个最新真实前端资源打包；9 项 JS/本地缓存与恢复测试及 6 项 APK 报告工具测试通过。原生缓存路径的纯 JVM 验证已在本轮 CI 通过；不生成 APK、不操作签名。
+- 必要既有回归覆盖工具声明/循环/历史、MCP、附件 MIME/存储、CC 27 MiB 附件传输、CLI 及 Session。曾出现既有 150ms SSE 建连测试在批量运行中超时；未改阈值或生产代码，原基线和当前分支的独立复跑均通过。本轮完整 CI 已通过这些既有回归；仍保留先前波动记录，不以旧 PR 的绿灯代替。
 - [本轮 CI 工作流](../../.github/workflows/artifact-creation.yml) 不使用生产凭据、不运行真实模型、不触发 Android 签名工作流。
 
 截图： [本地工具 390px](tools-390.png)、[聊天 360px](chat-360.png)、[390px](chat-390.png)、[430px](chat-430.png)、[1024px](chat-1024.png)、[正常消息文件卡](chat-linked-390.png)。Chromium 手机尺寸模拟不是真机；使用真实共享页面、鉴权后端和虚构数据库。既有 Spark 浮层的测试位置固定以便操作，未修改 Spark 功能。

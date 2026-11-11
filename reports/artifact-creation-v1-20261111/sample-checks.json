@@ -25,10 +25,10 @@
       "sha256": "fe84994f798dc39c6a1a75241cc59932bef56f460baec405f331b0158dede99d"
     },
     {
-      "filename": "long-markdown.md",
+      "filename": "chinese.md",
       "utf8": true,
-      "size_bytes": 70362,
-      "sha256": "364eef55cd3c29d700a275e94560ce1b195b06411cb71ad1aec8e707653e7065"
+      "size_bytes": 118,
+      "sha256": "bab5f30029bd83b70914c893dbea62c168ded82a19a0a66985379e9da8f90269"
     }
   ]
 }
