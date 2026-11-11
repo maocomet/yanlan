@@ -458,6 +458,7 @@ export class ArtifactService {
           d.storage_key,
           Readable.from([bytes]),
           ARTIFACT_OUTPUT_LIMIT,
+          true,
         );
         await chmod(this.storage.tempPathFor(d.storage_key), 0o600);
         const fd = await open(this.storage.tempPathFor(d.storage_key), "r");

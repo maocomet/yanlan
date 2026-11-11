@@ -1,3 +1,6 @@
+import { PassThrough } from "node:stream";
+import { mkdtemp, stat, rm } from "node:fs/promises";
+import { AttachmentStorage } from "../src/attachment/storage.js";
 import { describe, it, expect } from "vitest";
 import { validatePdfSource, UnixPdfRenderer } from "../src/artifacts/pdf.js";
 import {
@@ -116,4 +119,24 @@ describe("artifact source is data, never an executable or external resource", ()
       arguments: { content_ref: { size_bytes: Buffer.byteLength(content) } },
     });
   });
+});
+
+it("private artifact staging is mode 0600 while the write is still in progress", async () => {
+  const directory = await mkdtemp("/tmp/yanlan-artifact-mode-"),
+    storage = new AttachmentStorage(directory),
+    key = AttachmentStorage.generateStorageKey(),
+    input = new PassThrough();
+  const writing = storage.writeTempFromStream(key, input, 1024, true);
+  try {
+    input.write("fictional");
+    await expect
+      .poll(async () => (await stat(storage.tempPathFor(key))).mode & 0o777)
+      .toBe(0o600);
+    input.end(" file");
+    expect((await writing).bytes).toBe(14);
+  } finally {
+    input.destroy();
+    await writing.catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  }
 });

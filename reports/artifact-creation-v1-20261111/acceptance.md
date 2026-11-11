@@ -17,7 +17,7 @@
 | 模型工具 | `artifact_begin` / `artifact_append` / `artifact_finalize` / `artifact_abort`，统一 Tool Runtime；API 与 Claude P 私有 MCP Bridge 共用 handler |
 | 三道授权 | 发现/工具箱隐藏、Generation 冻结授权版本、执行及发布事务重查当前授权；关闭再开启不使旧快照复活 |
 | 执行范围 | DB 解析 tool_call → Generation → Conversation/agent/单用户 owner；必须有真实用户 trigger；禁止维护、唤醒、共读内部任务；不开放 Claude 原生写文件权限 |
-| 真实文件 | 随机存储 key、标准 MIME、SHA-256、fsync、现有附件配额和鉴权下载；仅发布 durable 成品；从未放宽用户上传 MIME 校验 |
+| 真实文件 | 从创建第一字节即 0600 的私有暂存、随机存储 key、标准 MIME、SHA-256、fsync、现有附件配额和鉴权下载；仅发布 durable 成品；从未放宽用户上传 MIME 校验 |
 | 分段与幂等 | 8192 UTF-8 字节/段、512 KiB 源文/文件、4 文件/Generation、16 个待处理草稿/owner；序号递增与内容哈希幂等；重复 finalize 返回同一文件 |
 | 生命周期 | 取消/撤权/删除与发布加锁；45 秒失效渲染租约、24h 草稿过期、每分钟有限回收；失败删除也有可重试标记；会话删除产生的孤儿配额可回收 |
 | 消息关联 | 成功后先 output Generation link，再在最终 assistant 消息完成事务关联；最终文字失败仍可鉴权分页补读成品，不插入假用户/假助手消息 |
@@ -42,7 +42,7 @@
 ## 验证证据
 
 - TypeScript、完整 Lint、后端构建与部署脚本构建检查通过。
-- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 19 项输入与安全单元测试；最后增补项由 CI 再完整执行，结果记录见 PR checks。
+- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 20 项输入与安全单元测试；最后增补项由 CI 再完整执行，结果记录见 PR checks。
 - 渲染 Socket 直接测试拒绝脚本、远程/本地资源、超量 SVG 与超过 30 页（不只是 Node 预过滤）；缺少沙箱/字体不是 skipped 绿灯。
 - 0040 → 0041、重复迁移、注入 DDL 失败事务回滚、非管理员实际应用角色读写权限、旧记忆保留、pg_dump 后实际恢复至另一个测试库均通过：[迁移证据](migration-checks.json)。
 - Android：510 个最新真实前端资源打包；9 项 JS/本地缓存与恢复测试及 6 项 APK 报告工具测试通过。原生缓存路径的纯 JVM 验证由本轮 CI 执行；不生成 APK、不操作签名。
