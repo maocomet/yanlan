@@ -19,12 +19,13 @@ def sealed():
     return bool(os.environ.get('FONTCONFIG_FILE')) and os.path.isfile('/fonts/NotoSansCJK-Regular.ttc')
 def validate_source(html):
     # Independent defense at the renderer boundary as well as the TypeScript validator.
-    allowed=set('html head title body style main article section header footer div span p h1 h2 h3 h4 h5 h6 ul ol li strong b em i small blockquote pre code br hr table thead tbody tfoot tr th td colgroup col svg g defs path rect circle ellipse line polyline polygon text tspan lineargradient radialgradient stop clippath'.split())
+    allowed=set('html head meta title body style main article section aside address figure figcaption header footer div span p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd strong b em i small sub sup mark s u blockquote pre code br hr table thead tbody tfoot tr th td colgroup col svg g defs path rect circle ellipse line polyline polygon text tspan lineargradient radialgradient stop clippath'.split())
     class Source(HTMLParser):
         nodes=0
         def handle_starttag(self,tag,attrs):
             self.nodes+=1
             if tag not in allowed or self.nodes>4000:raise ValueError('invalid_source')
+            if tag=='meta' and (len(attrs)!=1 or attrs[0][0]!='charset' or str(attrs[0][1]).lower().replace('-','')!='utf8'):raise ValueError('invalid_source')
             for key,value in attrs:
                 if key.startswith('on') or key in ['href','xlink:href','src','srcset','action','formaction','poster','xml:base']:raise ValueError('invalid_source')
                 if value and re.search(r'url\s*\(|(?:https?|file|data|javascript):|\\',value,re.I) and not (key=='xmlns' and value=='http://www.w3.org/2000/svg'):raise ValueError('invalid_source')
@@ -81,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             body=self.rfile.read(n)
             if len(body)!=n:return self.finish_response(400,b'{}')
             value=json.loads(body)
-            if set(value)-{'html','page_size'}:return self.finish_response(400,b'{}')
+            if not isinstance(value,dict) or set(value)-{'html','page_size'}:return self.finish_response(400,b'{}')
             # Fixed executable/argv; source travels through stdin only. A new process group is bounded and killed on timeout.
             with tempfile.TemporaryFile() as output:
                 # A regular, private tmpfs file makes RLIMIT_FSIZE effective and bounds parent memory.

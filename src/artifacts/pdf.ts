@@ -13,7 +13,7 @@ const fail = (): never => {
   });
 };
 const tags = new Set(
-  "html head title body style main article section header footer div span p h1 h2 h3 h4 h5 h6 ul ol li strong b em i small blockquote pre code br hr table thead tbody tfoot tr th td colgroup col svg g defs path rect circle ellipse line polyline polygon text tspan lineargradient radialgradient stop clippath".split(
+  "html head meta title body style main article section aside address figure figcaption header footer div span p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd strong b em i small sub sup mark s u blockquote pre code br hr table thead tbody tfoot tr th td colgroup col svg g defs path rect circle ellipse line polyline polygon text tspan lineargradient radialgradient stop clippath".split(
     " ",
   ),
 );
@@ -32,6 +32,13 @@ export function validatePdfSource(html: string): void {
     {
       onopentag(name, attrs) {
         if (!tags.has(name) || ++nodes > 4000 || ++depth > 40) fail();
+        if (
+          name === "meta" &&
+          (Object.keys(attrs).length !== 1 ||
+            typeof attrs.charset !== "string" ||
+            attrs.charset.toLowerCase().replace("-", "") !== "utf8")
+        )
+          fail();
         for (const [k, v] of Object.entries(attrs)) {
           if (
             k.startsWith("on") ||
@@ -43,7 +50,7 @@ export function validatePdfSource(html: string): void {
           )
             fail();
           if (
-            !/^(id|class|style|lang|dir|colspan|rowspan|width|height|viewbox|xmlns|d|x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|points|fill|fill-opacity|stroke|stroke-width|stroke-opacity|transform|opacity|offset|stop-color|stop-opacity|font-size|font-family|font-weight|text-anchor|dominant-baseline|preserveaspectratio|clip-path|gradientunits|gradienttransform)$/.test(
+            !/^(charset|id|class|style|lang|dir|colspan|rowspan|width|height|viewbox|xmlns|d|x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|points|fill|fill-opacity|stroke|stroke-width|stroke-opacity|transform|opacity|offset|stop-color|stop-opacity|font-size|font-family|font-weight|text-anchor|dominant-baseline|preserveaspectratio|clip-path|gradientunits|gradienttransform)$/.test(
               k,
             )
           )

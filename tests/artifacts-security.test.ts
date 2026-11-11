@@ -38,6 +38,7 @@ describe("artifact source is data, never an executable or external resource", ()
   });
   it.each([
     "<script>alert(1)</script>",
+    '<meta http-equiv="refresh" content="0;url=https://example.com">',
     '<p onclick="alert(1)">x</p>',
     '<img src="https://example.com/a">',
     '<iframe src="file:///etc/passwd"></iframe>',
@@ -65,7 +66,7 @@ describe("artifact source is data, never an executable or external resource", ()
   it("permits custom style, page layout and primitive inline SVG, without a fixed template", () => {
     expect(() =>
       validatePdfSource(
-        '<!doctype html><html><head><style>@page{size:A4;margin:20mm}body{background:#faf5e8}.page{break-before:page}</style></head><body><h1>中文</h1><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><path d="M0 0L10 10" stroke="#abc"/></svg></body></html>',
+        '<!doctype html><html><head><meta charset="UTF-8"><style>@page{size:A4;margin:20mm}body{background:#faf5e8}.page{break-before:page}</style></head><body><h1>中文</h1><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><path d="M0 0L10 10" stroke="#abc"/></svg></body></html>',
       ),
     ).not.toThrow();
   });

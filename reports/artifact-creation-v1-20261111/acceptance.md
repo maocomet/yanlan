@@ -37,12 +37,12 @@
 - WeasyPrint/native 依赖加载、字体及隔离检查失败时不宣布 ready；PDF 明确不可用，MD/TXT 不受影响。
 - 真实单页、双页样例已由标准 PDF 解析器检查中文文本、嵌入字体、页数与无 PDF OpenAction；[样例检查](sample-checks.json) 含实际 SHA-256。所有样例均为虚构数据。
 - Python 运行依赖带哈希锁定；PyPI 元数据查询未列出这些版本的已知 advisory，不等于保证没有漏洞。测试解析器旧版发现告警后已改用 7.0.1，只用于虚构样例检查；不进入生产。
-- Node 生产依赖扫描 high=0、critical=0、low=3：同一 `fast-xml-parser` advisory 经 GCS/Firebase 两层传播，不是三个独立漏洞。本轮未改 Node 依赖，不掩盖告警。见 [npm 扫描](npm-audit.json)、[Python 查询](python-advisories.json)、[native 校验](native-dependencies.json)。
+- Node 生产依赖扫描 high=0、critical=0、low=3：同一 `fast-xml-parser` advisory 经 GCS/Firebase 两层传播，不是三个独立漏洞。本轮未改 Node 依赖，不掩盖告警。见 [npm 扫描](npm-audit.json)、[Python 查询](python-advisories.json)、[native 校验](native-dependencies.json)。native 哈希证明测试包来源，不代表原生库没有漏洞；正式部署仍需使用受支持 OS 安全更新并重跑隔离验收。
 
 ## 验证证据
 
 - TypeScript、完整 Lint、后端构建与部署脚本构建检查通过。
-- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 18 项输入与安全单元测试；最后增补项由 CI 再完整执行，结果记录见 PR checks。
+- 新功能：13 项真实数据库/模拟 API/Claude MCP/真实 PDF/手机浏览器测试，另 19 项输入与安全单元测试；最后增补项由 CI 再完整执行，结果记录见 PR checks。
 - 渲染 Socket 直接测试拒绝脚本、远程/本地资源、超量 SVG 与超过 30 页（不只是 Node 预过滤）；缺少沙箱/字体不是 skipped 绿灯。
 - 0040 → 0041、重复迁移、注入 DDL 失败事务回滚、非管理员实际应用角色读写权限、旧记忆保留、pg_dump 后实际恢复至另一个测试库均通过：[迁移证据](migration-checks.json)。
 - Android：510 个最新真实前端资源打包；9 项 JS/本地缓存与恢复测试及 6 项 APK 报告工具测试通过。原生缓存路径的纯 JVM 验证由本轮 CI 执行；不生成 APK、不操作签名。
@@ -71,3 +71,5 @@
 4. Android/PWA 真机核对鉴权下载、系统保存/分享、长文件名、离线缓存、重连。未在手机实际完成，不将浏览器模拟当作通过。
 
 真实 Provider 自主调用、真机下载/分享、生产 systemd 模板激活尚未验收。自动化不消费模型额度，也不保证模型每次都选择正确工具。V2 预览、HTML/PPTX/DOCX、在线编辑和文件中心均未实现。
+
+补充兼容性：允许标准 UTF-8 meta 与无交互的语义排版标签；meta refresh 等导航仍拒绝。原生 Claude Session 可能保留模型自己产生的工具参数，本轮不读取或篡改其 JSONL；这里的源文脱敏指 Yanlan 的工具审计、SSE、工具结果与诊断日志，不承诺清除 CLI 自己的上下文。

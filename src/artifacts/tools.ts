@@ -43,7 +43,7 @@ export const ARTIFACT_TOOLS = [
   ),
   declare(
     "artifact_append",
-    "Append UTF-8 content to your current-generation draft. Start sequence at 0 and increment by 1; identical sequence/content is idempotent. Maximum 8192 UTF-8 bytes per call, 512 KiB per file. PDF: HTML/CSS/inline SVG only; no scripts, links, URLs, external resources or embedded data. Tool results never contain source text.",
+    "Append UTF-8 content to your current-generation draft. Start sequence at 0 and increment by 1; identical sequence/content is idempotent. Maximum 8192 UTF-8 bytes per call, 512 KiB per file. PDF: printable HTML/CSS/inline SVG only; UTF-8 meta is allowed, Chinese Noto font supplied; no scripts, links, URLs, external resources or embedded data. Tool results never contain source text.",
     {
       draft_id: id,
       sequence: { type: "integer", minimum: 0, maximum: 255 },

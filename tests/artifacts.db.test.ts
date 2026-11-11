@@ -796,7 +796,7 @@ it("real sandbox PDF: Chinese/SVG and multiple designed pages; unavailable is a 
     draft_id: id,
     sequence: 0,
     content:
-      '<!doctype html><html><head><style>@page{size:A5;margin:18mm}body{background:#faf5e8;color:#4b403b}h1{color:#8b666d}.next{break-before:page}</style></head><body><h1>檐岚 · 猫猫的纸笺</h1><p>这是一份虚构验收文件。</p><svg xmlns="http://www.w3.org/2000/svg" width="120" height="50"><circle cx="25" cy="25" r="20" fill="#dcb0ac"/><path d="M65 20 L80 40 L110 10" fill="none" stroke="#6b8577" stroke-width="3"/></svg><section class="next"><h2>第二页 · 留给未来</h2><p>中文、独立排版与真实分页。</p></section></body></html>',
+      '<!doctype html><html><head><meta charset="UTF-8"><style>@page{size:A5;margin:18mm}body{background:#faf5e8;color:#4b403b}h1{color:#8b666d}.next{break-before:page}</style></head><body><h1>檐岚 · 猫猫的纸笺</h1><p>这是一份虚构验收文件。</p><svg xmlns="http://www.w3.org/2000/svg" width="120" height="50"><circle cx="25" cy="25" r="20" fill="#dcb0ac"/><path d="M65 20 L80 40 L110 10" fill="none" stroke="#6b8577" stroke-width="3"/></svg><section class="next"><h2>第二页 · 留给未来</h2><p>中文、独立排版与真实分页。</p></section></body></html>',
   });
   const output = await h.call("artifact_finalize", { draft_id: id });
   expect(Number(output.size_bytes)).toBeGreaterThan(2000);
