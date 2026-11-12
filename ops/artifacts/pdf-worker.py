@@ -2,18 +2,37 @@
 """No-JS PDF renderer. MUST run inside the sealed non-root mount/net sandbox.
 The UNIX listener has no account credentials. HTML never becomes a filename/argv.
 """
-import json,logging,os,re,resource,signal,socket,socketserver,subprocess,sys,threading,tempfile
+import json,logging,os,re,resource,signal,socket,socketserver,stat,subprocess,sys,threading,tempfile
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler
 MAX_SOURCE=524288
 MAX_REQUEST=2*MAX_SOURCE+8192
 MAX_OUTPUT=10*1024*1024
 logging.disable(logging.CRITICAL)
+def inaccessible_systemd_placeholder(path):
+    # ProtectHome can synthesize an unreadable mount in an otherwise empty rootfs.
+    # Recognize only the kernel-observed systemd sentinel, never a real home dir.
+    if path not in ('/root','/home'):return False
+    try:
+        s=os.stat(path,follow_symlinks=False)
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=0 or stat.S_IMODE(s.st_mode)!=0:return False
+        with open('/proc/self/mountinfo') as f:
+            rows=[line.split() for line in f]
+        exact=False
+        for fields in rows:
+            if len(fields)<10 or fields[3]!='/systemd/inaccessible/dir' or fields[4]!=path:continue
+            separator=fields.index('-')
+            if fields[separator+1]=='tmpfs' and {'ro','nosuid','nodev','noexec'}.issubset(set(fields[5].split(','))):exact=True
+        if not exact:return False
+        try:os.listdir(path)
+        except PermissionError:return True
+        return False
+    except (OSError,ValueError,IndexError):return False
 def sealed():
     if os.geteuid()==0: return False
     status=open('/proc/self/status').read()
     if 'NoNewPrivs:\t1' not in status or int(status.split('CapEff:\t')[1].splitlines()[0],16):return False
-    if any(os.path.exists(p) for p in ['/etc/passwd','/root','/home','/etc/yanlan-v03','/var/lib/yanlan-v03']):return False
+    if any(os.path.exists(p) and not inaccessible_systemd_placeholder(p) for p in ['/etc/passwd','/root','/home','/etc/yanlan-v03','/var/lib/yanlan-v03']):return False
     if any(name!='lo' for _,name in socket.if_nameindex()):return False
     if len(open('/proc/net/route').read().splitlines())>1:return False
     return bool(os.environ.get('FONTCONFIG_FILE')) and os.path.isfile('/fonts/NotoSansCJK-Regular.ttc')
