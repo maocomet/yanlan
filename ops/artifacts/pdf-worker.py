@@ -37,7 +37,7 @@ def sealed():
     if len(open('/proc/net/route').read().splitlines())>1:return False
     return bool(os.environ.get('FONTCONFIG_FILE')) and os.path.isfile('/fonts/NotoSansCJK-Regular.ttc')
 CSS_RULES=set('page media top-left top-center top-right bottom-left bottom-center bottom-right'.split())
-CSS_FUNCTIONS=set('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix calc min max clamp var env counter counters linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d translate translatex translatey translatez translate3d skew skewx skewy matrix matrix3d cubic-bezier steps'.split())
+CSS_FUNCTIONS=set('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix calc min max clamp repeat minmax fit-content var env counter counters linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d translate translatex translatey translatez translate3d skew skewx skewy matrix matrix3d cubic-bezier steps'.split())
 def validate_css(css,context='stylesheet'):
     import tinycss2
     if context=='stylesheet':tokens=tinycss2.parse_stylesheet(css,skip_comments=True,skip_whitespace=True)

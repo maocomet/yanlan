@@ -1,0 +1,43 @@
+{
+  "base_implementation_sha": "b39e216519feb4c5cdaf518b2314fcbf8cf7c918",
+  "candidate": "PR #26 HEAD (following commit adds safe grid functions, final edge-case tests and this report)",
+  "local_feature_suite": {
+    "passed": 68,
+    "failed": 0,
+    "success": true
+  },
+  "local_existing_regression_suite": {
+    "passed": 296,
+    "failed": 0,
+    "success": true
+  },
+  "latest_api_edge_suite": {
+    "passed": 90,
+    "failed": 0,
+    "includes": [
+      "12/13/48/49 batches and final response",
+      "49-call refusal",
+      "background quotas unchanged",
+      "small-window budget before next request",
+      "late cancellation"
+    ]
+  },
+  "python_isolation_guards": 8,
+  "python_render_boundary_cases": 4,
+  "isolated_migration_restore": {
+    "checks": 5,
+    "new_migrations": 0,
+    "existing_migrations": 42,
+    "production_access": false
+  },
+  "base_full_ci": {
+    "url": "https://github.com/maocomet/yanlan/actions/runs/43167103965",
+    "head_sha": "b39e216519feb4c5cdaf518b2314fcbf8cf7c918",
+    "conclusion": "success"
+  },
+  "final_candidate_ci": "https://github.com/maocomet/yanlan/pull/26/checks",
+  "live_provider_calls": 0,
+  "production_deployed": false,
+  "apk_built": false,
+  "mobile_physical_device_tested": false
+}

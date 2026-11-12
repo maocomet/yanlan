@@ -90,14 +90,14 @@ it('mobile local tools commit once after parallel reads; failed/old routes canno
   // UI host is private to the app; route through actual actions after preparing test state.
   await page.evaluate(()=>window.fixtureUI.go('partners'));
   await page.locator(`[data-action="partner"][data-id="${aid}"]`).first().click();
-  let delay=true,fail=false;const started:number[]=[],rotationStarted:number[]=[];
+  let delay=true,fail=false,lateA=false;const started:number[]=[],rotationStarted:number[]=[];
   await page.route('**/api/v1/agents/*/rotation',async route=>{
    if(route.request().method()!=='GET')return route.fallback();rotationStarted.push(Date.now());
-   if(delay)await new Promise(r=>setTimeout(r,500));
+   if(delay)await new Promise(r=>setTimeout(r,lateA?(route.request().url().includes(aid)?850:100):500));
    if(fail)return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'external_runtime_error',user_message:'虚构读取失败'}})});
    const response=await route.fetch();const body=await response.json();body.config.auto_enabled=route.request().url().includes(aid);await route.fulfill({response,json:body});
   });
-  await page.route('**/api/v1/agents/*/artifacts',async route=>{if(route.request().method()==='GET'){started.push(Date.now());if(delay)await new Promise(r=>setTimeout(r,300));}return route.fallback();});
+  await page.route('**/api/v1/agents/*/artifacts',async route=>{if(route.request().method()==='GET'){started.push(Date.now());if(delay)await new Promise(r=>setTimeout(r,lateA?(route.request().url().includes(aid)?950:100):300));}return route.fallback();});
   await page.evaluate(()=>{
    window.localPaints=[];window.localFormCount=0;const seen=new WeakSet();const observer=new MutationObserver(()=>{
     const f=document.querySelector('form[data-form="local-tools"]');
@@ -112,6 +112,12 @@ it('mobile local tools commit once after parallel reads; failed/old routes canno
   expect(await page.evaluate(()=>window.localFormCount)).toBe(1);expect(Math.abs(started[0]!-rotationStarted[0]!)).toBeLessThan(250);
   const paints=await page.evaluate(()=>window.localPaints);expect(paints.length).toBeGreaterThan(0);expect(paints.every(p=>p.pid===aid&&p.rotation===true&&p.artifact===true)).toBe(true);
   for(const width of [360,390,430,1024]){await page.setViewportSize({width,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`reports/artifact-v11-20261112/local-tools-${width}.png`,fullPage:true});}
+  const rejectSave=async route=>{if(route.request().method()==='PUT')return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'database_error',message:'虚构授权保存失败',user_message:'虚构授权保存失败'}})});return route.fallback();};
+  await page.route('**/api/v1/agents/*/artifacts',rejectSave);
+  await page.locator('[data-artifact-grant] input').click();
+  await page.locator('[data-artifact-grant] [role="status"]').getByText('虚构授权保存失败').waitFor();
+  expect(await page.locator('[data-artifact-grant] input').isChecked()).toBe(true);expect(await page.locator('[data-artifact-grant] input').isDisabled()).toBe(false);
+  await page.unroute('**/api/v1/agents/*/artifacts',rejectSave);
   await page.locator('[data-action="local-tool-card"][data-id="artifact"]').click();
   expect(await page.locator('dialog [data-toolbox]').count()).toBe(4);expect(await page.locator('dialog [data-toolbox]').first().isChecked()).toBe(true);
   const yellow=page.locator('dialog [data-toolbox="artifact_begin"]');await yellow.click();await expect.poll(()=>yellow.isDisabled()).toBe(false);expect(await yellow.isChecked()).toBe(false);
@@ -122,7 +128,7 @@ it('mobile local tools commit once after parallel reads; failed/old routes canno
   await page.locator('[data-local-rotation]').getByRole('button',{name:'读取失败，重试'}).waitFor();expect(await page.locator('[data-local-rotation] input').count()).toBe(0);
   fail=false;await page.locator('[data-local-rotation]').getByRole('button',{name:'读取失败，重试'}).click();await page.getByRole('switch',{name:'自动上下文轮换'}).waitFor();
   expect(await page.getByRole('switch',{name:'自动上下文轮换'}).isChecked()).toBe(true);
-  delay=true;
+  delay=true;lateA=true;
   await page.evaluate(async({a,b})=>{const first=window.fixtureUI.go('local-tools',{pid:a});await new Promise(r=>setTimeout(r,20));const second=window.fixtureUI.go('local-tools',{pid:b});await Promise.allSettled([first,second]);},{a:aid,b:bid});
   expect(await page.locator('#app main form[data-form="local-tools"]').getAttribute('data-pid')).toBe(bid);
   expect(await page.getByRole('switch',{name:'自动上下文轮换'}).isChecked()).toBe(false);

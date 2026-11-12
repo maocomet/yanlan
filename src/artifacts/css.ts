@@ -2,7 +2,7 @@ import { parse, walk, ident } from 'css-tree';
 /** Parse before inspecting: identifiers and functions may contain CSS escapes.
  * OS isolation and the renderer's deny-all fetcher remain mandatory. */
 export const PDF_CSS_RULES = new Set(['page','media','top-left','top-center','top-right','bottom-left','bottom-center','bottom-right']);
-const functions = new Set('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix calc min max clamp var env counter counters linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d translate translatex translatey translatez translate3d skew skewx skewy matrix matrix3d cubic-bezier steps'.split(' '));
+const functions = new Set('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix calc min max clamp repeat minmax fit-content var env counter counters linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d translate translatex translatey translatez translate3d skew skewx skewy matrix matrix3d cubic-bezier steps'.split(' '));
 export function validatePdfCss(source: string, context: 'stylesheet' | 'declarationList' | 'value' = 'stylesheet'): void {
   const reject = (): never => { throw new Error('unsafe_pdf_css'); };
   const decode = (s:string) => ident.decode(s).toLowerCase();
