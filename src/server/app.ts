@@ -1,3 +1,7 @@
+import {ArtifactService,linkFinalArtifacts} from '../artifacts/service.js';
+import {ARTIFACT_TOOLS} from '../artifacts/tools.js';
+import {UnixPdfRenderer,type PdfRenderer} from '../artifacts/pdf.js';
+import {registerArtifactRoutes} from '../artifacts/routes.js';
 import {MemoryCheckService} from '../memory-checkup/service.js';
 import {MemoryCheckWorker} from '../memory-checkup/worker.js';
 import {inspectorRuntime,type InspectorRunner} from '../memory-checkup/inspector.js';
@@ -343,6 +347,7 @@ export function createSnapshotRuntimeRegistry(
 }
 
 export interface BuildAppOptions {
+  artifactPdfRenderer?:PdfRenderer;
   /** Isolated deterministic search model seam; production uses the existing Runtime adapters. */
   toolboxSearchRunner?: SearchRunner;
   /** 未提供时从 process.env 加载 */
@@ -684,6 +689,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let searchService: SearchProviderSecretService | undefined;
     // 6.0 Agent 工具集解析仓储（mcp_link / mcp_server）——生成创建冻结 snapshot.tools 用；提升到
     // db 块作用域，6.5 MCP discovery（secretStore 块内）与 generationCreate / agent-mcp-link 路由共用。
+    const artifacts=new ArtifactService(opts.db,attachmentStorage,opts.artifactPdfRenderer??new UnixPdfRenderer(config.artifactPdfSocket),attachmentLimits.totalStorageBytes,config.readOnlyMode??false,()=>syncNotifier.bump());
+    registerArtifactRoutes(app,artifacts);
+    app.addHook('onReady',async()=>{if(!config.readOnlyMode)await artifacts.cleanup();});
+    if(config.nodeEnv!=='test'&&!config.readOnlyMode){const cleanup=setInterval(()=>void artifacts.cleanup().catch(()=>app.log.warn('artifact cleanup unavailable')),60000);cleanup.unref();app.addHook('onClose',async()=>clearInterval(cleanup));}
     const reading=new ReadingService(opts.db,config.readingEnabled===true&&!config.readOnlyMode);
     registerReadingRoutes(app,reading);
     let readingRunner:ReadingRunner|undefined;
@@ -735,8 +744,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS,...READING_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
+        ...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS,...READING_TOOLS,...ARTIFACT_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
       ];
+      const artifactState=await artifacts.state(id);
       const tools = local.map((t) => ({
         name: t.name,
         description: t.description ?? "",
@@ -744,14 +754,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         server_id: null as string | null,
         read_only: t.read_only_hint ?? false,
         available:
-          !t.name.startsWith("reading_") ? ((!t.name.startsWith("memory_") && !t.name.startsWith("social_") && !TODO_TOOL_NAMES.has(t.name)) || settings.memory === "managed") : reading.enabled,
+          t.name.startsWith('artifact_')?artifactState.available:!t.name.startsWith("reading_") ? ((!t.name.startsWith("memory_") && !t.name.startsWith("social_") && !TODO_TOOL_NAMES.has(t.name)) || settings.memory === "managed") : reading.enabled,
         unavailable_reason:
-          t.name.startsWith("reading_") && !reading.enabled ? "共读暂未启用" : (t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) &&
+          t.name.startsWith('artifact_')?artifactState.reason:t.name.startsWith("reading_") && !reading.enabled ? "共读暂未启用" : (t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) &&
           settings.memory !== "managed"
             ? "记忆未启用"
             : "",
         effective:
-          settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
+          t.name.startsWith('artifact_')?artifactState.enabled&&artifactState.available:settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
           (!(t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) ||
             settings.memory === "managed"),
       }));
@@ -792,8 +802,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS);
       tools.push(...await skills.declarations(agentId));
       if(reading.enabled)tools.push(...READING_TOOLS);
-      tools.push(WAKEUP_DECIDE);
-      return tools.filter(tool => settings.tools[tool.name] !== false && tool.name !== 'breath_search');
+      tools.push(WAKEUP_DECIDE,...await artifacts.declarations(agentId));
+      return tools.filter(tool => (tool.name.startsWith('artifact_')||settings.tools[tool.name] !== false) && tool.name !== 'breath_search');
     };
     const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=!!(await toolbox.setting()).selection;if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;return toolboxPlan(all,modes,search);};
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
@@ -921,6 +931,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       registerWakeupTool(toolRegistry,opts.db);
       skills.register(toolRegistry);
       readingTools.register(toolRegistry);
+      artifacts.register(toolRegistry);
       registerMaintenanceTools(toolRegistry,rotation);
       registerHistoryTools(toolRegistry,opts.db);
       registerAttachmentReader(toolRegistry,opts.db,attachmentStorage);
@@ -1064,7 +1075,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
           }
         },
-        onCompletedInTransaction:async(db,id)=>{await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
+        onCompletedInTransaction:async(db,id)=>{await linkFinalArtifacts(db,id);await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
         beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{
           if(status==='completed'&&!config.readOnlyMode)try{await memoryRetrieval.enqueueShadow(generationId);}catch{app.log.warn('memory shadow enqueue unavailable; chat completion preserved');}

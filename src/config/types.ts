@@ -6,6 +6,7 @@ export type NodeEnv = 'development' | 'test' | 'production';
  * 启动校验与 readyz 的配置存在性检查。
  */
 export interface AppConfig {
+  artifactPdfSocket?:string;
   readingEnabled?:boolean;
   androidPushEnabled?:boolean;
   firebaseProjectId?:string;

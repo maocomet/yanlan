@@ -1,0 +1,52 @@
+[
+  {
+    "package": "libpango-1.0-0",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpango-1.0-0_1.52.1%2bds-1build1_amd64.deb",
+    "hash": "SHA512:07dddfef4c49c2694d3922270e98e92299ad1cd3bc6eb3627148749aede5bc20167fa0f9fd2724d775b85ea33ab7b90d8a65118b49daf8c3e664d319d8d5036b"
+  },
+  {
+    "package": "libpangoft2-1.0-0",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangoft2-1.0-0_1.52.1%2bds-1build1_amd64.deb",
+    "hash": "SHA512:ce7bfadf2796c51ca65ce10563486553a4bb8165e3dd82ebc3969b55f31ce634e015b4d7833e956ae81681675d202bea13f905926cb8479d5be05b6db618098f"
+  },
+  {
+    "package": "libharfbuzz0b",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/h/harfbuzz/libharfbuzz0b_8.3.0-2build2_amd64.deb",
+    "hash": "SHA512:2892b70c376a4f8d678a9bcdd9dbd3770b2a4dbaea933ba04043f8963d3a55d8216d5a0cf44f999afb72dc67540352b454790b60b68348162f39667568793359"
+  },
+  {
+    "package": "libfribidi0",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/f/fribidi/libfribidi0_1.0.13-3build1_amd64.deb",
+    "hash": "SHA512:60480046cf16fd604e9dadfb1f97f250fe3018d9cef497d96785f435baa19d4dca6a53820929119e7af3a417c10773997c8c6b1806dea9a9f5f6bc41840f08f1"
+  },
+  {
+    "package": "libthai0",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/libt/libthai/libthai0_0.1.29-2build1_amd64.deb",
+    "hash": "SHA512:2bd56db0e393fddff675b4792dfb35675612512b5db18b036d26f5b9a4b94521b65f43aefa519df8280d171d7a1affa1533287b2432ada44ef24d36f109687b2"
+  },
+  {
+    "package": "libdatrie1",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/libd/libdatrie/libdatrie1_0.2.13-3build1_amd64.deb",
+    "hash": "SHA512:2579c714d75ad0381f7f859de0658a79cb3a8847495211d0f3325cafd8c63d51cb46b595c041c778e71a91142fed47388dfb40a22e007230943afea38bc2cc16"
+  },
+  {
+    "package": "libgraphite2-3",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/graphite2/libgraphite2-3_1.3.14-2ubuntu0.24.04.1_amd64.deb",
+    "hash": "SHA512:90da4f93edd99191179d8c308826d64c86350943a9d1ff11ff596e7b3528aaebac44590bc9cc7699d641b21beec7053e4ae8744e1cfd33e0da0e66ee738c0068"
+  },
+  {
+    "package": "fonts-noto-cjk",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20230817%2brepack1-3_all.deb",
+    "hash": "SHA512:5c9e5d817477e8f858bfd06469e2eb86c5c62a562a9593732bd8578378720cd1b0cd4146333a21aa86546a374660e88276420e1f8ba965f33dd6dd5d6bda0941"
+  },
+  {
+    "package": "libpangocairo-1.0-0",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/p/pango1.0/libpangocairo-1.0-0_1.52.1%2bds-1build1_amd64.deb",
+    "hash": "SHA512:a9608cc1ea1dbbc41d82126c1b09da0fb8cffb2c6f3d7730c28a623b437ec6906d889513234741f52a926638ec21dadacc45a66409295aa098151ac594ec53e0"
+  },
+  {
+    "package": "libcairo2",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/c/cairo/libcairo2_1.18.0-3build1_amd64.deb",
+    "hash": "SHA512:0eb958a6d8342b0d5779bc45bdce8a982810bd722dc85d93b05f09dd668d5a53be5b60b7140e062868fd55cc205dbe62d8d1ed6aa6fb330b80e5fa438fe32542"
+  }
+]

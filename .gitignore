@@ -1,5 +1,5 @@
 # 依赖与构建产物
-node_modules/
+node_modules
 dist/
 coverage/
 
@@ -38,3 +38,8 @@ apps/android-client/android/app/src/main/assets/*
 !apps/android-client/android/app/src/main/assets/local-migrations/
 
 apps/android-client/android/.kotlin/
+
+# Isolated PDF development runtime (never APK/server credentials)
+.artifact-runtime/
+
+ops/artifacts/__pycache__/

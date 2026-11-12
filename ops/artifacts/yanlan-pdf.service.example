@@ -1,0 +1,48 @@
+[Unit]
+Description=Yanlan no-network non-root PDF renderer
+Requires=yanlan-pdf.socket
+After=yanlan-pdf.socket
+[Service]
+User=yanlan-pdf
+Group=yanlan-pdf
+RootDirectory=/opt/yanlan-pdf/rootfs
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /lib /lib64
+# These contain only pinned public Python libraries, worker code and Noto font.
+BindReadOnlyPaths=/opt/yanlan-pdf/runtime:/opt/runtime
+BindReadOnlyPaths=/opt/yanlan-pdf/NotoSansCJK-Regular.ttc:/fonts/NotoSansCJK-Regular.ttc
+BindReadOnlyPaths=/opt/yanlan-pdf/fonts.conf:/etc/fonts/fonts.conf
+TemporaryFileSystem=/tmp:rw,size=64M,mode=1777
+Environment=PYTHONPATH=/opt/runtime/site-packages
+Environment=FONTCONFIG_FILE=/etc/fonts/fonts.conf
+Environment=HOME=/tmp
+Environment=LANG=C.UTF-8
+WorkingDirectory=/tmp
+ExecStart=/usr/bin/python3 /opt/runtime/pdf-worker.py
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+MemoryMax=768M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=16
+LimitNOFILE=64
+LimitCORE=0
+Restart=on-failure
+RestartSec=3
+StandardOutput=null
+StandardError=journal

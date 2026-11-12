@@ -1,3 +1,4 @@
+import {artifactAuditArguments} from '../artifacts/tools.js';
 import {ManagedMemoryService} from '../managed-memory/service.js';
 import {ulid} from '../types/ulid.js';
 import {sql} from 'drizzle-orm';
@@ -78,7 +79,7 @@ export class ToolboxService{
    const active=(await db.execute(sql`SELECT id FROM generation WHERE id=${row.id} AND status IN ('pending','running','streaming')`)).rows[0];const parent=await new ToolCallRepository(db).findById(call.toolCallId);if(!active||parent?.status!=='running'||ctx.signal?.aborted)fail('生成或工具调用已结束或取消');
    const repo=new ToolCallRepository(db);const prior=await repo.findCompletedByKey(String(row.id),'toolbox:'+call.toolCallId);if(prior)return prior;
    const pending=(await db.execute(sql`SELECT id FROM tool_call WHERE parent_call_id=${call.toolCallId}`)).rows[0];if(pending)fail('此工具调用已执行或正在执行，不能重复执行');
-   return repo.create({id:ulid(),generationId:String(row.id),callSeq:await repo.nextCallSeq(String(row.id)),toolName:tool.name,toolKind:tool.tool_kind??'builtin',mcpServerId:tool.mcp_server_id,arguments:args.arguments,status:'running',parentCallId:call.toolCallId,idempotencyKey:'toolbox:'+call.toolCallId,startedAt:new Date()});
+   return repo.create({id:ulid(),generationId:String(row.id),callSeq:await repo.nextCallSeq(String(row.id)),toolName:tool.name,toolKind:tool.tool_kind??'builtin',mcpServerId:tool.mcp_server_id,arguments:artifactAuditArguments(tool.name,args.arguments),status:'running',parentCallId:call.toolCallId,idempotencyKey:'toolbox:'+call.toolCallId,startedAt:new Date()});
   });
   if(child.status==='completed')return {status:'completed',result:{tool_id:tool.name,version:toolVersion(tool),execution_id:child.id,result:child.result}};
   let result:NormalizedToolResult;

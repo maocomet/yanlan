@@ -212,4 +212,12 @@ body[data-mode="live"] .composer-note {
 .live-uploads{min-width:0;max-width:100%}
 .live-uploads > span{min-width:0;max-width:100%;overflow-wrap:anywhere}
 
-.live-attachment:not(.image-attachment){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.live-attachment:not(.image-attachment):not(.file-attachment){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+
+/* V1 generated files reuse authenticated attachments; no preview surface. */
+.live-attachment.file-attachment{display:flex;color:var(--ink);text-decoration:none;font-size:14px;line-height:1.5;width:min(100%,340px);overflow:visible;flex-direction:column;gap:4px;padding:10px 14px;border:1px solid var(--line,#d4cabb);border-radius:8px;min-height:48px;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;}
+.file-attachment small{color:var(--muted,#756e65);font-size:.8em;}
+
+.file-attachment > span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%}
+.file-attachment small{display:block;line-height:1.4}
+.file-attachment:focus-visible{outline:2px solid var(--ink);outline-offset:3px}

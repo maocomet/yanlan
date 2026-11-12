@@ -1,0 +1,34 @@
+{
+  "parser": "pypdf",
+  "parser_version": "7.0.1",
+  "samples": [
+    {
+      "filename": "single-page-chinese.pdf",
+      "pages": 1,
+      "size_bytes": 90040,
+      "sha256": "78e617bbac3616b1e5bc594f8b799f1f909bba79590f50bc277744dd2fbc043f",
+      "chinese_text": true,
+      "embedded_fonts": true
+    },
+    {
+      "filename": "designed-chinese.pdf",
+      "pages": 2,
+      "size_bytes": 93370,
+      "sha256": "b1cbadf535b8f139be24162b3c70f9ff31b8eee951e6b6592739da2f46565417",
+      "chinese_text": true,
+      "embedded_fonts": true
+    },
+    {
+      "filename": "chinese.txt",
+      "utf8": true,
+      "size_bytes": 19,
+      "sha256": "fe84994f798dc39c6a1a75241cc59932bef56f460baec405f331b0158dede99d"
+    },
+    {
+      "filename": "chinese.md",
+      "utf8": true,
+      "size_bytes": 118,
+      "sha256": "bab5f30029bd83b70914c893dbea62c168ded82a19a0a66985379e9da8f90269"
+    }
+  ]
+}

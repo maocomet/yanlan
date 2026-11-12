@@ -486,7 +486,7 @@
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
-      p.tools[t.name] = settings.settings.tools[t.name] !== false;
+      p.tools[t.name] = t.name.startsWith("artifact_")?t.effective===true:settings.settings.tools[t.name] !== false;
     for (const s of state.servers) {
       const tools = p._catalog.filter(
         (t) => t.kind === "mcp" && t.server_id === s.id,
@@ -510,7 +510,7 @@
         ),
       };
       for (const t of tools)
-        p.servers[s.id][t.name] = settings.settings.tools[t.name] !== false;
+        p.servers[s.id][t.name] = t.name.startsWith("artifact_")?t.effective===true:settings.settings.tools[t.name] !== false;
     }
     const locals = p._catalog.filter(
       (t) => t.kind === "builtin",
@@ -519,6 +519,7 @@
     const names={list_memory_todos:"查看记忆待办",get_memory_todo:"待办详情",resolve_memory_todo:"处理待办",list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
     const groups=[];
     for(const t of locals){
+      if(t.name.startsWith("artifact_"))continue;
       const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
       let group=groups.find(g=>g.id===key);
       if(!group){group={id:key,name:key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
@@ -529,6 +530,20 @@
     for(const group of groups){group.available=group.tools.some(t=>t.available!==false);p.localGroups[group.id]={on:group.tools.some(t=>t.available!==false&&p.tools[t.id])};}
     if(ui?.route().pid===id)localCatalog.splice(0,localCatalog.length,...groups);
     return p;
+  }
+  async function fileCreationRow(root,pid){
+    if(!root.isConnected)return;
+    const row=document.createElement('div');row.className='permission-row';row.dataset.artifactGrant='';
+    const name=document.createElement('span');name.className='resource-name';name.textContent='文件创造';
+    const label=document.createElement('label');label.className='switch';const input=document.createElement('input');input.type='checkbox';input.checked=false;input.disabled=true;input.setAttribute('aria-label','允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天');label.append(input);row.append(name,label);(root.querySelector('.permission-list')||root).append(row);
+    const note=document.createElement('small');note.className='fineprint';note.setAttribute('role','status');note.textContent='正在核对授权';row.after(note);window.YanlanPencilSwitch?.enhance(row);
+    let data;
+    try{data=await api('/agents/'+enc(pid)+'/artifacts');}catch{note.textContent='暂时无法核对文件授权';return;}
+    if(!root.isConnected)return;
+    input.checked=data.enabled===true;input.disabled=!data.available&&!data.enabled;
+    note.textContent=data.available?('允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天'+(data.formats.pdf?'':'；PDF 安全渲染暂不可用')):data.reason;
+    window.YanlanPencilSwitch?.sync(input);
+    input.onchange=async event=>{event.stopPropagation();const wanted=input.checked;input.disabled=true;try{const saved=await api('/agents/'+enc(pid)+'/artifacts',{method:'PUT',body:{enabled:wanted,version:data.version}});Object.assign(data,saved);input.checked=saved.enabled===true;}catch(e){input.checked=!wanted;note.textContent=e.message;}finally{input.disabled=!data.available&&!data.enabled;window.YanlanPencilSwitch?.sync(input);}};
   }
   function mapMessage(m) {
     return {
@@ -587,7 +602,7 @@
     const partner = state.partners.find((p) => p.id === c.partner);
     const needTurn = partner?._runtime?.runtime_type !== "external";
 
-    const [page, turnRes, recoveryRes] = await Promise.all([
+    const [page, turnRes, recoveryRes,artifactRes] = await Promise.all([
       api("/conversations/" + enc(cid) + "/messages?limit=50"),
       needTurn
         ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
@@ -596,6 +611,7 @@
           })
         : Promise.resolve({ supported: false, hidden_message_ids: [] }),
       api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
+      api("/conversations/"+enc(cid)+"/artifacts").catch(()=>({artifacts:[]})),
     ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
@@ -604,6 +620,7 @@
     turns.set(cid, turn);
     const hidden = new Set(turn.hidden_message_ids || []);
 
+    c.artifactRecovery=(artifactRes.artifacts||[]).filter(a=>!a.message_id);c.artifactNextCursor=artifactRes.next_cursor||null;
     let currentPage = page;
     let raw = (currentPage.messages || [])
       .filter((m) => !m.deleted_at && !hidden.has(m.id))
@@ -2319,6 +2336,7 @@
     }
     if (route.page === "local-tools") {
       if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui});
+      await fileCreationRow(root,route.pid);
       root
         .querySelectorAll(".resource-name small")
         .forEach((n) => n.remove());
@@ -2409,6 +2427,20 @@
       }
     }
   }
+  function attachmentLink(a) {
+    if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || '')) return null;
+    const link=document.createElement('a');link.href=a.content_url;link.title=a.original_name||'附件';link.className='live-attachment';
+    if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
+      link.target='_blank';link.rel='noopener';link.classList.add('image-attachment');
+      const image=document.createElement('img');image.src=a.content_url;image.alt=a.original_name||'图片';image.loading='lazy';image.decoding='async';link.append(image);
+    }else{
+      link.download=a.original_name||'文件';link.classList.add('file-attachment');
+      const filename=document.createElement('span');filename.textContent=a.original_name||'文件';
+      const detail=document.createElement('small'),extension=(a.original_name||'').split('.').pop().toUpperCase(),bytes=Number(a.size_bytes);
+      detail.textContent=extension+' · '+(bytes<1024?bytes+' B':(bytes/1024).toFixed(1)+' KiB')+' · 下载';link.append(filename,detail);
+    }
+    return link;
+  }
   function decorateChat(cid, targetMessageId = null) {
     if (!authenticated || typeof document === "undefined") return;
     const root =
@@ -2454,29 +2486,14 @@
         files.className = "message-attachments";
         files.dataset.messageAttachments = "";
         files.dataset.signature = attachmentSignature;
-        for (const a of m.attachments || []) {
-          if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || "")) continue;
-          const link = document.createElement("a");
-          link.href = a.content_url;
-          link.title = a.original_name || "附件";
-          link.target = "_blank";
-          link.rel = "noopener";
-          if (/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type || "")) {
-            const image = document.createElement("img");
-            image.src = a.content_url;
-            image.alt = a.original_name || "图片";
-            image.loading = "lazy";
-            image.decoding = "async";
-            link.classList.add("image-attachment");
-            link.append(image);
-          } else link.textContent = "附件：" + a.original_name;
-          link.classList.add("live-attachment");
-          files.append(link);
-        }
+        for (const a of m.attachments || []) {const link=attachmentLink(a);if(link)files.append(link);}
         if (files.childElementCount)
-          article.insertBefore(files, article.querySelector(".user-message-meta") || null);
+          article.insertBefore(files, article.querySelector(".user-message-meta,.reply-footer") || null);
       }
     }
+    root.querySelector('[data-artifact-recovery]')?.remove();
+    const recoveryFiles=state.conversations.find(c=>c.id===cid)?.artifactRecovery||[];
+    if(recoveryFiles.length){const section=document.createElement('section');section.dataset.artifactRecovery='';section.className='message-attachments';section.setAttribute('aria-label','已生成的文件');for(const item of [...recoveryFiles].reverse()){const link=attachmentLink(item.attachment);if(link)section.append(link);}const conversation=state.conversations.find(c=>c.id===cid);if(conversation?.artifactNextCursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早的文件';more.onclick=async()=>{more.disabled=true;try{const page=await api('/conversations/'+enc(cid)+'/artifacts?before='+enc(conversation.artifactNextCursor));if(ui.route().cid!==cid)return;conversation.artifactRecovery.push(...(page.artifacts||[]).filter(a=>!conversation.artifactRecovery.some(old=>old.attachment.id===a.attachment.id)));conversation.artifactNextCursor=page.next_cursor||null;decorateChat(cid);}catch(e){more.textContent=e.message;more.disabled=false;}};section.append(more);}(root.querySelector('#messages')||root).append(section);}
     if (!targetMessageId) lastTurnUI?.bind(root, turns.get(cid), cid);
   }
   // The existing memory editor keeps its data rules; only add the diary home shortcut.

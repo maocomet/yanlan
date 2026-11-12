@@ -84,6 +84,7 @@ export class AttachmentStorage {
     storageKey: string,
     stream: Readable,
     maxBytes: number,
+    privateFile = false,
   ): Promise<TempWriteStats> {
     const tmpPath = this.tempPathFor(storageKey);
     const hash = createHash('sha256');
@@ -112,7 +113,8 @@ export class AttachmentStorage {
         cb(null, chunk);
       },
     });
-    const fileWs = createWriteStream(tmpPath, { flags: 'wx' });
+    // Artifact outputs are private from the first byte, including during an interrupted write.
+    const fileWs = createWriteStream(tmpPath, { flags: 'wx', ...(privateFile ? { mode: 0o600 } : {}) });
     try {
       await pipeline(stream, statTransform, fileWs);
     } catch (err) {
