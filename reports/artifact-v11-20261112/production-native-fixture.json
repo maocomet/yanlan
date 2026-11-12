@@ -1,0 +1,65 @@
+{
+  "scope": "isolated sandbox, same pinned native addon; fixture filenames refer to private fictional test outputs",
+  "results": {
+    "samples": [
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "78f2dbe1dcbf07868e171c7505bdc0498cc6eafb3ddef4cbb33eef91d7280556",
+        "fixture_sample": "safe-css-0.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "78f2dbe1dcbf07868e171c7505bdc0498cc6eafb3ddef4cbb33eef91d7280556",
+        "fixture_sample": "safe-css-1.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "78f2dbe1dcbf07868e171c7505bdc0498cc6eafb3ddef4cbb33eef91d7280556",
+        "fixture_sample": "safe-css-2.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "a5dc3b460c04b087a6a565b36f913adeb84322cf1cd815e9314744c81cfb3869",
+        "fixture_sample": "safe-css-3.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "5d0c133afc82e749d4db2906a044fda296a29213c0d82d54e7c9c6024b7451bb",
+        "fixture_sample": "safe-css-4.pdf"
+      },
+      {
+        "pages": 2,
+        "chinese_text": true,
+        "red_fill_verified": false,
+        "sha256": "6fd003a1989501582ea72b986b403e589bf252359ad9b84be59d0d35998e761f",
+        "fixture_sample": "safe-css-5.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": false,
+        "sha256": "497ca703fc4d6eb81985419bf876c6d7dd0ac896dff9265efa302e0da24817b2",
+        "fixture_sample": "safe-css-6.pdf"
+      },
+      {
+        "pages": 1,
+        "chinese_text": true,
+        "red_fill_verified": true,
+        "sha256": "a66251107260cc409c405d51c594b62c5864f45a176de88a989581b98949174c",
+        "fixture_sample": "safe-css-7.pdf"
+      }
+    ],
+    "independent_renderer_rejections": 19,
+    "non_sandbox_launch_rejected": true
+  }
+}

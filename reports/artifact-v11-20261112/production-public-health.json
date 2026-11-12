@@ -1,0 +1,30 @@
+{
+  "origin_health": {
+    "status": 200,
+    "bytes": 98
+  },
+  "origin_ready": {
+    "status": 200,
+    "bytes": 110
+  },
+  "origin_agents_unauth": {
+    "status": 401,
+    "bytes": 0
+  },
+  "public_home": {
+    "status": 200,
+    "bytes": 7418,
+    "references_expected_sha": true
+  },
+  "public_live": {
+    "status": 200,
+    "bytes": 120788,
+    "exact_source_bytes": true,
+    "cache_control": "public, max-age=14400, must-revalidate"
+  },
+  "public_live_exact_rev": {
+    "status": 200,
+    "exact_source_bytes": true,
+    "cache_control": "public, max-age=31536000, immutable"
+  }
+}

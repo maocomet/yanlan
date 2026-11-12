@@ -1,0 +1,17 @@
+{
+  "validated_foreign_keys": true,
+  "separate_instance_restore": true,
+  "encrypted_backup": true,
+  "utc": "20261112T071026Z",
+  "restored_files": 4639,
+  "restore_stopped": true,
+  "all_table_multisets_and_acl_match": true,
+  "existing_rows_unchanged_after_migration": true,
+  "existing_42_migrations_verified": true,
+  "restored_tables": 91,
+  "live_drift_check": true,
+  "no_tcp": true,
+  "application_role_12_privileges": true,
+  "online_usage_only_monotonic_delta": true,
+  "production_database_writes": false
+}

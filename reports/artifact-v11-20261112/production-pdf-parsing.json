@@ -1,0 +1,16 @@
+[
+  {
+    "sample": 0,
+    "pages": 1,
+    "chinese_text": true,
+    "no_open_action": true,
+    "sha256": "e5740865c6c801197dd7068ca1057625cb7d653a4fb214e55982e0a787783d61"
+  },
+  {
+    "sample": 1,
+    "pages": 1,
+    "chinese_text": true,
+    "no_open_action": true,
+    "sha256": "ab3ae6478fc6862e960cd39eec1790407573ac99cdf3e4cff77bc58fef312c54"
+  }
+]
