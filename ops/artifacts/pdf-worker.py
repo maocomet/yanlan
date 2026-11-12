@@ -36,25 +36,69 @@ def sealed():
     if any(name!='lo' for _,name in socket.if_nameindex()):return False
     if len(open('/proc/net/route').read().splitlines())>1:return False
     return bool(os.environ.get('FONTCONFIG_FILE')) and os.path.isfile('/fonts/NotoSansCJK-Regular.ttc')
+CSS_RULES=set('page media top-left top-center top-right bottom-left bottom-center bottom-right'.split())
+CSS_FUNCTIONS=set('rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix calc min max clamp var env counter counters linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient rotate rotatex rotatey rotatez rotate3d scale scalex scaley scalez scale3d translate translatex translatey translatez translate3d skew skewx skewy matrix matrix3d cubic-bezier steps'.split())
+def validate_css(css,context='stylesheet'):
+    import tinycss2
+    if context=='stylesheet':tokens=tinycss2.parse_stylesheet(css,skip_comments=True,skip_whitespace=True)
+    elif context=='declarationList':tokens=tinycss2.parse_declaration_list(css,skip_comments=True,skip_whitespace=True)
+    else:tokens=tinycss2.parse_component_value_list(css,skip_comments=True)
+    count=0
+    def visit(values,depth=0):
+        nonlocal count
+        if depth>40:raise ValueError('invalid_css')
+        for t in values:
+            count+=1
+            if count>20000 or t.type in ('error','url'):raise ValueError('invalid_css')
+            if t.type in ('at-rule','at-keyword') and getattr(t,'lower_at_keyword',getattr(t,'value','')).lower() not in CSS_RULES:raise ValueError('invalid_css')
+            if t.type=='function' and t.lower_name not in CSS_FUNCTIONS:raise ValueError('invalid_css')
+            if t.type=='declaration' and t.lower_name in ('behavior','-moz-binding'):raise ValueError('invalid_css')
+            if t.type=='string' and re.search(r'(?:https?|file|data|javascript):',t.value,re.I):raise ValueError('invalid_css')
+            if t.type=='dimension' and abs(t.value)>=10000:raise ValueError('invalid_css')
+            if t.type in ('number','dimension','percentage') and (not __import__('math').isfinite(t.value) or abs(t.value)>100000):raise ValueError('invalid_css')
+            for attr in ('prelude','content','arguments'):
+                children=getattr(t,attr,None)
+                if children is not None:visit(children,depth+1)
+            if t.type=='declaration':visit(t.value,depth+1)
+            # Validate property names inside rule blocks as declarations as well.
+            if t.type=='at-rule' and t.content is not None:
+                nested=tinycss2.parse_rule_list(t.content,skip_comments=True,skip_whitespace=True) if t.lower_at_keyword=='media' else tinycss2.parse_declaration_list(t.content,skip_comments=True,skip_whitespace=True)
+                visit(nested,depth+1)
+            if t.type=='qualified-rule':
+                visit(tinycss2.parse_declaration_list(t.content,skip_comments=True,skip_whitespace=True),depth+1)
+    visit(tokens)
 def validate_source(html):
-    # Independent defense at the renderer boundary as well as the TypeScript validator.
+    # Independent parser/token validation at the renderer trust boundary.
     allowed=set('html head meta title body style main article section aside address figure figcaption header footer div span p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd strong b em i small sub sup mark s u blockquote pre code br hr table thead tbody tfoot tr th td colgroup col svg g defs path rect circle ellipse line polyline polygon text tspan lineargradient radialgradient stop clippath'.split())
+    attributes=set('charset id class style lang dir colspan rowspan width height viewbox xmlns d x y x1 x2 y1 y2 cx cy r rx ry points fill fill-opacity stroke stroke-width stroke-opacity transform opacity offset stop-color stop-opacity font-size font-family font-weight text-anchor dominant-baseline preserveaspectratio clip-path gradientunits gradienttransform'.split())
     class Source(HTMLParser):
-        nodes=0
+        def __init__(self):
+            super().__init__(convert_charrefs=True);self.nodes=0;self.stack=[];self.css=[]
         def handle_starttag(self,tag,attrs):
             self.nodes+=1
-            if tag not in allowed or self.nodes>4000:raise ValueError('invalid_source')
+            if tag not in allowed or self.nodes>4000 or len(self.stack)>=40:raise ValueError('invalid_source')
+            if tag not in ('meta','br','hr','col'):self.stack.append(tag)
             if tag=='meta' and (len(attrs)!=1 or attrs[0][0]!='charset' or str(attrs[0][1]).lower().replace('-','')!='utf8'):raise ValueError('invalid_source')
             for key,value in attrs:
-                if key.startswith('on') or key in ['href','xlink:href','src','srcset','action','formaction','poster','xml:base']:raise ValueError('invalid_source')
-                if value and re.search(r'url\s*\(|(?:https?|file|data|javascript):|\\',value,re.I) and not (key=='xmlns' and value=='http://www.w3.org/2000/svg'):raise ValueError('invalid_source')
-        def handle_startendtag(self,tag,attrs):self.handle_starttag(tag,attrs)
+                value=value or ''
+                if key=='type' and tag=='style' and value.lower()=='text/css':continue
+                if key not in attributes or len(value)>16000 or re.search(r'[\x00-\x08]',value):raise ValueError('invalid_source')
+                if key=='style':validate_css(value,'declarationList');continue
+                if key in ('fill','stroke','clip-path','font-family'):validate_css(value,'value');continue
+                if re.search(r'url\s*\(|(?:https?|file|data|javascript):|\\',value,re.I) and not (key=='xmlns' and value=='http://www.w3.org/2000/svg'):raise ValueError('invalid_source')
+        def handle_startendtag(self,tag,attrs):
+            self.handle_starttag(tag,attrs)
+            if self.stack and self.stack[-1]==tag:self.stack.pop()
+        def handle_data(self,data):
+            if self.stack and self.stack[-1]=='style':self.css.append(data)
+        def handle_endtag(self,tag):
+            if tag=='style':validate_css(''.join(self.css));self.css=[]
+            if tag in self.stack:self.stack=self.stack[:len(self.stack)-1-self.stack[::-1].index(tag)]
         def handle_decl(self,decl):
             if re.search(r'\b(?:PUBLIC|SYSTEM)\b',decl,re.I):raise ValueError('invalid_source')
-    Source().feed(html)
-    for css in re.findall(r'<style\b[^>]*>([\s\S]*?)</style\s*>',html,re.I):
-        css=re.sub(r'/\*[\s\S]*?\*/','',css)
-        if re.search(r'\\|url\s*\(|@(import|font-face|namespace)|expression\s*\(',css,re.I):raise ValueError('invalid_source')
+        def handle_pi(self,data):raise ValueError('invalid_source')
+    source=Source();source.feed(html);source.close()
+    if source.css:validate_css(''.join(source.css))
 def child():
     if not sealed():raise RuntimeError('sandbox_required')
     resource.setrlimit(resource.RLIMIT_CPU,(8,10));resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024));resource.setrlimit(resource.RLIMIT_NOFILE,(48,48));resource.setrlimit(resource.RLIMIT_FSIZE,(MAX_OUTPUT,MAX_OUTPUT));resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -110,7 +154,9 @@ class Handler(BaseHTTPRequestHandler):
                 except subprocess.TimeoutExpired:
                     os.killpg(process.pid,signal.SIGKILL);process.communicate();return self.finish_response(504,b'{"error":"render_timeout"}')
                 output.seek(0);out=output.read(MAX_OUTPUT+1)
-                if process.returncode or len(out)>MAX_OUTPUT:return self.finish_response(422,b'{"error":"render_failed"}')
+                if process.returncode or len(out)>MAX_OUTPUT:
+                    code={3:'pdf_invalid_css',4:'pdf_invalid_source',5:'pdf_render_limit',6:'pdf_sandbox_required'}.get(process.returncode,'pdf_render_failed')
+                    return self.finish_response(422,json.dumps({'error':code}).encode())
             return self.finish_response(200,out,'application/pdf')
         except (ValueError,KeyError,OSError):
             try:self.finish_response(400,b'{"error":"invalid_request"}')
@@ -119,7 +165,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     if '--worker' in sys.argv:
         try:child()
-        except Exception:sys.exit(2)
+        except Exception as exc:
+            # Static categories only: no exception/source/private path is logged.
+            sys.exit({'invalid_css':3,'invalid_source':4,'render_limit':5,'sandbox_required':6}.get(str(exc),2))
     else:
         if not sealed():raise SystemExit('sandbox_required')
         resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))

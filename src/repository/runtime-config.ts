@@ -2,6 +2,8 @@ import { eq } from 'drizzle-orm';
 import { runtimeConfig } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
+import { ProviderModelRepository } from './provider-model.js';
+import { ExternalRuntimeConfigRepository } from './external-runtime-config.js';
 
 /** runtime_config 行（第二关 §5.14）。 */
 export type RuntimeConfigRow = typeof runtimeConfig.$inferSelect;
@@ -44,7 +46,28 @@ export class RuntimeConfigRepository extends BaseRepository {
   /** 按 Agent 查询（`runtime_config_agent_id_uq` 唯一）。 */
   async findByAgent(agentId: string): Promise<RuntimeConfigRow | undefined> {
     const [row] = await this.db.select().from(runtimeConfig).where(eq(runtimeConfig.agentId, agentId)).limit(1);
-    return row;
+    if (!row) return row;
+    // The old per-agent `tools` field was a UI master switch. New reads use the
+    // actual provider contract; existing Generation snapshots remain immutable.
+    const caps = row.capabilities as Record<string, unknown>;
+    let support: boolean | undefined;
+    if (row.externalRuntimeConfigId) {
+      const ext = await new ExternalRuntimeConfigRepository(this.db).findById(row.externalRuntimeConfigId);
+      const declared = (ext?.capabilities as Record<string, unknown> | undefined)?.tools;
+      if (typeof declared === 'boolean') support = declared;
+    } else if (row.providerConnectionId) {
+      const model = await new ProviderModelRepository(this.db).findByConnectionAndModel(row.providerConnectionId, row.model);
+      if (model?.supportsTools === 1) support = true;
+      else if (model) {
+        // Discovery's integer 0 also means "not declared" for DS/GLM. Do not
+        // invent a negative contract from that default, or undo verified legacy
+        // capability declarations. Explicit provider metadata remains decisive.
+        const raw = model.rawMetadata as Record<string, unknown> | null;
+        const declared = raw?.supported_parameters ?? raw?.supportedParameters;
+        if (raw?.source === 'manual' || raw?.supports_tools === false || raw?.supportsTools === false || Array.isArray(declared) && !declared.includes('tools')) support = false;
+      }
+    }
+    return support === undefined ? row : { ...row, capabilities: { ...caps, tools: support } };
   }
 
   async update(

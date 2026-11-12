@@ -1,4 +1,5 @@
 import http from "node:http";
+import { validatePdfCss } from "./css.js";
 import { Parser } from "htmlparser2";
 import { AppError } from "../errors/AppError.js";
 export const ARTIFACT_OUTPUT_LIMIT = 10 * 1024 * 1024;
@@ -6,10 +7,11 @@ export interface PdfRenderer {
   available(): Promise<boolean>;
   render(html: string, pageSize: string, signal?: AbortSignal): Promise<Buffer>;
 }
-const fail = (): never => {
+const fail = (reason = "pdf_invalid_source"): never => {
   throw new AppError("validation_error", {
     message: "PDF 源码含不允许的元素、资源或过高复杂度",
     userMessage: "PDF 源码含不允许的元素、资源或过高复杂度",
+    technicalDetails: { stage: "source_validation", reason },
   });
 };
 const tags = new Set(
@@ -27,11 +29,16 @@ export function validatePdfSource(html: string): void {
     fail();
   let nodes = 0,
     depth = 0,
-    css = "";
+    styleDepth = 0,
+    styleText = "";
+  const checkCss = (value: string, context: "stylesheet" | "declarationList" | "value") => {
+    try { validatePdfCss(value, context); } catch { fail("pdf_invalid_css"); }
+  };
   const parser = new Parser(
     {
       onopentag(name, attrs) {
         if (!tags.has(name) || ++nodes > 4000 || ++depth > 40) fail();
+        if (name === "style") { styleDepth++; styleText = ""; }
         if (
           name === "meta" &&
           (Object.keys(attrs).length !== 1 ||
@@ -49,13 +56,15 @@ export function validatePdfSource(html: string): void {
             /[\u0000-\u0008]/.test(v)
           )
             fail();
+          if (k === "type" && name === "style" && v.toLowerCase() === "text/css") continue;
           if (
             !/^(charset|id|class|style|lang|dir|colspan|rowspan|width|height|viewbox|xmlns|d|x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|points|fill|fill-opacity|stroke|stroke-width|stroke-opacity|transform|opacity|offset|stop-color|stop-opacity|font-size|font-family|font-weight|text-anchor|dominant-baseline|preserveaspectratio|clip-path|gradientunits|gradienttransform)$/.test(
               k,
             )
           )
             fail();
-          if (k === "style") css += v + ";";
+          if (k === "style") { checkCss(v, "declarationList"); continue; }
+          if (["fill","stroke","clip-path","font-family"].includes(k)) { checkCss(v, "value"); continue; }
           if (
             /(?:url\s*\(|(?:https?|file|data|javascript):|\\)/i.test(v) &&
             !(k === "xmlns" && v === "http://www.w3.org/2000/svg")
@@ -63,18 +72,12 @@ export function validatePdfSource(html: string): void {
             fail();
         }
       },
-      onclosetag() {
+      onclosetag(name) {
+        if (name === "style" && styleDepth) { checkCss(styleText, "stylesheet"); styleDepth--; }
         depth--;
       },
       ontext(text) {
-        if (parser.startIndex >= 0)
-          css +=
-            text.length &&
-            html
-              .slice(parser.startIndex - 7, parser.startIndex)
-              .toLowerCase() === "<style>"
-              ? text
-              : "";
+        if (styleDepth) styleText += text;
       },
       onprocessinginstruction(name) {
         if (name !== "!doctype") fail();
@@ -84,37 +87,7 @@ export function validatePdfSource(html: string): void {
   );
   parser.write(html);
   parser.end();
-  // Scan all style blocks too; no escaped/comment-obfuscated resource functions or at-rules.
-  css +=
-    "\n" +
-    [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)]
-      .map((x) => x[1])
-      .join("\n");
-  css = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  if (
-    /\\|url\s*\(|(?:https?|file|data|javascript):|expression\s*\(|@(?:import|font-face|namespace|supports|document|keyframes|counter-style)\b/i.test(
-      css,
-    )
-  )
-    fail();
-  if (
-    [...css.matchAll(/@([\w-]+)/g)].some(
-      (x) =>
-        ![
-          "page",
-          "media",
-          "top-left",
-          "top-center",
-          "top-right",
-          "bottom-left",
-          "bottom-center",
-          "bottom-right",
-        ].includes(x[1]!.toLowerCase()),
-    )
-  )
-    fail();
-  if ([...css.matchAll(/(?:\d{7,}|\d{5,}(?:px|pt|cm|mm|in|em|rem))/gi)].length)
-    fail();
+
 }
 export class UnixPdfRenderer implements PdfRenderer {
   constructor(private socketPath?: string) {}
@@ -143,26 +116,14 @@ export class UnixPdfRenderer implements PdfRenderer {
               reject(new Error("pdf_output_limit"));
             } else chunks.push(b);
           });
-          res.on("end", () =>
-            res.statusCode === 200
-              ? resolve(Buffer.concat(chunks))
-              : reject(
-                  new AppError("invalid_state", {
-                    message:
-                      res.statusCode === 504
-                        ? "PDF 渲染超时，文件未发布"
-                        : res.statusCode === 429
-                          ? "PDF 渲染繁忙，请稍后核对草稿"
-                          : "PDF 渲染失败：源码或资源限制不兼容",
-                    userMessage:
-                      res.statusCode === 504
-                        ? "PDF 渲染超时，文件未发布"
-                        : res.statusCode === 429
-                          ? "PDF 渲染繁忙，请稍后核对草稿"
-                          : "PDF 渲染失败：源码或资源限制不兼容",
-                  }),
-                ),
-          );
+          res.on("end", () => {
+            const body=Buffer.concat(chunks);
+            if(res.statusCode===200){resolve(body);return;}
+            let reason='pdf_render_failed';
+            try { const code=JSON.parse(body.toString()).error;if(['pdf_invalid_css','pdf_invalid_source','pdf_render_limit','pdf_sandbox_required','render_timeout','renderer_busy'].includes(code))reason=code; } catch { /* Never propagate response text or source. */ }
+            const message=res.statusCode===504?'PDF 渲染超时，文件未发布':res.statusCode===429?'PDF 渲染繁忙，请稍后核对草稿':reason==='pdf_invalid_css'?'PDF 样式含不允许的语法或资源':reason==='pdf_render_limit'?'PDF 超过页数、大小或运行资源限制':'PDF 渲染失败：源码或资源限制不兼容';
+            reject(new AppError('invalid_state',{message,userMessage:message,technicalDetails:{stage:'pdf_render',reason}}));
+          });
           res.on("error", reject);
         },
       );
@@ -194,6 +155,7 @@ export class UnixPdfRenderer implements PdfRenderer {
       throw new AppError("invalid_state", {
         message: "PDF 安全渲染服务不可用；可创建 Markdown 或 TXT",
         userMessage: "PDF 安全渲染服务不可用；可创建 Markdown 或 TXT",
+        technicalDetails: {stage:"pdf_render",reason:"pdf_renderer_unavailable"},
       });
     const b = await this.request(
       "/v1/render",

@@ -1061,15 +1061,8 @@ it("real mobile shared UI: default-off group, CAS save/re-entry, file cards, fai
     await p.locator(`[data-action="partner"][data-id="${aid}"]`).first().tap();
     await p.locator('[data-action="local-tools"]').tap();
     await p.locator("[data-artifact-grant]").waitFor();
-    await expect
-      .poll(() => p.locator("[data-artifact-grant] + small").textContent())
-      .toContain("无法核对");
-    expect(await p.locator("[data-artifact-grant] input").isChecked()).toBe(
-      false,
-    );
-    expect(await p.locator("[data-artifact-grant] input").isDisabled()).toBe(
-      true,
-    );
+    await p.locator('[data-artifact-grant]').getByRole('button',{name:'读取失败，重试'}).waitFor();
+    expect(await p.locator('[data-artifact-grant] input').count()).toBe(0);
     expect((await service.grant(aid)).enabled).toBe(true);
     expect(errors).toEqual([]);
   } finally {

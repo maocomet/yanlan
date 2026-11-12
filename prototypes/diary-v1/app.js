@@ -1270,15 +1270,17 @@
     );
   }
   function localRotationRow() {
-    return `<div class="permission-row rotation-task-row" data-local-rotation><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button>${grantSwitch("rotation-auto",false,"正在读取轮换状态", "disabled data-rotation-loading")}</div>`;
+    const view=partner()._localView?.rotation;
+    if(!view?.data)return `<div class="permission-row" data-local-rotation><span>上下文轮换</span><button type="button" class="quiet" data-action="local-tools">读取失败，重试</button></div>`;
+    return `<div class="permission-row rotation-task-row" data-local-rotation data-rotation-ready><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button>${grantSwitch("rotation-auto",!!view.data.config.auto_enabled,"自动上下文轮换")}</div>`;
   }
   function localTools() {
-    const p = partner();
-    return page(
-      "本地工具",
-      "",
-      `<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${localCatalog.map((g) => `${g.id==="reading"&&live?localRotationRow():""}<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}</button>${grantSwitch(g.id + "-on", !!localGrant(p, g.id).on, "允许使用 " + g.name, `data-local-group="${g.id}" ${g.available===false?"disabled":""}`)}</div>`).join("")}${live&&!localCatalog.some(g=>g.id==="reading")?localRotationRow():""}</form>`,
-    );
+    const p=partner(),view=p._localView;
+    const rows=localCatalog.map(g=>{
+      if(g.id==='artifact'&&live){const a=view?.artifact?.data;return `<div class="permission-row" data-artifact-grant><button class="resource-name" data-action="local-tool-card" data-id="artifact" type="button"><span>文件创造</span><small class="fineprint" role="status">${esc(a&&!a.available?a.reason:a&&!p._toolboxReady?'工具搜索未配置，当前直接调用':'')}</small></button>${a?grantSwitch('artifact-grant',a.enabled===true,'允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天',!a.available&&!a.enabled?'disabled':''):'<button class="quiet" type="button" data-action="local-tools">读取失败，重试</button>'}</div>`;}
+      return `${g.id==='reading'&&live?localRotationRow():''}<div class="permission-row"><button class="resource-name" data-action="local-tool-card" data-id="${g.id}" type="button">${g.name}</button>${grantSwitch(g.id+'-on',!!localGrant(p,g.id).on,'允许使用 '+g.name,`data-local-group="${g.id}" ${g.available===false?'disabled':''}`)}</div>`;
+    }).join('');
+    return page('本地工具','',live&&!view?'<p role="status" aria-busy="true">正在读取本地工具…</p>':`<form class="form permission-list" data-form="local-tools" data-pid="${p.id}">${rows}${live&&!localCatalog.some(g=>g.id==='reading')?localRotationRow():''}</form>`);
   }
   function toolCard(id, local = false) {
     const p = partner(),
@@ -1292,7 +1294,7 @@
         : !!p.servers[id]?.on && resource.enabled;
     showSheet(
       resource.name,
-      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<div class="square-row toolbox-tool-row"><span>${esc(t.name)}</span><div class="toolbox-switches"><div><small>启用</small>${grantSwitch(local ? t.id : id + "-" + t.id,!!(local ? p.tools[t.id] : p.servers[id]?.[t.id]),"启用 "+t.name,`${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${allowed && t.available !== false ? "" : "disabled"}`)}</div><div class="toolbox-yellow"><small>工具箱</small>${grantSwitch("toolbox-"+t.id,!!(p.toolboxModes?.[t.id]??p._settings?.toolbox?.[t.id]),"将 "+t.name+" 放入工具箱",`data-toolbox="${esc(t.id)}" ${allowed && t.available !== false && (local ? p.tools[t.id] : p.servers[id]?.[t.id]) && p._toolboxReady ? "" : "disabled"}`)}</div></div></div>`).join("") || '<p class="muted">尚未发现工具。</p>'}</form>`,
+      `<form class="form tool-options" data-form="${local ? "local-tools" : "tools"}" data-pid="${p.id}">${list.map((t) => `<div class="square-row toolbox-tool-row"><span>${esc(t.name)}</span><div class="toolbox-switches"><div><small>启用</small>${local&&id==='artifact'?`<span class="fineprint">${p._localView?.artifact?.data?.enabled?'已授权':'未授权'}</span>`:grantSwitch(local ? t.id : id + "-" + t.id,!!(local ? p.tools[t.id] : p.servers[id]?.[t.id]),"启用 "+t.name,`${local ? `data-local-tool="${id}"` : `data-tool-server="${id}"`} ${allowed && t.available !== false ? "" : "disabled"}`)}</div><div class="toolbox-yellow"><small>工具箱</small>${grantSwitch("toolbox-"+t.id,!!(p.toolboxModes?.[t.id]??p._settings?.toolbox?.[t.id]),"将 "+t.name+" 放入工具箱",`data-toolbox="${esc(t.id)}" ${allowed && t.available !== false && (local ? p.tools[t.id] : p.servers[id]?.[t.id]) && p._toolboxReady ? "" : "disabled"}`)}</div></div></div>`).join("") || '<p class="muted">尚未发现工具。</p>'}</form>`,
       "tool-card",
     );
   }

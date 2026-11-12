@@ -1,0 +1,33 @@
+{
+  "allowed": [
+    "<style>p{color:red}</style><p>红字 猫猫</p>",
+    "<html><head><style>p{color:red}</style></head><body><p>红字 猫猫</p></body></html>",
+    "<p style=\"color:red\">红字 猫猫</p>",
+    "<style type=\"text/css\">@page {size:A4;margin:15mm}p{font-family:\"思源宋体\",\"Noto Sans CJK SC\",serif;color:rgb(255,0,0)}</style><p>虚构 猫猫</p>",
+    "<style>p{font-family:\"\\601d\\6e90\\5b8b\\4f53\",serif;color:r\\65 d}</style><p>虚构 猫猫</p>",
+    "<style>/* ordinary comment */ p{border:1px solid #abc;background:#faf5e8} .next{break-before:page}</style><p>虚构 猫猫第一页</p><p class=\"next\">虚构第二页</p>",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 60\"><defs><linearGradient id=\"gradient\"><stop offset=\"0%\" stop-color=\"red\"/><stop offset=\"100%\" stop-color=\"blue\"/></linearGradient></defs><path d=\"M0 0 L40 30\" stroke=\"red\"/><text x=\"1\" y=\"50\">猫猫</text></svg>",
+    "<style>@media print {p { color: red }} @page {@bottom-right {content:counter(page)}}</style><p>猫猫</p>"
+  ],
+  "denied": [
+    "<style>@import \"https://example.com\";</style>",
+    "<style>@\\69mport \"https://example.com\";</style>",
+    "<style>p{background:UrL(\"file:///etc/passwd\")}</style>",
+    "<style>p{background:u\\72l(\"file:///etc/passwd\")}</style>",
+    "<style>p{background:u/**/rl(file:///etc/passwd)}</style>",
+    "<style>p{width:expression(1)}</style>",
+    "<p style=\"width:e\\78pression(1)\">x</p>",
+    "<style>p{behavior:foo}</style>",
+    "<style>p{-moz-\\62inding:none}</style>",
+    "<style>@font-face{font-family:x;src:local(x)}</style>",
+    "<style>p{color:\"unterminated}</style>",
+    "<p style=\"background:url(data:image/png;base64,x)\">x</p>",
+    "<svg><use href=\"https://example.com/a\"/></svg>",
+    "<svg><rect fill=\"url(#gradient)\"/></svg>",
+    "<script>alert(1)</script>",
+    "<p onclick=\"x()\">x</p>",
+    "<style>p{width:10000000px}</style>",
+    "<style type=\"text/javascript\">p{color:red}</style>",
+    "<style>p{width:10000px}</style>"
+  ]
+}

@@ -1,3 +1,4 @@
+import { RuntimeConfigRepository } from "../repository/runtime-config.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Readable } from "node:stream";
@@ -86,11 +87,8 @@ export class ArtifactService {
   }
   async state(agent: string) {
     const grant = await this.grant(agent),
-      runtime = (
-        await this.db.execute<{
-          capabilities: Record<string, unknown>;
-        }>(sql`SELECT capabilities FROM runtime_config WHERE agent_id=${agent}`)
-      ).rows[0];
+      runtime = await new RuntimeConfigRepository(this.db).findByAgent(agent);
+    const capabilities = runtime?.capabilities as Record<string, unknown> | undefined;
     const writable = await access(
       this.storage.resolvePath("."),
       constants.W_OK,
@@ -101,11 +99,11 @@ export class ArtifactService {
     return {
       ...grant,
       available:
-        !this.readOnly && writable && runtime?.capabilities?.tools === true,
+        !this.readOnly && writable && capabilities?.tools === true,
       reason: this.readOnly
         ? "只读模式"
-        : runtime?.capabilities?.tools !== true
-          ? "模型工具未启用"
+        : capabilities?.tools !== true
+          ? "当前模型未声明支持工具调用"
           : !writable
             ? "附件储存暂不可用"
             : "",
@@ -181,7 +179,7 @@ export class ArtifactService {
     if (
       (snap.capabilities as Record<string, unknown> | undefined)?.tools !== true
     )
-      deny("模型工具未启用");
+      deny("当前模型未声明支持工具调用");
     const current = await this.grant(ctx.agentId, db),
       tools = (snap.tools ?? []) as RuntimeToolDeclaration[];
     const frozen = tools
@@ -638,8 +636,11 @@ export class ArtifactService {
           ](ctx, req.arguments);
           return { status: "completed", result };
         } catch (e) {
+          const detail=e instanceof AppError?e.technicalDetails:undefined;
+          const diagnostic=detail&&['pdf_invalid_css','pdf_invalid_source','pdf_render_limit','pdf_sandbox_required','pdf_render_failed','render_timeout','renderer_busy','pdf_renderer_unavailable'].includes(String(detail.reason))?{stage:detail.stage==='source_validation'?'source_validation':'pdf_render',reason:String(detail.reason)}:undefined;
           return {
             status: "failed",
+            ...(diagnostic?{result:diagnostic}:{}),
             error: {
               code: "tool_error",
               message:

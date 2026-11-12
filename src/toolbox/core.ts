@@ -11,7 +11,7 @@ export const TOOL:RuntimeToolDeclaration={name:'toolbox_tool',description:'Descr
 const canonical=(v:unknown):string=>Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical((v as Record<string,unknown>)[k])).join(',')+'}':JSON.stringify(v)??'null';
 export function toolVersion(tool:RuntimeToolDeclaration){return createHash('sha256').update(canonical({name:tool.name,description:tool.description??'',parameters:tool.parameters??{type:'object'},server:tool.mcp_server_id??null})).digest('hex');}
 export function toolboxPlan(all:RuntimeToolDeclaration[],modes:Record<string,boolean>={},defaultMcp=false){
- const catalog=all.filter(t=>(modes[t.name]??(defaultMcp&&t.tool_kind==='mcp'))===true&&!protectedTool(t.name));
+ const catalog=all.filter(t=>(modes[t.name]??(defaultMcp&&(t.tool_kind==='mcp'||t.name.startsWith('artifact_'))))===true&&!protectedTool(t.name));
  return catalog.length?[...all.filter(t=>!catalog.includes(t)),{...SEARCH,toolbox_catalog:structuredClone(catalog)},{...TOOL}]:all;
 }
 export function frozenCatalog(tools:RuntimeToolDeclaration[]=[]){return tools.find(t=>t.name===SEARCH.name)?.toolbox_catalog??[];}
@@ -53,6 +53,19 @@ export function compactToolboxWire(messages:Array<Record<string,unknown>>):Array
  return messages.map(m=>{
   const c=declarations.get(String(m.tool_call_id)),r=parsed.get(String(m.tool_call_id));if(m.role!=='tool'||!c||!r)return m;
   const consumed=c.name===TOOL.name&&c.args.action==='describe'&&executed.has(String(c.args.tool_id)+':'+String(c.args.version))||c.name===SEARCH.name&&Array.isArray(r.candidates)&&r.candidates.some((v:{tool_id?:unknown;version?:unknown})=>descriptions.has(String(v.tool_id)+':'+String(v.version)));
+  if(consumed&&c.name===SEARCH.name&&Array.isArray(r.candidates)&&r.candidates.some((v:{tool_id?:unknown})=>v.tool_id==='artifact_begin')){
+   // Stateless API calls must retain the four exact handles for the rest of
+   // this workflow. Drop descriptions/schemas, not handles the next step needs.
+   const candidates=r.candidates.slice(0,5).map((v:{tool_id?:unknown;version?:unknown})=>({tool_id:v.tool_id,version:v.version}));
+   return {...m,content:JSON.stringify({status:'found',candidates,note:'File workflow handles; describe a selected step if its schema is needed.'})};
+  }
   return consumed?{...m,content:JSON.stringify(toolboxHistory(c.name,c.args,r))}:m;
  });
+}
+
+/** Keep one authorized file-creation workflow discoverable in a single bounded receipt. */
+export function expandArtifactCandidates(ids: string[], allowed: RuntimeToolDeclaration[]): string[] {
+ const chain=['artifact_begin','artifact_append','artifact_finalize','artifact_abort'];
+ if(!ids.includes('artifact_begin'))return ids;
+ return [...new Set([...chain.filter(id=>allowed.some(t=>t.name===id)),...ids])].slice(0,5);
 }

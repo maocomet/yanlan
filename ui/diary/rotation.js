@@ -15,9 +15,12 @@
  async function list(root,id,host){return detail(root,id,host);}
  async function local(root,id,host){
   const placeholder=root.querySelector('[data-local-rotation]');
-  const data=await host.api(path(id)+'/rotation');if(!root.isConnected)return;
-  const row=el('div',undefined,'permission-row rotation-task-row'),label=btn('上下文轮换',()=>host.ui.go('rotation-detail',{pid:id}),'resource-name'),t=toggle(!!data.config.auto_enabled,'');t.input.setAttribute('aria-label','自动上下文轮换');
-  row.append(label,t.label);if(placeholder)placeholder.replaceWith(row);else(root.querySelector('.permission-list')||root).append(row);const status=notes(root);window.YanlanPencilSwitch?.enhance(row);t.input.setAttribute('aria-label','自动上下文轮换');
+  if(host.view?.error)return;
+  const data=host.view?.data??await host.api(path(id)+'/rotation');if(!root.isConnected)return;
+  let row,t;
+  if(placeholder?.hasAttribute('data-rotation-ready')){row=placeholder;t={input:row.querySelector('input')};}
+  else {row=el('div',undefined,'permission-row rotation-task-row');const label=btn('上下文轮换',()=>host.ui.go('rotation-detail',{pid:id}),'resource-name');t=toggle(!!data.config.auto_enabled,'');row.append(label,t.label);if(placeholder)placeholder.replaceWith(row);else(root.querySelector('.permission-list')||root).append(row);}
+  const status=notes(root);window.YanlanPencilSwitch?.enhance(row);t.input.setAttribute('aria-label','自动上下文轮换');
   t.input.onchange=async event=>{event.stopPropagation();const wanted=t.input.checked;t.input.disabled=true;try{const saved=await host.api(path(id)+'/rotation',{method:'PUT',body:{auto_enabled:wanted,expected_binding_revision:data.config.binding_revision}});data.config=saved.config;t.input.checked=!!saved.config.auto_enabled;status.textContent='';}catch(e){t.input.checked=!wanted;error(status,e);}finally{t.input.disabled=false;window.YanlanPencilSwitch?.enhance(row);}};
  }
  async function detail(root,id,host){

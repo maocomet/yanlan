@@ -26,7 +26,7 @@ const declare = (
 export const ARTIFACT_TOOLS = [
   declare(
     "artifact_begin",
-    "Create a real file in this chat: pdf, md or txt. PDF uses your own HTML/CSS/inline SVG design, never a fixed template. Begin, append chunks, then finalize; do not invent download links. Only ordinary user-participating chats are allowed.",
+    "创建可下载文件：PDF 设计/讲义/报告/信件/小纸条、Markdown 笔记、TXT 文本。Create/design a PDF, Markdown (.md), TXT (.txt) file. PDF uses your own HTML/CSS/inline SVG design, never a fixed template. Begin, append chunks, then finalize; do not invent download links. Only ordinary user-participating chats are allowed.",
     {
       format: { type: "string", enum: ["pdf", "md", "txt"] },
       filename: {
@@ -43,7 +43,7 @@ export const ARTIFACT_TOOLS = [
   ),
   declare(
     "artifact_append",
-    "Append UTF-8 content to your current-generation draft. Start sequence at 0 and increment by 1; identical sequence/content is idempotent. Maximum 8192 UTF-8 bytes per call, 512 KiB per file. PDF: printable HTML/CSS/inline SVG only; UTF-8 meta is allowed, Chinese Noto font supplied; no scripts, links, URLs, external resources or embedded data. Tool results never contain source text.",
+    "续写文件正文或 PDF 排版源码，支持安全 HTML、CSS <style>/style 属性和内联 SVG。Append content to an existing file draft. Start sequence at 0 and increment by 1; identical sequence/content is idempotent. Maximum 8192 UTF-8 bytes per call, 512 KiB per file. PDF: printable HTML/CSS/inline SVG only; UTF-8 meta is allowed, Chinese Noto font supplied; no scripts, links, URLs, external resources or embedded data. Tool results never contain source text.",
     {
       draft_id: id,
       sequence: { type: "integer", minimum: 0, maximum: 255 },
@@ -53,13 +53,13 @@ export const ARTIFACT_TOOLS = [
   ),
   declare(
     "artifact_finalize",
-    "Durably finalize the draft and attach the real PDF/Markdown/TXT to this Generation. Returns only file metadata; same draft returns the same file. PDF rendering may be unavailable; never claim success if this fails. User downloads through the chat file card.",
+    "完成并发送可下载文件到当前聊天。Finalize/publish the existing PDF/MD/TXT draft as a real attachment. Returns only file metadata; same draft returns the same file. PDF rendering may be unavailable; never claim success if this fails. User downloads through the chat file card.",
     { draft_id: id },
     ["draft_id"],
   ),
   declare(
     "artifact_abort",
-    "Discard an unfinished current-generation file draft. Previously published files are preserved.",
+    "放弃未完成文件草稿/取消制作。Abort an unfinished file draft. Previously published files are preserved.",
     { draft_id: id },
     ["draft_id"],
   ),

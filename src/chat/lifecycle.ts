@@ -820,6 +820,7 @@ export class GenerationLifecycleService {
     const request: NormalizedGenerateRequest = {
       maintenanceTask:!!snapshot.maintenance_task_id,
       backgroundReading:!!snapshot.reading,
+      backgroundWakeup:!!snapshot.wakeup,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',
@@ -1094,6 +1095,7 @@ export class GenerationLifecycleService {
     const placeholderRequest: NormalizedGenerateRequest = {
       maintenanceTask:!!snapshot.maintenance_task_id,
       backgroundReading:!!snapshot.reading,
+      backgroundWakeup:!!snapshot.wakeup,
       generationId: gen.id,
       conversationId: gen.conversationId,
       agentId: gen.agentId ?? '',

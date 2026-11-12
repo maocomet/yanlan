@@ -805,7 +805,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tools.push(WAKEUP_DECIDE,...await artifacts.declarations(agentId));
       return tools.filter(tool => (tool.name.startsWith('artifact_')||settings.tools[tool.name] !== false) && tool.name !== 'breath_search');
     };
-    const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=!!(await toolbox.setting()).selection;if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;return toolboxPlan(all,modes,search);};
+    const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=await toolbox.available();if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;if(!search)for(const t of all)if(t.name.startsWith('artifact_'))modes[t.name]=false;return toolboxPlan(all,modes,search);};
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
       const connection=await new ProviderConnectionRepository(opts.db!).findById(selection.connection_id);
       if(!connection||connection.enabled!==1||!registry)throw new AppError('validation_error',{message:'工具搜索模型连接不可用'});

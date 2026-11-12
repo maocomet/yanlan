@@ -221,3 +221,6 @@ body[data-mode="live"] .composer-note {
 .file-attachment > span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%}
 .file-attachment small{display:block;line-height:1.4}
 .file-attachment:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+
+/* Empty status must not become a third flex item beside the aligned switches. */
+.permission-row .resource-name [role="status"]:empty { display: none; }
