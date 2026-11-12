@@ -1,12 +1,12 @@
 # 文件创造 V1：实现与验收
 
-本轮仅代码、隔离验收和独立 PR；**未上线、未修改正式数据库、未重启正式服务、未构建或重签 APK，未调用真实收费模型。**
+开发交付阶段仅代码、隔离验收和独立 PR。用户随后明确授权发布，2026-11-12 已正式上线；实际版本、迁移、恢复和发布过程见 [生产发布记录](production-release-20261112.md)。未构建或重签 APK，未主动调用收费模型验收。
 
 ## 基线与范围
 
 - 以最新有效功能分支 `codex/yanlan-cc-image-transport-30mib-20261107` 的 `99e32b0f15fddd2d0a4ecd448083550e840cbe83` 为基线；它包含生产后端/自有 Worker `fe28e6d682874964936badb8be12955f5fdd7c4e` 及此前记忆 v2、性能、书房、Skill、唤醒、轮换和 Android 成果。
 - PR #23 只有任务文档，单独拣取为 `b365bb4`；没有合并旧 `dev`。`dev` 仍为 `a383eb9`。PR #10–#22 是已有层叠审计/功能/发布链，本轮保留原 PR、分支和 tag，不处理合并整理。
-- 复核时正式后端与 Worker 均 active、SHA 仍为 `fe28e6d…`；纸页前端 active、SHA 仍为 `3ba46063d7dc36bba1c2a77b0329074acdd40eb1`。生产 journal 为 41 条至 0040；本轮 0041 只在新建测试库执行。
+- 开发阶段复核时正式后端与 Worker 均 active、SHA 仍为 `fe28e6d…`；纸页前端 active、SHA 仍为 `3ba46063d7dc36bba1c2a77b0329074acdd40eb1`。生产 journal 为 41 条至 0040；本轮 0041 只在新建测试库执行。
 - 实现分支：`codex/yanlan-artifact-creation-v1`。主要实现提交：`893b3ca`（后端/迁移）和 `4b85b90`（共用 UI/原生缓存策略）；后续收尾提交及最终校验 SHA 以 PR 为准。
 
 ## 功能与边界
@@ -55,13 +55,13 @@
 
 0041 仅新增 `artifact_grant_v1`、`artifact_draft_v1`、`artifact_chunk_v1`、索引/约束与继承既有附件 writer 的权限；不重写原聊天、记忆、Skill、Epoch、Session 或文件数据。实际应用角色授权已在新库演练，避免只给 migration admin 授权的问题。
 
-本轮没有正式迁移或发布。后续需单独授权：生产一致性备份及真实隔离恢复、应用角色验证、安装独立 non-root renderer 与中文字体、审核 systemd/socket 目录权限、实际隔离验收、空闲边界部署和真机验收。当前主机未全局安装 CJK 字体；测试字体与 native 依赖只在本轮独立目录，未改系统包。
+开发交付时没有正式迁移或发布；其后的独立授权与实际执行见生产发布记录。以下为开发时列出的门禁：生产一致性备份及真实隔离恢复、应用角色验证、安装独立 non-root renderer 与中文字体、审核 systemd/socket 目录权限、实际隔离验收、空闲边界部署和真机验收。当前主机未全局安装 CJK 字体；测试字体与 native 依赖只在本轮独立目录，未改系统包。
 
 回退采用授权关闭与兼容代码回退：保持新表、成品、输出链接及全部新增聊天；先用新版回收器处理未完成草稿/孤儿配额，再退回包含所有原有功能的基线。严禁 DROP 新表、恢复旧生产库覆盖新记录，或删除原生 Claude Session。PDF 服务的安装/启停也须另行审批。
 
 ## 人工验收及仍未验证
 
-本 PR 尚未部署，所以现有正式网站不会出现新入口。可以先查看截图及下载 [单页 PDF](samples/single-page-chinese.pdf)、[双页 PDF](samples/designed-chinese.pdf)、[Markdown](samples/chinese.md)、[TXT](samples/chinese.txt)。
+PWA 已正式发布，可按生产发布记录验收；已安装 APK 本地 UI 未随之重新打包。也可以查看截图及下载 [单页 PDF](samples/single-page-chinese.pdf)、[双页 PDF](samples/designed-chinese.pdf)、[Markdown](samples/chinese.md)、[TXT](samples/chinese.txt)。
 
 在后续获准的测试/发布环境中：
 
@@ -70,6 +70,6 @@
 3. 测试撤销开关后旧 Generation/旧 Session 不能继续写文件，已生成文件仍可下载；仅文字回复失败时也能看到成品。
 4. Android/PWA 真机核对鉴权下载、系统保存/分享、长文件名、离线缓存、重连。未在手机实际完成，不将浏览器模拟当作通过。
 
-真实 Provider 自主调用、真机下载/分享、生产 systemd 模板激活尚未验收。自动化不消费模型额度，也不保证模型每次都选择正确工具。V2 预览、HTML/PPTX/DOCX、在线编辑和文件中心均未实现。
+正式 systemd 隔离单元和中文单双页已验证；真实 Provider 自主调用、真机下载/分享尚待用户验收。自动化不消费模型额度，也不保证模型每次都选择正确工具。V2 预览、HTML/PPTX/DOCX、在线编辑和文件中心均未实现。
 
 补充兼容性：允许标准 UTF-8 meta 与无交互的语义排版标签；meta refresh 等导航仍拒绝。原生 Claude Session 可能保留模型自己产生的工具参数，本轮不读取或篡改其 JSONL；这里的源文脱敏指 Yanlan 的工具审计、SSE、工具结果与诊断日志，不承诺清除 CLI 自己的上下文。

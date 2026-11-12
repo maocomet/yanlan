@@ -1,16 +1,16 @@
 # 文件创造 V1：独立 PDF 运行单元
 
-**这里是待审批的运行资料，不会被后端自动安装或启动。** 后端没有 sudo、容器管理或任意执行模型代码的能力。未配置 `YANLAN_ARTIFACT_PDF_SOCKET` 时，PDF 明确不可用；MD/TXT 不依赖此服务。
+**这里是运行资料与示例，不会被后端自动安装或启动。** 2026-11-12 已在用户单独授权后受控安装，实际状态见 [发布记录](../../reports/artifact-creation-v1-20261111/production-release-20261112.md)。 后端没有 sudo、容器管理或任意执行模型代码的能力。未配置 `YANLAN_ARTIFACT_PDF_SOCKET` 时，PDF 明确不可用；MD/TXT 不依赖此服务。
 
 渲染器使用 WeasyPrint 70.0（无 JavaScript 引擎），仅接受受限 HTML/CSS/内联 SVG。Node 校验和 Python 入口分别拒绝脚本、外部/本地资源；引擎 URL fetcher 也始终拒绝资源。HTML 不会作为公开静态文件或聊天预览返回。
 
 ## 上线前单独门禁
 
-1. 确认生产空闲边界、数据库及附件备份与实际恢复；应用 0041，并用实际应用角色验证权限。本任务未执行生产迁移。
+1. 确认生产空闲边界、数据库及附件备份与实际恢复；应用 0041，并用实际应用角色验证权限。实际 0041 发布验证见上述记录。
 2. 独立、无登录用途的 `yanlan-pdf` 用户与组；空的、root 管理的 RootDirectory，只挂载公开运行库、锁定的 Python 依赖和已核验的 Noto CJK 字体。禁止挂载项目数据、home、模型/代理凭据、PostgreSQL 目录、Docker Socket 或整套 `/etc`。
 3. `requirements.lock` 是 CPython 3.12 / Linux x86_64 的带哈希锁定文件。其他平台需重新解析、审计及验收，不能去掉哈希后声称等价。`test-requirements.lock` 仅是验收解析器，不进入生产。
 4. `yanlan-pdf.service.example`、`.socket.example` 和 `.tmpfiles.example` 必须替换占位应用用户/组后审核；先配置私有 socket 目录归属，再启用 socket。不要给后端根目录、root secrets 目录或服务配置额外读权限。
-5. 必须实际验证 non-root、NoNewPrivileges、空 capabilities、无网络出口、受限根目录及资源限制。生产 systemd 模板尚未安装/运行；本轮使用等效且包含 PID/网络/挂载隔离的真实 bubblewrap 测试沙箱。不能把模板文件的存在当成生产隔离通过。
+5. 必须实际验证 non-root、NoNewPrivileges、空 capabilities、无网络出口、受限根目录及资源限制。开发阶段使用等效且包含 PID/网络/挂载隔离的真实 bubblewrap 测试沙箱；后续正式 systemd 验证见发布记录。不能把模板文件的存在当成生产隔离通过。
 6. 健康接口只有在隔离检查、中文字体与 WeasyPrint/native 依赖加载成功后才可用。正式配置前需要再次生成并解析单/多页中文 SVG 样例。失败则保持 PDF 不可用，禁止 `--no-sandbox` 或让后端直接渲染 HTML。
 7. 只将私有 Unix Socket 路径交给后端；无新公网端口或 DNS。文件创造组仍逐伙伴默认关闭，启用组不会授予 Bash/Write/Edit 或 Claude 原生文件权限。
 
