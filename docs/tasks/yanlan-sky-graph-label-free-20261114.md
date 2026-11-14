@@ -2,7 +2,7 @@
 
 **日期**：2026-11-14  
 **来源**：用户评审 PR #30 的 390px 原型截图后明确提出「星图不需要显示标题，单独记忆卡片再点击显示就好」。  
-**状态**：仅授权在 \`antigravity/yanlan-sky-graph-prototype\` 分支继续完善**独立原型**；不合并、不部署、不改正式 UI/后端、不使用私人记忆数据。
+**状态**：仅授权在 `antigravity/yanlan-sky-graph-prototype` 分支继续完善**独立原型**；不合并、不部署、不改正式 UI/后端、不使用私人记忆数据。
 
 ## 一、已确定的交互
 
@@ -19,13 +19,13 @@
 
 ## 二、修改位置 / 实施范围
 
-只修改原型目录 \`reports/sky-graph-ui-prototype-20261113/\` 中必要文件，重点：
-1. \`demo/graph.js\`：当前 \`drawLabels(screen, active, near, r)\` 会在 selected / hover / focused / matches / <=26 个可见节点时绘出 \`n.title\`。将其**视觉渲染调用彻底关闭或移除**，确认 \`draw()\` 不在任何路径绘制节点标题；同时保留节点点击命中、关系高亮、搜索匹配、键盘与播报。
-2. \`demo/sky-graph-standalone.html\`：这个手机直接打开的单文件 HTML 内嵌同样的绘制逻辑，必须**与模块版同步修改**，防止下载后的手机预览仍显示标题。
-3. \`demo/browser.test.mjs\`：补充真实浏览器自动化检查 / canvas spy（可选择稳定的画布拦截验证办法），覆盖空闲、hover、焦点、选中、搜索、放大、25/100/300 点，并用截图证明画布无记忆标题，同时卡片仍显示完整标题；不要把画布控件、图例、卡片正文误认为节点标题。
-4. 更新 \`README.md\`、\`acceptance-report.md\`、相应 \`screenshots/\`（至少 \`sky-390.png\`、\`sky-390-highlight.png\`、\`sky-390-card.png\`，如有其他尺寸旧截图也应更新，避免证据不一致）。检查单文件和模块版功能一致。
+只修改原型目录 `reports/sky-graph-ui-prototype-20261113/` 中必要文件，重点：
+1. `demo/graph.js`：当前 `drawLabels(screen, active, near, r)` 会在 selected / hover / focused / matches / <=26 个可见节点时绘出 `n.title`。将其**视觉渲染调用彻底关闭或移除**，确认 `draw()` 不在任何路径绘制节点标题；同时保留节点点击命中、关系高亮、搜索匹配、键盘与播报。
+2. `demo/sky-graph-standalone.html`：这个手机直接打开的单文件 HTML 内嵌同样的绘制逻辑，必须**与模块版同步修改**，防止下载后的手机预览仍显示标题。
+3. `demo/browser.test.mjs`：补充真实浏览器自动化检查 / canvas spy（可选择稳定的画布拦截验证办法），覆盖空闲、hover、焦点、选中、搜索、放大、25/100/300 点，并用截图证明画布无记忆标题，同时卡片仍显示完整标题；不要把画布控件、图例、卡片正文误认为节点标题。
+4. 更新 `README.md`、`acceptance-report.md`、相应 `screenshots/`（至少 `sky-390.png`、`sky-390-highlight.png`、`sky-390-card.png`，如有其他尺寸旧截图也应更新，避免证据不一致）。检查单文件和模块版功能一致。
 
-不要改 \`ui/memory-scene.js\` / \`ui/diary/memory.css\` / \`ui/memory-layout.js\`，也不要动 stars / sea / lake、召回 BM25/Embedding/RRF、小模型审核、数据库、接口、权限、功能模型设置、生产 VPS / Android。无需创建新的原型或另起 PR，**继续更新原 Draft PR #30**。
+不要改 `ui/memory-scene.js` / `ui/diary/memory.css` / `ui/memory-layout.js`，也不要动 stars / sea / lake、召回 BM25/Embedding/RRF、小模型审核、数据库、接口、权限、功能模型设置、生产 VPS / Android。无需创建新的原型或另起 PR，**继续更新原 Draft PR #30**。
 
 ## 三、完成条件
 
