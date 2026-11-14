@@ -35,6 +35,13 @@ jobs:
       - run: npm run typecheck && npm run build
       - run: npx eslint src/memory-retrieval/reviewer/budget.ts src/memory-retrieval/reviewer/core.ts src/memory-retrieval/reviewer/service.ts tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts
       - run: node --check ui/diary/resources.js && node --check ui/diary/recall-panels.js
+      - name: Initialize and verify disposable database migrations
+        run: |
+          node --input-type=module <<'JS'
+          import {runMigrations} from './dist/scripts/migrate.js';
+          await runMigrations(process.env.TEST_DATABASE_URL);
+          await runMigrations(process.env.TEST_DATABASE_URL);
+          JS
       - run: npx vitest run --retry=0 tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser/recall-reviewer.browser.mjs
