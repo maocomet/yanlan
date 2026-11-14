@@ -19,14 +19,14 @@ jobs:
         env:
           POSTGRES_USER: fixture
           POSTGRES_PASSWORD: fixture-only
-          POSTGRES_DB: yanlan_recall_scoring_test
+          POSTGRES_DB: yanlan_memory_sky_joint_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U fixture -d yanlan_recall_scoring_test"
+          --health-cmd "pg_isready -U fixture -d yanlan_memory_sky_joint_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      TEST_DATABASE_NAME: yanlan_recall_scoring_test
-      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_recall_scoring_test
+      TEST_DATABASE_NAME: yanlan_memory_sky_joint_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_memory_sky_joint_test
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
