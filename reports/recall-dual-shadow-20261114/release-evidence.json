@@ -22,7 +22,11 @@
   "archived_old_configs": 1,
   "new_shadow_runs": 0,
   "unvalidated_foreign_keys": 0,
-  "executed_ci": [43588304347, 43588304349, 43588304438],
+  "executed_ci": [
+    43588304347,
+    43588304349,
+    43588304438
+  ],
   "superseded_duplicate_cancelled_ci": 43588300349,
   "business_test_files": 29,
   "business_tests": 410,
@@ -38,5 +42,7 @@
   "private_compare_unauthenticated_401": true,
   "real_model_calls": 0,
   "physical_phone_tested": false,
-  "apk_rebuilt": false
+  "apk_rebuilt": false,
+  "real_model_call_scope": "tests_and_new_shadow_requests_initiated_by_this_release",
+  "final_runtime_ui_screenshots_refreshed": true
 }
