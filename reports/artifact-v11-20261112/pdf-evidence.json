@@ -1,0 +1,62 @@
+{
+  "samples": [
+    {
+      "sample": "safe-css-0.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "ef618934c9f9498395da0a4a863ef8fafe79fdd26be766b5febcec1046e98702"
+    },
+    {
+      "sample": "safe-css-1.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "b5f1fb7bdf69223ff769aa0a8efe7e60a8d61f6b393187249d418b7326ec19c9"
+    },
+    {
+      "sample": "safe-css-2.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "a30165c6587b37ce0e2196f5ff282793112ac06dfaa4e3965921922c84ed82a4"
+    },
+    {
+      "sample": "safe-css-3.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "bbc49adbcd24eca494c0169daa9076c45eeb91f903559e1c415e5307a9c17a50"
+    },
+    {
+      "sample": "safe-css-4.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "458d6531800c52a0193546a3a6b4a312f04a91d56f836344a49c24a9280c1dcf"
+    },
+    {
+      "sample": "safe-css-5.pdf",
+      "pages": 2,
+      "chinese_text": true,
+      "red_fill_verified": false,
+      "sha256": "d1d4cfd01e91778f6ef83a9509b8c51d07ca3182b49005cb1b8477a6be1d35ce"
+    },
+    {
+      "sample": "safe-css-6.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": false,
+      "sha256": "821704a9661f8b8761907b422196d49ecdfc294847d4ab1d850269f97a768203"
+    },
+    {
+      "sample": "safe-css-7.pdf",
+      "pages": 1,
+      "chinese_text": true,
+      "red_fill_verified": true,
+      "sha256": "575b9f50b0faa6cfb7ee22114c33ae2eb93324f5ddca0e25967c7f5c5b771f3d"
+    }
+  ],
+  "independent_renderer_rejections": 19,
+  "non_sandbox_launch_rejected": true
+}

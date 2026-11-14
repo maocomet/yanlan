@@ -1,0 +1,32 @@
+{
+  "checks": [
+    "save model does not send data",
+    "probe requires explicit confirmation",
+    "one fictional capability probe uses real authenticated backend",
+    "provider switch clears incompatible model and dimensions",
+    "unsaved provider cannot probe previous selection",
+    "new provider requires explicit model ID",
+    "new provider saves unverified selection without HTTP",
+    "model CAS conflict restores server provider, model and dimensions",
+    "HTTP save failure restores entire confirmed model tuple",
+    "restored changed configuration requires its own explicit verification",
+    "all five function model groups remain",
+    "missing vector capability is an accurate fallback",
+    "consent edits do not reach generic switch autosave",
+    "index and query consent remain independent",
+    "real database stores shadow only",
+    "unauthorized private settings are rejected",
+    "CAS failure restores last server mode",
+    "active hybrid mode persists with independently enabled query consent",
+    "real settings disclose four recall and independent ALWAYS allowance",
+    "active without vector storage honestly reports keyword fallback",
+    "no horizontal overflow 360",
+    "no horizontal overflow 390",
+    "no horizontal overflow 430",
+    "no horizontal overflow 1024",
+    "offline error does not claim save success"
+  ],
+  "embedding": "mock only",
+  "database": "isolated real PostgreSQL",
+  "phone": "not tested"
+}

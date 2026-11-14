@@ -1,0 +1,112 @@
+{
+  "headSha": "b39e216519feb4c5cdaf518b2314fcbf8cf7c918",
+  "conclusion": "success",
+  "status": "completed",
+  "url": "https://github.com/maocomet/yanlan/actions/runs/43167103965",
+  "checks": [
+    {
+      "name": "Set up job",
+      "conclusion": "success"
+    },
+    {
+      "name": "Initialize containers",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/setup-node@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/setup-python@v5",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run npm ci --ignore-scripts",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run npm run typecheck && npm run lint && npm run build && npm run build:scripts",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run python3 -B ops/artifacts/test-isolation.py && python3 -B ops/artifacts/test-render-boundary.py",
+      "conclusion": "success"
+    },
+    {
+      "name": "Public renderer dependencies in ephemeral runner only",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run python3 -m pip install --require-hashes --only-binary=:all: --target .artifact-runtime/test-site-packages -r ops/artifacts/test-requirements.lock",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run npx playwright install --with-deps chromium",
+      "conclusion": "success"
+    },
+    {
+      "name": "Migrate fresh fixture database only",
+      "conclusion": "success"
+    },
+    {
+      "name": "Actual sandbox, DB, API, Claude Bridge, recovery and phone browser",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run python3 ops/artifacts/verify-samples.py",
+      "conclusion": "success"
+    },
+    {
+      "name": "Compatibility, permissions, actual dump and isolated restore",
+      "conclusion": "success"
+    },
+    {
+      "name": "Existing chat, tools, MCP, CC attachments and session contracts",
+      "conclusion": "success"
+    },
+    {
+      "name": "Shared Android resources and download contracts, no APK or signing",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/setup-java@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Pure JVM native download and cache policy, no APK build",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run npm audit --omit=dev --audit-level=high",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/setup-java@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/setup-python@v5",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/setup-node@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Stop containers",
+      "conclusion": "success"
+    },
+    {
+      "name": "Complete job",
+      "conclusion": "success"
+    }
+  ]
+}

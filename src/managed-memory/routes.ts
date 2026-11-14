@@ -25,6 +25,8 @@ export function registerManagedMemoryRoutes(
       ),
     };
   });
+  app.get(base+'/memories/page',async(req,reply)=>{await authorize(req,reply);return service.listPage(params(req.params).agentId,String((req.query as {after?:string}).after??''));});
+  app.get(base+'/memory-relations/page',async(req,reply)=>{await authorize(req,reply);return service.relationsPage(params(req.params).agentId,String((req.query as {after?:string}).after??''));});
   app.get(base + "/memories", async (req,reply) => {
     await authorize(req,reply);
     const id = params(req.params).agentId;

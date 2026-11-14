@@ -10,10 +10,11 @@ import {ulid} from '../types/ulid.js';
 import {estimateTokens} from '../context/truncation.js';
 import {embed,validateVector,EmbeddingError,type EmbeddingSelection} from './embedding.js';
 import {digest,projection,fuse} from './projection.js';
-export type Purpose='embedding'|'inspector';
+export type Purpose='embedding'|'inspector'|'reviewer';
 type Consent={allowed:boolean;fingerprint:string|null};
-export interface RetrievalConfig extends Record<string,unknown> {agent_id:string;version:number;mode:'off'|'shadow'|'active';consents:Record<string,Consent>;daily_tokens:number;daily_requests:number}
-interface ModelRow extends Record<string,unknown>{purpose:Purpose;selection:EmbeddingSelection|null;version:number;verified_fingerprint:string|null;verified_dimensions:number|null}
+function reviewerTextOutput(modalities:unknown){return !Array.isArray(modalities)||modalities.length===0||modalities.includes('text');}
+export interface RetrievalConfig extends Record<string,unknown> {agent_id:string;version:number;mode:'off'|'shadow'|'active';embedding_enabled?:boolean;consents:Record<string,Consent>;daily_tokens:number;daily_requests:number}
+export interface ModelRow extends Record<string,unknown>{purpose:Purpose;selection:EmbeddingSelection|null;version:number;verified_fingerprint:string|null;verified_dimensions:number|null}
 export function fail(message:string):never{throw new AppError('validation_error',{message,userMessage:message});}
 const conflict=()=>{throw new AppError('version_conflict',{message:'设置已变化，请重新读取后保存',userMessage:'设置已变化，请重新读取后保存'});};
 export class MemoryRetrievalService{
@@ -24,22 +25,26 @@ export class MemoryRetrievalService{
  async resolved(purpose:Purpose='embedding',db:DbClient=this.db){
   const model=await this.model(purpose,db);if(!model.selection)return null;
   const connection=await new ProviderConnectionRepository(db).findById(model.selection.connection_id);
-  if(purpose==='inspector'&&(await new ProviderModelRepository(db).findByConnectionAndModel(model.selection.connection_id,model.selection.model))?.available!==1)return null;
+  const selectedModel=purpose!=='embedding'?await new ProviderModelRepository(db).findByConnectionAndModel(model.selection.connection_id,model.selection.model):null;
+  if(purpose!=='embedding'&&selectedModel?.available!==1)return null;
+  if(purpose==='reviewer'&&!reviewerTextOutput(selectedModel?.outputModalities))return null;
   if(!connection||connection.enabled!==1||purpose==='embedding'&&connection.provider!=='openai-compatible')return null;
+  if(purpose==='reviewer'&&!['openai-compatible','openrouter','glm','deepseek'].includes(connection.provider))return null;
   let base:string;try{base=normalizeProviderBaseUrl(connection.provider,connection.baseUrl);}catch{return null;}
-  const fingerprint=digest({selection:model.selection,base,provider:connection.provider,key_ref:connection.keyRef});
+  const fingerprint=digest({selection:model.selection,base,provider:connection.provider,key_ref:connection.keyRef,...(purpose==='reviewer'?{key_digest:digest(connection.apiKeyCiphertext??''),model_metadata:{contextLength:selectedModel?.contextLength,supportedParameters:selectedModel?.supportedParameters,inputModalities:selectedModel?.inputModalities,outputModalities:selectedModel?.outputModalities,pricing:selectedModel?.pricing,supportsStreaming:selectedModel?.supportsStreaming,outputCaps:Object.fromEntries(Object.entries((selectedModel?.rawMetadata??{}) as Record<string,unknown>).filter(([k])=>['max_output_tokens','max_completion_tokens','top_provider'].includes(k)))}}:{})});
   return{model,connection,base,fingerprint,verified:model.verified_fingerprint===fingerprint};
  }
  async modelsView(){
-  const connections=await Promise.all((await new ProviderConnectionRepository(this.db).listEnabled()).filter(c=>['openai-compatible','openrouter','glm','deepseek'].includes(c.provider)).map(async c=>({id:c.id,name:c.name,embedding_adapter:c.provider==='openai-compatible',provider:c.provider,models:(await new ProviderModelRepository(this.db).listAvailableByConnectionId(c.id)).map(m=>({id:m.modelId,name:m.displayName??m.modelId}))})));
-  const views=await Promise.all((['embedding','inspector'] as const).map(async purpose=>{const m=await this.model(purpose),r=await this.resolved(purpose);return{purpose,selection:m.selection,version:m.version,status:!m.selection?'unconfigured':!r?'connection_unavailable':r.verified?'verified':'unverified',dimensions:r?.verified?m.verified_dimensions:null,fingerprint:r?.fingerprint??null};}));
-  return{models:views,connections,inspector_runtime_enabled:true};
+  const connections=await Promise.all((await new ProviderConnectionRepository(this.db).listEnabled()).filter(c=>['openai-compatible','openrouter','glm','deepseek'].includes(c.provider)).map(async c=>({id:c.id,name:c.name,embedding_adapter:c.provider==='openai-compatible',provider:c.provider,models:(await new ProviderModelRepository(this.db).listAvailableByConnectionId(c.id)).map(m=>({id:m.modelId,name:m.displayName??m.modelId,reviewer_compatible:reviewerTextOutput(m.outputModalities)}))})));
+  const views=await Promise.all((['embedding','inspector','reviewer'] as const).map(async purpose=>{const m=await this.model(purpose),r=await this.resolved(purpose);return{purpose,selection:m.selection,version:m.version,status:!m.selection?'unconfigured':!r?'connection_unavailable':r.verified?'verified':'unverified',dimensions:r?.verified?m.verified_dimensions:null,fingerprint:r?.fingerprint??null};}));
+  return{models:views,connections,inspector_runtime_enabled:true,reviewer_runtime_enabled:true};
  }
  async saveModel(purpose:Purpose,selection:EmbeddingSelection|null,version:number){
   if(!Number.isInteger(version)||version<0||selection===undefined||selection!==null&&(!selection||Array.isArray(selection)))fail('模型配置无效');
   if(selection){
    if(typeof selection.connection_id!=='string'||!selection.connection_id||selection.connection_id.length>100||typeof selection.model!=='string'||!selection.model.trim()||selection.model.length>200||Object.keys(selection).some(k=>!['connection_id','model','dimensions'].includes(k))||selection.dimensions!==undefined&&(!Number.isInteger(selection.dimensions)||selection.dimensions<1||selection.dimensions>16000))fail('请填写实际模型 ID 与有效维度');
-   const c=await new ProviderConnectionRepository(this.db).findById(selection.connection_id);if(purpose==='inspector'&&!(await new ProviderModelRepository(this.db).findByConnectionAndModel(selection.connection_id,selection.model))?.available)fail('请选择连接中现有的聊天模型');
+   const c=await new ProviderConnectionRepository(this.db).findById(selection.connection_id);if(purpose!=='embedding'&&!(await new ProviderModelRepository(this.db).findByConnectionAndModel(selection.connection_id,selection.model))?.available)fail('请选择连接中现有的聊天模型');
+   if(purpose==='reviewer'&&!reviewerTextOutput((await new ProviderModelRepository(this.db).findByConnectionAndModel(selection.connection_id,selection.model))?.outputModalities))fail('请选择能够输出文本的审核模型');
    if(!c||c.enabled!==1||purpose==='embedding'&&c.provider!=='openai-compatible'||!['openai-compatible','openrouter','glm','deepseek'].includes(c.provider))fail('此连接尚无对应能力适配，请选择兼容连接');
    try{normalizeProviderBaseUrl(c.provider,c.baseUrl);}catch{fail('连接地址无效');}
   }
@@ -56,7 +61,7 @@ export class MemoryRetrievalService{
   await this.db.execute(sql`UPDATE memory_function_model_v2 SET verified_fingerprint=${r.fingerprint},verified_dimensions=${out.vector.length},verified_at=now() WHERE purpose='embedding' AND version=${r.model.version}`);
   return this.modelsView();
  }
- async config(agent:string,db:DbClient=this.db):Promise<RetrievalConfig>{return(await db.execute<RetrievalConfig>(sql`SELECT * FROM memory_retrieval_config_v2 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,version:0,mode:'off',consents:{},daily_tokens:100000,daily_requests:100};}
+ async config(agent:string,db:DbClient=this.db):Promise<RetrievalConfig>{return(await db.execute<RetrievalConfig>(sql`SELECT * FROM memory_retrieval_config_v2 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,version:0,mode:'off',embedding_enabled:false,consents:{},daily_tokens:100000,daily_requests:100};}
  async vectorAvailable(){try{return(await this.db.execute(sql`SELECT 1 FROM pg_extension WHERE extname='vector' AND extnamespace='public'::regnamespace AND (SELECT count(*)=2 FROM pg_trigger WHERE tgname IN ('memory_vector_memory_v2','memory_vector_append_v2') AND tgenabled='O' AND tgrelid IN ('managed_memory'::regclass,'memory_append_v03'::regclass)) AND to_regclass('public.memory_embedding_value_v2') IS NOT NULL AND has_table_privilege(current_user,'public.memory_embedding_value_v2','SELECT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','INSERT') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','UPDATE') AND has_table_privilege(current_user,'public.memory_embedding_value_v2','DELETE')`)).rows.length>0;}catch{return false;}}
  async view(agent:string){
   await this.assertAgent(agent);const c=await this.config(agent),r=await this.resolved();
@@ -65,19 +70,19 @@ export class MemoryRetrievalService{
   const jobs=(await this.db.execute(sql`SELECT status,count(*)::int AS n FROM memory_embedding_job_v2 WHERE agent_id=${agent} GROUP BY status`)).rows;
   const automatic=(await this.db.execute(sql`SELECT id AS generation_id,created_at,runtime_snapshot->'memory_recall'->'retrieval' AS metrics FROM generation WHERE agent_id=${agent} AND runtime_snapshot->'memory_recall'->'retrieval' IS NOT NULL ORDER BY created_at DESC LIMIT 5`)).rows;
   const recent=(await this.db.execute(sql`SELECT status,metrics,created_at FROM memory_shadow_run_v2 WHERE agent_id=${agent} ORDER BY created_at DESC LIMIT 5`)).rows;
-  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:true,inspector_runtime_enabled:true};
+  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:false,formal_mode:'classic',legacy_mode_retired:true,inspector_runtime_enabled:true,reviewer_runtime_enabled:true};
  }
  async save(agent:string,input:{version:number;mode:string;consents:Record<string,boolean>;daily_tokens:number;daily_requests:number}){
-  if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||!['off','shadow','active'].includes(input.mode)||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('检索配置无效；请选择关闭、影子或自动混合召回');
+  if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||input.mode!=='off'||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('旧混合模式已退役；正式召回为经典关键词，Embedding 授权独立管理');
   await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} AND status='active' FOR UPDATE`);await this.assertAgent(agent,db);const old=await this.config(agent,db);if(old.version!==input.version)conflict();
    const consents:Record<string,Consent>={};for(const scope of ['index','query','inspector']){const r=await this.resolved(scope==='inspector'?'inspector':'embedding',db);if(input.consents[scope]&&!r)fail('请先选择此范围的功能模型');consents[scope]={allowed:input.consents[scope]===true,fingerprint:r?.fingerprint??null};}
-   await db.execute(sql`INSERT INTO memory_retrieval_config_v2(agent_id,mode,consents,daily_tokens,daily_requests) VALUES(${agent},${input.mode},${JSON.stringify(consents)}::jsonb,${input.daily_tokens},${input.daily_requests}) ON CONFLICT(agent_id) DO UPDATE SET version=memory_retrieval_config_v2.version+1,mode=excluded.mode,consents=excluded.consents,daily_tokens=excluded.daily_tokens,daily_requests=excluded.daily_requests,updated_at=now()`);
-   if(input.mode==='off'||!consents.index!.allowed)await db.execute(sql`UPDATE memory_embedding_job_v2 SET status='cancelled',lease_token=NULL WHERE agent_id=${agent} AND status IN ('queued','running')`);
-   if(input.mode==='off'||!consents.query!.allowed)await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='skipped',lease_token=NULL,metrics='{"reason":"consent_revoked"}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
+   await db.execute(sql`INSERT INTO memory_retrieval_config_v2(agent_id,mode,consents,daily_tokens,daily_requests,embedding_enabled) VALUES(${agent},${input.mode},${JSON.stringify(consents)}::jsonb,${input.daily_tokens},${input.daily_requests},true) ON CONFLICT(agent_id) DO UPDATE SET version=memory_retrieval_config_v2.version+1,mode=excluded.mode,embedding_enabled=true,consents=excluded.consents,daily_tokens=excluded.daily_tokens,daily_requests=excluded.daily_requests,updated_at=now()`);
+   if(!consents.index!.allowed)await db.execute(sql`UPDATE memory_embedding_job_v2 SET status='cancelled',lease_token=NULL WHERE agent_id=${agent} AND status IN ('queued','running')`);
+   if(!consents.query!.allowed)await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='skipped',lease_token=NULL,metrics='{"reason":"consent_revoked"}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
   });return this.view(agent);
  }
- async permitted(agent:string,scope:'index'|'query',db:DbClient=this.db){const c=await this.config(agent,db),r=await this.resolved('embedding',db);const s=c.consents[scope];if(!['shadow','active'].includes(c.mode)||!s?.allowed||!r?.verified||s.fingerprint!==r.fingerprint||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;await this.assertAgent(agent,db);return{c,r};}
+ async permitted(agent:string,scope:'index'|'query',db:DbClient=this.db){const c=await this.config(agent,db),r=await this.resolved('embedding',db);const s=c.consents[scope];if(c.embedding_enabled!==true||!s?.allowed||!r?.verified||s.fingerprint!==r.fingerprint||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;await this.assertAgent(agent,db);return{c,r};}
  async reindex(agent:string,cursor=''){
   if(cursor.length>100)fail('分页标识无效');if(!await this.permitted(agent,'index'))fail('请先验证模型并单独允许索引外发');
   const rows=(await this.db.execute<{id:string}>(sql`SELECT id FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND fixed_slot IS NULL AND NOT(section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND deleted_at IS NULL AND lifecycle_state='active' AND id>${cursor} ORDER BY id LIMIT 21`)).rows;
@@ -88,7 +93,7 @@ export class MemoryRetrievalService{
  async reserve(agent:string,tokens:number,scope:'index'|'query',token=ulid()){
   return this.db.transaction(async db=>{await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);const p=await this.permitted(agent,scope,db);if(!p)return false;
    await db.execute(sql`INSERT INTO memory_embedding_usage_v2(agent_id,day) VALUES(${agent},(now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING`);
-   return(await db.execute(sql`UPDATE memory_embedding_usage_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},inflight_token=${token},inflight_until=now()+interval '30 seconds' WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND (inflight_until IS NULL OR inflight_until<now()) AND requests<${p.c.daily_requests} AND reserved_tokens+${tokens}<=${p.c.daily_tokens} RETURNING agent_id`)).rows.length>0;
+   return(await db.execute(sql`UPDATE memory_embedding_usage_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},inflight_token=${token},inflight_until=now()+interval '30 seconds' WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND (inflight_until IS NULL OR inflight_until<now()) AND requests+coalesce((SELECT requests FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<${p.c.daily_requests} AND reserved_tokens+${tokens}+coalesce((SELECT reserved_tokens FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<=${p.c.daily_tokens} RETURNING agent_id`)).rows.length>0;
   });
  }
  async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal,expected?:{version:number;fingerprint:string},beforeOutbound?:()=>Promise<void>){
@@ -109,9 +114,7 @@ export class MemoryRetrievalService{
   return{...result,fingerprint:p.r.fingerprint,configVersion:p.c.version};
   }finally{await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET inflight_token=NULL,inflight_until=NULL WHERE agent_id=${agent} AND inflight_token=${token}`);}
  }
- async enqueueShadow(id:string,db:DbClient=this.db){
-  await db.execute(sql`INSERT INTO memory_shadow_run_v2(generation_id,agent_id,status,metrics) SELECT g.id,g.agent_id,'queued',jsonb_build_object('config_version',c.version,'fingerprint',c.consents->'query'->>'fingerprint') FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_retrieval_config_v2 c ON c.agent_id=g.agent_id WHERE g.id=${id} AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.internal_task_id IS NULL AND v.deleted_at IS NULL AND c.mode='shadow' AND c.consents->'query'->>'allowed'='true' ON CONFLICT DO NOTHING`);
- }
+ async enqueueShadow(_id:string,_db:DbClient=this.db){void _id;void _db;/* Retired; V1 reviewer owns the single shadow query. */}
  async shadow(id:string,signal?:AbortSignal){
   const g=(await this.db.execute<{agent_id:string;conversation_id:string;runtime_snapshot:{memory_recall?:{items?:{id:string;policy?:string}[]};context_messages?:{isTrigger?:boolean;content:string}[]};system_prompt_snapshot:string}>(sql`SELECT agent_id,conversation_id,runtime_snapshot,system_prompt_snapshot FROM generation WHERE id=${id} AND status='completed'`)).rows[0];
   if(!g)return{reason:'generation_unavailable'};

@@ -26,7 +26,7 @@ export function frozenMemoryView(raw:unknown,systemPrompt:string) {
   // Old snapshots do not prove whether ALWAYS was initialized in THIS round. Do not invent a claim.
   if(policy==='ALWAYS'&&(snapshot.initializedThisGeneration!==true||!prompt||!systemPrompt.endsWith(prompt)))return [];
   if(policy==='RECALL'&&(!reference||!reference.includes(item.content)))return [];
-  return [{policy,title:item.title??null,section:item.section??null}];
+  return [{...(item.projectionHash?{id:item.id}:{}),policy,title:item.title??null,section:item.section??null}];
  });
  return {status:items.length?'available':snapshot.contextTruncated?'truncated':typeof snapshot.initializedThisGeneration!=='boolean'&&prompt?'unavailable':'empty',items,truncated:!!(snapshot.truncated||snapshot.contextTruncated),
   initialization_metadata_known:typeof snapshot.initializedThisGeneration==='boolean'};

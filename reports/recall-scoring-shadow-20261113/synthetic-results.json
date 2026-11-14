@@ -1,0 +1,1312 @@
+{
+  "schema": "synthetic-recall-scoring-v1",
+  "syntheticOnly": true,
+  "productionInjectionChanged": false,
+  "node": "v24.21.0",
+  "icu": "78.3",
+  "k": 4,
+  "rows": [
+    {
+      "name": "tired",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 0
+        },
+        "bm25VsCustom": {
+          "shared": 0,
+          "union": 0
+        }
+      },
+      "evidence": {
+        "scored": 0,
+        "missingE0": 0,
+        "missingE1": 0,
+        "missingN": 0
+      },
+      "elapsedMs": 33.55094600000007
+    },
+    {
+      "name": "presence",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 0
+        },
+        "bm25VsCustom": {
+          "shared": 0,
+          "union": 0
+        }
+      },
+      "evidence": {
+        "scored": 0,
+        "missingE0": 0,
+        "missingE1": 0,
+        "missingN": 0
+      },
+      "elapsedMs": 2.4229349999999386
+    },
+    {
+      "name": "weak-deployment",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "deployment"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [
+          "deployment"
+        ],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 0,
+          "union": 0
+        }
+      },
+      "evidence": {
+        "scored": 0,
+        "missingE0": 0,
+        "missingE1": 0,
+        "missingN": 0
+      },
+      "elapsedMs": 2.00960699999996
+    },
+    {
+      "name": "cake-preference",
+      "expectedRelevant": [
+        "cake"
+      ],
+      "expectedReject": [
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "cake",
+            "garden"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake",
+            "garden"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "cake",
+            "garden"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake",
+            "garden"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "cake",
+            "garden"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake",
+            "garden"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "cake",
+          "garden"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 2,
+          "union": 2
+        },
+        "bm25VsCustom": {
+          "shared": 2,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 0,
+        "missingE1": 2,
+        "missingN": 2
+      },
+      "elapsedMs": 2.7168719999999666
+    },
+    {
+      "name": "specific-agreement",
+      "expectedRelevant": [
+        "sunset"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "sunset"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "sunset",
+            "agreement"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "sunset"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "sunset",
+            "agreement"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "sunset"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "sunset"
+        ],
+        "legacyOnly": [],
+        "bm25Only": [
+          "agreement"
+        ]
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 2
+        },
+        "bm25VsCustom": {
+          "shared": 2,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 1,
+        "missingE1": 2,
+        "missingN": 2
+      },
+      "elapsedMs": 2.3488179999999375
+    },
+    {
+      "name": "ambiguous-name",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [
+            "name1",
+            "name2"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 2,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [
+            "name1",
+            "name2"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 2,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [],
+        "bm25Only": [
+          "name1",
+          "name2"
+        ]
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 2
+        },
+        "bm25VsCustom": {
+          "shared": 2,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 2,
+        "missingE1": 2,
+        "missingN": 2
+      },
+      "elapsedMs": 2.081260000000043
+    },
+    {
+      "name": "single-alias",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": null,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 0
+        },
+        "bm25VsCustom": {
+          "shared": 0,
+          "union": 0
+        }
+      },
+      "evidence": {
+        "scored": 0,
+        "missingE0": 0,
+        "missingE1": 0,
+        "missingN": 0
+      },
+      "elapsedMs": 2.4912729999999783
+    },
+    {
+      "name": "deictic",
+      "expectedRelevant": [
+        "sunset"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "sunset"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "bm25RRF": {
+          "ids": [],
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recallAt4": 0,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        },
+        "customV1": {
+          "ids": [
+            "sunset",
+            "agreement"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": []
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [],
+        "legacyOnly": [
+          "sunset"
+        ],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 0,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 0,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 2,
+        "missingE1": 1,
+        "missingN": 2
+      },
+      "elapsedMs": 2.552966999999967
+    },
+    {
+      "name": "same-place-sensitive",
+      "expectedRelevant": [],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "heavy",
+            "sunset"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 2,
+          "severeOldEventHits": 1,
+          "samePoolOrder": [
+            "heavy",
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "heavy",
+            "sunset"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 2,
+          "severeOldEventHits": 1,
+          "samePoolOrder": [
+            "heavy",
+            "sunset"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "heavy",
+            "sunset"
+          ],
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recallAt4": null,
+          "labeledRejects": 2,
+          "severeOldEventHits": 1,
+          "samePoolOrder": [
+            "heavy",
+            "sunset"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "heavy",
+          "sunset"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 2,
+          "union": 2
+        },
+        "bm25VsCustom": {
+          "shared": 2,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 0,
+        "missingE1": 2,
+        "missingN": 2
+      },
+      "elapsedMs": 1.9234470000000101
+    },
+    {
+      "name": "old-agreement",
+      "expectedRelevant": [
+        "agreement"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "agreement",
+            "sunset"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "agreement",
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "agreement",
+            "sunset"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "agreement",
+            "sunset"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "agreement",
+            "sunset"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recallAt4": 1,
+          "labeledRejects": 1,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "agreement",
+            "sunset"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "agreement",
+          "sunset"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 2,
+          "union": 2
+        },
+        "bm25VsCustom": {
+          "shared": 2,
+          "union": 2
+        }
+      },
+      "evidence": {
+        "scored": 2,
+        "missingE0": 1,
+        "missingE1": 2,
+        "missingN": 2
+      },
+      "elapsedMs": 2.3287709999999606
+    },
+    {
+      "name": "anniversary",
+      "expectedRelevant": [
+        "anniversary"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "anniversary"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "anniversary"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "anniversary"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "anniversary"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "anniversary"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "anniversary"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "anniversary"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 1,
+          "union": 1
+        }
+      },
+      "evidence": {
+        "scored": 1,
+        "missingE0": 0,
+        "missingE1": 1,
+        "missingN": 1
+      },
+      "elapsedMs": 2.4323329999999714
+    },
+    {
+      "name": "undated-preference",
+      "expectedRelevant": [
+        "undated"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "undated"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "undated"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "undated"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "undated"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "undated"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "undated"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "undated"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 1,
+          "union": 1
+        }
+      },
+      "evidence": {
+        "scored": 1,
+        "missingE0": 0,
+        "missingE1": 1,
+        "missingN": 1
+      },
+      "elapsedMs": 1.7507249999999885
+    },
+    {
+      "name": "current-event",
+      "expectedRelevant": [
+        "daily"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "daily"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "daily"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "daily"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "daily"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "daily"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "daily"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "daily"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 1,
+          "union": 1
+        }
+      },
+      "evidence": {
+        "scored": 1,
+        "missingE0": 0,
+        "missingE1": 1,
+        "missingN": 1
+      },
+      "elapsedMs": 1.9697620000000597
+    },
+    {
+      "name": "rare-mixed",
+      "expectedRelevant": [
+        "rare"
+      ],
+      "expectedReject": [
+        "cake",
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "rare"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "rare"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "rare"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "rare"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "rare"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "rare"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "rare"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 1,
+          "union": 1
+        }
+      },
+      "evidence": {
+        "scored": 1,
+        "missingE0": 0,
+        "missingE1": 1,
+        "missingN": 0
+      },
+      "elapsedMs": 1.6164149999999609
+    },
+    {
+      "name": "synonym-vector-only",
+      "expectedRelevant": [
+        "cake"
+      ],
+      "expectedReject": [
+        "garden",
+        "sunset",
+        "heavy",
+        "deployment",
+        "rare",
+        "name1",
+        "name2",
+        "agreement",
+        "anniversary",
+        "daily",
+        "undated"
+      ],
+      "metrics": {
+        "legacyRRF": {
+          "ids": [
+            "cake"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake"
+          ]
+        },
+        "bm25RRF": {
+          "ids": [
+            "cake"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake"
+          ]
+        },
+        "customV1": {
+          "ids": [
+            "cake"
+          ],
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recallAt4": 1,
+          "labeledRejects": 0,
+          "severeOldEventHits": 0,
+          "samePoolOrder": [
+            "cake"
+          ]
+        }
+      },
+      "candidatePoolDifference": {
+        "common": [
+          "cake"
+        ],
+        "legacyOnly": [],
+        "bm25Only": []
+      },
+      "top4Overlap": {
+        "legacyVsBM25": {
+          "shared": 1,
+          "union": 1
+        },
+        "bm25VsCustom": {
+          "shared": 1,
+          "union": 1
+        }
+      },
+      "evidence": {
+        "scored": 1,
+        "missingE0": 0,
+        "missingE1": 1,
+        "missingN": 1
+      },
+      "elapsedMs": 1.6261840000000802
+    }
+  ],
+  "perf": [
+    {
+      "documents": 500,
+      "unicodeCharacters": 184680,
+      "samples": [
+        {
+          "indexMs": 125.42122200000006,
+          "queryMs": 2.4718659999999772,
+          "completeShadowMs": 146.86198000000002
+        },
+        {
+          "indexMs": 120.70473100000004,
+          "queryMs": 0.7543029999999362,
+          "completeShadowMs": 114.93730800000003
+        },
+        {
+          "indexMs": 93.23279000000002,
+          "queryMs": 0.8101560000000063,
+          "completeShadowMs": 118.52388699999983
+        }
+      ]
+    },
+    {
+      "documents": 2000,
+      "unicodeCharacters": 754680,
+      "samples": [
+        {
+          "indexMs": 344.2092010000001,
+          "queryMs": 2.3889420000000428,
+          "completeShadowMs": 447.291745
+        },
+        {
+          "indexMs": 320.64819099999977,
+          "queryMs": 3.914749000000029,
+          "completeShadowMs": 413.78301899999997
+        },
+        {
+          "indexMs": 355.504183,
+          "queryMs": 2.6469529999999395,
+          "completeShadowMs": 427.5709059999999
+        }
+      ]
+    }
+  ],
+  "faultCases": [
+    {
+      "name": "disabled",
+      "status": "disabled",
+      "productionChanged": false
+    },
+    {
+      "name": "embedding_unavailable",
+      "status": "completed",
+      "candidates": 2,
+      "productionChanged": false
+    },
+    {
+      "name": "tokenizer_unavailable",
+      "status": "failed",
+      "errorCode": "shadow_unavailable",
+      "productionChanged": false
+    },
+    {
+      "name": "permission_revoked",
+      "status": "completed",
+      "candidates": 0,
+      "productionChanged": false
+    },
+    {
+      "name": "source_changed",
+      "status": "failed",
+      "errorCode": "shadow_source_changed",
+      "productionChanged": false
+    },
+    {
+      "name": "capacity",
+      "status": "failed",
+      "errorCode": "shadow_capacity",
+      "productionChanged": false
+    }
+  ],
+  "limitations": [
+    "Fake vectors, not paid semantic evaluation",
+    "Ranking is not approval: same-place and ambiguous names intentionally retain false positives",
+    "legacy mixed-query vector provenance cannot be promoted to current-query E0",
+    "No timing claims about production; cold/three-sample local in-memory measurements only"
+  ]
+}

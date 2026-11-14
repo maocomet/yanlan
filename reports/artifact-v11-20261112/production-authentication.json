@@ -1,0 +1,6 @@
+{
+  "/api/v1/agents/fictional/artifacts": 401,
+  "/api/v1/conversations/fictional/artifacts": 401,
+  "/api/v1/attachments/fictional/content": 401,
+  "versioned_live_url": "/live.js?rev=9c1c3c37d115b963227c084522a23417f9bb0a5b"
+}

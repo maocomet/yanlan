@@ -1,0 +1,25 @@
+{
+  "input": "fictional Chinese CSS sample 0",
+  "before": {
+    "child_exit": -24,
+    "signal": "SIGXCPU",
+    "user_seconds": 7.729,
+    "system_seconds": 1.111,
+    "http_status": 422,
+    "error": "pdf_render_failed"
+  },
+  "with_pinned_native_subset": {
+    "native_subset_available": true,
+    "child_exit": 0,
+    "user_seconds": 2.591,
+    "system_seconds": 0.702,
+    "http_status": 200,
+    "wall_ms": 3370
+  },
+  "cpu_limits_seconds": [
+    8,
+    10
+  ],
+  "wall_limit_seconds": 20,
+  "limits_unchanged": true
+}

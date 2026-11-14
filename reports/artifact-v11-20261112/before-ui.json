@@ -1,0 +1,30 @@
+{
+  "baseline": "c5bc934a6d5af52b1a88d168c55df9327f3b2201",
+  "harness": "exact baseline rotation.local and fileCreationRow, synthetic API delays; not a full old app session",
+  "states": [
+    {
+      "phase": "initial placeholder",
+      "rows": 3,
+      "rotation": false,
+      "artifact": null
+    },
+    {
+      "phase": "rotation resolved",
+      "rows": 3,
+      "rotation": true,
+      "artifact": null
+    },
+    {
+      "phase": "file placeholder inserted",
+      "rows": 4,
+      "rotation": true,
+      "artifact": false
+    },
+    {
+      "phase": "file resolved",
+      "rows": 4,
+      "rotation": true,
+      "artifact": true
+    }
+  ]
+}

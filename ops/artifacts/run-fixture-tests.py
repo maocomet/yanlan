@@ -42,7 +42,8 @@ try:
     if request('<style>section{break-before:page}</style>'+'<section>fictional page</section>'*32)!=422:raise RuntimeError('renderer_page_limit_failed')
     print('PASS sealed renderer independently rejects scripts, remote/local resources, oversized SVG and >30 pages',flush=True)
     env=dict(os.environ,ARTIFACT_TEST_PDF_SOCKET=str(sock))
-    cmd=['node','node_modules/vitest/vitest.mjs','run','tests/artifacts.db.test.ts','tests/artifacts-security.test.ts','--retry=0','--reporter=default','--reporter=json','--outputFile=.artifact-runtime/feature-results.json']
+    subprocess.run(['python3','ops/artifacts/verify-css-samples.py'],cwd=ROOT,env=env,check=True)
+    cmd=['node','node_modules/vitest/vitest.mjs','run','tests/artifacts.db.test.ts','tests/artifacts-security.test.ts','tests/artifacts-v11.test.ts','tests/artifact-v11.db.test.ts','--retry=0','--reporter=default','--reporter=json','--outputFile=.artifact-runtime/feature-results.json']
     result=subprocess.run(cmd,cwd=ROOT,env=env)
     raise SystemExit(result.returncode)
 finally:

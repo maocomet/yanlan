@@ -1,0 +1,9 @@
+{
+  "package": "libharfbuzz-subset0",
+  "version": "8.3.0-2build2",
+  "sha256": "acd9db760e372a931ae04d834998366fb50717e1ba590c987224b3b72b2e411d",
+  "official_index_hash_verified": true,
+  "scope": "PDF dedicated runtime; no global package installation",
+  "existing_harfbuzz_version": "8.3.0-2build2",
+  "resource_limits_unchanged": true
+}

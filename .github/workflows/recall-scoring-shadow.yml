@@ -1,0 +1,51 @@
+name: Recall scoring Stage A (isolated only)
+on:
+  push:
+    branches: [codex/yanlan-recall-bm25-shadow-v1]
+  pull_request:
+    branches: [codex/yanlan-artifact-v11-fixes]
+    paths:
+      - 'src/memory-retrieval/scoring-experiment/**'
+      - 'tests/recall-scoring*'
+      - 'tests/fixtures/recall-scoring.ts'
+      - 'scripts/evaluate-recall-scoring.ts'
+      - '.github/workflows/recall-scoring-shadow.yml'
+permissions:
+  contents: read
+concurrency:
+  group: recall-scoring-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_recall_scoring_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_recall_scoring_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_recall_scoring_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_recall_scoring_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
+      - name: Migrate disposable fixture database twice
+        run: |
+          node --input-type=module <<'JS'
+          import{runMigrations}from'./dist/scripts/migrate.js';
+          await runMigrations(process.env.TEST_DATABASE_URL);await runMigrations(process.env.TEST_DATABASE_URL);
+          JS
+      - run: npm test -- tests/recall-scoring.unit.test.ts tests/recall-scoring.db.test.ts tests/recall-dedup.test.ts tests/memory-hybrid.db.test.ts tests/memory-vector.unit.test.ts tests/cc-recall-dedup.db.test.ts --retry=0
+      - name: Synthetic evidence only (no private inputs or paid models)
+        run: node dist/scripts/evaluate-recall-scoring.js --synthetic

@@ -541,7 +541,7 @@ export class OpenRouterRuntime implements ChatRuntime {
    * - 请求注入 `tools`（来自 `req.tools`，即 snapshot.tools 冻结声明；能力门禁关闭 / 空 → 不注入，走 5.x 路径）；
    * - 每轮 `readRound` 累积 `delta.tool_calls` 分片；`finish_reason='tool_calls'` → `runToolRound`
    *   执行工具（`tool.started` → executor → `tool.completed`）→ assistant+tool 消息对追加 → 同代 re-POST；
-   * - 普通API最多12次模型响应/11批工具，超限明确tool_round_limit并保留结果；维护独立24；
+   * - 普通API最多50次模型响应/49批工具，最后一次只生成答复，超限明确tool_round_limit并保留结果；维护独立24；
    * - abort 贯通：工具执行期 signal 取消 → executor 归一化 failed + `tool_error`，本轮后**不 re-POST**，
    *   产出唯一 `generation.aborted`（6.1 已把 running 行 cancelled 同事务）。
    */
@@ -582,6 +582,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     const baseMessages = this.buildMessages(req);
     const toolsField = this.buildToolsField(req);
     let messages = baseMessages;
+    const responseLimit=req.maintenanceTask?24:req.backgroundReading||req.backgroundWakeup?12:MAX_TOOL_ROUNDS;
     let rounds = 0,toolBatches=0,executedCalls=0;
     let currentRoundRecorded=true;
     const diagnose=()=>completionDiagnostics(this.params,req.outputTokenReserve,state,rounds,toolBatches,executedCalls,ctx.usage);
@@ -591,6 +592,7 @@ export class OpenRouterRuntime implements ChatRuntime {
     try {
       for (;;) {
         const body = this.buildBody(req, true, { messages, tools: toolsField });
+        if (responseLimit===MAX_TOOL_ROUNDS && toolBatches >= MAX_TOOL_ROUNDS - 1 && toolsField) body.tool_choice = 'none';
         let res: Response;
         try {
           res = await this.postWithRetry(body, controller);
@@ -623,8 +625,8 @@ export class OpenRouterRuntime implements ChatRuntime {
         if(ctx.abortRequested||Boolean(deps.signal?.aborted)){await this.emitAborted(ctx);break;}
         rounds += 1;
         const wantsTools = round.shouldCallTools && round.toolCalls.length > 0;
-        if(!req.maintenanceTask&&wantsTools&&rounds>=MAX_TOOL_ROUNDS){await this.emitError(ctx,'tool_round_limit','工具轮次已达上限，已完成的结果已保留；请明确继续下一步',diagnose());break;}
-        if (wantsTools && rounds < (req.maintenanceTask?24:MAX_TOOL_ROUNDS) && !ctx.abortRequested && deps.signal?.aborted !== true) {
+        if(!req.maintenanceTask&&wantsTools&&rounds>=responseLimit){await this.emitError(ctx,'tool_round_limit','工具轮次已达上限，已完成的结果已保留；请明确继续下一步',diagnose());break;}
+        if (wantsTools && rounds < responseLimit && !ctx.abortRequested && deps.signal?.aborted !== true) {
           // 纯工具轮（无文本）时 generation.started 尚未发射——先补发，保证 generation.started 先于 tool 事件。
           await this.emitGenerationStarted(ctx);
           const outcome = await runToolRound(round.toolCalls, {

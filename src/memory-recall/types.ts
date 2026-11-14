@@ -23,6 +23,9 @@ export interface FrozenMemoryItem {
   personId?: string;
   eventId?: string;
   memoryVersion?: number;
+  /** Private comparison stamp, never model prose. */
+  projectionHash?: string;
+  appendEpoch?: number;
   /** Backend-only Unicode offsets into this immutable candidate, never whole-memory delivery. */
   fragment?: { sourceHash: string; start: number; end: number };
   id: string;
@@ -63,6 +66,8 @@ export interface MemoryRecallSnapshot {
 }
 
 export interface MemoryRecallRequest {
+  /** Internal, metadata-only observation; never serialized into memory text. */
+  generationId?: string;
   includeAlways?: boolean;
   fullAlways?: boolean;
   agentId: string;

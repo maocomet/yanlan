@@ -1,0 +1,23 @@
+[
+  {
+    "widths": [
+      360,
+      390,
+      430,
+      1024
+    ],
+    "paints": [
+      {
+        "pid": "06GWWW0VQMF6SCHSHR0TR3PWAM",
+        "rows": 5,
+        "rotation": true,
+        "artifact": true
+      }
+    ],
+    "initialFormInsertions": 1,
+    "parallelStartDeltaMs": 0,
+    "readFailure": "no false switch",
+    "toolboxModeSaved": true,
+    "pageErrors": []
+  }
+]

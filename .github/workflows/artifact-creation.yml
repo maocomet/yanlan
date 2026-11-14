@@ -1,9 +1,9 @@
 name: Artifact creation V1 isolated acceptance
 on:
   push:
-    branches: [codex/yanlan-artifact-creation-v1]
+    branches: [codex/yanlan-artifact-creation-v1, codex/yanlan-artifact-v11-fixes]
   pull_request:
-    branches: [codex/yanlan-cc-image-transport-30mib-20261107]
+    branches: [codex/yanlan-cc-image-transport-30mib-20261107, codex/yanlan-artifact-creation-v1]
 permissions:
   contents: read
 concurrency:
@@ -34,7 +34,7 @@ jobs:
         with: {python-version: '3.12'}
       - run: npm ci --ignore-scripts
       - run: npm run typecheck && npm run lint && npm run build && npm run build:scripts
-      - run: python3 -B ops/artifacts/test-isolation.py
+      - run: python3 -B ops/artifacts/test-isolation.py && python3 -B ops/artifacts/test-render-boundary.py
       - name: Public renderer dependencies in ephemeral runner only
         run: |
           sudo apt-get update -qq
@@ -52,7 +52,7 @@ jobs:
       - name: Compatibility, permissions, actual dump and isolated restore
         run: node tests/artifacts-migration.mjs
       - name: Existing chat, tools, MCP, CC attachments and session contracts
-        run: npx vitest run tests/tool-set.test.ts tests/tool-loop.test.ts tests/tool-transcript.test.ts tests/attachment-mime.test.ts tests/attachment-storage.test.ts tests/mcp-bridge-service.test.ts tests/cc-attachments.test.ts tests/cc-cli-adapter.test.ts tests/cc-session-coordinator.test.ts --retry=0
+        run: npx vitest run tests/artifacts-v11.test.ts tests/api-stability.test.ts tests/toolbox.test.ts tests/toolbox.db.test.ts tests/toolbox-cc.db.test.ts tests/tool-loop-lifecycle.test.ts tests/tool-set.test.ts tests/tool-loop.test.ts tests/tool-transcript.test.ts tests/attachment-mime.test.ts tests/attachment-storage.test.ts tests/openrouter-tool-call.test.ts tests/glm-tool-call.test.ts tests/generation-create.test.ts tests/agent-runtime-config.test.ts tests/deepseek-runtime.test.ts tests/deepseek-lifecycle.test.ts tests/mcp-bridge-service.test.ts tests/cc-attachments.test.ts tests/cc-cli-adapter.test.ts tests/cc-session-coordinator.test.ts --retry=0
       - name: Shared Android resources and download contracts, no APK or signing
         run: |
           npm ci --ignore-scripts --prefix apps/android-client

@@ -22,8 +22,8 @@
 export const TOOL_KINDS = ['builtin', 'mcp'] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
 
-/** 普通API模型响应上限12（最多执行11批工具）；维护任务独立24，不影响Claude P。 */
-export const MAX_TOOL_ROUNDS = 12;
+/** 普通API最多49批工具＋1次最终答复（50次响应）；维护任务独立24，不影响Claude P。 */
+export const MAX_TOOL_ROUNDS = 50;
 
 /** 单工具默认超时（ms）：§12 #2 候选 30s，本关先落默认（可经 executor 选项覆盖）。 */
 export const TOOL_TIMEOUT_DEFAULT_MS = 30_000;

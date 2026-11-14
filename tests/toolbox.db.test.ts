@@ -133,7 +133,7 @@ it('mobile shared UI saves accordion model choice, yellow tool mode, disabled gr
   await p.locator(`[data-action="partner"][data-id="${aid}"]`).first().tap();await p.locator('[data-action="local-tools"]').tap();
   expect(await p.locator('[data-action="local-tool-card"][data-id="memory_search"]').count()).toBe(0);
   await p.locator('[data-action="local-tool-card"][data-id="memory"]').tap();
-  expect(await p.locator('dialog[data-kind="tool-card"] .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(17);
+  expect(await p.locator('dialog[data-kind="tool-card"] .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(MEMORY_DECLARATIONS.length+3);
   const yellow=p.locator('[data-toolbox="memory_search"]');await yellow.waitFor();expect(await yellow.isChecked()).toBe(true);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(false);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(true);

@@ -16,6 +16,8 @@
 
 ## 资源及限制
 
+正式运行目录还需提供与已固定 HarfBuzz 同版本的 **HarfBuzz-Subset** 原生库并保留版权信息。只在 renderer 的只读 native 目录提取，不升级共享系统库；校验官方包哈希和依赖兼容性。缺少此库时 WeasyPrint 会走较慢的 Python 字体子集路径，普通中文也可能触发既有 CPU 上限。不可通过放宽沙箱/资源上限来绕过；应实际验证原生子集可用和中文 PDF。2026-11-12 的受控补齐及测试见 [V1.1 发布记录](../../reports/artifact-v11-20261112/production-release.md)。
+
 - 1 个在途渲染、8 个连接、排队深度 4；输入源码 512 KiB、JSON 信封最多约 1 MiB。
 - 子进程 CPU soft/hard 8/10 秒，wall 20 秒，虚拟内存 512 MiB、48 FD、10 MiB 输出、最多 30 页。
 - 私有 tmpfs 64 MiB；临时常规输出文件使 RLIMIT_FSIZE 真正生效，父进程只读取上限内字节。

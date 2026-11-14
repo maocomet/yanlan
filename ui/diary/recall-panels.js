@@ -52,43 +52,67 @@
       if(mode==='thought'&&!s.pending&&!s.reasoning){mode=null;modes.set(k,null);}
       if(parts.body.dataset.panel!==String(mode||''))show(article,s,mode,!parts.shell.hidden);
       const saved=cache.get(k);
-      if(mode==='recall'&&saved&&parts.body._memoryElement._cached!==saved){parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(parts.body._memoryElement,saved);parts.body._memoryElement._cached=saved;host.animate(parts.shell,true,false);}
+      if(mode==='recall'&&saved&&parts.body._memoryElement._cached!==saved){parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(parts.body._memoryElement,saved,s);parts.body._memoryElement._cached=saved;host.animate(parts.shell,true,false);}
       parts.thought.hidden=!s.pending&&!s.reasoning;
       parts.thought.setAttribute('aria-busy',String(s.pending));
       parts.thought.setAttribute('aria-expanded',String(mode==='thought'));parts.recall.setAttribute('aria-expanded',String(mode==='recall'));
     }
   }
-  function memoryContent(root,view){
+  const shadowLabels={expired:'影子记录已过期',not_ready:'该轮尚未完成',queued:'排队中',running:'审核中',selected:'审核完成',empty:'审核完成 · 未选中',no_candidates:'没有候选',rules_only_no_consent:'未授权审核 · 仅规则对照',reviewer_daily_limit:'达到每日上限',embedding_not_authorized:'向量未授权',reviewer_model_unavailable:'审核模型不可用',configuration_changed:'配置已变化',reviewer_source_changed:'会话已变化',execution_uncertain_no_retry:'执行状态未知',queue_expired_no_retry:'排队已过期'};
+  function memoryContent(root,view,s){
     root.replaceChildren();
     const memory=view.memory;
-    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',truncated:'本轮召回已截断，暂无可确认的完整条目',unavailable:'该轮没有可读取的历史记忆快照',incompatible:'历史记忆快照格式暂不兼容'};
-    if(memory.status!=='available'){root.append(element('p',messages[memory.status]||'该轮记忆暂不可读取'));return;}
-    if(memory.truncated)root.append(element('small','部分记忆当时因上下文预算被省略；这里只列实际注入的名称。'));
-    for(const policy of ['ALWAYS','RECALL']){
-      const rows=memory.items.filter(item=>item.policy===policy);if(!rows.length)continue;
-      root.append(element('h4',policy==='ALWAYS'?'本会话初始化':'本轮召回'));
-      for(const item of rows){const line=element('div');line.className='recall-item';
-        line.append(element('span',item.title||labels[item.section]||'历史记忆'));
-        const label=labels[item.section];if(label&&label!==item.title)line.append(element('small',label));root.append(line);
-      }
+    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',truncated:'本轮召回已截断',unavailable:'该轮快照不可用',incompatible:'历史快照暂不兼容'};
+    function row(parent,item,side){
+      const line=element(item.viewable?'button':'div');line.className='recall-item';
+      if(item.viewable){line.type='button';line.onclick=()=>void detail(item,side,s);}
+      line.append(element('span',item.title||labels[item.section]||'历史记忆'));
+      const label=labels[item.section];if(label&&label!==item.title)line.append(element('small',label));parent.append(line);
     }
+    const always=memory.items.filter(i=>i.policy==='ALWAYS');
+    if(always.length){const fixed=element('details');fixed.className='paper-fold recall-fixed';fixed.append(element('summary','本会话初始化 / 固定资料'));for(const item of always)row(fixed,item,'actual');root.append(fixed);}
+    const grid=element('div');grid.className=view.shadow?'recall-compare':'recall-single';root.append(grid);
+    const actual=element('section');actual.setAttribute('aria-label','实际召回');actual.append(element('h4',view.shadow?'实际召回':'本轮正式召回'));grid.append(actual);
+    // Label comes from this Generation's frozen algorithm, never the current setting.
+    if(view.actual_algorithm)actual.append(element('small',({classic_keyword:'经典关键词','hybrid-v1':'历史混合召回'}[view.actual_algorithm]||view.actual_algorithm)));
+    const items=memory.items.filter(i=>i.policy==='RECALL');for(const item of items)row(actual,item,'actual');
+    if(!items.length)actual.append(element('p',messages[memory.status]||'该轮没有新增召回'));
+    if(!view.shadow)return;
+    const shadow=element('section');shadow.setAttribute('aria-label','测试召回');shadow.append(element('h4','测试召回'),element('small','新 V1 · 影子'));grid.append(shadow);
+    const test=view.shadow,reason=test.reason||test.status;
+    shadow.append(element('p',shadowLabels[reason]||({failed:'审核失败',skipped:'已跳过',uncertain:'执行状态未知',completed:'测试已完成'}[test.status])||'本轮测试不可用'));
+    if(test.vector_status&&test.vector_status!=='complete')shadow.append(element('small','向量证据不完整'));
+    for(const item of test.selected)row(shadow,item,'shadow');
+  }
+  async function detail(item,side,s){
+    if(!s?.gid||window.YanlanNative)return;
+    const ticket=epoch,controller=new AbortController();pending.add(controller);
+    try{
+      const result=await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare/'+side+'/'+encodeURIComponent(item.id),{signal:controller.signal});
+      if(ticket!==epoch||!host||host.isCurrent&&!host.isCurrent(s.cid))return;
+      const mask=element('section');mask.className='recall-detail-mask';const card=element('article');card.className='memory-card recall-detail-card';card.tabIndex=-1;card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');card.setAttribute('aria-label','记忆详情');
+      card.append(element('h3',result.memory.title||labels[result.memory.section]||'记忆'),element('p',result.memory.content||''));mask.append(card);document.body.append(mask);const previous=document.activeElement;
+      const close=()=>{mask.remove();previous?.focus?.({preventScroll:true});};mask.onclick=e=>{if(e.target===mask)close();};mask.onkeydown=e=>{if(e.key==='Escape')close();if(e.key==='Tab'){e.preventDefault();card.focus();}};card.focus();
+    }catch(error){if(ticket===epoch&&!controller.signal.aborted)host.notice?.(error.message||'记忆已变更 / 不可查看');}
+    finally{pending.delete(controller);}
   }
   async function load(article,s,parts){
     const root=parts.body._memoryElement,ticket=epoch;
     article._recallController?.abort();const controller=new AbortController();article._recallController=controller;pending.add(controller);
-    root.replaceChildren(element('p','正在读取该轮回忆…'));root.setAttribute('aria-busy','true');
+    if(!root._cached)root.replaceChildren(element('p','正在读取该轮回忆…'));root.setAttribute('aria-busy','true');
     if(modes.get(key(s))==='recall')host.animate(parts.shell,true,false);
     try{
       if(!s.gid){root.replaceChildren(element('p',s.pending?'该轮生成尚未建立，请稍后重试':'这条历史回复没有可关联的 Generation'));return;}
       // Older installed APKs cache GET responses without respecting no-store. Do not
       // place private snapshots into that path; the web app remains fully supported.
       if(window.YanlanNative) {root.replaceChildren(element('p','当前原生客户端尚未提供安全的回忆读取能力，请使用网页版查看。'));return;}
-      const result=cache.get(key(s))||await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-snapshot',{signal:controller.signal});
+      const result=await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare',{signal:controller.signal});
       if(ticket!==epoch)return;
       if(result.generation_id!==s.gid||result.conversation_id!==s.cid||result.agent_id!==s.agentId)throw new Error('快照归属不匹配');
       if(cache.size>=20)cache.delete(cache.keys().next().value);cache.set(key(s),result);
       if(!article.isConnected){refresh();return;}
-      parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result);root._cached=result;
+      parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result,s);root._cached=result;
+      if(['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
     }catch{
       if(ticket!==epoch||!article.isConnected||controller.signal.aborted)return;
       root.replaceChildren(element('p',navigator.onLine?'回忆读取失败，请重试':'网络已断开，暂时无法读取这轮回忆'));
@@ -107,6 +131,6 @@
   },true);
   window.YanlanRecallPanels={
     get active(){return !!host;},configure(value){host=value;refresh();},refresh,
-    clearPrivateState(){epoch++;for(const c of pending)c.abort();pending.clear();modes.clear();cache.clear();for(const el of document.querySelectorAll('.recall-content'))el.replaceChildren();host=null;},
+    clearPrivateState(){epoch++;document.querySelectorAll('.recall-detail-mask').forEach(n=>n.remove());document.querySelectorAll('article').forEach(n=>clearTimeout(n._recallTimer));for(const c of pending)c.abort();pending.clear();modes.clear();cache.clear();for(const el of document.querySelectorAll('.recall-content'))el.replaceChildren();host=null;},
   };
 })();

@@ -30,6 +30,7 @@
     reduced: false,
   };
   const localCatalog = [];
+  let localLoadTicket = 0;
   let ui,
     authenticated = false,
     refreshPromise = null,
@@ -481,8 +482,8 @@
       _runtime: r,
       _profile: d.profile,
       _settings: settings.settings,
-      _toolboxReady:!!functionModels.selection,
-      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name)))&&!!functionModels.selection)])),
+      _toolboxReady:functionModels.available===true,
+      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name))||t.name.startsWith('artifact_'))&&functionModels.available===true)])),
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
@@ -516,13 +517,12 @@
       (t) => t.kind === "builtin",
     );
     p._locals = locals;
-    const names={list_memory_todos:"查看记忆待办",get_memory_todo:"待办详情",resolve_memory_todo:"处理待办",list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
+    const names={artifact_begin:"创建文件",artifact_append:"续写内容",artifact_finalize:"完成并发送",artifact_abort:"放弃草稿",list_memory_todos:"查看记忆待办",get_memory_todo:"待办详情",resolve_memory_todo:"处理待办",list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
     const groups=[];
     for(const t of locals){
-      if(t.name.startsWith("artifact_"))continue;
-      const key=t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      const key=t.name.startsWith("artifact_")?"artifact":t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
       let group=groups.find(g=>g.id===key);
-      if(!group){group={id:key,name:key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
+      if(!group){group={id:key,name:key==='artifact'?'文件创造':key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
       group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
     }
     groups.sort((a,b)=>(a.id==="reading"?1:0)-(b.id==="reading"?1:0));
@@ -531,19 +531,19 @@
     if(ui?.route().pid===id)localCatalog.splice(0,localCatalog.length,...groups);
     return p;
   }
-  async function fileCreationRow(root,pid){
-    if(!root.isConnected)return;
-    const row=document.createElement('div');row.className='permission-row';row.dataset.artifactGrant='';
-    const name=document.createElement('span');name.className='resource-name';name.textContent='文件创造';
-    const label=document.createElement('label');label.className='switch';const input=document.createElement('input');input.type='checkbox';input.checked=false;input.disabled=true;input.setAttribute('aria-label','允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天');label.append(input);row.append(name,label);(root.querySelector('.permission-list')||root).append(row);
-    const note=document.createElement('small');note.className='fineprint';note.setAttribute('role','status');note.textContent='正在核对授权';row.after(note);window.YanlanPencilSwitch?.enhance(row);
-    let data;
-    try{data=await api('/agents/'+enc(pid)+'/artifacts');}catch{note.textContent='暂时无法核对文件授权';return;}
-    if(!root.isConnected)return;
-    input.checked=data.enabled===true;input.disabled=!data.available&&!data.enabled;
-    note.textContent=data.available?('允许伙伴自主制作 PDF、Markdown、TXT 文件并发送到聊天'+(data.formats.pdf?'':'；PDF 安全渲染暂不可用')):data.reason;
-    window.YanlanPencilSwitch?.sync(input);
-    input.onchange=async event=>{event.stopPropagation();const wanted=input.checked;input.disabled=true;try{const saved=await api('/agents/'+enc(pid)+'/artifacts',{method:'PUT',body:{enabled:wanted,version:data.version}});Object.assign(data,saved);input.checked=saved.enabled===true;}catch(e){input.checked=!wanted;note.textContent=e.message;}finally{input.disabled=!data.available&&!data.enabled;window.YanlanPencilSwitch?.sync(input);}};
+  function fileCreationRow(root,pid,view){
+    const row=root.querySelector('[data-artifact-grant]');
+    if(!row||!view?.data)return;
+    const input=row.querySelector('input'),note=row.querySelector('[role="status"]');
+    let data=view.data;
+    input.onchange=async event=>{event.stopPropagation();const wanted=input.checked;input.disabled=true;
+      try{const saved=await api('/agents/'+enc(pid)+'/artifacts',{method:'PUT',body:{enabled:wanted,version:data.version}});data=saved;
+        const partner=state.partners.find(p=>p.id===pid);if(partner?._localView)partner._localView.artifact={data:saved};
+        if(!root.isConnected||ui.route().pid!==pid)return;
+        input.checked=saved.enabled===true;await loadPartner(pid);
+      }catch(e){if(root.isConnected){input.checked=!wanted;if(note)note.textContent=e.message;}}
+      finally{if(root.isConnected){input.disabled=!data.available&&!data.enabled;window.YanlanPencilSwitch?.sync(input);}}
+    };
   }
   function mapMessage(m) {
     return {
@@ -847,6 +847,13 @@
     } else if (["partners", "sessions"].includes(page)) {
       await loadResources();
     }
+    if (page === "local-tools" && next.pid) {
+      const ticket=++localLoadTicket;
+      const safe=promise=>promise.then(data=>({data}),error=>({error:error.message||'读取失败'}));
+      const [partner,rotation,artifact]=await Promise.all([loadPartner(next.pid),safe(api('/agents/'+enc(next.pid)+'/rotation')),safe(api('/agents/'+enc(next.pid)+'/artifacts'))]);
+      if(ticket!==localLoadTicket||epoch!==sessionEpoch||!authenticated)throw new Error('旧页面读取已取消');
+      partner._localView={rotation,artifact};
+    }
     if (
       next.pid &&
       [
@@ -854,7 +861,6 @@
         "basic",
         "prompt",
         "tools",
-        "local-tools",
         "memory",
         "model",
         "history",
@@ -1142,10 +1148,6 @@
             else await saveGrants(pid, { [name]: desired });
           } else if (type === "model") {
             const r = p._runtime;
-            if (input.name === "allow_tools")
-              await updateRuntime(p, {
-                capabilities: { ...r.capabilities, tools: desired },
-              });
             if (input.name === "stream")
               await updateRuntime(p, {
                 params: { ...r.params, stream: desired },
@@ -1601,7 +1603,6 @@
             },
             capabilities: {
               ...capabilities,
-              tools: f.elements.allow_tools?.checked ?? capabilities.tools,
             },
           });
           await api("/agents/" + enc(p.id) + "/profile", {
@@ -2335,10 +2336,10 @@
         .forEach((n) => n.remove());
     }
     if (route.page === "local-tools") {
-      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui});
-      await fileCreationRow(root,route.pid);
+      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui,view:p?._localView?.rotation});
+      fileCreationRow(root,route.pid,p?._localView?.artifact);
       root
-        .querySelectorAll(".resource-name small")
+        .querySelectorAll('.resource-name small:not([role="status"])')
         .forEach((n) => n.remove());
       root.querySelector(":scope > .fineprint")?.remove();
     }
@@ -2346,7 +2347,7 @@
       if (!p?._runtime?.capabilities?.tools)
         root.insertAdjacentHTML(
           "afterbegin",
-          '<p class="fineprint">模型工具总开关未开启；授权选择会保存，需到其他设置开启后才实际提供给模型。</p>',
+          '<p class="fineprint">当前模型尚未声明工具调用能力；已保存的伙伴授权不会改变。</p>',
         );
     }
     if (route.page === "model" && p?._runtime) {
@@ -2362,7 +2363,7 @@
         "</textarea></label>";
       f.insertAdjacentHTML(
         "afterbegin",
-        `<label class="switch">允许模型使用已授权工具<input type="checkbox" name="allow_tools" ${r.capabilities?.tools ? "checked" : ""}></label><label class="switch">流式回复<input type="checkbox" name="stream" ${r.params?.stream !== false ? "checked" : ""}></label>`,
+        `<label class="switch">流式回复<input type="checkbox" name="stream" ${r.params?.stream !== false ? "checked" : ""}></label>`,
       );
       window.YanlanPencilSwitch.enhance(f);
     }
@@ -2389,10 +2390,10 @@
 
     window.YanlanVoice?.configure({api,ui});
     if(route.page==='basic')await window.YanlanVoice?.settings(root,route.pid);
-    if(route.page==="function-models")await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui});
+    if(route.page==="function-models"){const epoch=sessionEpoch;await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui,isCurrent:()=>authenticated&&sessionEpoch===epoch&&ui.route().page==='function-models'});}
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
-    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{
+    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,notice:ui.notice,isCurrent:cid=>ui.route().page==='chat'&&ui.route().cid===cid,animate:ui.animatePanel,scope:article=>{
       const current=ui.route();if(current.page!=='chat')return null;
       const c=state.conversations.find(c=>c.id===current.cid);if(!c)return null;
       const m=c.messages.find(m=>m.id===article.dataset.message),f=flows.get(c.id);

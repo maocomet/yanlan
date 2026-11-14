@@ -1,0 +1,29 @@
+{
+  "migrations": 42,
+  "native_subset_package": "libharfbuzz-subset0=8.3.0-2build2",
+  "worker_sha": "fe28e6d682874964936badb8be12955f5fdd7c4e",
+  "system_packages_modified": false,
+  "worker_identity_and_proxy_preserved": true,
+  "shared_services_unchanged": true,
+  "new_migrations": 0,
+  "backup_restore_and_compatible_rollback_verified": true,
+  "backend_sha": "9c1c3c37d115b963227c084522a23417f9bb0a5b",
+  "frontend_sha": "9c1c3c37d115b963227c084522a23417f9bb0a5b",
+  "application_role_12_privileges": true,
+  "online_usage_only_monotonic_delta": true,
+  "deployed": true,
+  "renderer_sha256": "8619ba2571d4c5f24a702216d24e35ae3e4ee7d482be180c772f17da78b7ca52",
+  "native_subset_package_sha256": "acd9db760e372a931ae04d834998366fb50717e1ba590c987224b3b72b2e411d",
+  "paid_model_calls": 0,
+  "pdf_samples": [
+    {
+      "bytes": 86982,
+      "sha256": "e5740865c6c801197dd7068ca1057625cb7d653a4fb214e55982e0a787783d61"
+    },
+    {
+      "bytes": 69456,
+      "sha256": "ab3ae6478fc6862e960cd39eec1790407573ac99cdf3e4cff77bc58fef312c54"
+    }
+  ],
+  "ci": 43168761543
+}

@@ -128,12 +128,12 @@ it('new relation table grants are explicit and sufficient for a non-owner app ro
   const roleService=new MemoryRelationService(drizzle(client,{schema}));await roleService.mutate(a,'link',{...base(),from_id:one.id,from_version:1,to_id:two.id,to_version:1,kind:'same_topic'},'user:fixture');expect((await client.query('SELECT count(*)::int n FROM memory_relation_v2')).rows[0].n).toBe(1);
  }finally{await client.query('RESET ROLE');await client.query('DROP OWNED BY '+role);await client.query('DROP ROLE '+role);client.release();}
 });
-it('lifecycle transitions invalidate vectors and queue children only within independent index consent',async()=>{
+it.each([false,true])('lifecycle invalidation preserves explicit independent index activation=%s',async enabled=>{
  await t.pool.query('ALTER TABLE managed_memory ENABLE TRIGGER memory_vector_memory_v2');
- await t.pool.query("INSERT INTO memory_retrieval_config_v2(agent_id,mode,consents) VALUES($1,'active',$2)",[a,JSON.stringify({index:{allowed:true}})]);
+ await t.pool.query("INSERT INTO memory_retrieval_config_v2(agent_id,mode,consents,embedding_enabled) VALUES($1,'off',$2,$3)",[a,JSON.stringify({index:{allowed:true}}),enabled]);
  const one=await memory();await t.pool.query("INSERT INTO memory_embedding_index_v2(agent_id,memory_id,memory_version,append_epoch,content_hash,fingerprint,dimensions,state) VALUES($1,$2,1,0,'fictional','fictional',3,'ready')",[a,one.id]);
- const made=await r.mutate(a,'split',split(one));expect((await t.pool.query('SELECT state FROM memory_embedding_index_v2 WHERE memory_id=$1',[one.id])).rows[0].state).toBe('stale');expect((await t.pool.query('SELECT status FROM memory_embedding_job_v2 WHERE memory_id=$1',[one.id])).rows[0].status).toBe('cancelled');
- expect((await t.pool.query("SELECT count(*)::int n FROM memory_embedding_job_v2 WHERE memory_id=ANY($1) AND status='queued'",[(made.created as {id:string}[]).map(x=>x.id)])).rows[0].n).toBe(2);
+ const made=await r.mutate(a,'split',split(one));expect((await t.pool.query('SELECT state FROM memory_embedding_index_v2 WHERE memory_id=$1',[one.id])).rows[0].state).toBe('stale');expect((await t.pool.query('SELECT status FROM memory_embedding_job_v2 WHERE memory_id=$1',[one.id])).rows[0]?.status).toBe(enabled?'cancelled':undefined);
+ expect((await t.pool.query("SELECT count(*)::int n FROM memory_embedding_job_v2 WHERE memory_id=ANY($1) AND status='queued'",[(made.created as {id:string}[]).map(x=>x.id)])).rows[0].n).toBe(enabled?2:0);
 });
 it('editing a review cannot substitute sources/entity or silently bypass its frozen source versions',async()=>{
  const one=await memory(),other=await memory('另一来源'),review=new MemoryReviewService(t.db),args=split(one),p=await review.stage(await task(),{kind:'modify',payload:{entity:'memory_relation',operation:'split',request:args}});await t.pool.query("UPDATE memory_review_v1 SET status='pending' WHERE id=$1",[p.id]);

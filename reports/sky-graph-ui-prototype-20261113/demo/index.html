@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <title>天空 · 记忆星图原型（虚构数据）</title>
+    <link rel="stylesheet" href="../../../ui/vendor/fonts/lxgw-wenkai/400.css" />
+    <link rel="stylesheet" href="sky-graph.css" />
+  </head>
+  <body class="sky-proto">
+    <div class="sky-app" data-app>
+      <header class="sky-top">
+        <button type="button" data-back aria-label="返回">‹ 返回</button>
+        <h1>天空</h1>
+        <div class="sky-top-tools">
+          <button type="button" data-search aria-label="搜索记忆" aria-expanded="false" aria-controls="sky-search">⌕</button>
+          <button type="button" data-new aria-label="新增记忆">＋</button>
+        </div>
+      </header>
+      <form class="sky-search" id="sky-search" data-search-form hidden role="search">
+        <input name="query" type="search" aria-label="查找记忆" placeholder="标题、内容或关键词" autocomplete="off" />
+        <small data-search-count aria-live="polite"></small>
+        <button type="button" data-clear-search>清除</button>
+      </form>
+      <p class="sky-legend" aria-label="图例">
+        <span><i class="sky-dot" data-section="DAILY"></i>日常</span>
+        <span><i class="sky-dot" data-section="AI_OPINIONS"></i>AI 观点</span>
+        <span><i class="sky-dot" data-section="USER_OPINIONS"></i>猫猫观点</span>
+        <span><i class="sky-line"></i>已记录的关联</span>
+      </p>
+      <main class="sky-stage" data-stage>
+        <svg class="sky-clouds" viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path d="M28 64c8-14 26-15 34-4 6-10 22-11 28 0 10-2 16 6 13 13" />
+          <path d="M300 352c6-11 20-12 27-3 5-8 18-8 22 1 8-1 13 5 10 10" />
+        </svg>
+        <div class="sky-graph-host" data-graph></div>
+        <details class="demo-panel" data-demo>
+          <summary>原型 · 虚构数据 <span data-demo-size></span></summary>
+          <div class="demo-body">
+            <fieldset>
+              <legend>星点数量</legend>
+              <label><input type="radio" name="size" value="25" />25</label>
+              <label><input type="radio" name="size" value="100" />100</label>
+              <label><input type="radio" name="size" value="300" />300</label>
+            </fieldset>
+            <button type="button" data-replay>重放进场散开</button>
+            <button type="button" data-add-node>模拟新增 1 条（只局部布局）</button>
+            <label><input type="checkbox" data-reduced-toggle />模拟“减少动态效果”</label>
+            <label><input type="checkbox" data-legacy-toggle />在卡片上标注旧入口</label>
+            <label><input type="checkbox" data-decor-toggle checked />背景云线装饰</label>
+            <button type="button" data-clear-cache>清除本地布局缓存</button>
+            <p>仅本页演示：全部为虚构内容，没有网络请求，所有“保存/删除”都不会写入任何地方。</p>
+          </div>
+        </details>
+        <div class="sky-zoom" role="group" aria-label="视图">
+          <button type="button" data-zoom-in aria-label="放大">＋</button>
+          <button type="button" data-zoom-out aria-label="缩小">−</button>
+          <button type="button" data-fit aria-label="适配全图">全图</button>
+        </div>
+        <p class="sky-count" data-count></p>
+      </main>
+      <footer class="sky-foot">
+        <button type="button" data-proposals>待确认观点</button>
+        <button type="button" data-deleted>历史记忆</button>
+        <button type="button" data-list>记忆列表</button>
+      </footer>
+    </div>
+    <p class="sr-only" aria-live="polite" data-announce></p>
+    <div class="sky-toast" role="status" aria-live="polite" data-toast></div>
+    <script src="fixtures.js"></script>
+    <script src="layout.js"></script>
+    <script src="graph.js"></script>
+    <script src="card.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

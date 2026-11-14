@@ -295,6 +295,20 @@
       "when": 1794400000000,
       "tag": "0041_artifact_creation_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1794614400000,
+      "tag": "0042_recall_reviewer_shadow",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1794700800000,
+      "tag": "0043_recall_dual_shadow",
+      "breakpoints": true
     }
   ]
 }

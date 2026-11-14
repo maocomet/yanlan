@@ -1,0 +1,61 @@
+{
+  "backup_restore": {
+    "utc": "20261114T064844Z",
+    "encrypted_backup": true,
+    "separate_instance_restore": true,
+    "no_tcp": true,
+    "all_table_multisets_and_acl_match": true,
+    "validated_foreign_keys": true,
+    "restored_tables": 91,
+    "restored_files": 5004,
+    "live_drift_check": true,
+    "production_database_writes": false,
+    "existing_42_migrations_verified": true,
+    "application_role_12_privileges": true,
+    "existing_rows_unchanged_after_migration": true,
+    "restore_stopped": true,
+    "reviewer_0042_applied_twice_via_journal": true,
+    "reviewer_effective_app_role_dml_verified": true,
+    "reviewer_default_off": true,
+    "compatible_code_rollback_upgrade_verified": true
+  },
+  "deployment": {
+    "deployed": true,
+    "backend_sha": "67a3d779e209b56c8f3a419e7b07d8520ab978a1",
+    "frontend_sha": "67a3d779e209b56c8f3a419e7b07d8520ab978a1",
+    "worker_sha": "fe28e6d682874964936badb8be12955f5fdd7c4e",
+    "worker_identity_and_proxy_preserved": true,
+    "migrations": 43,
+    "new_migrations": 1,
+    "protected_data_unchanged_by_migration": true,
+    "reviewer_default_off": true,
+    "application_role_reviewer_privileges": true,
+    "backup_restore_and_compatible_rollback_verified": true,
+    "online_usage_only_monotonic_delta": false,
+    "shared_services_unchanged": true,
+    "paid_model_calls": 0,
+    "ci": 43567745353
+  },
+  "compatibility_rehearsal": {
+    "upgrade_compatible_rollback_upgrade": [
+      {
+        "sha": "67a3d779e209b56c8f3a419e7b07d8520ab978a1",
+        "read_only_health": true,
+        "private_and_write_requests_rejected": true
+      },
+      {
+        "sha": "9c1c3c37d115b963227c084522a23417f9bb0a5b",
+        "read_only_health": true,
+        "private_and_write_requests_rejected": true
+      },
+      {
+        "sha": "67a3d779e209b56c8f3a419e7b07d8520ab978a1",
+        "read_only_health": true,
+        "private_and_write_requests_rejected": true
+      }
+    ],
+    "private_restored_data_unchanged": true,
+    "new_schema_preserved": true,
+    "real_model_calls": 0
+  }
+}

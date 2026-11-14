@@ -1,0 +1,16 @@
+{
+  "application_role_12_privileges": true,
+  "application_renderer": {
+    "application_socket_access": true,
+    "pdf": true,
+    "bytes": 87448
+  },
+  "maintenance_gate_removed": true,
+  "source_sha": "9c1c3c37d115b963227c084522a23417f9bb0a5b",
+  "owned_services": {
+    "yanlan-v03-preview.service": "active",
+    "yanlan-paper-ui-review.service": "active",
+    "yanlan-v03-worker-preview.service": "active",
+    "yanlan-artifact-pdf.service": "active"
+  }
+}

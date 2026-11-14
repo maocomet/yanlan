@@ -1,0 +1,16 @@
+[
+  {
+    "name": "minimal-style",
+    "node": "accepted"
+  },
+  {
+    "name": "typed-style",
+    "node": "rejected",
+    "code": "validation_error"
+  },
+  {
+    "name": "escaped-css-font",
+    "node": "rejected",
+    "code": "validation_error"
+  }
+]
