@@ -349,7 +349,7 @@
       if (gesture.type === "pending" && Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) > threshold) {
         gesture.type = "pan";
         canvas.classList.add("is-panning");
-        if (hover) (hover = null), requestRender();
+        if (hover) { hover = null; requestRender(); }
       }
       if (gesture.type === "pan") {
         cam = clampCamera({ k: cam.k, tx: cam.tx + p.x - gesture.last.x, ty: cam.ty + p.y - gesture.last.y });
@@ -410,7 +410,7 @@
           bd = Infinity;
         for (const n of nodes) {
           const d = Math.hypot(n.x - c.x, n.y - c.y);
-          if (d < bd) (bd = d), (best = n);
+          if (d < bd) { bd = d; best = n; }
         }
         return best && setFocus(best.id);
       }
@@ -425,7 +425,7 @@
         const across = Math.abs(vx * dy - vy * dx);
         if (across > along * 1.8) continue;
         const s = along + across * 2;
-        if (s < score) (score = s), (best = n);
+        if (s < score) { score = s; best = n; }
       }
       void now;
       if (best) setFocus(best.id);
@@ -577,7 +577,7 @@
       getCamera: () => ({ ...cam }),
       restoreCamera(c, animate = true) {
         if (animate && !reduced()) camAnim = { start: performance.now(), duration: 200, from: { ...cam }, to: { ...c } };
-        else (camAnim = null), (cam = { ...c });
+        else { camAnim = null; cam = { ...c }; }
         requestRender();
       },
       ensureVisible,

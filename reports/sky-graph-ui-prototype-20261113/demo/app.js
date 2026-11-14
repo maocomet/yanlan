@@ -319,7 +319,7 @@
     if (root.dataset.settled === "true") go();
     else {
       const t = setInterval(() => {
-        if (root.dataset.settled === "true") (clearInterval(t), go());
+        if (root.dataset.settled === "true") { clearInterval(t); go(); }
       }, 50);
     }
   }

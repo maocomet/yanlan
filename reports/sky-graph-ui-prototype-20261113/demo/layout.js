@@ -30,7 +30,7 @@
       while (queue.length) {
         const cur = queue.shift();
         comp.push(cur);
-        for (const n of adj.get(cur).slice().sort()) if (!seen.has(n)) (seen.add(n), queue.push(n));
+        for (const n of adj.get(cur).slice().sort()) if (!seen.has(n)) { seen.add(n); queue.push(n); }
       }
       out.push(comp);
     }
@@ -54,7 +54,7 @@
       vy = new Float64Array(n),
       fixed = new Uint8Array(n),
       degree = new Uint16Array(n);
-    for (const l of valid) (degree[index.get(l.source)]++, degree[index.get(l.target)]++);
+    for (const l of valid) { degree[index.get(l.source)]++; degree[index.get(l.target)]++; }
     const pinned = opts.pinned || new Map();
     // Initial placement: components laid out on a golden-angle spiral so clusters start together.
     const golden = Math.PI * (3 - Math.sqrt(5));

@@ -1,0 +1,87 @@
+{
+  "checks": [
+    "reproduced old partial rendering",
+    "parallel reads start together",
+    "one request per function endpoint",
+    "no partially mounted group list",
+    "atomic final mount",
+    "keyboard opens fold and retains summary focus",
+    "model save alone makes zero paid calls",
+    "provider change clears old model",
+    "CAS restores whole confirmed selection",
+    "save does not reset other expanded folds",
+    "no overflow 360",
+    "no overflow 390",
+    "no overflow 430",
+    "no overflow 1024",
+    "dark system preference retains usable controls",
+    "late response cannot overwrite departed route",
+    "partial HTTP failure is explicit rather than false unconfigured",
+    "separate reviewer switch defaults OFF without consent",
+    "local shadow enable does not imply outbound consent",
+    "independent consent names real destination",
+    "one action disables and revokes",
+    "reviewer settings no overflow 360",
+    "reviewer settings no overflow 390",
+    "reviewer settings no overflow 430",
+    "authorized private endpoint uses no-store",
+    "unauthed reviewer endpoint rejected"
+  ],
+  "measurements": [
+    {
+      "version": "before",
+      "elapsedMs": 2777,
+      "visibleGroupCounts": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "loadingFrames": 119,
+      "fullMounts": 1,
+      "requests": [
+        {
+          "path": "/function-models",
+          "startMs": 359
+        },
+        {
+          "path": "/function-models/stt",
+          "startMs": 614
+        },
+        {
+          "path": "/function-models/memory",
+          "startMs": 1255
+        }
+      ],
+      "mountAttribute": null
+    },
+    {
+      "version": "after",
+      "elapsedMs": 1679,
+      "visibleGroupCounts": [
+        0,
+        5
+      ],
+      "loadingFrames": 68,
+      "fullMounts": 1,
+      "requests": [
+        {
+          "path": "/function-models",
+          "startMs": 286
+        },
+        {
+          "path": "/function-models/stt",
+          "startMs": 287
+        },
+        {
+          "path": "/function-models/memory",
+          "startMs": 287
+        }
+      ],
+      "mountAttribute": "true"
+    }
+  ],
+  "paidCalls": 0,
+  "actualPhoneTest": false,
+  "environment": "Chromium / real isolated PostgreSQL / actual diary frontend"
+}

@@ -81,7 +81,7 @@
       current = null;
       relManage = false;
       ctx.setBackgroundInert(false);
-      if (reduced()) (s.remove(), m.remove());
+      if (reduced()) { s.remove(); m.remove(); }
       else {
         s.classList.add("is-leaving");
         s.classList.remove("is-on");
