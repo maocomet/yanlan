@@ -17,7 +17,7 @@ export function runRecallScoringExperiment(input: ExperimentInput): ShadowOutcom
   if (input.scope.sourceKey !== input.scope.currentSourceKey || input.query.sourceKey !== input.scope.sourceKey) return { status: 'failed', errorCode: 'shadow_source_changed' };
   const start = performance.now();
   // Offline resource guard: fail shadow, never silently truncate the candidate corpus.
-  if (input.corpus.length > 10000 || input.corpus.reduce((n, c) => n + c.body.length + c.deliveryContent.length + c.title.length + c.keywords.join('').length, 0) > 16_000_000
+  if (input.corpus.reduce((n, c) => n + c.body.length + c.deliveryContent.length + c.title.length + c.keywords.join('').length + 512, 0) > 16_000_000
     || input.query.current.length > 8000 || (input.query.auxiliary?.length ?? 0) > 1600) return { status: 'failed', errorCode: 'shadow_capacity' };
   try {
     const rejected: ExperimentResult['rejected'] = [], allowed: Candidate[] = [], ids = new Set<string>();

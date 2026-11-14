@@ -45,23 +45,38 @@ export class RecallReviewerService{
   if(c.mode!=='shadow'||!c.consent||!r||c.fingerprint!==r.fingerprint||c.version!==expected.version||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_not_authorized');
   await this.retrieval.assertAgent(agent,db);return{c,r};
  }
- async corpus(agent:string):Promise<Candidate[]>{
-  const rows=(await this.db.execute<{id:string;title:string;content:string;keywords:string[];version:number;append_epoch:number;appends:{content:string;created_at:string}[]}>(sql`SELECT m.id,m.title,m.content,m.keywords,m.version,m.append_epoch,
+ async corpus(agent:string,signal?:AbortSignal):Promise<Candidate[]>{
+  // A page size is a transport bound, not a limit on a partner's memory count.
+  // One read-only repeatable snapshot prevents mixed versions across pages.
+  return this.db.transaction(async db=>{
+   await db.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+   const corpus:Candidate[]=[];let after='',footprint=0;
+   for(;;){
+    if(signal?.aborted)throw new ReviewerError('reviewer_cancelled');
+    const rows=(await db.execute<{id:string;title:string;content:string;keywords:string[];version:number;append_epoch:number;appends:{content:string;created_at:string}[]}>(sql`SELECT m.id,m.title,m.content,m.keywords,m.version,m.append_epoch,
  coalesce((SELECT jsonb_agg(jsonb_build_object('content',a.content,'created_at',a.created_at) ORDER BY a.created_at,a.id) FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND (a.append_epoch>0 OR NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.memory_id=a.memory_id AND c.action='clear' AND c.before_state->>'format' IS DISTINCT FROM '2' AND c.created_at>=a.created_at))),'[]') appends
- FROM managed_memory m WHERE m.agent_id=${agent} AND m.read_policy='RECALL' AND m.fixed_slot IS NULL AND NOT(m.section='INTIMACY' AND m.keywords @> '["__yanlan_intimacy_preferences"]') AND m.deleted_at IS NULL AND m.lifecycle_state='active' ORDER BY m.id LIMIT 257`)).rows;
-  if(rows.length>256)throw new ReviewerError('reviewer_corpus_limit');
-  let chars=0;return rows.map(m=>{
-   const body=[m.content,...m.appends.map(a=>a.content)].filter(Boolean).join('\n');chars+=body.length;if(chars>1_000_000)throw new ReviewerError('reviewer_corpus_limit');
-   const contentHash=digest([m.title,m.keywords.join('、'),body].join('\n'));
-   const deliveryContent=m.content+m.appends.map(a=>'\n[追加 '+new Date(a.created_at).toISOString()+'] '+a.content).join('');
-   return{id:m.id,agentId:agent,kind:'managed_memory' as const,title:m.title,keywords:m.keywords,body,deliveryContent,version:m.version,appendEpoch:m.append_epoch,contentHash,live:{version:m.version,appendEpoch:m.append_epoch,contentHash},authorized:true,deleted:false,lifecycle:'active' as const,readPolicy:'RECALL' as const};
+ FROM managed_memory m WHERE m.agent_id=${agent} AND m.id>${after} AND m.read_policy='RECALL' AND m.fixed_slot IS NULL AND NOT(m.section='INTIMACY' AND m.keywords @> '["__yanlan_intimacy_preferences"]') AND m.deleted_at IS NULL AND m.lifecycle_state='active' ORDER BY m.id LIMIT 128`)).rows;
+    for(const m of rows){
+     const body=[m.content,...m.appends.map(a=>a.content)].filter(Boolean).join('\n');
+     const contentHash=digest([m.title,m.keywords.join('、'),body].join('\n'));
+     const deliveryContent=m.content+m.appends.map(a=>'\n[追加 '+new Date(a.created_at).toISOString()+'] '+a.content).join('');
+     // Retain finite per-job resource protection. Never silently cut off the corpus
+     // or increase the external model candidate/token/daily budget.
+     footprint+=body.length+deliveryContent.length+m.title.length+m.keywords.join('').length+512;
+     if(footprint>16_000_000)throw new ReviewerError('reviewer_corpus_resource_limit');
+     corpus.push({id:m.id,agentId:agent,kind:'managed_memory',title:m.title,keywords:m.keywords,body,deliveryContent,version:m.version,appendEpoch:m.append_epoch,contentHash,live:{version:m.version,appendEpoch:m.append_epoch,contentHash},authorized:true,deleted:false,lifecycle:'active',readPolicy:'RECALL'});
+    }
+    if(rows.length<128)return corpus;
+    after=rows.at(-1)!.id;
+   }
   });
  }
+
  async run(id:string,agent:string,expected:ReviewerConfig,lease:string,signal:AbortSignal){
   const started=Date.now();
   const initial=await this.config(agent);if(initial.mode!=='shadow'||initial.version!==expected.version)throw new ReviewerError('reviewer_configuration_changed');
   if((await new ManagedMemoryService(this.db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_memory_disabled');
-  const source=await shadowSource(this.db,id,agent),pool=await this.corpus(agent),captured=this.observed.get(id);this.observed.delete(id);
+  const source=await shadowSource(this.db,id,agent),pool=await this.corpus(agent,signal),captured=this.observed.get(id);this.observed.delete(id);
   const old=captured&&captured.expires>Date.now()?{keywordIds:captured.keyword,vectorIds:captured.vector}:{keywordIds:source.g.frozen_ids,vectorIds:[]};
   const vector=await currentVector(this,id,agent,expected,lease,source,pool,signal);
   const scoringStarted=Date.now();
@@ -77,13 +92,14 @@ export class RecallReviewerService{
    if(!original||!live||live.version!==original.version||live.append_epoch!==original.appendEpoch||live.hash!==original.contentHash)throw new ReviewerError('reviewer_candidate_changed');
   }
   if(signal.aborted||(await new ManagedMemoryService(this.db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_cancelled');
+  const scoresById=new Map(result.scored.map(c=>[c.id,c])),rejectionsById=new Map(result.rejected.map(c=>[c.id,c.reasons]));
   const evidence={schema_version:1,source_key:source.sourceKey,query_hash:digest(source.query.current),vector_status:vector.status,vector_reason:vector.reason,embedding_fingerprint:vector.fingerprint,embedding_config_version:vector.config_version,
    candidates:pool.map(c=>({id:c.id,version:c.version,append_epoch:c.appendEpoch,content_hash:c.contentHash,
     bm25_rank:result.bm25.findIndex(x=>x.id===c.id)+1||null,vector_rank:((vector.evidence[0]?.hits.findIndex(x=>x.id===c.id)??-1)+1)||null,
     distance:vector.evidence[0]?.hits.find(x=>x.id===c.id)?.distance??null,
     custom_rank:result.customV1.indexOf(c.id)+1||null,legacy_rrf_rank:result.legacyRRF.indexOf(c.id)+1||null,bm25_rrf_rank:result.bm25RRF.indexOf(c.id)+1||null,
-    score:result.scored.find(x=>x.id===c.id)?.shadowScore??null,features:result.scored.find(x=>x.id===c.id)?.features??null,
-    reasons:result.rejected.find(x=>x.id===c.id)?.reasons??result.scored.find(x=>x.id===c.id)?.reasonCodes??[]})),selected_ids:[] as string[]};
+    score:scoresById.get(c.id)?.shadowScore??null,features:scoresById.get(c.id)?.features??null,
+    reasons:rejectionsById.get(c.id)??scoresById.get(c.id)?.reasonCodes??[]})),selected_ids:[] as string[]};
   const validateVectorPermission=async()=>{
    if(!vector.fingerprint)return;
    const query=await this.retrieval.permitted(agent,'query'),index=await this.retrieval.permitted(agent,'index');

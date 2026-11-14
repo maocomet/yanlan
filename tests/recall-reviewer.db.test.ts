@@ -253,3 +253,13 @@ it.each(['unknown_suffix','edit','origin_mismatch','epoch','trigger'])('still re
  await configure();const{next}=await historicalReference('resume',fault);
  await expect(shadowSource(t.db,next.gen.id,a)).rejects.toThrow('reviewer_source_changed');
 });
+
+it('pages the complete eligible corpus beyond 256 and lets a matching memory on the final page reach review',async()=>{
+ await configure();
+ await t.pool.query(`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) SELECT lpad(i::text,26,'0'),$1,'DAILY','DAILY','NORMAL','虚构普通资料 '||i,'【虚构】完全无关的测试档案 '||i,'["虚构资料"]'::jsonb,'RECALL' FROM generate_series(1,300) i`,[a]);
+ const pool=await s.corpus(a);expect(pool).toHaveLength(301);expect(new Set(pool.map(c=>c.id)).size).toBe(301);expect(pool.at(-1)!.id).toBe(memoryId);
+ const{gen}=await generation();await w.tick();expect((await recent(gen.id)).status).toBe('completed');expect(last?.candidates.map(c=>c.id)).toContain(memoryId);expect(outbound).toBe(1);
+});
+it('aborted corpus traversal closes its read-only transaction without publishing a partial corpus',async()=>{
+ await expect(s.corpus(a,AbortSignal.abort())).rejects.toThrow('reviewer_cancelled');expect((await s.corpus(a)).map(c=>c.id)).toEqual([memoryId]);
+});

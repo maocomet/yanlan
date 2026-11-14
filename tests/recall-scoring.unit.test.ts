@@ -131,3 +131,9 @@ describe('strict offline isolation and privacy',()=>{
   input.legacy={keywordIds:input.corpus.slice(0,20).map(c=>c.id),vectorIds:[]};input.vectors=[];expect(result(input).bm25RRF[0]).toBe('cake');
  });
 });
+
+it('has no fixed document count cutoff while retaining the byte/work resource protections',()=>{
+ const input=fixtureInput(cases[3]!);
+ input.corpus=Array.from({length:10001},(_,i)=>candidate('fictional-small-'+i,'x','x'));
+ expect(runRecallScoringExperiment(input).status).toBe('completed');
+});
