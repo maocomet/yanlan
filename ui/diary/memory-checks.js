@@ -2,25 +2,29 @@
   'use strict';
   let privateEpoch=0;
   const labels={stale_review:'久远',too_long:'过长',possible_conflict:'疑似矛盾',possible_duplicate:'可能重复'},states={pending:'待处理',deferred:'暂缓',handled:'已完成',kept:'保留原样',expired:'已过期'};
-  const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},button=(text,fn)=>{const b=el('button',text);b.type='button';b.onclick=fn;return b;};
+  const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},button=(text,fn,cls)=>{const b=el('button',text,cls);b.type='button';b.onclick=fn;return b;};
   const base=id=>'/agents/'+encodeURIComponent(id),date=v=>v?new Date(v).toLocaleString():'—';
   async function settings(root,id,host){
     const screenEpoch=privateEpoch;
-    const section=el('details',undefined,'paper-fold memory-check-settings'),heading=el('summary','午夜记忆体检');section.append(heading);root.append(section);
-    const status=el('p',undefined,'fineprint');status.setAttribute('role','status');section.append(status);
+    const section=el('details',undefined,'paper-fold memory-check-settings'),heading=el('summary','午夜记忆体检'),body=el('div',undefined,'paper-fold-body');section.append(heading,body);root.append(section);
+    const status=el('p',undefined,'fineprint inline-status');status.setAttribute('role','status');body.append(status);
     let data;try{data=await host.api(base(id)+'/memory-checks');}catch(e){status.textContent=e.message;return;}if(!root.isConnected||screenEpoch!==privateEpoch)return;
-    const form=el('form',undefined,'form memory-check-form');section.append(form);form.addEventListener('change',e=>{e.stopPropagation();status.textContent='尚未保存';});
-    const enabled=el('label','体检开关');enabled.className='switch';const toggle=el('input');toggle.type='checkbox';toggle.name='enabled';enabled.append(toggle);form.append(enabled);
+    const form=el('form',undefined,'form memory-check-form');body.append(form);const markDirty=e=>{e.stopPropagation();status.textContent='尚未保存';};form.addEventListener('change',markDirty);form.addEventListener('input',markDirty);
+    const toggleItem=el('div',undefined,'memory-toggle-item');
+    const enabled=el('label','体检开关');enabled.className='switch';const toggle=el('input');toggle.type='checkbox';toggle.name='enabled';enabled.append(toggle);
+    toggleItem.append(enabled,el('p','每日 00:00 按所选时区检查，仅生成待办。','fineprint'));
+    form.append(toggleItem);
     const zone=el('label','时区'),input=el('input');input.name='timezone';input.autocomplete='off';input.setAttribute('aria-label','体检时区');zone.append(input);form.append(zone);
-    form.append(el('p','按所选时区每日 00:00 检查。只生成待办，不改记忆。','fineprint'));
-    const quota=window.YanlanSettings.fold(form,'检查与费用限制');
-    const fields=[['old_quota','久远抽检（超过14天）',0,5],['long_quota','过长抽检（超过850字）',0,5],['pair_quota','疑似矛盾组数',0,2],['daily_cap','当日新增待办',1,10],['active_cap','未完成待办',1,10],['request_limit','每日整理员请求上限',1,3],['token_limit','估算输入 Token 上限',1000,12000],['output_limit','输出 Token 上限',256,4000]];
-    for(const [name,title,min,max]of fields){const label=el('label',title),field=el('input');field.type='number';field.name=name;field.min=min;field.max=max;field.inputMode='numeric';label.append(field);quota.append(label);}
-    form.append(button('整理员模型',()=>host.ui.go('function-models')));
-    const save=el('button','保存体检设置','primary');save.type='submit';form.append(save);
-    const summary=el('p',undefined,'fineprint');summary.setAttribute('role','status');section.append(summary);
-    const history=window.YanlanSettings.fold(section,'最近体检');
-    function paint(){toggle.checked=data.config.enabled;input.value=data.config.timezone;for(const [name]of fields)form.elements[name].value=data.config[name];window.YanlanPencilSwitch?.enhance(form);window.YanlanPencilSwitch?.sync(toggle);const active=data.counts.filter(x=>['pending','deferred'].includes(x.status)).reduce((n,x)=>n+x.count,0);summary.textContent=({ready:'执行器权限已验证',checkup_unavailable:'执行器暂不可用，等待恢复',database_encoding_unsupported:'数据库字符编码不兼容，体检已停止',configured_not_checked:'执行器权限待验证',restricted_roles_required:'执行器权限不足，体检已停止'}[data.worker_state]||'执行器未配置')+' · 待处理 '+active+'/'+data.config.active_cap+' · '+(data.inspector?(data.inspector.name+' / '+data.inspector.model+(data.inspector.authorized?' · 已授权':' · 未授权外发')):'未配置整理员')+' · 下次 '+date(data.config.next_due_at);history.replaceChildren();if(!data.runs.length)history.append(el('p','还没有体检记录。','fineprint'));for(const r of data.runs){const item=el('details'),s=el('summary',r.target_day+' · '+({completed:'已完成',partial:'部分检查',paused:'积压满额，已暂停',running:'检查中',queued:'等待检查',failed:'失败',uncertain:'请求结果未知，不自动重试',cancelled:'已取消',retry_wait:'等待恢复',skipped:'已跳过'}[r.status]||r.status));item.append(s,el('p',(r.error_code||'')+' · 已推进 '+r.cursor+'/'+r.candidate_count+' · 请求 '+r.requests,'fineprint'));history.append(item);}}
+    const quota=window.YanlanSettings.fold(form,'检查与费用限制'),grid=el('div',undefined,'recall-limits');quota.append(grid);
+    const fields=[['old_quota','久远抽检 (>14天)',0,5],['long_quota','过长抽检 (>850字)',0,5],['pair_quota','疑似矛盾组数',0,2],['daily_cap','当日新增上限',1,10],['active_cap','未完成上限',1,10],['request_limit','每日请求上限',1,3],['token_limit','输入 Token 上限',1000,12000],['output_limit','输出 Token 上限',256,4000]];
+    for(const [name,title,min,max]of fields){const label=el('label',title),field=el('input');field.type='number';field.name=name;field.min=min;field.max=max;field.inputMode='numeric';label.append(field);grid.append(label);}
+    const actions=el('div',undefined,'actions memory-actions');
+    const save=el('button','保存体检设置','primary');save.type='submit';
+    actions.append(save,button('整理员模型 ›',()=>host.ui.go('function-models'),'quiet'));
+    form.append(actions,status);
+    const summary=el('p',undefined,'fineprint memory-check-summary');body.append(summary);
+    const history=window.YanlanSettings.fold(body,'最近体检');
+    function paint(){toggle.checked=data.config.enabled;input.value=data.config.timezone;for(const [name]of fields)form.elements[name].value=data.config[name];window.YanlanPencilSwitch?.enhance(form);window.YanlanPencilSwitch?.sync(toggle);const active=data.counts.filter(x=>['pending','deferred'].includes(x.status)).reduce((n,x)=>n+x.count,0);summary.textContent=({ready:'执行器权限已验证',checkup_unavailable:'执行器暂不可用，等待恢复',database_encoding_unsupported:'数据库字符编码不兼容，体检已停止',configured_not_checked:'执行器权限待验证',restricted_roles_required:'执行器权限不足，体检已停止'}[data.worker_state]||'执行器未配置')+' · 待处理 '+active+'/'+data.config.active_cap+' · '+(data.inspector?(data.inspector.name+' / '+data.inspector.model+(data.inspector.authorized?'（已授权）':'（未授权外发）')):'未配置整理员')+' · 下次 '+date(data.config.next_due_at);history.replaceChildren();if(!data.runs.length)history.append(el('p','还没有体检记录。','fineprint'));for(const r of data.runs){const item=el('details',undefined,'paper-fold memory-run-fold'),s=el('summary',r.target_day+' · '+({completed:'已完成',partial:'部分检查',paused:'积压满额，已暂停',running:'检查中',queued:'等待检查',failed:'失败',uncertain:'请求结果未知，不自动重试',cancelled:'已取消',retry_wait:'等待恢复',skipped:'已跳过'}[r.status]||r.status)),foldBody=el('div',undefined,'paper-fold-body');foldBody.append(el('p',(r.error_code?r.error_code+' · ':'')+'推进 '+r.cursor+'/'+r.candidate_count+' · 请求 '+r.requests,'fineprint'));item.append(s,foldBody);history.append(item);}}
     let busy=false;form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;save.disabled=true;const body={version:data.config.version,enabled:toggle.checked,timezone:input.value.trim()};for(const[name]of fields)body[name]=Number(form.elements[name].value);try{data=await host.api(base(id)+'/memory-checks',{method:'PUT',body});if(root.isConnected&&screenEpoch===privateEpoch){paint();status.textContent='已保存';}}catch(error){status.textContent=error.message;try{data=await host.api(base(id)+'/memory-checks');if(root.isConnected&&screenEpoch===privateEpoch)paint();}catch{/* Preserve unsaved input offline. */}}finally{busy=false;save.disabled=false;}};paint();
   }
   async function todos(root,id,host){

@@ -481,39 +481,77 @@
   }
   async function memorySettings(root,pid,host){
     const path='/agents/'+enc(pid)+'/memory-retrieval';const loaded=await Promise.allSettled([host.api(path),host.api('/agents/'+enc(pid)+'/memory-recall-reviewer')]);if(loaded[0].status!=='fulfilled')throw loaded[0].reason;if(!root.isConnected)return;let data=loaded[0].value,cursor='';
-    const form=document.createElement('form');form.className='form memory-retrieval-form';root.replaceChildren(form);
-    const mode=document.createElement('input');mode.type='hidden';mode.value='off';form.append(mode);const formal=document.createElement('p');formal.className='recall-formal-mode';formal.textContent='召回方式 · 经典关键词（当前正式）';form.append(formal);
-    const information=document.createElement('p');information.className='fineprint';form.append(information);
-    const budget=document.createElement('p');budget.className='fineprint';budget.textContent='自动召回每轮至多 4 条 RECALL · 约 4000 Token；ALWAYS 独立';form.append(budget);
+    root.classList.add('paper-settings','memory-settings-page');
+    const overview=document.createElement('header');overview.className='memory-settings-overview';
+    const formal=document.createElement('p');formal.className='recall-formal-mode';formal.textContent='召回方式 · 经典关键词（当前正式）';
+    const budget=document.createElement('p');budget.className='fineprint';budget.textContent='每轮至多 4 条 RECALL · 约 4000 Token · ALWAYS 独立';
+    overview.append(formal,budget);
+
+    const reviewRoot=document.createElement('section');reviewRoot.className='memory-settings-section';
+    const retrievalSection=document.createElement('section');retrievalSection.className='memory-settings-section memory-retrieval-section';
+    const retrievalTitle=document.createElement('h2');retrievalTitle.className='memory-section-title';retrievalTitle.textContent='向量索引与外发';
+    const form=document.createElement('form');form.className='form memory-retrieval-form';
+    const mode=document.createElement('input');mode.type='hidden';mode.value='off';form.append(mode);
+    const information=document.createElement('p');information.className='fineprint memory-section-sub';form.append(information);
+
     const scopes=window.YanlanSettings.fold(form,'授权与每日限额');
-    const names=[['index','记忆索引','当前记忆正文与有效追加，用于构建向量'],['query','即时查询','本轮用户原句，仅在新 V1 影子开启时外发，可能产生费用'],['inspector','夜间检查','选中的记忆片段，仅用于只读体检，可能产生模型费用']];
-    for(const[key,title,description]of names)scopes.insertAdjacentHTML('beforeend','<label class="switch">'+title+'<input type="checkbox" name="'+key+'"></label><p class="fineprint">'+description+'</p>');
-    scopes.insertAdjacentHTML('beforeend','<p class="fineprint" data-consent-destinations></p><p class="fineprint">三项独立授权，可分别关闭；只发给对应功能模型。撤回停止新调用，无法撤回已经送达提供商的资料。影子模式也有费用，但不会改变聊天上下文。</p>');
-    const limits=document.createElement('div');limits.className='recall-limits';scopes.append(limits);limits.innerHTML='<label>每日估算输入 Token（UTC）<input name="daily_tokens" type="number" min="1000" max="1000000"></label><label>每日请求数<input name="daily_requests" type="number" min="1" max="1000"></label>';
-    form.insertAdjacentHTML('beforeend','<button class="primary" type="submit">保存设置</button><p data-retrieval-status role="status"></p>');
+    const names=[['index','记忆索引','正文与追加，用于建索引'],['query','即时查询','V1 影子开启时外发原句'],['inspector','夜间检查','只读体检，可能计费']];
+    for(const[key,title,description]of names){
+      scopes.insertAdjacentHTML('beforeend','<div class="memory-toggle-item"><label class="switch">'+title+'<input type="checkbox" name="'+key+'"></label><p class="fineprint">'+description+'</p></div>');
+    }
+    scopes.insertAdjacentHTML('beforeend','<p class="fineprint" data-consent-destinations></p>');
+    const limits=document.createElement('div');limits.className='recall-limits';scopes.append(limits);
+    limits.innerHTML='<label>每日输入 Token (UTC)<input name="daily_tokens" type="number" min="1000" max="1000000" inputmode="numeric"></label><label>每日请求数 (UTC)<input name="daily_requests" type="number" min="1" max="1000" inputmode="numeric"></label>';
+    form.insertAdjacentHTML('beforeend','<div class="actions memory-actions"><button class="primary" type="submit">保存设置</button></div><p class="fineprint inline-status" data-retrieval-status role="status"></p>');
     const note=form.querySelector('[data-retrieval-status]');
-    form.addEventListener('change',e=>{e.stopPropagation();note.textContent='尚未保存';});
-    const maintenance=document.createElement('details');maintenance.className='paper-fold';maintenance.innerHTML='<summary>索引与维护</summary>';root.append(maintenance);const actions=document.createElement('div');actions.className='actions';actions.innerHTML='<button type="button" data-reindex>建立一批索引</button><button type="button" data-refresh>刷新状态</button><details class="paper-fold"><summary>清理向量</summary><p class="fineprint">仅清理派生索引，不删除正式记忆。</p><button type="button" data-erase>确认清理向量</button></details>';maintenance.append(actions);
-    const stats=document.createElement('p');stats.className='fineprint';stats.setAttribute('role','status');maintenance.append(stats);
+    const markRetrievalDirty=e=>{e.stopPropagation();note.textContent='尚未保存';};
+    form.addEventListener('change',markRetrievalDirty);
+    form.addEventListener('input',markRetrievalDirty);
+
+    const maintenance=document.createElement('details');maintenance.className='paper-fold memory-maintenance';
+    maintenance.innerHTML='<summary>索引与维护</summary><div class="paper-fold-body"><div class="actions memory-actions"><button type="button" data-reindex>建立一批索引</button><button type="button" class="quiet" data-refresh>刷新状态</button></div><p class="fineprint" data-index-stats role="status"></p><details class="paper-fold memory-danger-fold"><summary>清理向量</summary><div class="paper-fold-body"><p class="fineprint">仅清理派生索引，不删除正式记忆。</p><div class="actions memory-actions"><button type="button" class="danger" data-erase>确认清理向量</button></div></div></details></div>';
+    const actions=maintenance.querySelector('.actions');
+    const stats=maintenance.querySelector('[data-index-stats]');
+    retrievalSection.append(retrievalTitle,form,maintenance);
+    root.replaceChildren(overview,reviewRoot,retrievalSection);
+
     const recallState=reason=>({hybrid:'混合召回',embedding_timeout:'查询超时，已回退关键词',query_not_authorized:'未授权查询，使用关键词',configuration_changed:'配置已变化，使用关键词',query_plan_changed:'上下文已变化，使用关键词',vector_unavailable:'向量不可用，使用关键词',embedding_quota_or_consent:'额度或并发受限，使用关键词',retrieval_unavailable:'查询不可用，使用关键词',preflight_unavailable:'查询未就绪，使用关键词'}[reason]|| (reason?'关键词回退 · '+reason:'暂无'));
-    function paint(){scopes.querySelector('[data-consent-destinations]').textContent='索引 / 查询 → '+(data.model?data.model.name+' · '+data.model.model:'未配置')+'；夜间检查 → '+(data.inspector?data.inspector.name+' · '+data.inspector.model:'未配置');mode.value='off';for(const[key]of names){const consent=data.config.consents[key],target=key==='inspector'?data.inspector:data.model;form.elements[key].checked=consent?.allowed===true&&!!target&&consent.fingerprint===target.fingerprint;form.elements[key].closest('label').title=target?target.name+' · '+target.model:'尚未配置对应模型';}form.elements.daily_tokens.value=data.config.daily_tokens;form.elements.daily_requests.value=data.config.daily_requests;for(const input of form.querySelectorAll('input[type=checkbox]'))window.YanlanPencilSwitch?.sync(input);information.textContent=(data.model?data.model.name+' · '+data.model.model:'未配置 Embedding 模型')+' · '+(data.config.version>0&&data.config.embedding_enabled===false?'旧授权已保留，请确认独立授权并保存':!data.model?.verified?'能力待验证':data.vector_available?'向量库可用':'向量库不可用，继续关键词召回');stats.textContent='已就绪 '+(data.index.find(i=>i.state==='ready')?.n||0)+' · 最近影子检索 '+(data.recent[0]?.metrics?.reason||'暂无')+' · 最近自动召回 '+recallState(data.automatic?.[0]?.metrics?.reason)+(data.automatic?.[0]?.metrics?' · 新增 '+(data.automatic[0].metrics.injectedCount??0)+' 条':'');}
-    const reviewRoot=document.createElement('section');root.insertBefore(reviewRoot,form);root.prepend(formal,budget);await reviewerSettings(reviewRoot,pid,host,loaded[1]);
+    function paint(){
+      scopes.querySelector('[data-consent-destinations]').textContent='接收方：索引 / 查询 → '+(data.model?data.model.name+' · '+data.model.model:'未配置')+'；夜间检查 → '+(data.inspector?data.inspector.name+' · '+data.inspector.model:'未配置')+'。独立授权，撤回仅停止新调用。';
+      mode.value='off';
+      for(const[key]of names){
+        const consent=data.config.consents[key],target=key==='inspector'?data.inspector:data.model;
+        form.elements[key].checked=consent?.allowed===true&&!!target&&consent.fingerprint===target.fingerprint;
+        form.elements[key].closest('label').title=target?target.name+' · '+target.model:'尚未配置对应模型';
+      }
+      form.elements.daily_tokens.value=data.config.daily_tokens;form.elements.daily_requests.value=data.config.daily_requests;
+      for(const input of form.querySelectorAll('input[type=checkbox]'))window.YanlanPencilSwitch?.sync(input);
+      information.textContent=(data.model?data.model.name+' · '+data.model.model:'未配置 Embedding 模型')+' · '+(data.config.version>0&&data.config.embedding_enabled===false?'旧授权已保留，请确认独立授权并保存':!data.model?.verified?'能力待验证':data.vector_available?'向量库可用':'向量库不可用，继续关键词召回');
+      stats.textContent='已就绪 '+(data.index.find(i=>i.state==='ready')?.n||0)+' · 最近影子检索 '+(data.recent[0]?.metrics?.reason||'暂无')+' · 最近自动召回 '+recallState(data.automatic?.[0]?.metrics?.reason)+(data.automatic?.[0]?.metrics?' · 新增 '+(data.automatic[0].metrics.injectedCount??0)+' 条':'');
+    }
+    await reviewerSettings(reviewRoot,pid,host,loaded[1]);
     let busy=false;
     async function run(fn){if(busy)return;busy=true;const controls=[...root.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='处理中…';try{await fn();if(!root.isConnected)return;data=await host.api(path);paint();note.textContent='已保存';}catch(error){note.textContent=error.message;try{data=await host.api(path);if(root.isConnected)paint();}catch{/* Preserve visible values on connection failure. */}}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
     form.onsubmit=e=>{e.preventDefault();const body={embedding_protocol:2,version:data.config.version,mode:mode.value,consents:Object.fromEntries(names.map(([key])=>[key,form.elements[key].checked])),daily_tokens:Number(form.elements.daily_tokens.value),daily_requests:Number(form.elements.daily_requests.value)};void run(()=>host.api(path,{method:'PUT',body}));};
     actions.querySelector('[data-refresh]').onclick=()=>void run(async()=>{});
     actions.querySelector('[data-reindex]').onclick=()=>void run(async()=>{const result=await host.api(path+'/reindex',{method:'POST',body:{cursor}});cursor=result.next_cursor||'';actions.querySelector('[data-reindex]').textContent=cursor?'继续下一批索引':'建立一批索引';});
-    actions.querySelector('[data-erase]').onclick=()=>void run(()=>host.api(path+'/index',{method:'DELETE'}));window.YanlanPencilSwitch?.enhance(root);paint();
+    maintenance.querySelector('[data-erase]').onclick=()=>void run(()=>host.api(path+'/index',{method:'DELETE'}));window.YanlanPencilSwitch?.enhance(root);paint();
   }
   async function reviewerSettings(root,pid,host,loaded){
     const path='/agents/'+enc(pid)+'/memory-recall-reviewer';let data;
     const box=document.createElement('div');box.className='memory-reviewer-settings';root.append(box);
     try{if(loaded){if(loaded.status==='rejected')throw loaded.reason;data=loaded.value;}else data=await host.api(path);if(!box.isConnected)return;}catch(e){box.textContent='召回审核影子 · '+e.message;return;}
-    const body=window.YanlanSettings.fold(box,'新召回 V1 · 影子测试');body.parentElement.open=true;
-    const form=document.createElement('form');form.className='form';body.append(form);
+    const heading=document.createElement('h2');heading.className='memory-section-title';heading.textContent='新召回 V1 · 影子测试';
+    const sub=document.createElement('p');sub.className='fineprint memory-section-sub';sub.textContent='仅后台对照，不影响当前聊天。';
+    const form=document.createElement('form');form.className='form memory-reviewer-form';
+    box.append(heading,sub,form);
     const mode=window.YanlanSettings.choice(form,'影子模式',[['off','关闭'],['shadow','开启']],data.config.mode);
-    form.insertAdjacentHTML('beforeend','<p class="fineprint">不会改变助手实际收到的记忆。保存模型不代表同意外发。</p><p class="fineprint" data-reviewer-destination></p><label class="switch">同意本伙伴审核外发<input type="checkbox" name="reviewer_consent"></label><p class="fineprint">发送当前用户原句、必要指代片段及至多12条标题和短摘要。每次最多4096输入Token；正文单独按约1024 Token估算限制，思考另留空间，总输出最高8192 Token且不超过已知模型上限。能力未知时沿用1024总上限，不能保证正文空间。思考仍可能计费；撤回停止新调用，不能撤回已送达资料。</p><label>每日审核调用（UTC，最多50次）<input name="reviewer_requests" type="number" min="1" max="50"></label><label>每日估算输入Token（UTC）<input name="reviewer_tokens" type="number" min="1000" max="100000"></label><button class="primary" type="submit">保存审核设置</button><button type="button" data-reviewer-stop>关闭并撤回授权</button><button type="button" data-reviewer-refresh>刷新状态</button><p class="fineprint" data-reviewer-status role="status"></p><div class="fineprint" data-reviewer-recent></div>');
-    const auth=window.YanlanSettings.fold(form,'审核授权与限额'),limit=document.createElement('div');limit.className='recall-limits';for(const name of ['reviewer_requests','reviewer_tokens'])limit.append(form.elements[name].closest('label'));auth.append(form.querySelector('[data-reviewer-destination]'),form.elements.reviewer_consent.closest('label'));for(const p of [...form.querySelectorAll(':scope > p.fineprint')])if(!p.hasAttribute('data-reviewer-status'))auth.append(p);auth.append(limit);const diagnostics=window.YanlanSettings.fold(form,'查看详细对照 / 诊断');diagnostics.append(form.querySelector('[data-reviewer-recent]'));const models=document.createElement('button');models.type='button';models.textContent='功能模型';models.onclick=()=>host.ui.go('function-models');auth.append(models);
+    form.insertAdjacentHTML('beforeend','<div class="actions memory-actions"><button class="primary" type="submit">保存审核设置</button><button type="button" class="quiet" data-reviewer-refresh>刷新状态</button><button type="button" class="quiet danger" data-reviewer-stop>关闭并撤回授权</button></div><p class="fineprint inline-status" data-reviewer-status role="status"></p>');
+    const auth=window.YanlanSettings.fold(form,'审核授权与限额');
+    auth.insertAdjacentHTML('beforeend','<p class="fineprint" data-reviewer-destination></p><div class="memory-toggle-item"><label class="switch">同意本伙伴审核外发<input type="checkbox" name="reviewer_consent"></label><p class="fineprint">发送原句、指代片段及至多 12 条摘要（上限 4096 输入 / 8192 总输出 Token，思考仍可能计费；撤回只停止新调用）。</p></div><div class="recall-limits"><label>每日调用 (UTC, ≤50)<input name="reviewer_requests" type="number" min="1" max="50" inputmode="numeric"></label><label>每日输入 Token (UTC)<input name="reviewer_tokens" type="number" min="1000" max="100000" inputmode="numeric"></label></div><div class="memory-sub-actions"><button type="button" class="quiet" data-reviewer-models>功能模型 ›</button></div>');
+    auth.querySelector('[data-reviewer-models]').onclick=()=>host.ui.go('function-models');
+    const diagnostics=window.YanlanSettings.fold(form,'最近审核记录');
+    const recentBox=document.createElement('div');recentBox.className='fineprint memory-reviewer-recent';recentBox.setAttribute('data-reviewer-recent','');diagnostics.append(recentBox);
     const note=form.querySelector('[data-reviewer-status]');
     const labels={off:'已关闭',ready:'审核就绪',not_authorized:'未授权当前审核模型',budget_reconsent_required:'输出预算已调整，请重新确认审核授权',reviewer_budget_consent_required:'输出预算待重新授权',model_unconfigured:'未配置审核模型',model_unavailable:'审核连接或模型不可用',no_candidates:'没有候选',rules_only_no_consent:'规则评分完成 · 未外发',selected:'审核完成',empty:'审核完成 · 零条',reviewer_daily_limit:'达到每日上限',reviewer_candidate_changed:'记忆已变化，结果作废',reviewer_source_changed:'会话已变化，结果作废',reviewer_not_authorized:'授权或模型已变化',reviewer_context_limit:'审核模型窗口不足',reviewer_output_exhausted:'审核输出额度不足',reviewer_empty_response:'审核模型没有返回正文',reviewer_context_budget_exceeded:'审核提供商窗口不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_ids:'审核返回编号无效',reviewer_timeout_or_cancelled:'审核超时或已取消',reviewer_rate_limit:'审核提供商限流',reviewer_stream_interrupted:'审核连接中断',reviewer_timeout:'审核连接超时',reviewer_unexpected_tool:'审核模型返回了不允许的工具调用',queue_expired_no_retry:'排队已过期，未重试',execution_uncertain_no_retry:'执行状态未知，未自动重试'};
     const paint=()=>{
@@ -521,14 +559,37 @@
       form.elements.reviewer_requests.value=data.config.daily_requests;form.elements.reviewer_tokens.value=data.config.daily_tokens;
       form.querySelector('[data-reviewer-destination]').textContent='审核接收方：'+(data.model?data.model.name+' · '+data.model.model:'未配置');
       note.textContent=(labels[data.state]||data.state)+(data.state==='ready'?' · '+({authorized:'向量已授权，完整性以逐轮记录为准',model_unconfigured:'尚未配置 Embedding',model_unverified:'Embedding 待校验',not_authorized:'Embedding 独立授权待确认',vector_unavailable:'向量库不可用'}[data.embedding_state]||'向量状态待核对'):'');
-      const recent=form.querySelector('[data-reviewer-recent]');recent.replaceChildren();
-      const usage=document.createElement('p');usage.textContent='今日调用 '+(data.usage?.requests||0)+' · 预留输入 '+(data.usage?.reserved_tokens||0)+' Token · 金额以各次记录为准';recent.append(usage);
-      if(data.summary){const summary=document.createElement('p');summary.textContent='近7天运行 '+data.summary.runs+' · 失败 '+data.summary.failed+' · 零选择 '+(data.summary.reviewed?Math.round(data.summary.empty/data.summary.reviewed*100)+'%':'暂无有效审核');recent.append(summary);}
-      for(const r of data.recent){const p=document.createElement('p'),m=r.metrics||{};p.textContent=new Date(r.created_at).toLocaleString()+' · '+(labels[m.reason]||m.reason||({queued:'排队中',running:'审核中',failed:'审核失败',skipped:'已跳过'}[r.status])||r.status)+' · 候选 '+(m.candidate_count??'—')+' · 选中 '+(m.selected_count??0)+(typeof m.actual_cost==='number'?' · 金额 '+m.actual_cost+' '+(m.currency||'币种未提供'):' · 金额不可用')+(m.estimated_input!==undefined?' · 实际用量 '+(m.input_tokens??'—')+'/'+(m.output_tokens??'—')+' Token':'')+(m.visible_output_budget!==undefined?' · 正文 '+(m.visible_output_tokens??'未提供')+' / 思考 '+(m.reasoning_tokens??'未提供')+' Token · 正文字数 '+m.body_characters+' · 总输出上限 '+m.output_limit+(m.output_budget_source==='unverified-output-compatibility-limit'?'（模型输出能力未知，沿用兼容上限）':''):'')+(m.legacy_selected_overlap!==undefined?' · 与旧召回重合 '+m.legacy_selected_overlap:'')+(m.total_duration_ms!==undefined?' · 总耗时 '+m.total_duration_ms+'ms':m.scoring_wall_ms!==undefined?' · 评分 '+m.scoring_wall_ms+'ms':'');recent.append(p);if(r.generation_id&&r.conversation_id){const fold=document.createElement('details'),heading=document.createElement('summary');fold.className='paper-fold';heading.textContent='查看详细对照 / 诊断';fold.append(heading);recent.append(fold);fold.addEventListener('toggle',async()=>{if(!fold.open||fold.dataset.loaded)return;fold.dataset.loaded='true';const output=document.createElement('div');output.className='recall-diagnostics';fold.append(output);try{const d=await host.api('/conversations/'+enc(r.conversation_id)+'/generations/'+enc(r.generation_id)+'/memory-compare/diagnostics');if(!fold.isConnected)return;const status=document.createElement('p');status.textContent='本轮 '+d.status+' · 向量 '+(d.evidence?.vector_status||'不可用');output.append(status);for(const c of d.evidence?.candidates||[]){const line=document.createElement('p');line.textContent=c.id+' · BM25 #'+(c.bm25_rank||'—')+' · 向量 #'+(c.vector_rank||'—')+' · 分数 '+(c.score??'—')+' · RRF #'+(c.bm25_rrf_rank||'—')+' · '+(d.status==='completed'&&['selected','empty'].includes(d.metrics?.reason)&&(d.evidence.selected_ids||[]).includes(c.id)?'最终选中':c.reasons?.join('、')||'审核未选中');output.append(line);}}catch(e){output.textContent=e.message;delete fold.dataset.loaded;}});}}
+      recentBox.replaceChildren();
+      const summaryParts=['今日 '+(data.usage?.requests||0)+' 次 · 预留 '+(data.usage?.reserved_tokens||0)+' Token'];
+      if(data.summary)summaryParts.push('近 7 天 '+data.summary.runs+' 次（失败 '+data.summary.failed+' · 零选择 '+(data.summary.reviewed?Math.round(data.summary.empty/data.summary.reviewed*100)+'%':'—')+'）');
+      const usage=document.createElement('p');usage.textContent=summaryParts.join(' · ');recentBox.append(usage);
+      if(!data.recent.length){const empty=document.createElement('p');empty.textContent='还没有审核记录。';recentBox.append(empty);}
+      for(const r of data.recent){
+        const item=document.createElement('div');item.className='memory-run-item';
+        const p=document.createElement('p'),m=r.metrics||{};
+        p.textContent=new Date(r.created_at).toLocaleString()+' · '+(labels[m.reason]||m.reason||({queued:'排队中',running:'审核中',failed:'审核失败',skipped:'已跳过'}[r.status])||r.status)+' · 候选 '+(m.candidate_count??'—')+' · 选中 '+(m.selected_count??0);
+        item.append(p);
+        const meta=[];
+        if(m.estimated_input!==undefined)meta.push('用量 '+(m.input_tokens??'—')+'/'+(m.output_tokens??'—')+' Token');
+        if(typeof m.actual_cost==='number')meta.push(m.actual_cost+' '+(m.currency||''));
+        if(m.visible_output_budget!==undefined)meta.push('正文 '+(m.visible_output_tokens??'—')+' / 思考 '+(m.reasoning_tokens??'—')+'（上限 '+m.output_limit+(m.output_budget_source==='unverified-output-compatibility-limit'?' 兼容':'')+'）');
+        if(m.legacy_selected_overlap!==undefined)meta.push('重合 '+m.legacy_selected_overlap);
+        if(m.total_duration_ms!==undefined)meta.push(m.total_duration_ms+'ms');
+        else if(m.scoring_wall_ms!==undefined)meta.push('评分 '+m.scoring_wall_ms+'ms');
+        if(meta.length){const subLine=document.createElement('p');subLine.textContent=meta.join(' · ');item.append(subLine);}
+        if(r.generation_id&&r.conversation_id){
+          const fold=document.createElement('details'),foldHeading=document.createElement('summary'),foldBody=document.createElement('div');
+          fold.className='paper-fold';foldHeading.textContent='详细对照';foldBody.className='paper-fold-body';fold.append(foldHeading,foldBody);item.append(fold);
+          fold.addEventListener('toggle',async()=>{if(!fold.open||fold.dataset.loaded)return;fold.dataset.loaded='true';const output=document.createElement('div');output.className='recall-diagnostics';foldBody.replaceChildren(output);try{const d=await host.api('/conversations/'+enc(r.conversation_id)+'/generations/'+enc(r.generation_id)+'/memory-compare/diagnostics');if(!fold.isConnected)return;const status=document.createElement('p');status.textContent='本轮 '+d.status+' · 向量 '+(d.evidence?.vector_status||'不可用');output.append(status);for(const c of d.evidence?.candidates||[]){const line=document.createElement('p');line.textContent=c.id+' · BM25 #'+(c.bm25_rank||'—')+' · 向量 #'+(c.vector_rank||'—')+' · 分数 '+(c.score??'—')+' · RRF #'+(c.bm25_rrf_rank||'—')+' · '+(d.status==='completed'&&['selected','empty'].includes(d.metrics?.reason)&&(d.evidence.selected_ids||[]).includes(c.id)?'最终选中':c.reasons?.join('、')||'审核未选中');output.append(line);}}catch(e){output.textContent=e.message;delete fold.dataset.loaded;}});
+        }
+        recentBox.append(item);
+      }
       window.YanlanPencilSwitch?.enhance(form);
     };
     let busy=false;const action=async(body)=>{if(busy)return;busy=true;const buttons=[...form.querySelectorAll('button,input')];buttons.forEach(b=>b.disabled=true);try{data=body?await host.api(path,{method:'PUT',body}):await host.api(path);if(box.isConnected)paint();}catch(e){note.textContent=e.message;try{data=await host.api(path);if(box.isConnected){paint();note.textContent=e.message;}}catch{/* keep the error and confirmed view */}}finally{busy=false;buttons.forEach(b=>b.disabled=false);}};
-    form.addEventListener('change',e=>{e.stopPropagation();note.textContent='尚未保存';});
+    const markReviewerDirty=e=>{e.stopPropagation();note.textContent='尚未保存';};
+    form.addEventListener('change',markReviewerDirty);
+    form.addEventListener('input',markReviewerDirty);
     form.onsubmit=e=>{e.preventDefault();void action({version:data.config.version,mode:mode.value,consent:form.elements.reviewer_consent.checked,output_policy:'visible-v2-8192-total',fingerprint:data.model?.fingerprint??null,daily_requests:Number(form.elements.reviewer_requests.value),daily_tokens:Number(form.elements.reviewer_tokens.value)});};
     form.querySelector('[data-reviewer-stop]').onclick=()=>void action({version:data.config.version,mode:'off',consent:false,fingerprint:null,daily_requests:data.config.daily_requests,daily_tokens:data.config.daily_tokens});
     form.querySelector('[data-reviewer-refresh]').onclick=()=>void action();paint();
