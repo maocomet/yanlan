@@ -13,6 +13,9 @@ const vendor = new Set([
   "relationship-stars.js",
   "star-save.js",
   "memory-layout.js",
+  "memory-sky-layout.js",
+  "memory-sky-graph.js",
+  "memory-sky-layout-worker.js",
   "vendor/markdown-it/markdown-it.min.js",
   "vendor/markdown-it/markdown-it-task-lists.min.js",
   "vendor/dompurify/purify.min.js",
@@ -189,7 +192,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')

@@ -1,0 +1,160 @@
+import{beforeAll,beforeEach,afterAll,it,expect}from'vitest';
+import{createTestDb,resolveTestDatabaseUrl,type TestDb}from'./helpers/test-db.js';
+import{ActorRepository,AgentProfileRepository,ConversationRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,ProviderConnectionRepository,ProviderModelRepository,RuntimeConfigRepository}from'../src/repository/index.js';
+import{ManagedMemoryService}from'../src/managed-memory/service.js';
+import{MemoryRetrievalService}from'../src/memory-retrieval/service.js';
+import{RecallReviewerService}from'../src/memory-retrieval/reviewer/service.js';
+import{RecallReviewerWorker}from'../src/memory-retrieval/reviewer/worker.js';
+import{ReviewerError,reviewerRuntime,type ReviewerRunner,type ReviewInput}from'../src/memory-retrieval/reviewer/core.js';
+import{runRecallScoringExperiment}from'../src/memory-retrieval/scoring-experiment/experiment.js';
+import{REVIEWER_POLICY_VERSION}from'../src/memory-retrieval/reviewer/policy.js';
+import{InMemorySecretStore}from'../src/secret/index.js';
+import{RuntimeRegistry}from'../src/runtime/registry.js';
+import{OpenRouterRuntime}from'../src/runtime/openrouter/runtime.js';
+import{GlmRuntime}from'../src/runtime/glm/runtime.js';
+import{DeepSeekRuntime}from'../src/runtime/deepseek/runtime.js';
+import{shadowSource}from'../src/memory-retrieval/reviewer/source.js';
+import{sql}from'drizzle-orm';
+import{buildApp}from'../src/server/app.js';import{loadConfig}from'../src/config/load.js';
+let t:TestDb,a:string,cid:string,modelConnection:string,memoryId:string,r:MemoryRetrievalService,s:RecallReviewerService,w:RecallReviewerWorker,calls:number,outbound:number,callback:(i:ReviewInput)=>Promise<void>,last:ReviewInput|undefined;
+const secrets=new InMemorySecretStore(Buffer.alloc(32,17).toString('base64'));
+const runner:ReviewerRunner=async(i,signal,before)=>{calls++;last=i;await before(800,512);outbound++;await callback(i);if(signal.aborted)throw new ReviewerError('reviewer_cancelled');return{selected_ids:[i.candidates[0]!.id],status:'selected',durationMs:5,inputTokens:17,outputTokens:7,finishReason:'stop',estimatedInput:800,outputLimit:512};};
+beforeAll(async()=>{t=await createTestDb(resolveTestDatabaseUrl()!);});afterAll(async()=>t.pool.end());
+beforeEach(async()=>{
+ await t.truncateAll();calls=0;outbound=0;last=undefined;callback=async()=>{};
+ a=(await new ActorRepository(t.db).create({slug:'fictional-reviewer',name:'虚构审核伙伴'})).id;
+ await new AgentProfileRepository(t.db).upsert({agentId:a,systemPrompt:'fictional',userManaged:{configuration_state:'ready'}});
+ await new RuntimeConfigRepository(t.db).create({agentId:a,runtimeType:'openai-compatible',model:'fictional',params:{context_window_tokens:32768}});
+ cid=(await new ConversationRepository(t.db).create({agentId:a,title:'虚构聊天'})).id;
+ const m=new ManagedMemoryService(t.db);await m.saveSettings(a,{memory:'managed',tools:{}});
+ memoryId=(await m.mutate(a,'create',{section:'DAILY',title:'草莓蛋糕偏好',content:'【虚构】喜欢草莓蛋糕，不喜欢太甜。',keywords:['草莓蛋糕'],read_policy:'RECALL'})as{id:string}).id;
+ modelConnection=(await new ProviderConnectionRepository(t.db).create({provider:'openai-compatible',name:'虚构审核连接',baseUrl:'https://fictional.example/v1',keyRef:'fixture-reviewer-key',apiKeyCiphertext:Buffer.from(await secrets.encrypt('fictional-key'))})).id;
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768}],new Date());
+ r=new MemoryRetrievalService(t.db,secrets);s=new RecallReviewerService(r,runner,async i=>runRecallScoringExperiment(i));w=new RecallReviewerWorker(s);
+});
+async function configure(consent=true){await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},(await r.model('reviewer')).version);const model=await r.resolved('reviewer'),c=await s.config(a);return s.save(a,{version:c.version,mode:'shadow',consent,fingerprint:model!.fingerprint,daily_requests:20,daily_tokens:40000});}
+async function generation(text='草莓蛋糕'){
+ const mr=new MessageRepository(t.db),msg=await mr.create({conversationId:cid,conversationSeq:await mr.nextConversationSeq(cid),authorKind:'user',role:'user',content:text,status:'complete'});
+ const gen=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,runtimeType:'openai-compatible',runtimeSnapshot:{context_messages:[{messageId:msg.id,role:'user',content:text,isTrigger:true}],memory_recall:{items:[]}},systemPromptSnapshot:'fictional',idempotencyKey:'fixture-'+msg.id});
+ await new GenerationMessageLinkRepository(t.db).create({generationId:gen.id,messageId:msg.id,direction:'input',seqInGeneration:0,isTrigger:true,roleSnapshot:'user',contentSnapshot:text});
+ await t.pool.query("UPDATE generation SET status='completed',finished_at=now() WHERE id=$1",[gen.id]);return{gen,msg};
+}
+async function recent(id:string){return(await t.pool.query('SELECT * FROM memory_reviewer_run_v1 WHERE generation_id=$1',[id])).rows[0];}
+it('OFF by absence, selection alone and existing embedding mode never authorize reviewer requests',async()=>{
+ expect((await s.view(a)).state).toBe('off');await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},0);await generation();await w.tick();expect(calls).toBe(0);expect((await t.pool.query('SELECT count(*)::int n FROM memory_reviewer_run_v1')).rows[0].n).toBe(0);
+});
+it('shadow executes after completion once; leaves every Generation/message/memory byte unchanged and persists aggregates only',async()=>{
+ await configure();const{gen}=await generation();const before=(await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[gen.id])).rows[0].data;
+ await w.tick();await w.tick();const job=await recent(gen.id);expect(job.status).toBe('completed');expect(job.metrics).toMatchObject({reason:'selected',context_modified:false,selected_count:1});expect(outbound).toBe(1);
+ expect((await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[gen.id])).rows[0].data).toEqual(before);
+ const publicJson=JSON.stringify((await s.view(a)).recent);for(const word of ['草莓','喜欢','selected_ids','contentHash',memoryId])expect(publicJson).not.toContain(word);
+ expect((await new ManagedMemoryService(t.db).get(a,memoryId)).content).toContain('【虚构】');
+});
+it('rules-only shadow and zero candidates produce no external request',async()=>{
+ await configure(false);const one=await generation();await w.tick();expect((await recent(one.gen.id)).metrics.reason).toBe('rules_only_no_consent');expect(calls).toBe(0);
+ const two=await generation('在吗');await w.tick();expect((await recent(two.gen.id)).metrics.reason).toBe('no_candidates');expect(calls).toBe(0);
+});
+it('rejects active mode, stale CAS, stale consent fingerprint and unlisted models',async()=>{
+ await configure();const c=await s.config(a);
+ await expect(s.save(a,{version:c.version,mode:'active',consent:true,fingerprint:c.fingerprint,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
+ await expect(s.save(a,{version:c.version-1,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
+ await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:'wrong',daily_requests:20,daily_tokens:40000})).rejects.toThrow();
+ await expect(r.saveModel('reviewer',{connection_id:modelConnection,model:'unlisted'},1)).rejects.toThrow();
+});
+it('revoking consent during execution aborts and invalidates stale results without touching chat',async()=>{
+ await configure();const{gen}=await generation();callback=async()=>{const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});};
+ await w.tick();expect((await recent(gen.id)).status).toBe('skipped');expect((await recent(gen.id)).metrics.reason).toBe('configuration_changed');expect(outbound).toBe(1);
+});
+it.each(['edit','memory','epoch','provider','selection']as const)('invalidates in-flight result after %s changes',async change=>{
+ await configure();const{gen,msg}=await generation();callback=async()=>{
+  if(change==='edit')await t.pool.query('UPDATE message SET content=$1,edited_at=now() WHERE id=$2',['changed',msg.id]);
+  if(change==='memory')await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);
+  if(change==='epoch')await t.pool.query('UPDATE conversation SET last_message_at=now() WHERE id=$1',[cid]);
+  if(change==='provider')await t.pool.query('UPDATE provider_connection SET api_key_ciphertext=$1 WHERE id=$2',[Buffer.from('changed'),modelConnection]);
+  if(change==='selection')await t.pool.query('UPDATE memory_function_model_v2 SET version=version+1,selection=NULL WHERE purpose=$1',['reviewer']);
+ };
+ await w.tick();expect((await recent(gen.id)).status).toBe('failed');expect((await recent(gen.id)).metrics.selected_count).toBe(0);await w.tick();expect(outbound).toBe(1);
+});
+it('quotas are atomic, count failed attempts, and do not reset on service restart',async()=>{
+ await configure();await t.pool.query('UPDATE memory_reviewer_config_v1 SET daily_requests=1 WHERE agent_id=$1',[a]);
+ const first=await generation();await w.tick();expect((await recent(first.gen.id)).status).toBe('completed');const second=await generation();await w.tick();expect((await recent(second.gen.id)).metrics.reason).toBe('reviewer_daily_limit');expect(outbound).toBe(1);
+ s=new RecallReviewerService(r,runner,async i=>runRecallScoringExperiment(i));await new RecallReviewerWorker(s).tick();expect(outbound).toBe(1);
+});
+it('unknown interrupted jobs are never retried or billed twice',async()=>{
+ await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,fingerprint,status,lease_until,outbound_started_at) VALUES($1,$2,1,'fixture','running',now()-interval '1 minute',now()-interval '2 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).status).toBe('uncertain');expect(calls).toBe(0);
+});
+it('two worker instances cannot pay twice for one completion; contexts stay per agent',async()=>{
+ await configure();const{gen}=await generation();await Promise.all([w.tick(),new RecallReviewerWorker(s).tick()]);expect((await recent(gen.id)).status).toBe('completed');expect(outbound).toBe(1);expect(last?.agentId).toBe(a);expect(last?.candidates.map(c=>c.id)).toContain(memoryId);
+});
+it('future retries/edits are checked against actual persisted source; no paid query for stale/deleted trigger',async()=>{
+ await configure();const{gen,msg}=await generation();await t.pool.query('UPDATE message SET edited_at=now(),content=$1 WHERE id=$2',['new edit',msg.id]);await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_source_changed');expect(calls).toBe(0);
+});
+it('new table ACL can be provisioned narrowly and current-schema rollback preserves derived and original data',async()=>{
+ const tables=['memory_reviewer_config_v1','memory_reviewer_run_v1','memory_reviewer_usage_v1'];
+ await t.pool.query('BEGIN');try{
+  await t.pool.query('CREATE ROLE fictional_reviewer_app NOLOGIN');await t.pool.query('GRANT USAGE ON SCHEMA public TO fictional_reviewer_app');
+  for(const table of tables)await t.pool.query('GRANT SELECT,INSERT,UPDATE,DELETE ON '+table+' TO fictional_reviewer_app');
+  await t.pool.query('SET LOCAL ROLE fictional_reviewer_app');for(const table of tables)expect((await t.pool.query("SELECT has_table_privilege(current_user,$1,'SELECT,INSERT,UPDATE,DELETE') ok",[table])).rows[0].ok).toBe(true);
+ }finally{await t.pool.query('ROLLBACK');}
+ const count=(await t.pool.query('SELECT count(*)::int n FROM managed_memory')).rows[0].n;await t.db.execute(sql`SELECT * FROM memory_function_model_v2 WHERE purpose IN ('embedding','inspector')`);expect((await t.pool.query('SELECT count(*)::int n FROM managed_memory')).rows[0].n).toBe(count);
+});
+it('management API authentication and no-store apply to both model and partner endpoints',async()=>{
+ const app=buildApp({db:t.db,secretStore:secrets,logger:false,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})});try{for(const path of ['/api/v1/function-models/memory','/api/v1/agents/'+a+'/memory-recall-reviewer'])expect((await app.inject({method:'GET',url:path})).statusCode).toBe(401);}finally{await app.close();}
+});
+it.each(['openai-compatible','openrouter','glm','deepseek']as const)('actual %s adapter sends short read-only request, parses JSON and records true usage',async provider=>{
+ await t.pool.query('UPDATE provider_connection SET provider=$1,base_url=NULL WHERE id=$2',[provider,modelConnection]);
+ if(provider==='openai-compatible')await t.pool.query('UPDATE provider_connection SET base_url=$1 WHERE id=$2',['https://fictional.example/v1',modelConnection]);
+ if(provider==='openai-compatible')await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768,supportedParameters:['max_completion_tokens']}],new Date());
+ await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},0);const resolved=(await r.resolved('reviewer'))!;expect(resolved).not.toBeNull();
+ const wires:Record<string,unknown>[]=[],fetcher:typeof fetch=async(_url,init)=>{wires.push(JSON.parse(String(init?.body)));return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:'{"selected_ids":["m1"]}'},finish_reason:'stop'}],usage:{prompt_tokens:23,completion_tokens:9,total_tokens:32}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
+ const opts={apiKey:'fictional',fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}};
+ const registry=new RuntimeRegistry().register(provider,config=>{const options={...opts,params:(config as {params:Record<string,unknown>}).params};return provider==='glm'?new GlmRuntime(options):provider==='deepseek'?new DeepSeekRuntime(options):new OpenRouterRuntime({...options,runtimeIdentity:provider});});
+ let checked=0;const out=await reviewerRuntime(r,()=>registry)({agentId:a,querySourceKey:'fictional',fingerprint:resolved.fingerprint,policyVersion:REVIEWER_POLICY_VERSION,currentUserText:'草莓蛋糕',candidates:[{id:'m1',title:'虚构',kind:'managed_memory',excerpt:'虚构偏好',version:1,appendEpoch:0,contentHash:'fictional'}]},new AbortController().signal,async()=>{checked++;});
+ expect(out.selected_ids).toEqual(['m1']);expect(checked).toBe(1);expect(wires).toHaveLength(1);expect(wires[0]!.tools??[]).toEqual([]);expect(wires[0]![provider==='openai-compatible'?'max_completion_tokens':'max_tokens']).toBeLessThanOrEqual(1024);if(provider==='openai-compatible')expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.messages).not.toBeUndefined();
+});
+it('actual persisted source function never returns tools, file bodies or system controls as reviewer query',async()=>{
+ await configure();const{gen}=await generation();const src=await shadowSource(t.db,gen.id,a);expect(src.query.current).toBe('草莓蛋糕');expect(src.query.auxiliary).toBeUndefined();
+});
+it('rules-only rankings reject memory changes while scoring, without any external request',async()=>{
+ await configure(false);const{gen}=await generation();s=new RecallReviewerService(r,runner,async input=>{await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);return runRecallScoringExperiment(input);});
+ await new RecallReviewerWorker(s).tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_candidate_changed');expect(outbound).toBe(0);
+});
+it('unchanged model catalog refresh does not silently revoke consent; capability changes do',async()=>{
+ await configure();const before=(await r.resolved('reviewer'))!.fingerprint;
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768}],new Date(Date.now()+1000));expect((await r.resolved('reviewer'))!.fingerprint).toBe(before);
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:4096}],new Date());expect((await s.view(a)).state).toBe('not_authorized');
+});
+it('expired queued jobs never become delayed paid requests after restart',async()=>{
+ await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,status,created_at) VALUES($1,$2,1,'queued',now()-interval '6 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('queue_expired_no_retry');expect(outbound).toBe(0);
+ const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);await w.tick();expect(await recent(gen.id)).toBeUndefined();expect(outbound).toBe(0);
+});
+it('double invocation of beforeSend cannot reserve or pay twice for the same job',async()=>{
+ await configure();const{gen}=await generation();const double:ReviewerRunner=async(i,signal,before)=>{await before(800,512);await before(800,512);throw Error('unreachable');};
+ await new RecallReviewerWorker(new RecallReviewerService(r,double,async i=>runRecallScoringExperiment(i))).tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_outbound_already_started');expect((await t.pool.query('SELECT requests FROM memory_reviewer_usage_v1 WHERE agent_id=$1',[a])).rows[0].requests).toBe(1);
+});
+it.each(['json','length','429','cancel']as const)('real compatible adapter fails closed for %s without paid automatic retry',async fault=>{
+ await configure();const{gen}=await generation();let network=0;
+ const fetcher:typeof fetch=async()=>{network++;if(fault==='429')return new Response('{"error":{"message":"fictional sensitive detail"}}',{status:429});
+ return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:fault==='json'?'not JSON':'{"selected_ids":[]}'},finish_reason:fault==='length'?'length':'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
+ const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional',fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},runtimeIdentity:'openai-compatible'}));
+ const real=reviewerRuntime(r,()=>registry);const wrapped:ReviewerRunner=(i,signal,before)=>real(i,fault==='cancel'?AbortSignal.abort():signal,before);
+ await new RecallReviewerWorker(new RecallReviewerService(r,wrapped,async i=>runRecallScoringExperiment(i))).tick();await w.tick();const row=await recent(gen.id);expect(row.status).toBe('failed');expect(row.metrics.selected_count).toBe(0);if(fault==='length'){expect(row.metrics.reason).toBe('reviewer_output_exhausted');expect(row.metrics.finish_reason).toBe('length');}if(fault==='429')expect(row.metrics.reason).toBe('reviewer_rate_limit');expect(JSON.stringify(row.metrics)).not.toContain('sensitive');expect(network).toBe(fault==='cancel'?0:1);
+});
+it('foreign actor scope and non-primary identity cannot access source or management data',async()=>{
+ const other=(await new ActorRepository(t.db).create({slug:'fictional-other',name:'虚构其他伙伴'})).id;
+ await configure();const{gen}=await generation();await expect(shadowSource(t.db,gen.id,other)).rejects.toThrow('reviewer_source_changed');expect(await s.corpus(other)).toEqual([]);await expect(r.authorize('fictional-unauthorized-user',a)).rejects.toThrow();
+});
+it('known non-text-only models cannot be selected or used as reviewers',async()=>{
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-image-only',outputModalities:['image'],contextLength:32768}],new Date());
+ expect((await r.modelsView()).connections[0]!.models.find(m=>m.id==='fictional-image-only')!.reviewer_compatible).toBe(false);await expect(r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-image-only'},0)).rejects.toThrow('文本');
+});
+it('Claude resume shadow uses verified native delivery, restores eligibility after compaction, and never edits Session history',async()=>{
+ await configure();const pool=await s.corpus(a),record=pool.find(x=>x.id===memoryId)!;const{digest}=await import('../src/memory-retrieval/projection.js');
+ const reference={id:memoryId,memoryVersion:record.version,contentHash:digest(record.deliveryContent),contentLength:Array.from(record.deliveryContent).length,generationId:'fixture',createdAt:new Date(Date.now()-60000).toISOString()};
+ const old=await generation();await t.pool.query("UPDATE generation SET created_at=now()-interval '1 minute',runtime_snapshot=$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'new'},context_messages:[{recallReferences:[reference]}]}),old.gen.id]);
+ await t.pool.query("INSERT INTO cc_generation_run(generation_id,conversation_id,session_mode,captured_session_id,config_hash,status,last_seen_at,created_at,updated_at) VALUES($1,$2,'new','fictional-native-session','fictional','completed',now(),now(),now())",[old.gen.id,cid]);
+ const snapshot=(await t.pool.query('SELECT row_to_json(r) data FROM cc_generation_run r WHERE generation_id=$1',[old.gen.id])).rows[0].data;
+ const next=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),next.gen.id]);await w.tick();expect((await recent(next.gen.id)).metrics.reason).toBe('no_candidates');expect(outbound).toBe(0);
+ await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||'{\"native_context_visibility\":\"compacted-unverified\"}'::jsonb WHERE id=$1",[old.gen.id]);
+ const after=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),after.gen.id]);await w.tick();expect((await recent(after.gen.id)).metrics.reason).toBe('selected');expect(outbound).toBe(1);expect((await t.pool.query('SELECT row_to_json(r) data FROM cc_generation_run r WHERE generation_id=$1',[old.gen.id])).rows[0].data).toEqual(snapshot);
+});

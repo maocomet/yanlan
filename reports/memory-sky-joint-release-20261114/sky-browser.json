@@ -1,0 +1,63 @@
+{
+  "checks": [
+    "300 nodes laid out off-main-thread",
+    "keyboard opens full real title and memory",
+    "keyboard focus returns to canvas",
+    "drag pans without opening a card",
+    "pinch zoom never opens a card",
+    "one touch opens card without title tooltip",
+    "paper edit is persisted through actual CAS API",
+    "append is real and versioned",
+    "read-policy uses guarded real update",
+    "CAS conflict retains editor and newer body",
+    "offline save keeps draft and does not mutate database",
+    "paper no overflow 360",
+    "paper no overflow 390",
+    "paper no overflow 430",
+    "paper no overflow 1024",
+    "canvas never paints private labels in any state",
+    "reduced motion has no perpetual RAF",
+    "entry animation finishes and remains title-free",
+    "RECALL without keywords requests validated editor",
+    "paper link creates genuine rendered relation",
+    "unlink removes stored relation without deleting memories",
+    "paper full history is real paginated backend history",
+    "cancelled delete retains real card",
+    "confirmed delete removes real sky point, keeps audit history",
+    "closing releases all private Sky DOM",
+    "actual graph size 0",
+    "actual graph size 1",
+    "actual graph size 25",
+    "actual graph size 100",
+    "zero outbound calls"
+  ],
+  "perf": {
+    "layoutMs": 219.59999990463257,
+    "stats": {
+      "renders": 11,
+      "lastMs": 1.5999999046325684,
+      "maxMs": 11,
+      "samples": [
+        0.8000001907348633,
+        8.699999809265137,
+        4.900000095367432,
+        3.700000286102295,
+        5.900000095367432,
+        1.9000000953674316,
+        4.899999618530273,
+        4.599999904632568,
+        11,
+        9.199999809265137,
+        1.5999999046325684
+      ]
+    },
+    "nodes": 300
+  },
+  "zoomed": {
+    "k": 1.2975285171102662,
+    "tx": 176.0009030418251,
+    "ty": 274.7530180608365
+  },
+  "phone": "Chromium mobile emulation; no physical phone",
+  "modelCalls": 0
+}

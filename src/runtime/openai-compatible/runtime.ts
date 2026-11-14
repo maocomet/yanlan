@@ -1,3 +1,4 @@
+import type {RetryPolicy} from '../retry.js';
 import{responsesFetch}from'./responses.js';
 import{chatTransport}from'../chat-transport.js';
 import { OpenRouterRuntime } from "../openrouter/runtime.js";
@@ -12,6 +13,7 @@ import { ChatRuntimeError } from "../errors.js";
 export async function createCompatibleRuntime(
   snapshot: OpenRouterSnapshotInput,
   resolveKey: (ref: string) => Promise<string>,
+  retry?: RetryPolicy,
 ): Promise<OpenRouterRuntime> {
   if (!snapshot.key_ref)
     throw new ChatRuntimeError(
@@ -22,6 +24,7 @@ export async function createCompatibleRuntime(
   const apiKey = await resolveKey(snapshot.key_ref);
   return new OpenRouterRuntime({
     apiKey,
+    retry,
     baseUrl,
     model: snapshot.model,
     params: Object.fromEntries(

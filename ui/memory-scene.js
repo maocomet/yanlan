@@ -41,10 +41,11 @@
     anchors = [],
     query = "",
     people = [];
-  let oceanCleanup = null,starCleanup=null;
+  let oceanCleanup = null,starCleanup=null,skyCleanup=null,skyGraph=null,skyCamera=null,skyPositions=new Map();
   const base = () => `/agents/${enc(id)}`;
   function clearPrivateState() {
     epoch++;
+    skyCleanup?.();skyCleanup=null;skyGraph=null;skyCamera=null;skyPositions.clear();
     starCleanup?.();starCleanup=null;
     oceanCleanup?.();
     oceanCleanup = null;
@@ -121,6 +122,7 @@
     else if(options.memoryId)await memoryCard(options.memoryId);
   }
   async function render() {
+    skyCleanup?.();skyCleanup=null;skyGraph=null;
     starCleanup?.();starCleanup=null;
     let memoryEnabled = false;
     const ticket = ++epoch,
@@ -142,7 +144,7 @@
         const root = card || panel;
         const list = [
           ...root.querySelectorAll(
-            'button,input,textarea,select,[tabindex="0"]',
+            'button,summary,input,textarea,select,[tabindex="0"]',
           ),
         ].filter((el) => !el.disabled && el.offsetParent !== null);
         if (e.shiftKey && document.activeElement === list[0]) {
@@ -165,21 +167,23 @@
     panel.querySelector("[data-memory-search]").onsubmit = (e) => {
       e.preventDefault();
       query = e.currentTarget.elements.query.value.trim();
+      if(zone==="sky"&&skyGraph){applySkySearch();return;}
       starPage=0;
       void render();
     };
     panel.querySelector("[data-clear-search]").onclick = () => {
       query = "";
+      if(zone==="sky"&&skyGraph){applySkySearch();return;}
       starPage=0;
       void render();
     };
     try {
       const cfg = (await api(path + "/settings")).settings;
       memoryEnabled = cfg.memory === "managed";
-      let result = await api(path + "/memories?query=" + enc(query));
+      let result = zone==="sky"?{memories:await loadPages(path+"/memories/page","memories",ticket)}:await api(path + "/memories?query=" + enc(query));
       let pins = await api(path + "/memories/anchors");
-      const relationResult = zone!=="sea"?await api(path+"/memory-relations"):{relations:[]};
-      const unfiltered=query?(await api(path+"/memories")).memories:result.memories;
+      const relationResult = zone==="sky"?{relations:await loadPages(path+"/memory-relations/page","relations",ticket)}:zone!=="sea"?await api(path+"/memory-relations"):{relations:[]};
+      const unfiltered=query&&zone!=="sky"?(await api(path+"/memories")).memories:result.memories;
       if (
         cfg.memory === "managed" &&
         !pins.memories?.some((m) =>
@@ -190,7 +194,7 @@
           method: "PUT",
           body: { memory: "managed", tools: cfg.tools },
         });
-        result = await api(path + "/memories?query=" + enc(query));
+        result = zone==="sky"?{memories:await loadPages(path+"/memories/page","memories",ticket)}:await api(path + "/memories?query=" + enc(query));
         pins = await api(path + "/memories/anchors");
       }
       if (ticket !== epoch || target !== id) return;
@@ -251,14 +255,8 @@
         ),
       );
     } else if (zone === "sky") {
-      world.innerHTML =
-        '<p class="memory-legend">金色 · 日常　薄荷色 · AI 观点　玫瑰色 · 猫猫观点</p><div class="memory-lights"></div>';
-      lights(
-        world.querySelector(".memory-lights"),
-        memories.filter((m) =>
-          ["DAILY", "AI_OPINIONS", "USER_OPINIONS"].includes(m.section),
-        ),
-      );
+      await sky(world,ticket);
+      if(ticket!==epoch)return;
     } else await ocean(world, ticket);
     if (!memoryEnabled) {
       const note = document.createElement("p");
@@ -274,6 +272,68 @@
         zone === "sea" ? personForm() : newMemory(),
       );
   }
+  async function loadPages(path,key,ticket){
+    const records=[],seen=new Set();let after='';
+    for(let page=0;page<100;page++){
+      const result=await api(path+(after?'?after='+enc(after):''));
+      if(ticket!==epoch)throw Error('页面已关闭');
+      for(const row of result[key]){if(!seen.has(row.id)){records.push(row);seen.add(row.id);}}
+      if(!result.next_cursor)return records;
+      if(result.next_cursor===after)throw Error('记忆分页未前进，请重试');after=result.next_cursor;
+    }
+    throw Error('记忆数量超过本页安全加载上限；未显示不完整星图');
+  }
+  function applySkySearch(){
+    if(!skyGraph)return;const q=query.toLowerCase();
+    const visible=memories.filter(m=>['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(m.section));
+    const hits=q?new Set(visible.filter(m=>(m.title+' '+m.content+' '+m.keywords.join(' ')).toLowerCase().includes(q)).map(m=>m.id)):null;
+    skyGraph.setMatches(hits);const count=panel.querySelector('[data-sky-search-count]');if(count)count.textContent=hits?'找到 '+hits.size+' 条':'';
+  }
+  async function sky(world,ticket){
+    world.innerHTML='<p class="sky-legend"><span class="sky-gold">● 日常</span><span class="sky-mint">● AI 观点</span><span class="sky-rose">● 猫猫观点</span></p><div class="sky-stage"><div class="sky-graph-host"></div><nav class="sky-zoom" aria-label="星图缩放"><button type="button" data-sky-zoom="1.3" aria-label="放大星图">＋</button><button type="button" data-sky-zoom="0.77" aria-label="缩小星图">−</button><button type="button" data-sky-fit>全图</button></nav><p class="sky-count" data-sky-count></p><p class="sky-empty" hidden>这里还没有记忆。</p></div><p class="sky-search-count" data-sky-search-count role="status"></p><p class="sky-sr-only" data-sky-announce aria-live="polite"></p><details class="memory-star-list"><summary>记忆列表</summary><div data-sky-list></div></details>';
+    const items=memories.filter(m=>['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(m.section)),ids=new Set(items.map(m=>m.id));
+    const links=relations.filter(r=>ids.has(r.from_memory_id)&&ids.has(r.to_memory_id)),host=world.querySelector('.sky-graph-host');
+    let worker=null,disposed=false,timer=null,cancelLayout=()=>{};const start=performance.now();
+    const graph=window.YanlanSkyGraph.create(host,{initialCamera:()=>skyCamera,reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches,announce:text=>{world.querySelector('[data-sky-announce]').textContent=text;},onOpen:memoryId=>void memoryCard(memoryId),onSettled:()=>{world.dataset.skySettled='true';}});skyGraph=graph;
+    skyCleanup=()=>{disposed=true;skyCamera=graph.getCamera();worker?.terminate();clearTimeout(timer);cancelLayout();graph.destroy();};
+    let positions;
+    try{positions=await new Promise((resolve,reject)=>{
+      cancelLayout=()=>reject(Error("页面已关闭"));worker=new Worker('/shared/memory-sky-layout-worker.js');timer=setTimeout(()=>reject(Error('布局超时')),5000);
+      worker.onerror=()=>reject(Error('布局不可用'));worker.onmessage=({data})=>data.error?reject(Error('布局不可用')):resolve(new Map(data.positions));
+      worker.postMessage({seed:id+':sky:graph-v1',ids:[...ids],links:links.map(r=>({source:r.from_memory_id,target:r.to_memory_id})),pinned:[...skyPositions].filter(([id])=>ids.has(id))});
+    });}catch{
+      // Worker/CSP unavailable: deterministic O(n) placement, no prose or persistent cache.
+      positions=new Map(items.map(m=>{const h=window.YanlanMemoryLayout.hash(id+':'+m.id),a=h/4294967295*Math.PI*2,r=20+Math.sqrt(h%10000)*3;return[m.id,skyPositions.get(m.id)||{x:Math.cos(a)*r,y:Math.sin(a)*r}];}));world.dataset.layoutFallback='true';
+    }finally{worker?.terminate();clearTimeout(timer);}
+    if(disposed||ticket!==epoch)return;skyPositions=positions;world.dataset.layoutMs=String(performance.now()-start);
+    graph.setData(items,links,positions,{animate:skyCamera===null});
+    world.querySelector('[data-sky-count]').textContent=items.length+' 条记忆 · '+links.length+' 条关联';world.querySelector('.sky-empty').hidden=items.length>0;
+    world.querySelectorAll('[data-sky-zoom]').forEach(b=>b.onclick=()=>graph.zoomBy(Number(b.dataset.skyZoom)));world.querySelector('[data-sky-fit]').onclick=()=>graph.fit();
+    const list=world.querySelector('[data-sky-list]');for(const m of items){const b=document.createElement('button');b.type='button';b.textContent=m.title;b.dataset.skyList=m.id;b.onclick=()=>{graph.focusNode(m.id);graph.ensureVisible(m.id);void memoryCard(m.id);};list.append(b);}
+    applySkySearch();
+    // Metadata-only diagnostics for real-browser verification; never private prose or storage.
+    host._graph=graph;
+  }
+  function setMemoryPolicy(body,m,next){
+    if(next===m.read_policy)return;
+    if(next==='RECALL'&&!m.keywords.length){editMemory(body,m,next);status('RECALL 需要关键词，请填写后保存。');return;}
+    void write(()=>updateMemory(m,m.content,m.title,m.keywords,next,m.type==='OPINION'?`用户将读取规则从 ${m.read_policy} 调整为 ${next}`:undefined),()=>memoryCard(m.id));
+  }
+  function decorateSkyCard(body,m,historical){
+    const article=body.closest('.memory-card');article.classList.add('sky-paper-card');article.dataset.section=m.section;
+    const meta=document.createElement('p');meta.className='sky-card-meta';meta.textContent=({DAILY:'日常',AI_OPINIONS:'AI 观点',USER_OPINIONS:'猫猫观点'}[m.section]||m.section)+' · '+new Date(m.updated_at).toLocaleDateString()+' · v'+m.version;body.prepend(meta);
+    const primary=document.createElement('div');primary.className='sky-primary';for(const key of ['edit','append']){const b=body.querySelector('[data-'+key+']');if(b)primary.append(b);}body.querySelector('.memory-text').after(primary);
+    const policy=body.querySelector('[data-policy]');if(policy){policy.hidden=true;const section=document.createElement('section');section.className='sky-card-section';section.innerHTML='<h3>读取规则</h3><div class="sky-policy-options" role="group" aria-label="读取规则"></div><p class="fineprint"></p>';
+      for(const[value,label]of [['MANUAL','手动'],['RECALL','召回'],['ALWAYS','必读']]){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.skyPolicy=value;b.setAttribute('aria-pressed',String(m.read_policy===value));b.onclick=()=>setMemoryPolicy(body,m,value);section.querySelector('div').append(b);}section.querySelector('p').textContent=m.keywords.join(' · ');primary.after(section);
+    }
+    const history=document.createElement('details');history.className='sky-card-section';history.innerHTML='<summary>版本与历史</summary>';const full=body.querySelector('[data-history]');if(full)history.append(full);const appended=document.createElement('button');appended.type='button';appended.textContent='追加历史';appended.onclick=()=>void memoryHistory(m.id,true);history.append(appended,body.querySelector('[data-revisions]'));body.append(history);
+    const relation=body.querySelector('[data-relations] details');if(relation){relation.open=true;relation.classList.add('sky-card-section');const controlled=[...relation.querySelectorAll('[data-relation-manage],[data-relation-action="link"],[data-relation-action="create_related"]')];for(const b of controlled)b.hidden=true;
+      if(!historical){const manage=document.createElement('button');manage.type='button';manage.textContent='管理关联';manage.dataset.manageRelations='';manage.setAttribute('aria-expanded','false');manage.onclick=()=>{const on=manage.getAttribute('aria-expanded')!=='true';manage.setAttribute('aria-expanded',String(on));controlled.forEach(b=>b.hidden=!on);};relation.append(manage);}
+    }
+    const organize=document.createElement('details');organize.className='sky-card-section';organize.innerHTML='<summary>整理</summary>';for(const b of body.querySelectorAll('[data-relation-action="split"],[data-relation-action="merge"]'))organize.append(b);if(organize.children.length>1)body.append(organize);
+    const remove=body.querySelector('[data-delete]');if(remove){const danger=document.createElement('section');danger.className='sky-card-danger';danger.append(remove);body.append(danger);}body.querySelector('.memory-card-actions')?.remove();
+  }
+
   function lights(root, items) {
     starCleanup?.();starCleanup=null;
     const order=items.slice().sort((a,b)=>window.YanlanMemoryLayout.hash(id+zone+a.id)-window.YanlanMemoryLayout.hash(id+zone+b.id));
@@ -299,15 +359,18 @@
     });observer.observe(root);starCleanup=()=>observer.disconnect();
   }
   function selectStar(memoryId){
+    skyGraph?.select(memoryId);
     panel?.querySelectorAll('[data-memory-id]').forEach(n=>{n.classList.toggle('selected',n.dataset.memoryId===memoryId);n.setAttribute('aria-pressed',String(n.dataset.memoryId===memoryId));});
     panel?.querySelectorAll('.memory-relations line').forEach(n=>n.classList.toggle('selected',n.dataset.from===memoryId||n.dataset.to===memoryId));
   }
   function dismissCard() {
     if (busy || !card) return;
     const opener = card._opener;
+    cardEpoch++;
     selectStar(null);
     card.remove();
     card = null;
+    if(zone==="sky")for(const node of panel.children)node.inert=false;
     panel
       ?.querySelectorAll(".relationship-person.selected")
       .forEach((n) => n.classList.remove("selected"));
@@ -316,7 +379,7 @@
     );
   }
   function showCard(title, { plain = false, person = false } = {}) {
-    const opener = document.activeElement;
+    const opener = card?._opener || document.activeElement;
     cardEpoch++;
     card?.remove();
     card = document.createElement("section");
@@ -327,6 +390,7 @@
     card.setAttribute("aria-label", title);
     card.innerHTML = `<article class="memory-card ${plain ? "memory-card--plain" : ""} ${person ? "memory-card--person" : ""}" tabindex="-1">${plain ? "" : `<header><h2>${esc(title)}</h2>${person ? "" : '<button type="button" data-close aria-label="关闭记忆卡片">×</button>'}</header>`}<p data-status role="status"></p><div data-card-body></div></article>`;
     panel.append(card);
+    if(zone==="sky"){for(const node of panel.children)if(node!==card)node.inert=true;card.classList.add("sky-card-mask");}
     const close = dismissCard;
     card.querySelector("[data-close]")?.addEventListener("click", close);
     card.onclick = (e) => {
@@ -416,25 +480,7 @@
       const next = { MANUAL: "RECALL", RECALL: "ALWAYS", ALWAYS: "MANUAL" }[
         m.read_policy
       ];
-      if (next === "RECALL" && !m.keywords.length) {
-        editMemory(body, m, next);
-        status("RECALL 需要关键词，请填写后保存。");
-        return;
-      }
-      void write(
-        () =>
-          updateMemory(
-            m,
-            m.content,
-            m.title,
-            m.keywords,
-            next,
-            m.type === "OPINION"
-              ? `用户将读取规则从 ${m.read_policy} 调整为 ${next}`
-              : undefined,
-          ),
-        () => memoryCard(m.id),
-      );
+      setMemoryPolicy(body,m,next);
     });
     body.querySelector("[data-append]")?.addEventListener("click", () => {
       const target = showCard("追加记忆");
@@ -465,6 +511,7 @@
           }),
         );
     });
+    if(zone==='sky'&&!anchor)decorateSkyCard(body,m,historical);
   }
   const relationLabels={same_topic:'同主题',continues:'后续发展',revises:'认知修正',split_from:'拆分来源'};
   async function relationDetails(body,m){
@@ -473,10 +520,10 @@
     const fold=document.createElement('details');fold.className='memory-card-actions';fold.innerHTML='<summary>关联记忆'+(links.length?' · '+links.length:'')+'</summary>';root.append(fold);
     for(const r of links){const other=r.from_memory_id===m.id?r.to_memory_id:r.from_memory_id,title=r.from_memory_id===m.id?r.to_title:r.from_title;
       const row=document.createElement('div'),b=document.createElement('button');b.type='button';b.textContent=relationLabels[r.kind]+' · '+title;b.onclick=async()=>{const target=allMemories.find(n=>n.id===other)||anchors.find(n=>n.id===other);if(target){zone=['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(target.section)?'sky':'stars';await render();}void memoryCard(other);};row.append(b);
-      if(m.lifecycle_state!=='superseded'&&r.from_state!=='superseded'&&r.to_state!=='superseded'){const remove=document.createElement('button');remove.type='button';remove.textContent='解除';remove.setAttribute('aria-label','解除与'+title+'的关联');remove.onclick=()=>void write(()=>api(base()+'/memories/link',{method:'POST',body:{operation_key:crypto.randomUUID(),reason:'用户解除关系',from_id:r.from_memory_id,to_id:r.to_memory_id,from_version:(r.from_memory_id===m.id?m.version:r.from_current_version),to_version:(r.to_memory_id===m.id?m.version:r.to_current_version),kind:r.kind,remove:true,relation_version:r.version}}));row.append(remove);}const note=document.createElement('small');note.textContent=(r.reason||'')+' · '+new Date(r.created_at).toLocaleDateString();row.append(note);fold.append(row);
+      if(m.lifecycle_state!=='superseded'&&r.from_state!=='superseded'&&r.to_state!=='superseded'){const remove=document.createElement('button');remove.type='button';remove.textContent='解除';remove.setAttribute('aria-label','解除与'+title+'的关联');remove.onclick=()=>void write(()=>api(base()+'/memories/link',{method:'POST',body:{operation_key:crypto.randomUUID(),reason:'用户解除关系',from_id:r.from_memory_id,to_id:r.to_memory_id,from_version:(r.from_memory_id===m.id?m.version:r.from_current_version),to_version:(r.to_memory_id===m.id?m.version:r.to_current_version),kind:r.kind,remove:true,relation_version:r.version}}));remove.dataset.relationManage='';row.append(remove);}const note=document.createElement('small');note.textContent=(r.reason||'')+' · '+new Date(r.created_at).toLocaleDateString();row.append(note);fold.append(row);
     }
     for(const [action,label]of [['link','建立关联'],['create_related','新建关联记忆'],['split','拆分'],['merge','合并']]){
-      if(m.lifecycle_state==='superseded'||m.important&&action!=='link')continue;const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>relationForm(m,action);fold.append(b);
+      if(m.lifecycle_state==='superseded'||m.important&&action!=='link')continue;const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>relationForm(m,action);b.dataset.relationAction=action;fold.append(b);
     }
     if(m.lifecycle_state==='superseded'){const note=document.createElement('p');note.textContent='已被取代 · 只读。可在完整历史中恢复版本。';root.prepend(note);}
   }

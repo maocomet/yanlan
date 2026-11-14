@@ -1,0 +1,18 @@
+{
+  "isolatedPostgres": true,
+  "realPrivateInputsUsed": false,
+  "paidModelsCalled": 0,
+  "productionModified": false,
+  "localRelatedFiles": 17,
+  "uniqueTestsPassed": 259,
+  "newReviewerDbTests": 32,
+  "reviewerProtocolUnitTests": 16,
+  "reviewerBrowserChecks": 26,
+  "existingVectorBrowserChecks": 25,
+  "newMigration": "0042",
+  "migrationAppliedInProduction": false,
+  "ci": "see implementation PR checks for exact HEAD",
+  "realPhoneTest": false,
+  "jointSkyUiTest": "pending external PR",
+  "productionRelease": "deferred by latest user instruction"
+}

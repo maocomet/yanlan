@@ -63,6 +63,8 @@ export interface MemoryRecallSnapshot {
 }
 
 export interface MemoryRecallRequest {
+  /** Internal, metadata-only observation; never serialized into memory text. */
+  generationId?: string;
   includeAlways?: boolean;
   fullAlways?: boolean;
   agentId: string;

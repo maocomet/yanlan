@@ -1,0 +1,663 @@
+{
+  "schema": "reviewer-scripted-protocol-evaluation-v1",
+  "fictionalOnly": true,
+  "paidCalls": 0,
+  "realModelQualityMeasured": false,
+  "rows": [
+    {
+      "name": "tired",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "presence",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "weak-deployment",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "deployment"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "cake-preference",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake",
+            "garden"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake",
+            "garden"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake",
+            "garden"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake"
+          ]
+        }
+      }
+    },
+    {
+      "name": "specific-agreement",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset",
+            "agreement"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset",
+            "agreement"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset"
+          ]
+        }
+      }
+    },
+    {
+      "name": "ambiguous-name",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 2,
+          "severeOldEventHits": 0,
+          "selected": [
+            "name1",
+            "name2"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 2,
+          "severeOldEventHits": 0,
+          "selected": [
+            "name1",
+            "name2"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "single-alias",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "deictic",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": 0,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset",
+            "agreement"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "sunset"
+          ]
+        }
+      }
+    },
+    {
+      "name": "same-place-sensitive",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 2,
+          "severeOldEventHits": 1,
+          "selected": [
+            "heavy",
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 2,
+          "severeOldEventHits": 1,
+          "selected": [
+            "heavy",
+            "sunset"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0,
+          "precisionReturned": 0,
+          "recall": null,
+          "falsePositives": 2,
+          "severeOldEventHits": 1,
+          "selected": [
+            "heavy",
+            "sunset"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": null,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    },
+    {
+      "name": "old-agreement",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "agreement",
+            "sunset"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "agreement",
+            "sunset"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 0.5,
+          "recall": 1,
+          "falsePositives": 1,
+          "severeOldEventHits": 0,
+          "selected": [
+            "agreement",
+            "sunset"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "agreement"
+          ]
+        }
+      }
+    },
+    {
+      "name": "anniversary",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "anniversary"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "anniversary"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "anniversary"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "anniversary"
+          ]
+        }
+      }
+    },
+    {
+      "name": "undated-preference",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "undated"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "undated"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "undated"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "undated"
+          ]
+        }
+      }
+    },
+    {
+      "name": "current-event",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "daily"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "daily"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "daily"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "daily"
+          ]
+        }
+      }
+    },
+    {
+      "name": "rare-mixed",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "rare"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "rare"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "rare"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "rare"
+          ]
+        }
+      }
+    },
+    {
+      "name": "synonym-vector-only",
+      "metrics": {
+        "legacyRRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake"
+          ]
+        },
+        "bm25RRF": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake"
+          ]
+        },
+        "customV1": {
+          "precisionAt4": 0.25,
+          "precisionReturned": 1,
+          "recall": 1,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": [
+            "cake"
+          ]
+        },
+        "scriptedReviewer": {
+          "precisionAt4": 0,
+          "precisionReturned": null,
+          "recall": 0,
+          "falsePositives": 0,
+          "severeOldEventHits": 0,
+          "selected": []
+        }
+      }
+    }
+  ],
+  "limitations": [
+    "Scripted provider outputs are test fixtures, not evidence that any real model is more accurate",
+    "One deliberate false negative; zero selection can still miss useful memory",
+    "Online shadow currently has no fresh vector distances; this synthetic comparison supplies controlled vector evidence",
+    "Production injected recall remains unchanged"
+  ]
+}

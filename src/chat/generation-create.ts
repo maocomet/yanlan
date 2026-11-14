@@ -447,7 +447,7 @@ export class GenerationCreateService {
 
     const initialized=(epoch?epoch.memory_initialization:(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization) as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
     // Formal ALWAYS is live between normal generations; immutable generation snapshots are never rewritten.
-    const recallRequest={includeAlways:true,fullAlways:true,
+    const recallRequest={generationId,includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
     let memoryRecall=!input.wakeup&&!input.reading&&this.deps.hybridRecall
