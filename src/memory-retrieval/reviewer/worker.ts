@@ -38,7 +38,7 @@ export class RecallReviewerWorker{
    await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='completed',metrics=${JSON.stringify(metrics)}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
   }catch(error){
    const code=error instanceof ReviewerError?error.code:error instanceof ChatRuntimeError?'reviewer_'+error.kind:'reviewer_unavailable';
-   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='failed',metrics=${JSON.stringify({reason:code,context_modified:false,selected_count:0})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
+   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='failed',metrics=${JSON.stringify({reason:code,context_modified:false,selected_count:0,...(error instanceof ReviewerError?error.diagnostics:{})})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
   }finally{clearInterval(watch);s.unbindController(job.agent_id);}
   await db.execute(sql`DELETE FROM memory_reviewer_run_v1 WHERE generation_id IN (SELECT generation_id FROM memory_reviewer_run_v1 WHERE created_at<now()-interval '7 days' AND status NOT IN ('queued','running') ORDER BY created_at LIMIT 100)`);
  }

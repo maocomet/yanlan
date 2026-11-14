@@ -137,7 +137,7 @@ it.each(['json','length','429','cancel']as const)('real compatible adapter fails
  return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:fault==='json'?'not JSON':'{"selected_ids":[]}'},finish_reason:fault==='length'?'length':'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
  const registry=new RuntimeRegistry().register('openai-compatible',()=>new OpenRouterRuntime({apiKey:'fictional',fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},runtimeIdentity:'openai-compatible'}));
  const real=reviewerRuntime(r,()=>registry);const wrapped:ReviewerRunner=(i,signal,before)=>real(i,fault==='cancel'?AbortSignal.abort():signal,before);
- await new RecallReviewerWorker(new RecallReviewerService(r,wrapped,async i=>runRecallScoringExperiment(i))).tick();await w.tick();const row=await recent(gen.id);expect(row.status).toBe('failed');expect(row.metrics.selected_count).toBe(0);expect(JSON.stringify(row.metrics)).not.toContain('sensitive');expect(network).toBe(fault==='cancel'?0:1);
+ await new RecallReviewerWorker(new RecallReviewerService(r,wrapped,async i=>runRecallScoringExperiment(i))).tick();await w.tick();const row=await recent(gen.id);expect(row.status).toBe('failed');expect(row.metrics.selected_count).toBe(0);if(fault==='length'){expect(row.metrics.reason).toBe('reviewer_output_exhausted');expect(row.metrics.finish_reason).toBe('length');}if(fault==='429')expect(row.metrics.reason).toBe('reviewer_rate_limit');expect(JSON.stringify(row.metrics)).not.toContain('sensitive');expect(network).toBe(fault==='cancel'?0:1);
 });
 it('foreign actor scope and non-primary identity cannot access source or management data',async()=>{
  const other=(await new ActorRepository(t.db).create({slug:'fictional-other',name:'虚构其他伙伴'})).id;
@@ -146,4 +146,14 @@ it('foreign actor scope and non-primary identity cannot access source or managem
 it('known non-text-only models cannot be selected or used as reviewers',async()=>{
  await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-image-only',outputModalities:['image'],contextLength:32768}],new Date());
  expect((await r.modelsView()).connections[0]!.models.find(m=>m.id==='fictional-image-only')!.reviewer_compatible).toBe(false);await expect(r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-image-only'},0)).rejects.toThrow('文本');
+});
+it('Claude resume shadow uses verified native delivery, restores eligibility after compaction, and never edits Session history',async()=>{
+ await configure();const pool=await s.corpus(a),record=pool.find(x=>x.id===memoryId)!;const{digest}=await import('../src/memory-retrieval/projection.js');
+ const reference={id:memoryId,memoryVersion:record.version,contentHash:digest(record.deliveryContent),contentLength:Array.from(record.deliveryContent).length,generationId:'fixture',createdAt:new Date(Date.now()-60000).toISOString()};
+ const old=await generation();await t.pool.query("UPDATE generation SET created_at=now()-interval '1 minute',runtime_snapshot=$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'new'},context_messages:[{recallReferences:[reference]}]}),old.gen.id]);
+ await t.pool.query("INSERT INTO cc_generation_run(generation_id,conversation_id,session_mode,captured_session_id,config_hash,status,last_seen_at,created_at,updated_at) VALUES($1,$2,'new','fictional-native-session','fictional','completed',now(),now(),now())",[old.gen.id,cid]);
+ const snapshot=(await t.pool.query('SELECT row_to_json(r) data FROM cc_generation_run r WHERE generation_id=$1',[old.gen.id])).rows[0].data;
+ const next=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),next.gen.id]);await w.tick();expect((await recent(next.gen.id)).metrics.reason).toBe('no_candidates');expect(outbound).toBe(0);
+ await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||'{\"native_context_visibility\":\"compacted-unverified\"}'::jsonb WHERE id=$1",[old.gen.id]);
+ const after=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),after.gen.id]);await w.tick();expect((await recent(after.gen.id)).metrics.reason).toBe('selected');expect(outbound).toBe(1);expect((await t.pool.query('SELECT row_to_json(r) data FROM cc_generation_run r WHERE generation_id=$1',[old.gen.id])).rows[0].data).toEqual(snapshot);
 });

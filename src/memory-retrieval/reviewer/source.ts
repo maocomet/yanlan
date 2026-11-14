@@ -29,12 +29,17 @@ export async function shadowSource(db:DbClient,id:string,agent:string){
  const history=(await db.execute(hybridHistoryEvidenceQuery(g.conversation_id))).rows[0];if(!history)throw new ReviewerError('reviewer_source_changed');
  const sourceKey=digest({history,rows:rows.map(r=>[r.id,r.revision,digest(r.content)]),id});query.sourceKey=sourceKey;
  if(g.references.length>4096)throw new ReviewerError('reviewer_history_limit');
+ let validNativeIds:Set<string>|undefined;
  if(g.cc?.requestedSessionId){
-  const n=(await db.execute<{n:number}>(sql`SELECT count(*)::int n FROM (SELECT 1 FROM generation old JOIN cc_generation_run r ON r.generation_id=old.id WHERE old.agent_id=${agent} AND old.conversation_id=${g.conversation_id} AND r.captured_session_id=${g.cc.requestedSessionId} LIMIT 513) bounded`)).rows[0]?.n??0;
-  if(n>512)throw new ReviewerError('reviewer_history_limit');
+  // Keep exact PostgreSQL timestamp precision at compaction/current-generation boundaries.
+  // The shared chat helper remains unchanged; shadow cannot reuse a compacted replay itself.
+  const runs=(await db.execute<{id:string;eligible:boolean}>(sql`WITH boundary AS (
+   SELECT max(old.created_at) at FROM generation old JOIN cc_generation_run r ON r.generation_id=old.id WHERE old.agent_id=${agent} AND old.conversation_id=${g.conversation_id} AND (r.captured_session_id=${g.cc.requestedSessionId} OR (r.session_mode='resume' AND r.requested_session_id=${g.cc.requestedSessionId})) AND old.runtime_snapshot->>'native_context_visibility'='compacted-unverified'
+  ) SELECT old.id,old.status='completed' AND old.created_at>coalesce(boundary.at,'epoch'::timestamptz) AND old.created_at<(SELECT created_at FROM generation WHERE id=${id}) AS eligible FROM generation old JOIN cc_generation_run r ON r.generation_id=old.id CROSS JOIN boundary WHERE old.agent_id=${agent} AND old.conversation_id=${g.conversation_id} AND r.captured_session_id=${g.cc.requestedSessionId} LIMIT 513`)).rows;
+  if(runs.length>512)throw new ReviewerError('reviewer_history_limit');validNativeIds=new Set(runs.filter(r=>r.eligible).map(r=>r.id));
  }
  const native=g.cc?.requestedSessionId?await nativeRecallEntries(db,g.cc.requestedSessionId,{agentId:agent,conversationId:g.conversation_id}):[];
- const before=native.filter(e=>e.generationId!==id&&new Date(e.createdAt)<new Date(g.created_at));
+ const before=native.filter(e=>validNativeIds?.has(e.generationId));
  // For native continuation the backend replay is not proof of native delivery (same rule as GenerationCreateService).
  const references=g.cc&&g.cc.mode!=='new'?[]:g.references;
  const retainedMessages:NormalizedInputMessage[]=references.length?[{messageId:'shadow-effective-reference-only',role:'user',content:'',recallReferences:references}]:[];

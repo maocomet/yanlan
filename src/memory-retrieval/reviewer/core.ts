@@ -6,7 +6,8 @@ import type { MemoryRetrievalService } from '../service.js';
 import type { RuntimeRegistry } from '../../runtime/registry.js';
 import { ulid } from '../../types/ulid.js';
 import type { GenerationCompletedPayload } from '../../events/types.js';
-export class ReviewerError extends Error { constructor(readonly code:string){super(code);} }
+export interface ReviewerFailureMetrics {finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
+export class ReviewerError extends Error { constructor(readonly code:string,readonly diagnostics?:ReviewerFailureMetrics){super(code);} }
 export interface ReviewCandidate {id:string;kind:string;title:string;excerpt:string;version:number;appendEpoch:number;contentHash:string;occurredAt?:string}
 export interface ReviewInput {agentId:string;querySourceKey:string;currentUserText:string;auxiliary?:string;candidates:ReviewCandidate[];fingerprint:string;policyVersion:string}
 export interface ReviewResult {selected_ids:string[];status:'selected'|'empty';durationMs:number;inputTokens:number|null;outputTokens:number|null;finishReason:string|null;estimatedInput:number;outputLimit:number;costAmount?:number|null;currency?:string|null}
@@ -42,12 +43,13 @@ export function reviewerRuntime(service:MemoryRetrievalService,registry:()=>Runt
  await beforeSend(tokens,output);if(combined.aborted)throw new ReviewerError('reviewer_cancelled');
  const outcome=await runtime.stream({generationId:ulid(),conversationId:'recall-reviewer-shadow',agentId:input.agentId,model:r.model.selection!.model,systemPrompt:REVIEWER_POLICY,messages:[{messageId:ulid(),role:'user',isTrigger:true,content:prompt}],tools:[],params,contextTokenBudget:budget.inputTokens,outputTokenReserve:output},{signal:combined,sink:async(type,payload)=>{
   if(type==='tool.started'){tool=true;controller.abort();}if(type==='text.delta'){text+=(payload as{delta:string}).delta;if(text.length>8192)controller.abort();}
-  if(type==='generation.completed'){const p=payload as GenerationCompletedPayload;const d=p.completion_diagnostics;finish=typeof d?.finish_reason==='string'&&['stop','tool_calls','length','max_tokens','max_output_tokens','end_turn','content_filter','error'].includes(d.finish_reason)?d.finish_reason:null;const u=p.usage as {accuracy?:string;inputTokens?:number;outputTokens?:number;costAmount?:number;currency?:string}|undefined;inputTokens=u?.accuracy==='official'?(u.inputTokens??null):null;outputTokens=u?.accuracy==='official'?(u.outputTokens??d?.output_tokens??null):null;costAmount=u?.accuracy==='official'&&Number.isFinite(u.costAmount)&&u.costAmount!>=0?u.costAmount!:null;currency=costAmount!==null&&typeof u?.currency==='string'&&/^[A-Z]{3}$/.test(u.currency)?u.currency:null;}
+  if(type==='generation.completed'||type==='generation.error'){const p=payload as GenerationCompletedPayload;const d=p.completion_diagnostics;finish=typeof d?.finish_reason==='string'&&['stop','tool_calls','length','max_tokens','max_output_tokens','end_turn','content_filter','error'].includes(d.finish_reason)?d.finish_reason:null;const u=p.usage as {accuracy?:string;inputTokens?:number;outputTokens?:number;costAmount?:number;currency?:string}|undefined;inputTokens=u?.accuracy==='official'?(u.inputTokens??null):null;outputTokens=u?.accuracy==='official'?(u.outputTokens??d?.output_tokens??null):null;costAmount=u?.accuracy==='official'&&Number.isFinite(u.costAmount)&&u.costAmount!>=0?u.costAmount!:null;currency=costAmount!==null&&typeof u?.currency==='string'&&/^[A-Z]{3}$/.test(u.currency)?u.currency:null;}
  }});
- if(tool)throw new ReviewerError('reviewer_unexpected_tool');
- if(combined.aborted)throw new ReviewerError('reviewer_timeout_or_cancelled');
- if(outcome.status!=='completed'){const code=outcome.error?.code;throw new ReviewerError(code&&['rate_limit','timeout','stream_interrupted','provider_overloaded','provider_error','provider_unconfigured'].includes(code)?'reviewer_'+code:'reviewer_provider_failed');}
- if(['length','max_tokens','max_output_tokens'].includes(finish??''))throw new ReviewerError('reviewer_output_exhausted');
- if(['content_filter','error'].includes(finish??''))throw new ReviewerError('reviewer_provider_failed');
- const selected_ids=parseReview(text,input.candidates.map(c=>c.id));return{selected_ids,status:selected_ids.length?'selected':'empty',durationMs:Date.now()-started,inputTokens,outputTokens,finishReason:finish,estimatedInput:tokens,outputLimit:output,costAmount,currency};
+ const failure=(code:string)=>new ReviewerError(code,{finish_reason:finish,input_tokens:inputTokens,output_tokens:outputTokens,estimated_input:tokens,output_limit:output,reviewer_duration_ms:Date.now()-started,actual_cost:costAmount,currency});
+ if(tool)throw failure('reviewer_unexpected_tool');
+ if(combined.aborted)throw failure('reviewer_timeout_or_cancelled');
+ if(outcome.error?.code==='model_output_exhausted'||['length','max_tokens','max_output_tokens'].includes(finish??''))throw failure('reviewer_output_exhausted');
+ if(outcome.status!=='completed'){const code=outcome.error?.code;throw failure(code&&['rate_limit','timeout','stream_interrupted','provider_overloaded','provider_error','provider_unconfigured','empty_response','context_budget_exceeded'].includes(code)?'reviewer_'+code:'reviewer_provider_failed');}
+ if(['content_filter','error'].includes(finish??''))throw failure('reviewer_provider_failed');
+ let selected_ids:string[];try{selected_ids=parseReview(text,input.candidates.map(c=>c.id));}catch(error){throw failure(error instanceof ReviewerError?error.code:'reviewer_invalid_schema');}return{selected_ids,status:selected_ids.length?'selected':'empty',durationMs:Date.now()-started,inputTokens,outputTokens,finishReason:finish,estimatedInput:tokens,outputLimit:output,costAmount,currency};
 };}
