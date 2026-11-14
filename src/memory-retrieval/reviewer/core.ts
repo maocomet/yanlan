@@ -29,7 +29,10 @@ export function reviewerRuntime(service:MemoryRetrievalService,registry:()=>Runt
  const m=await new ProviderModelRepository(service.db).findByConnectionAndModel(r.connection.id,r.model.selection!.model);if(!m)throw new ReviewerError('reviewer_model_unavailable');
  const raw=(m.rawMetadata??{}) as Record<string,unknown>,top=(raw.top_provider??{})as Record<string,unknown>;
  const hard=[raw.max_output_tokens,raw.max_completion_tokens,top.max_completion_tokens].filter(n=>Number.isSafeInteger(n)&&Number(n)>0).map(Number);
- const output=Math.min(1024,...hard),params={max_tokens:output,...(m.supportsStreaming===0?{stream:false}:{})};
+ const output=Math.min(1024,...hard);
+ const parameters=Array.isArray(m.supportedParameters)?m.supportedParameters:[];
+ const outputField=['openai-compatible','openrouter'].includes(r.connection.provider)&&parameters.includes('max_completion_tokens')&&!parameters.includes('max_tokens')?'max_completion_tokens':'max_tokens';
+ const params={[outputField]:output,...(m.supportsStreaming===0?{stream:false}:{})};
  const budget=resolveContextBudget({runtimeType:r.connection.provider,baseUrl:r.base,model:r.model.selection!.model,contextLength:m.contextLength,params,capabilities:{},tools:[]});
  const prompt=reviewerPrompt(input),tokens=estimateTokens(prompt)+estimateTokens(REVIEWER_POLICY);
  if(tokens>Math.min(4096,budget.inputTokens)||output<64)throw new ReviewerError('reviewer_context_limit');
