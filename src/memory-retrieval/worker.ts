@@ -12,17 +12,11 @@ export class MemoryRetrievalWorker{
  async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}finally{this.work=undefined;}}
  private async run(){
   const s=this.service,db=s.db;
-  // Reconcile a crash between the authoritative completion commit and its non-blocking callback.
-  await db.execute(sql`INSERT INTO memory_shadow_run_v2(generation_id,agent_id,status,metrics) SELECT g.id,g.agent_id,'queued',jsonb_build_object('config_version',c.version,'fingerprint',c.consents->'query'->>'fingerprint') FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_retrieval_config_v2 c ON c.agent_id=g.agent_id WHERE g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.internal_task_id IS NULL AND v.deleted_at IS NULL AND c.mode='shadow' AND c.consents->'query'->>'allowed'='true' AND NOT EXISTS(SELECT 1 FROM memory_shadow_run_v2 r WHERE r.generation_id=g.id) ORDER BY g.created_at LIMIT 20 ON CONFLICT DO NOTHING`);
   await db.execute(sql`UPDATE memory_embedding_job_v2 SET status='uncertain',error_code='execution_uncertain_no_retry',lease_token=NULL WHERE status='running' AND lease_until<now()`);
   await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='uncertain',metrics='{"reason":"execution_uncertain_no_retry"}',lease_token=NULL WHERE status='running' AND lease_until<now()`);
   if(await s.vectorAvailable())await this.indexOne();
-  const token=ulid();
-  const job=await db.transaction(async tx=>{const row=(await tx.execute<{generation_id:string}>(sql`SELECT generation_id FROM memory_shadow_run_v2 WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;await tx.execute(sql`UPDATE memory_shadow_run_v2 SET status='running',lease_token=${token},lease_until=now()+interval '60 seconds',outbound_started_at=now() WHERE generation_id=${row.generation_id}`);return row;});
-  if(!job)return;
-  try{const metrics=await s.shadow(job.generation_id,this.controller.signal);await db.execute(sql`UPDATE memory_shadow_run_v2 SET status=${metrics.reason==='shadow_only'?'completed':'skipped'},metrics=${JSON.stringify(metrics)}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND lease_token=${token} AND status='running'`);}
-  catch(e){await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='failed',metrics=${JSON.stringify({reason:e instanceof EmbeddingError?e.code:'shadow_failed'})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND lease_token=${token} AND status='running'`);}
  }
+
  async indexOne(){
   const s=this.service,db=s.db,token=ulid();
   const job=await db.transaction(async tx=>{const row=(await tx.execute<{agent_id:string;memory_id:string;revision:number}>(sql`SELECT * FROM memory_embedding_job_v2 WHERE status='queued' ORDER BY updated_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;await tx.execute(sql`UPDATE memory_embedding_job_v2 SET status='running',attempts=attempts+1,lease_token=${token},lease_until=now()+interval '60 seconds' WHERE agent_id=${row.agent_id} AND memory_id=${row.memory_id}`);return row;});

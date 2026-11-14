@@ -1,3 +1,7 @@
+import {readFileSync} from 'node:fs';
+import {projection} from '../src/memory-retrieval/projection.js';
+import {DeviceSessionService} from '../src/auth/device-session.js';
+import {UserAccountRepository,DeviceSessionRepository} from '../src/repository/index.js';
 import{beforeAll,beforeEach,afterAll,it,expect}from'vitest';
 import{createTestDb,resolveTestDatabaseUrl,type TestDb}from'./helpers/test-db.js';
 import{ActorRepository,AgentProfileRepository,ConversationRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,ProviderConnectionRepository,ProviderModelRepository,RuntimeConfigRepository}from'../src/repository/index.js';
@@ -157,4 +161,67 @@ it('Claude resume shadow uses verified native delivery, restores eligibility aft
  const next=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),next.gen.id]);await w.tick();expect((await recent(next.gen.id)).metrics.reason).toBe('no_candidates');expect(outbound).toBe(0);
  await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||'{\"native_context_visibility\":\"compacted-unverified\"}'::jsonb WHERE id=$1",[old.gen.id]);
  const after=await generation();await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({runtime_type:'external',cc:{mode:'resume',requestedSessionId:'fictional-native-session'}}),after.gen.id]);await w.tick();expect((await recent(after.gen.id)).metrics.reason).toBe('selected');expect(outbound).toBe(1);expect((await t.pool.query('SELECT row_to_json(r) data FROM cc_generation_run r WHERE generation_id=$1',[old.gen.id])).rows[0].data).toEqual(snapshot);
+});
+
+async function embeddingFixture(){
+ const queries:string[]=[];
+ r=new MemoryRetrievalService(t.db,secrets,async(_url,init)=>{const body=JSON.parse(String(init?.body));queries.push(body.input);return Response.json({data:[{index:0,embedding:[1,0]}],usage:{total_tokens:9}});});
+ s=new RecallReviewerService(r,runner,async input=>runRecallScoringExperiment(input));w=new RecallReviewerWorker(s);
+ await r.saveModel('embedding',{connection_id:modelConnection,model:'fictional-vector'},0);await r.verify(true);
+ await r.save(a,{version:0,mode:'off',consents:{index:true,query:true},daily_requests:100,daily_tokens:100000});
+ await t.pool.query('CREATE EXTENSION IF NOT EXISTS vector');await t.pool.query(readFileSync('ops/memory-vector/provision.sql','utf8'));await t.pool.query('ALTER TABLE managed_memory ENABLE TRIGGER memory_vector_memory_v2;ALTER TABLE memory_append_v03 ENABLE TRIGGER memory_vector_append_v2');
+ const p=(await projection(t.db,a,memoryId))!,model=(await r.resolved())!;
+ await t.pool.query("INSERT INTO memory_embedding_index_v2(agent_id,memory_id,memory_version,append_epoch,content_hash,fingerprint,dimensions,state) VALUES($1,$2,$3,$4,$5,$6,2,'ready')",[a,memoryId,p.version,p.append_epoch,p.hash,model.fingerprint]);
+ await t.pool.query("INSERT INTO memory_embedding_value_v2(agent_id,memory_id,fingerprint,embedding) VALUES($1,$2,$3,'[1,0]')",[a,memoryId,model.fingerprint]);
+ queries.length=0;return queries;
+}
+it('V1 runs real current-sentence embedding through pgvector and scoring, persists selected stamps not prose, without changing formal input',async()=>{
+ const queries=await embeddingFixture();await configure();const{gen}=await generation();const before=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[gen.id])).rows[0];
+ await w.tick();const run=await recent(gen.id);expect(run.status).toBe('completed');expect(run.metrics.vector_evidence).toBe('complete');expect(queries).toEqual(['草莓蛋糕']);expect(run.private_evidence.selected_ids).toEqual([memoryId]);
+ const selected=run.private_evidence.candidates.find((c:{id:string})=>c.id===memoryId);expect(selected.features.E0).toBe(1);expect(selected.features.D).toBe(1);expect(selected.vector_rank).toBe(1);expect(selected.bm25_rank).toBe(1);
+ expect(JSON.stringify(run.private_evidence)).not.toMatch(/草莓|喜欢|currentUserText|excerpt/);expect((await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[gen.id])).rows[0]).toEqual(before);await w.tick();expect(queries).toHaveLength(1);
+});
+it.each(['query_revoked','index_revoked','stale_index','dimensions','quota'] as const)('V1 marks partial/unavailable evidence without unauthorized outbound or false success: %s',async kind=>{
+ const queries=await embeddingFixture();await configure();
+ if(kind.endsWith('revoked'))await r.save(a,{version:1,mode:'off',consents:{index:kind!=='index_revoked',query:kind!=='query_revoked'},daily_requests:100,daily_tokens:100000});
+ if(kind==='stale_index')await t.pool.query("UPDATE memory_embedding_index_v2 SET content_hash='stale'");
+ if(kind==='dimensions')await t.pool.query('UPDATE memory_embedding_index_v2 SET dimensions=3');
+ if(kind==='quota'){await t.pool.query('UPDATE memory_retrieval_config_v2 SET daily_requests=1');await t.pool.query("INSERT INTO memory_embedding_usage_v2(agent_id,day,requests) VALUES($1,(now() AT TIME ZONE 'UTC')::date,1)",[a]);}
+ const{gen}=await generation();await w.tick();const run=await recent(gen.id);expect(run.metrics.vector_evidence).not.toBe('complete');
+ if(kind.endsWith('revoked'))expect(queries).toHaveLength(0);
+ if(kind==='stale_index'||kind==='dimensions')expect(run.private_evidence.candidates[0].features.E0).toBe(0);
+ expect(run.metrics.context_modified).toBe(false);
+});
+it('generation compare enforces login, conversation scope, frozen selections, live version/hash, no-store and seven day expiry without extra calls',async()=>{
+ const queries=await embeddingFixture();await configure();const{gen}=await generation();await w.tick();
+ const user=await new UserAccountRepository(t.db).create({username:'fictional-compare-owner',passwordHash:'unused'}),session=await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{});
+ const app=buildApp({db:t.db,secretStore:secrets,logger:false,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})});const url='/api/v1/conversations/'+cid+'/generations/'+gen.id+'/memory-compare',headers={cookie:'yanlan_session='+session.token};
+ try{
+  expect((await app.inject({url})).statusCode).toBe(401);
+  const retry=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,parentGenerationId:gen.id,status:'completed',runtimeSnapshot:{recall_shadow:{protocol:2,config_version:1}},systemPromptSnapshot:'fictional retry'});expect((await app.inject({url:url.replace(gen.id,retry.id),headers})).json().shadow).toBeNull();
+  const good=await app.inject({url,headers});expect(good.statusCode).toBe(200);expect(good.headers['cache-control']).toContain('no-store');expect(good.json().shadow.selected).toEqual([{id:memoryId,title:'草莓蛋糕偏好',section:'DAILY',viewable:true}]);expect(JSON.stringify(good.json())).not.toContain('不喜欢太甜');
+  expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).json().memory.content).toContain('【虚构】');
+  const other=(await new ConversationRepository(t.db).create({agentId:a})).id;expect((await app.inject({url:url.replace(cid,other),headers})).statusCode).toBe(404);
+  await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).statusCode).toBe(409);expect((await app.inject({url,headers})).json().shadow.selected[0].viewable).toBe(false);
+  await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);expect((await app.inject({url,headers})).json().shadow).toBeNull();expect((await app.inject({url:url+'/diagnostics',headers})).json().evidence).toBeNull();expect(queries).toHaveLength(1);
+ }finally{await app.close();}
+});
+
+it('query or index consent revoked after embedding invalidates reviewer delivery and frozen selection',async()=>{
+ const queries=await embeddingFixture();await configure();const{gen}=await generation();callback=async()=>{const c=await r.config(a);await r.save(a,{version:c.version,mode:'off',consents:{index:true,query:false},daily_requests:100,daily_tokens:100000});};
+ await w.tick();const run=await recent(gen.id);expect(queries).toHaveLength(1);expect(run.status).toBe('failed');expect(run.metrics.reason).toBe('reviewer_embedding_consent_changed');expect(run.private_evidence.selected_ids).toEqual([]);
+});
+it('legacy retained consent never enables independent Embedding until explicitly confirmed',async()=>{
+ const queries=await embeddingFixture();await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);await configure();const{gen}=await generation();await w.tick();expect(queries).toHaveLength(0);expect((await recent(gen.id)).metrics.vector_reason).toBe('embedding_not_authorized');expect((await r.config(a)).consents.index?.allowed).toBe(true);
+});
+
+it('stale browser cannot activate independent Embedding without the explicit v2 request protocol',async()=>{
+ await embeddingFixture();const user=await new UserAccountRepository(t.db).create({username:'fictional-legacy-browser',passwordHash:'unused'}),session=await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{}),headers={cookie:'yanlan_session='+session.token};
+ await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);
+ const app=buildApp({db:t.db,logger:false,secretStore:secrets,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})}),url='/api/v1/agents/'+a+'/memory-retrieval',body={version:1,mode:'off',consents:{index:true,query:true},daily_requests:100,daily_tokens:100000};
+ try{
+  expect((await app.inject({method:'PUT',url,headers,payload:body})).statusCode).toBe(400);expect((await r.config(a)).embedding_enabled).toBe(false);
+  expect((await app.inject({method:'PUT',url,headers,payload:{...body,embedding_protocol:2}})).statusCode).toBe(200);expect((await r.config(a)).embedding_enabled).toBe(true);
+  expect((await app.inject({method:'PUT',url,headers,payload:{...body,version:2,consents:{index:false,query:false}}})).statusCode).toBe(200);expect(await r.permitted(a,'query')).toBeNull();
+ }finally{await app.close();}
 });

@@ -1,3 +1,4 @@
+import { registerRecallCompareRoutes } from '../memory-retrieval/reviewer/compare.js';
 import { RecallReviewerService } from '../memory-retrieval/reviewer/service.js';
 import { RecallReviewerWorker } from '../memory-retrieval/reviewer/worker.js';
 import { registerReviewerRoutes } from '../memory-retrieval/reviewer/routes.js';
@@ -713,6 +714,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerMemoryRetrievalRoutes(app,memoryRetrieval);
     const recallReviewer=new RecallReviewerService(memoryRetrieval,opts.memoryReviewerRunner??reviewerRuntime(memoryRetrieval,()=>registry));
     registerReviewerRoutes(app,recallReviewer);
+    registerRecallCompareRoutes(app,recallReviewer);
     const reviewerWorker=new RecallReviewerWorker(recallReviewer);
     if(config.nodeEnv!=='test'&&!config.readOnlyMode)reviewerWorker.start();
     app.addHook('onClose',()=>reviewerWorker.close());
