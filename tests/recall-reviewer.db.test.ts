@@ -225,3 +225,31 @@ it('stale browser cannot activate independent Embedding without the explicit v2 
   expect((await app.inject({method:'PUT',url,headers,payload:{...body,version:2,consents:{index:false,query:false}}})).statusCode).toBe(200);expect(await r.permitted(a,'query')).toBeNull();
  }finally{await app.close();}
 });
+
+// Regression: persisted historical input contains the exact RECALL reference
+// delivered with that message, not a user edit. The reviewer must compare authored
+// content without losing the frozen recall/native delivery references used by dedup.
+async function historicalReference(mode:'api'|'new'|'resume',fault='none'){
+ const prior=await generation('【虚构】此前提到草莓蛋糕'),reference='\n【虚构的冻结记忆参考，非用户正文】';
+ await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({memory_recall:{items:[],renderedReference:reference}}),prior.gen.id]);
+ const next=await generation();
+ const cc=mode==='api'?{}:{cc:{mode,...(mode==='resume'?{requestedSessionId:'fictional-isolated-session'}:{})}};
+ const original=prior.msg.content+reference+(fault==='unknown_suffix'?'[unproven]':'');
+ await t.pool.query('UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2',[JSON.stringify({...cc,context_messages:[{messageId:prior.msg.id,role:'user',content:original,isTrigger:false,...(mode==='api'?{sourceContent:original}:{})},{messageId:next.msg.id,role:'user',content:next.msg.content,isTrigger:true}]}),next.gen.id]);
+ await new GenerationMessageLinkRepository(t.db).create({generationId:next.gen.id,messageId:prior.msg.id,direction:'input',seqInGeneration:1,isTrigger:false,roleSnapshot:'user',contentSnapshot:original});
+ if(fault==='edit')await t.pool.query('UPDATE message SET content=content||$1,edited_at=now() WHERE id=$2',[' edited',prior.msg.id]);
+ if(fault==='origin_mismatch')await t.pool.query('UPDATE generation_message_link SET content_snapshot=$1 WHERE generation_id=$2',['unrelated original',prior.gen.id]);
+ if(fault==='epoch')await t.pool.query("UPDATE generation SET runtime_snapshot=runtime_snapshot||'{\"context_epoch_id\":\"fictional-previous-epoch\"}'::jsonb WHERE id=$1",[next.gen.id]);
+ if(fault==='trigger')await t.pool.query('UPDATE generation_message_link SET content_snapshot=content_snapshot||$1 WHERE generation_id=$2 AND is_trigger',[' extra',next.gen.id]);
+ return{prior,next};
+}
+it.each(['api','new','resume']as const)('accepts proven historical frozen recall suffix in %s without changing query or history',async mode=>{
+ await configure();const{next}=await historicalReference(mode);
+ const src=await shadowSource(t.db,next.gen.id,a);expect(src.query.current).toBe('草莓蛋糕');expect(JSON.stringify(src.query)).not.toContain('冻结记忆参考');
+ const before=(await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data;
+ await w.tick();await w.tick();expect((await recent(next.gen.id)).status).toBe('completed');expect((await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data).toEqual(before);
+});
+it.each(['unknown_suffix','edit','origin_mismatch','epoch','trigger'])('still rejects historical recall provenance fault: %s',async fault=>{
+ await configure();const{next}=await historicalReference('resume',fault);
+ await expect(shadowSource(t.db,next.gen.id,a)).rejects.toThrow('reviewer_source_changed');
+});
