@@ -95,6 +95,8 @@ export interface ExperimentResult {
   bm25: { id: string; score: number }[];
   /** Social retrieval stays on the existing controlled path, unmodified. */
   socialLegacyIds: string[];
+  /** Private in-process excerpts of the undelivered portion; NEVER diagnostics or public DTO. */
+  reviewExcerpts?: { id:string; excerpt:string }[];
   elapsedMs: number;
   missingCurrentVector: boolean;
 }

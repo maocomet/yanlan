@@ -22,6 +22,14 @@ export class MemoryRelationService{
     AND (${!ids} OR r.from_memory_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids??[])}::jsonb)) OR r.to_memory_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids??[])}::jsonb)))
    ORDER BY r.id DESC LIMIT ${ids?20:500}`)).rows;
  }
+ async page(agent:string,after=''){
+  await new ManagedMemoryService(this.db).settings(agent);
+  if(after&&!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(after))bad('分页位置无效');
+  const rows=(await this.db.execute(sql`SELECT r.*,a.version AS from_current_version,b.version AS to_current_version,a.title AS from_title,a.section AS from_section,a.lifecycle_state AS from_state,b.title AS to_title,b.section AS to_section,b.lifecycle_state AS to_state
+   FROM memory_relation_v2 r JOIN managed_memory a ON a.id=r.from_memory_id AND a.agent_id=r.agent_id JOIN managed_memory b ON b.id=r.to_memory_id AND b.agent_id=r.agent_id
+   WHERE r.agent_id=${agent} AND r.id>${after} AND r.removed_at IS NULL AND a.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY r.id LIMIT 101`)).rows;
+  return {relations:rows.slice(0,100),next_cursor:rows.length>100?String(rows[99]!.id):null};
+ }
  /** Also used at proposal staging/approval; never trusts model supplied ownership or base snapshots. */
  async inspect(agent:string,action:string,args:Row,db=this.db){
   if(action!=='create_related'&&(typeof args.operation_key!=='string'||!args.operation_key.trim()||typeof args.reason!=='string'||!args.reason.trim()))bad('操作标识和原因不能为空');

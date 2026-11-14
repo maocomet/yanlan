@@ -193,6 +193,15 @@ export class ManagedMemoryService {
   }
 
 
+  /** Bounded management pagination; tool search and legacy list semantics remain unchanged. */
+  async listPage(agentId:string,after=''){
+    await this.agent(agentId);
+    if(after&&!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(after))fail('分页位置无效');
+    const rows=(await this.db.execute(sql`SELECT m.* FROM managed_memory m WHERE m.agent_id=${agentId} AND m.lifecycle_state='active' AND m.deleted_at IS NULL AND m.id>${after} ORDER BY m.id LIMIT 101`)).rows as unknown as MemoryRecord[];
+    return {memories:rows.slice(0,100).map(memoryView),next_cursor:rows.length>100?rows[99]!.id:null};
+  }
+
+  async relationsPage(agentId:string,after=''){return new MemoryRelationService(this.db).page(agentId,after);}
   async relations(agentId:string,ids?:string[]){return new MemoryRelationService(this.db).list(agentId,ids);}
   async search(agentId:string,raw:unknown):Promise<unknown[]> {
     await this.agent(agentId);

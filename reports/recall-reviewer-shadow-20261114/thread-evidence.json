@@ -1,0 +1,10 @@
+{
+  "documents": 256,
+  "bodyCharacters": 491520,
+  "elapsedMs": 811.956903,
+  "parentEventLoopTicks": 142,
+  "isolatedWorkerMemoryMb": 64,
+  "deadlineMs": 2500,
+  "earlyAbortPassed": true,
+  "modelsCalled": 0
+}

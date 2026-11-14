@@ -73,6 +73,7 @@ export function runRecallScoringExperiment(input: ExperimentInput): ShadowOutcom
       bm25RRF: fuse(bm25.map(h => h.id), currentVector.map(h => h.id), 12),
       customV1: scored.slice(0, 12).map(c => c.id), scored, rejected, bm25,
       socialLegacyIds: [...new Set([...input.legacy.keywordIds, ...input.legacy.vectorIds])].filter(id => input.corpus.some(c => c.id === id && c.kind !== 'managed_memory' && gateCandidate(c, input.scope).every(reason => reason === 'social_legacy_only'))),
+      reviewExcerpts: scored.slice(0,12).map(c=>({id:c.id,excerpt:Array.from(remaining.get(c.id)!).slice(0,160).join('')})),
       elapsedMs: performance.now() - start, missingCurrentVector: currentVector.length === 0 } };
   } catch {
     // Never export arbitrary exception messages (may contain private text).

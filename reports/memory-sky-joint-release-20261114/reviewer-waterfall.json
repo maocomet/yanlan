@@ -1,0 +1,54 @@
+[
+  {
+    "version": "before",
+    "elapsedMs": 2777,
+    "visibleGroupCounts": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "loadingFrames": 119,
+    "fullMounts": 1,
+    "requests": [
+      {
+        "path": "/function-models",
+        "startMs": 359
+      },
+      {
+        "path": "/function-models/stt",
+        "startMs": 614
+      },
+      {
+        "path": "/function-models/memory",
+        "startMs": 1255
+      }
+    ],
+    "mountAttribute": null
+  },
+  {
+    "version": "after",
+    "elapsedMs": 1679,
+    "visibleGroupCounts": [
+      0,
+      5
+    ],
+    "loadingFrames": 68,
+    "fullMounts": 1,
+    "requests": [
+      {
+        "path": "/function-models",
+        "startMs": 286
+      },
+      {
+        "path": "/function-models/stt",
+        "startMs": 287
+      },
+      {
+        "path": "/function-models/memory",
+        "startMs": 287
+      }
+    ],
+    "mountAttribute": "true"
+  }
+]

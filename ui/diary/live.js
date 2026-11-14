@@ -2390,7 +2390,7 @@
 
     window.YanlanVoice?.configure({api,ui});
     if(route.page==='basic')await window.YanlanVoice?.settings(root,route.pid);
-    if(route.page==="function-models")await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui});
+    if(route.page==="function-models"){const epoch=sessionEpoch;await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui,isCurrent:()=>authenticated&&sessionEpoch===epoch&&ui.route().page==='function-models'});}
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
     if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{
