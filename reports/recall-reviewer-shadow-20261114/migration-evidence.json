@@ -1,0 +1,13 @@
+{
+  "checks": [
+    "real pg_dump/pg_restore preserves fictional original data on independent database",
+    "0041 -> 0042 upgrade and second application are safe",
+    "effective restricted application role reads/writes new tables after repeatable narrow grants",
+    "actual Stage A function-model service runs on new schema; old recall still reads original content",
+    "rollback/re-upgrade never drops new rows or overwrites post-upgrade data"
+  ],
+  "productionDatabaseTouched": false,
+  "restoredSyntheticDataOnly": true,
+  "migrations": 43,
+  "noSharedPostgresRestart": true
+}
