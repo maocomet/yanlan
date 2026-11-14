@@ -38,9 +38,18 @@ jobs:
       - name: Initialize and verify disposable database migrations
         run: |
           node --input-type=module <<'JS'
-          import {runMigrations} from './dist/scripts/migrate.js';
-          await runMigrations(process.env.TEST_DATABASE_URL);
-          await runMigrations(process.env.TEST_DATABASE_URL);
+          import assert from 'node:assert/strict';
+          import pg from 'pg';
+          import {drizzle} from 'drizzle-orm/node-postgres';
+          import {migrate} from 'drizzle-orm/node-postgres/migrator';
+          const url = new URL(process.env.TEST_DATABASE_URL);
+          assert.equal(url.hostname, '127.0.0.1');
+          assert.equal(url.pathname, '/yanlan_reviewer_output_test');
+          const pool = new pg.Pool({connectionString: url.href});
+          try {
+            await migrate(drizzle(pool), {migrationsFolder: 'drizzle'});
+            await migrate(drizzle(pool), {migrationsFolder: 'drizzle'});
+          } finally { await pool.end(); }
           JS
       - run: npx vitest run --retry=0 tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts
       - run: npx playwright install --with-deps chromium
