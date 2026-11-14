@@ -1,3 +1,4 @@
+import { reviewerConsentFingerprint, REVIEWER_TOTAL_OUTPUT_CEILING, REVIEWER_OUTPUT_POLICY } from './budget.js';
 import { sql } from 'drizzle-orm';
 import type { DbClient } from '../../db/db.js';
 import { MemoryRetrievalService,fail } from '../service.js';
@@ -28,21 +29,22 @@ export class RecallReviewerService{
   const usage=(await this.db.execute(sql`SELECT requests,reserved_tokens,reserved_output,known_input_tokens,known_output_tokens FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`)).rows[0]??null;
   const summary=(await this.db.execute(sql`SELECT count(*)::int AS runs,count(*) FILTER(WHERE status='completed' AND metrics->>'reason' IN ('selected','empty'))::int AS reviewed,count(*) FILTER(WHERE status='completed' AND metrics->>'reason'='empty')::int AS empty,count(*) FILTER(WHERE status='failed')::int AS failed FROM memory_reviewer_run_v1 WHERE agent_id=${agent} AND created_at>now()-interval '7 days'`)).rows[0];
   const embedding=await this.retrieval.resolved('embedding'),embeddingState=!embedding?'model_unconfigured':!embedding.verified?'model_unverified':!await this.retrieval.permitted(agent,'index')||!await this.retrieval.permitted(agent,'query')?'not_authorized':!await this.retrieval.vectorAvailable()?'vector_unavailable':'authorized';
-  return{embedding_state:embeddingState,summary,config:c,model:r?{name:r.connection.name,model:r.model.selection!.model,fingerprint:r.fingerprint}:null,state:c.mode==='off'?'off':!r?((await this.retrieval.model('reviewer')).selection?'model_unavailable':'model_unconfigured'):!c.consent||c.fingerprint!==r.fingerprint?'not_authorized':'ready',recent,usage,active_supported:false};
+  return{embedding_state:embeddingState,summary,config:c,model:r?{name:r.connection.name,model:r.model.selection!.model,fingerprint:reviewerConsentFingerprint(r.fingerprint)}:null,state:c.mode==='off'?'off':!r?((await this.retrieval.model('reviewer')).selection?'model_unavailable':'model_unconfigured'):c.consent&&c.fingerprint===r.fingerprint?'budget_reconsent_required':!c.consent||c.fingerprint!==reviewerConsentFingerprint(r.fingerprint)?'not_authorized':'ready',recent,usage,active_supported:false};
  }
- async save(agent:string,input:{version:number;mode:string;consent:boolean;fingerprint:string|null;daily_requests:number;daily_tokens:number}){
-  if(!input||Object.keys(input).some(k=>!['version','mode','consent','fingerprint','daily_requests','daily_tokens'].includes(k))||!Number.isInteger(input.version)||input.version<0||!['off','shadow'].includes(input.mode)||typeof input.consent!=='boolean'||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>50||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>100000)fail('审核影子设置无效；实际召回审核尚未开放');
+ async save(agent:string,input:{version:number;mode:string;consent:boolean;fingerprint:string|null;daily_requests:number;daily_tokens:number;output_policy?:string}){
+  if(!input||Object.keys(input).some(k=>!['version','mode','consent','fingerprint','daily_requests','daily_tokens','output_policy'].includes(k))||!Number.isInteger(input.version)||input.version<0||!['off','shadow'].includes(input.mode)||typeof input.consent!=='boolean'||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>50||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>100000)fail('审核影子设置无效；实际召回审核尚未开放');
+  if(input.consent&&input.output_policy!==REVIEWER_OUTPUT_POLICY)fail('审核输出预算已调整，请更新页面后重新确认费用授权');
   await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);await this.retrieval.assertAgent(agent,db);const old=await this.config(agent,db);if(old.version!==input.version)throw new AppError('version_conflict',{message:'设置已变化，请重新读取后保存'});
-   const r=await this.retrieval.resolved('reviewer',db);if(input.consent&&(!r||input.fingerprint!==r.fingerprint))fail('审核模型已变化，请重新核对提供商并授权');
-   await db.execute(sql`INSERT INTO memory_reviewer_config_v1(agent_id,mode,consent,fingerprint,daily_requests,daily_tokens) VALUES(${agent},${input.mode},${input.consent},${input.consent?r!.fingerprint:null},${input.daily_requests},${input.daily_tokens}) ON CONFLICT(agent_id) DO UPDATE SET version=memory_reviewer_config_v1.version+1,mode=excluded.mode,consent=excluded.consent,fingerprint=excluded.fingerprint,daily_requests=excluded.daily_requests,daily_tokens=excluded.daily_tokens,updated_at=now()`);
+   const r=await this.retrieval.resolved('reviewer',db);if(input.consent&&(!r||input.fingerprint!==reviewerConsentFingerprint(r.fingerprint)))fail('审核模型已变化，请重新核对提供商并授权');
+   await db.execute(sql`INSERT INTO memory_reviewer_config_v1(agent_id,mode,consent,fingerprint,daily_requests,daily_tokens) VALUES(${agent},${input.mode},${input.consent},${input.consent?reviewerConsentFingerprint(r!.fingerprint):null},${input.daily_requests},${input.daily_tokens}) ON CONFLICT(agent_id) DO UPDATE SET version=memory_reviewer_config_v1.version+1,mode=excluded.mode,consent=excluded.consent,fingerprint=excluded.fingerprint,daily_requests=excluded.daily_requests,daily_tokens=excluded.daily_tokens,updated_at=now()`);
    await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='skipped',lease_token=NULL,metrics='{"reason":"configuration_changed","context_modified":false}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
   });
   if(input.mode==='shadow')this.enabled.add(agent);else this.enabled.delete(agent);this.controllers.get(agent)?.abort();return this.view(agent);
  }
  async permitted(agent:string,expected:ReviewerConfig,db:DbClient=this.db){
   const c=await this.config(agent,db),r=await this.retrieval.resolved('reviewer',db);
-  if(c.mode!=='shadow'||!c.consent||!r||c.fingerprint!==r.fingerprint||c.version!==expected.version||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_not_authorized');
+  if(c.mode!=='shadow'||!c.consent||!r||c.fingerprint!==reviewerConsentFingerprint(r.fingerprint)||c.version!==expected.version||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_not_authorized');
   await this.retrieval.assertAgent(agent,db);return{c,r};
  }
  async corpus(agent:string,signal?:AbortSignal):Promise<Candidate[]>{
@@ -76,6 +78,8 @@ export class RecallReviewerService{
   const started=Date.now();
   const initial=await this.config(agent);if(initial.mode!=='shadow'||initial.version!==expected.version)throw new ReviewerError('reviewer_configuration_changed');
   if((await new ManagedMemoryService(this.db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_memory_disabled');
+  // Check revised paid-output consent BEFORE even an independently authorized query Embedding.
+  if(initial.consent){const r=await this.retrieval.resolved('reviewer');if(r&&initial.fingerprint===r.fingerprint)throw new ReviewerError('reviewer_budget_consent_required');await this.permitted(agent,expected);}
   const source=await shadowSource(this.db,id,agent),pool=await this.corpus(agent,signal),captured=this.observed.get(id);this.observed.delete(id);
   const old=captured&&captured.expires>Date.now()?{keywordIds:captured.keyword,vectorIds:captured.vector}:{keywordIds:source.g.frozen_ids,vectorIds:[]};
   const vector=await currentVector(this,id,agent,expected,lease,source,pool,signal);
@@ -124,7 +128,7 @@ export class RecallReviewerService{
    const row=(await db.execute(sql`SELECT 1 FROM memory_reviewer_run_v1 WHERE generation_id=${id} AND agent_id=${agent} AND status='running' AND lease_token=${lease} AND lease_until>clock_timestamp()`)).rows[0];if(!row||signal.aborted)throw new ReviewerError('reviewer_cancelled');
   };
   const out=await this.runner(review,signal,async(tokens,output)=>{
-   if(!Number.isInteger(tokens)||tokens<1||tokens>4096||!Number.isInteger(output)||output<1||output>1024)throw new ReviewerError('reviewer_context_limit');
+   if(!Number.isInteger(tokens)||tokens<1||tokens>4096||!Number.isInteger(output)||output<1||output>REVIEWER_TOTAL_OUTPUT_CEILING)throw new ReviewerError('reviewer_context_limit');
    await this.db.transaction(async db=>{
     await db.execute(sql`SET LOCAL lock_timeout='1s'`);await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);await validate(db);
     const shared=await this.retrieval.config(agent,db);
@@ -140,7 +144,7 @@ export class RecallReviewerService{
   });
   parseReview(JSON.stringify({selected_ids:out.selected_ids}),review.candidates.map(c=>c.id));await validate();await persist(out.selected_ids);
   if(out.inputTokens!==null||out.outputTokens!==null)await this.db.execute(sql`UPDATE memory_reviewer_usage_v1 SET known_input_tokens=known_input_tokens+${validUsage(out.inputTokens)},known_output_tokens=known_output_tokens+${validUsage(out.outputTokens)} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`);
-  return{...base,reason:out.status,selected_count:out.selected_ids.length,legacy_selected_overlap:out.selected_ids.filter(id=>source.g.frozen_ids.includes(id)).length,reviewer_duration_ms:out.durationMs,estimated_input:out.estimatedInput,output_limit:out.outputLimit,input_tokens:out.inputTokens,output_tokens:out.outputTokens,finish_reason:out.finishReason,total_duration_ms:Date.now()-started,policy_version:REVIEWER_POLICY_VERSION,actual_cost:out.costAmount??null,currency:out.currency??null};
+  return{...base,...out.outputMetrics,reason:out.status,selected_count:out.selected_ids.length,legacy_selected_overlap:out.selected_ids.filter(id=>source.g.frozen_ids.includes(id)).length,reviewer_duration_ms:out.durationMs,estimated_input:out.estimatedInput,output_limit:out.outputLimit,input_tokens:out.inputTokens,output_tokens:out.outputTokens,finish_reason:out.finishReason,total_duration_ms:Date.now()-started,policy_version:REVIEWER_POLICY_VERSION,actual_cost:out.costAmount??null,currency:out.currency??null};
  }
  bindController(agent:string,c:AbortController){this.controllers.set(agent,c);}
  unbindController(agent:string){this.controllers.delete(agent);}

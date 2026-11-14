@@ -1,3 +1,4 @@
+import {reviewerOutputBudget,reviewerConsentFingerprint} from '../src/memory-retrieval/reviewer/budget.js';
 import{describe,it,expect}from'vitest';
 import{parseReview,reviewerPrompt,reviewerRuntime,type ReviewInput}from'../src/memory-retrieval/reviewer/core.js';
 import{REVIEWER_POLICY_VERSION}from'../src/memory-retrieval/reviewer/policy.js';
@@ -19,3 +20,20 @@ describe('reviewer strict protocol, privacy and low-trust boundary',()=>{
 });
 // Runtime itself is exercised against real adapters in DB tests. Protocol invocation below is model-free.
 it('normal Generation is not constructed by the reviewer contract',()=>{expect(Object.keys(input())).not.toContain('sessionId');expect(new RuntimeRegistry().registered()).toEqual([]);expect(typeof reviewerRuntime).toBe('function');});
+
+describe('reviewer visible budget and bounded paid headroom',()=>{
+ const base={params:{},capabilities:{},tools:[],contextLength:32768};
+ it('leaves thinking outside the local visible budget, within verified upstream total',()=>{
+  expect(reviewerOutputBudget({...base,rawMetadata:{max_output_tokens:393216}})).toMatchObject({total:8192,visible:1024,reasoningHeadroom:7168,source:'provider-metadata'});
+ });
+ it.each([512,2048,4096])('respects verified output hard cap %s',cap=>expect(reviewerOutputBudget({...base,rawMetadata:{max_output_tokens:cap}}).total).toBe(cap));
+ it('never infers large output capability from a model name or absent metadata',()=>expect(reviewerOutputBudget({...base,model:'deepseek-flash'})).toMatchObject({total:1024,source:'unverified-output-compatibility-limit'}));
+ it('respects the most restrictive output metadata and small context window',()=>{
+  expect(reviewerOutputBudget({...base,rawMetadata:{max_output_tokens:16384,top_provider:{max_completion_tokens:2048}}}).total).toBe(2048);
+  expect(reviewerOutputBudget({...base,contextLength:8192,rawMetadata:{max_output_tokens:8192}}).total).toBe(3020);
+ });
+ it('ignores malformed limits, without treating strings as verified capability',()=>expect(reviewerOutputBudget({...base,rawMetadata:{max_output_tokens:'8192'}}).total).toBe(1024));
+ it('binds renewed consent to both model identity and paid output policy',()=>{
+  expect(reviewerConsentFingerprint('old')).not.toBe('old');expect(reviewerConsentFingerprint('old')).not.toBe(reviewerConsentFingerprint('new'));
+ });
+});

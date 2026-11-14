@@ -1,3 +1,4 @@
+import {reviewerConsentFingerprint,REVIEWER_OUTPUT_POLICY} from '../src/memory-retrieval/reviewer/budget.js';
 import {readFileSync} from 'node:fs';
 import {projection} from '../src/memory-retrieval/projection.js';
 import {DeviceSessionService} from '../src/auth/device-session.js';
@@ -36,7 +37,7 @@ beforeEach(async()=>{
  await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768}],new Date());
  r=new MemoryRetrievalService(t.db,secrets);s=new RecallReviewerService(r,runner,async i=>runRecallScoringExperiment(i));w=new RecallReviewerWorker(s);
 });
-async function configure(consent=true){await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},(await r.model('reviewer')).version);const model=await r.resolved('reviewer'),c=await s.config(a);return s.save(a,{version:c.version,mode:'shadow',consent,fingerprint:model!.fingerprint,daily_requests:20,daily_tokens:40000});}
+async function configure(consent=true){await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},(await r.model('reviewer')).version);const model=await r.resolved('reviewer'),c=await s.config(a);return s.save(a,{version:c.version,mode:'shadow',consent,output_policy:REVIEWER_OUTPUT_POLICY,fingerprint:reviewerConsentFingerprint(model!.fingerprint),daily_requests:20,daily_tokens:40000});}
 async function generation(text='草莓蛋糕'){
  const mr=new MessageRepository(t.db),msg=await mr.create({conversationId:cid,conversationSeq:await mr.nextConversationSeq(cid),authorKind:'user',role:'user',content:text,status:'complete'});
  const gen=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,runtimeType:'openai-compatible',runtimeSnapshot:{context_messages:[{messageId:msg.id,role:'user',content:text,isTrigger:true}],memory_recall:{items:[]}},systemPromptSnapshot:'fictional',idempotencyKey:'fixture-'+msg.id});
@@ -108,13 +109,13 @@ it('management API authentication and no-store apply to both model and partner e
 it.each(['openai-compatible','openrouter','glm','deepseek']as const)('actual %s adapter sends short read-only request, parses JSON and records true usage',async provider=>{
  await t.pool.query('UPDATE provider_connection SET provider=$1,base_url=NULL WHERE id=$2',[provider,modelConnection]);
  if(provider==='openai-compatible')await t.pool.query('UPDATE provider_connection SET base_url=$1 WHERE id=$2',['https://fictional.example/v1',modelConnection]);
- if(provider==='openai-compatible')await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768,supportedParameters:['max_completion_tokens']}],new Date());
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768,rawMetadata:{max_output_tokens:16384},...(provider==='openai-compatible'?{supportedParameters:['max_completion_tokens']}:{})}],new Date());
  await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},0);const resolved=(await r.resolved('reviewer'))!;expect(resolved).not.toBeNull();
  const wires:Record<string,unknown>[]=[],fetcher:typeof fetch=async(_url,init)=>{wires.push(JSON.parse(String(init?.body)));return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:'{"selected_ids":["m1"]}'},finish_reason:'stop'}],usage:{prompt_tokens:23,completion_tokens:9,total_tokens:32}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
  const opts={apiKey:'fictional',fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}};
  const registry=new RuntimeRegistry().register(provider,config=>{const options={...opts,params:(config as {params:Record<string,unknown>}).params};return provider==='glm'?new GlmRuntime(options):provider==='deepseek'?new DeepSeekRuntime(options):new OpenRouterRuntime({...options,runtimeIdentity:provider});});
  let checked=0;const out=await reviewerRuntime(r,()=>registry)({agentId:a,querySourceKey:'fictional',fingerprint:resolved.fingerprint,policyVersion:REVIEWER_POLICY_VERSION,currentUserText:'草莓蛋糕',candidates:[{id:'m1',title:'虚构',kind:'managed_memory',excerpt:'虚构偏好',version:1,appendEpoch:0,contentHash:'fictional'}]},new AbortController().signal,async()=>{checked++;});
- expect(out.selected_ids).toEqual(['m1']);expect(checked).toBe(1);expect(wires).toHaveLength(1);expect(wires[0]!.tools??[]).toEqual([]);expect(wires[0]![provider==='openai-compatible'?'max_completion_tokens':'max_tokens']).toBeLessThanOrEqual(1024);if(provider==='openai-compatible')expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.messages).not.toBeUndefined();
+ expect(out.selected_ids).toEqual(['m1']);expect(checked).toBe(1);expect(wires).toHaveLength(1);expect(wires[0]!.tools??[]).toEqual([]);expect(wires[0]![provider==='openai-compatible'?'max_completion_tokens':'max_tokens']).toBe(8192);expect(out.outputMetrics?.visible_output_tokens).toBeNull();expect(out.outputMetrics?.reasoning_tokens).toBeNull();if(provider==='openai-compatible')expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.messages).not.toBeUndefined();
 });
 it('actual persisted source function never returns tools, file bodies or system controls as reviewer query',async()=>{
  await configure();const{gen}=await generation();const src=await shadowSource(t.db,gen.id,a);expect(src.query.current).toBe('草莓蛋糕');expect(src.query.auxiliary).toBeUndefined();
@@ -262,4 +263,31 @@ it('pages the complete eligible corpus beyond 256 and lets a matching memory on 
 });
 it('aborted corpus traversal closes its read-only transaction without publishing a partial corpus',async()=>{
  await expect(s.corpus(a,AbortSignal.abort())).rejects.toThrow('reviewer_cancelled');expect((await s.corpus(a)).map(c=>c.id)).toEqual([memoryId]);
+});
+
+it('legacy 1024-total consent cannot pay for a larger reviewer or even query Embedding',async()=>{
+ await configure();const legacy=(await r.resolved('reviewer'))!.fingerprint;
+ await t.pool.query('UPDATE memory_reviewer_config_v1 SET fingerprint=$1 WHERE agent_id=$2',[legacy,a]);
+ expect((await s.view(a)).state).toBe('budget_reconsent_required');
+ const{gen}=await generation();await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_budget_consent_required');expect(calls).toBe(0);expect(outbound).toBe(0);
+ expect((await t.pool.query('SELECT count(*)::int n FROM memory_reviewer_usage_v1 WHERE agent_id=$1',[a])).rows[0].n).toBe(0);
+ const c=await s.config(a);await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:legacy,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
+ const view=await s.view(a);await s.save(a,{version:c.version,mode:'shadow',consent:true,output_policy:REVIEWER_OUTPUT_POLICY,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000});expect((await s.view(a)).state).toBe('ready');
+});
+it.each(['stop','length']as const)('real DeepSeek adapter records separate visible/reasoning usage on %s without changing billing totals',async finish=>{
+ await t.pool.query("UPDATE provider_connection SET provider='deepseek',base_url=NULL WHERE id=$1",[modelConnection]);
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768,rawMetadata:{max_output_tokens:393216}}],new Date());
+ await configure();const{gen}=await generation();const wires:Record<string,unknown>[]=[];
+ const fetcher:typeof fetch=async(_url,init)=>{wires.push(JSON.parse(String(init?.body)));return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{reasoning_content:'fictional thinking',...(finish==='stop'?{content:'{"selected_ids":[]}'}:{})},finish_reason:finish}],usage:{prompt_tokens:200,completion_tokens:finish==='stop'?2050:8192,completion_tokens_details:{reasoning_tokens:finish==='stop'?2040:8192}}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
+ const registry=new RuntimeRegistry().register('deepseek',config=>new DeepSeekRuntime({apiKey:'fictional',params:(config as{params:Record<string,unknown>}).params,fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}));
+ await new RecallReviewerWorker(new RecallReviewerService(r,reviewerRuntime(r,()=>registry),async i=>runRecallScoringExperiment(i))).tick();await w.tick();
+ const row=await recent(gen.id);expect(wires).toHaveLength(1);expect(wires[0]!.max_tokens).toBe(8192);expect(wires[0]!.thinking).toBeUndefined();expect(wires[0]!.reasoning_effort).toBeUndefined();
+ expect(row.metrics.reasoning_tokens).toBe(finish==='stop'?2040:8192);expect(row.metrics.output_tokens).toBe(finish==='stop'?2050:8192);expect(row.metrics.visible_output_tokens).toBe(finish==='stop'?10:0);expect(row.metrics.output_limit).toBe(8192);
+ expect(row.metrics.reason).toBe(finish==='stop'?'empty':'reviewer_output_exhausted');expect(JSON.stringify(row.metrics)).not.toContain('fictional thinking');expect(row.status).toBe(finish==='stop'?'completed':'failed');
+});
+
+it('old clients cannot accept the higher paid ceiling just by fetching a new model fingerprint',async()=>{
+ await configure(false);const c=await s.config(a),view=await s.view(a);
+ await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000})).rejects.toThrow('重新确认');
+ expect((await s.config(a)).consent).toBe(false);expect(outbound).toBe(0);
 });
