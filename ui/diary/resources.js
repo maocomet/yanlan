@@ -392,8 +392,20 @@
     }
     root.querySelector('[data-storage-refresh]').onclick=()=>void load();more.onclick=()=>void load(true);await load();
   }
-  async function functionModels(root,{api,ui}){
-    let data=await api('/function-models');
+  const functionMounts=new WeakMap();
+  async function functionModels(target,host){
+    if(!target||functionMounts.has(target))return functionMounts.get(target);
+    const task=(async()=>{
+      const {api,ui}=host;
+      const current=()=>target.isConnected&&(!host.isCurrent||host.isCurrent());
+      target.setAttribute('aria-busy','true');
+      const loading=document.createElement('p');loading.className='fineprint';loading.setAttribute('role','status');loading.textContent='正在读取功能模型…';target.replaceChildren(loading);
+      const loaded=await Promise.allSettled(['/function-models','/function-models/stt','/function-models/memory'].map(path=>api(path)));
+      if(!current())return;
+      const root=document.createElement('div');
+      const errorBlock=(label,error)=>{const node=document.createElement('p');node.className='fineprint';node.setAttribute('role','status');node.textContent=label+' · '+(error?.message||'暂时无法读取，请返回重试');return node;};
+    let data=loaded[0].status==='fulfilled'?loaded[0].value:null;
+    if(!data){root.append(errorBlock('工具搜索模型',loaded[0].reason));}else{
     root.innerHTML='<details class="paper-fold"><summary>工具搜索模型</summary><div class="paper-fold-body" data-selector></div></details>';
     const body=root.querySelector('[data-selector]');
     let connection=data.selection?.connection_id||'',model=data.selection?.model||'',pending=Promise.resolve(),serial=0;
@@ -417,19 +429,25 @@
       models.addEventListener('change',()=>{model=models.value;if(!model){connection='';providers.value='';renderModels();}autoSave();});
     }
     providers.addEventListener('change',()=>{connection=providers.value;model='';renderModels();if(!connection)autoSave();});renderModels();
-    let stt=await api('/function-models/stt');const future=window.YanlanSettings.fold(root,'语音转文字模型');
+    }
+    let stt=loaded[1].status==='fulfilled'?loaded[1].value:null;
+    if(!stt||!data){root.append(errorBlock('语音转文字模型',loaded[1].reason));}else{const future=window.YanlanSettings.fold(root,'语音转文字模型');
     const label=document.createElement('p');label.className='fineprint';label.textContent='仅保存配置，语音识别尚未接线';future.append(label);
     const cp=window.YanlanSettings.choice(future,'提供商',[['','未选择'],...data.connections.map(c=>[c.id,c.name])],stt.selection?.connection_id||'');const mr=document.createElement('div');future.append(mr);let save=Promise.resolve();
     function sttModels(){mr.replaceChildren();const m=window.YanlanSettings.choice(mr,'模型',[['','未选择'],...(data.connections.find(c=>c.id===cp.value)?.models||[]).map(m=>[m.id,m.name])],stt.selection?.model||'');m.onchange=()=>{const selection=cp.value&&m.value?{connection_id:cp.value,model:m.value}:null;save=save.then(async()=>{try{stt=await api('/function-models/stt',{method:'PUT',body:{selection,version:stt.version}});}catch(e){ui.notice(e.message);stt=await api('/function-models/stt');cp.value=stt.selection?.connection_id||'';sttModels();}});};}
-    cp.onchange=()=>{sttModels();};sttModels();
-    await memoryModels(root,{api,ui});
+    cp.onchange=()=>{stt={...stt,selection:null};sttModels();};sttModels();
+    }
+    if(loaded[2].status==='fulfilled')await memoryModels(root,{api,ui},loaded[2].value);else root.append(errorBlock('记忆功能模型',loaded[2].reason));
 
+      if(!current())return;
+      target.replaceChildren(root);target.dataset.functionModelsMounted='true';target.removeAttribute('aria-busy');
+    })();functionMounts.set(target,task);return task;
   }
-  async function memoryModels(root,host){
-    const data=await host.api('/function-models/memory');
-    for(const purpose of ['embedding','inspector']){
-      let model=data.models.find(m=>m.purpose===purpose);
-      const body=window.YanlanSettings.fold(root,purpose==='embedding'?'记忆 Embedding 模型':'记忆整理员模型');
+  async function memoryModels(root,host,loaded){
+    const data=loaded??await host.api('/function-models/memory');
+    for(const purpose of ['embedding','inspector','reviewer']){
+      let model=data.models.find(m=>m.purpose===purpose)??{purpose,version:0,selection:null,status:'unconfigured'};
+      const body=window.YanlanSettings.fold(root,purpose==='embedding'?'记忆 Embedding 模型':purpose==='reviewer'?'记忆召回审核模型':'记忆整理员模型');
       const form=document.createElement('form');form.className='form';body.append(form);
       const available=data.connections.filter(c=>purpose!=='embedding'||c.embedding_adapter);
       const provider=window.YanlanSettings.choice(form,'提供商',[['','未选择'],...available.map(c=>[c.id,c.name])],model.selection?.connection_id||'');
@@ -439,12 +457,13 @@
       let inspectorModel=null,probeDetails=null;
       const resetProbe=dirty=>{if(!probeDetails)return;probeDetails.querySelector('[data-probe-consent]').checked=false;probeDetails.querySelector('[data-probe]').disabled=dirty;probeDetails.querySelector('[data-probe-state]').textContent='';};
       if(purpose==='embedding')provider.addEventListener('change',()=>{form.elements.model.value='';form.elements.dimensions.value='';note.textContent='尚未保存 · 请填写实际模型 ID';resetProbe(true);});
-      if(purpose==='inspector'){
+      if(purpose!=='embedding'){
         form.elements.model.closest('label').remove();const target=document.createElement('div');form.insertBefore(target,form.firstChild.nextSibling);
-        const draw=()=>{target.replaceChildren();inspectorModel=window.YanlanSettings.choice(target,'模型',[['','未选择'],...(data.connections.find(c=>c.id===provider.value)?.models||[]).map(m=>[m.id,m.name])],model.selection?.model||'');};provider.addEventListener('change',draw);draw();
+        let chosen=model.selection?.model||'';
+        const draw=()=>{target.replaceChildren();inspectorModel=window.YanlanSettings.choice(target,'模型',[['','未选择'],...(data.connections.find(c=>c.id===provider.value)?.models||[]).filter(m=>purpose!=='reviewer'||m.reviewer_compatible!==false).map(m=>[m.id,m.name])],chosen);};provider.addEventListener('change',()=>{chosen='';draw();});draw();
       }
 
-      note.textContent=purpose==='inspector'?'只读体检 · 需伙伴独立授权与开关':({verified:'已验证',unverified:'能力未验证',connection_unavailable:'连接已失效',unconfigured:'未配置'}[model.status]);
+      note.textContent=purpose==='reviewer'?(model.status==='connection_unavailable'?'连接或模型已失效，请重新选择；不会调用审核器':'仅保存模型；需在伙伴记忆设置中独立同意外发并开启审核影子'):purpose==='inspector'?'只读体检 · 需伙伴独立授权与开关':({verified:'已验证',unverified:'能力未验证',connection_unavailable:'连接已失效',unconfigured:'未配置'}[model.status]);
       if(purpose==='embedding'){
         const details=window.YanlanSettings.fold(body,'能力校验');
         probeDetails=details;
@@ -452,16 +471,16 @@
         details.querySelector('[data-probe]').onclick=async()=>{const button=details.querySelector('button'),state=details.querySelector('[data-probe-state]');if(!details.querySelector('input').checked){state.textContent='请先同意本次校验';return;}button.disabled=true;try{const result=await host.api('/function-models/memory/verify',{method:'POST',body:{confirm:true}});model=result.models.find(m=>m.purpose===purpose);state.textContent='已验证 · '+model.dimensions+' 维';note.textContent='已验证';}catch(e){state.textContent=e.message;}finally{button.disabled=false;}};
       }
       if(purpose==='embedding')for(const input of form.querySelectorAll('input'))input.addEventListener('input',()=>{resetProbe(true);note.textContent='尚未保存';});
-      form.onsubmit=async e=>{e.preventDefault();const value=purpose==='inspector'?inspectorModel.value:form.elements.model.value.trim(),dim=form.elements.dimensions?.value;if(provider.value&&!value){note.textContent='请选择或填写实际模型 ID';return;}const selection=provider.value&&value?{connection_id:provider.value,model:value,...(dim?{dimensions:Number(dim)}:{})}:null;
+      form.onsubmit=async e=>{e.preventDefault();const value=purpose!=='embedding'?inspectorModel.value:form.elements.model.value.trim(),dim=form.elements.dimensions?.value;if(provider.value&&!value){note.textContent='请选择或填写实际模型 ID';return;}const selection=provider.value&&value?{connection_id:provider.value,model:value,...(dim?{dimensions:Number(dim)}:{})}:null;
         const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='保存中…';
         try{const result=await host.api('/function-models/memory/'+purpose,{method:'PUT',body:{selection,version:model.version}});model=result.models.find(m=>m.purpose===purpose);resetProbe(false);note.textContent=purpose==='embedding'?'已保存 · 尚未验证':'已保存 · 仍需伙伴独立授权';}
-        catch(error){note.textContent=error.message;try{const current=await host.api('/function-models/memory');model=current.models.find(m=>m.purpose===purpose);provider.value=model.selection?.connection_id||'';if(form.elements.model)form.elements.model.value=model.selection?.model||'';else provider.dispatchEvent(new Event('change'));if(form.elements.dimensions)form.elements.dimensions.value=model.selection?.dimensions||'';resetProbe(false);}catch{/* Keep failed edits visible offline. */}}
+        catch(error){note.textContent=error.message;try{const current=await host.api('/function-models/memory');model=current.models.find(m=>m.purpose===purpose);provider.value=model.selection?.connection_id||'';if(form.elements.model)form.elements.model.value=model.selection?.model||'';else {provider.dispatchEvent(new Event('change'));inspectorModel.value=model.selection?.model||'';}if(form.elements.dimensions)form.elements.dimensions.value=model.selection?.dimensions||'';resetProbe(false);}catch{/* Keep failed edits visible offline. */}}
         finally{controls.forEach(n=>n.disabled=false);}
       };
     }
   }
   async function memorySettings(root,pid,host){
-    const path='/agents/'+enc(pid)+'/memory-retrieval';let data=await host.api(path),cursor='';
+    const path='/agents/'+enc(pid)+'/memory-retrieval';const loaded=await Promise.allSettled([host.api(path),host.api('/agents/'+enc(pid)+'/memory-recall-reviewer')]);if(loaded[0].status!=='fulfilled')throw loaded[0].reason;if(!root.isConnected)return;let data=loaded[0].value,cursor='';
     const form=document.createElement('form');form.className='form memory-retrieval-form';root.replaceChildren(form);
     const mode=window.YanlanSettings.choice(form,'检索模式',[['off','关闭'],['shadow','影子检索'],['active','自动混合召回']],data.config.mode);
     const information=document.createElement('p');information.className='fineprint';form.append(information);
@@ -478,12 +497,40 @@
     const stats=document.createElement('p');stats.className='fineprint';stats.setAttribute('role','status');root.append(stats);
     const recallState=reason=>({hybrid:'混合召回',embedding_timeout:'查询超时，已回退关键词',query_not_authorized:'未授权查询，使用关键词',configuration_changed:'配置已变化，使用关键词',query_plan_changed:'上下文已变化，使用关键词',vector_unavailable:'向量不可用，使用关键词',embedding_quota_or_consent:'额度或并发受限，使用关键词',retrieval_unavailable:'查询不可用，使用关键词',preflight_unavailable:'查询未就绪，使用关键词'}[reason]|| (reason?'关键词回退 · '+reason:'暂无'));
     function paint(){scopes.querySelector('[data-consent-destinations]').textContent='索引 / 查询 → '+(data.model?data.model.name+' · '+data.model.model:'未配置')+'；夜间检查 → '+(data.inspector?data.inspector.name+' · '+data.inspector.model:'未配置');mode.value=data.config.mode;for(const[key]of names){const consent=data.config.consents[key],target=key==='inspector'?data.inspector:data.model;form.elements[key].checked=consent?.allowed===true&&!!target&&consent.fingerprint===target.fingerprint;form.elements[key].closest('label').title=target?target.name+' · '+target.model:'尚未配置对应模型';}form.elements.daily_tokens.value=data.config.daily_tokens;form.elements.daily_requests.value=data.config.daily_requests;for(const input of form.querySelectorAll('input[type=checkbox]'))window.YanlanPencilSwitch?.sync(input);information.textContent=(data.model?data.model.name+' · '+data.model.model:'未配置 Embedding 模型')+' · '+(!data.model?.verified?'能力待验证':data.vector_available?'向量库可用':'向量库不可用，继续关键词召回');stats.textContent='已就绪 '+(data.index.find(i=>i.state==='ready')?.n||0)+' · 最近影子检索 '+(data.recent[0]?.metrics?.reason||'暂无')+' · 最近自动召回 '+recallState(data.automatic?.[0]?.metrics?.reason)+(data.automatic?.[0]?.metrics?' · 新增 '+(data.automatic[0].metrics.injectedCount??0)+' 条':'');}
+    await reviewerSettings(root,pid,host,loaded[1]);
     let busy=false;
     async function run(fn){if(busy)return;busy=true;const controls=[...root.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='处理中…';try{await fn();if(!root.isConnected)return;data=await host.api(path);paint();note.textContent='已保存';}catch(error){note.textContent=error.message;try{data=await host.api(path);if(root.isConnected)paint();}catch{/* Preserve visible values on connection failure. */}}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
     form.onsubmit=e=>{e.preventDefault();const body={version:data.config.version,mode:mode.value,consents:Object.fromEntries(names.map(([key])=>[key,form.elements[key].checked])),daily_tokens:Number(form.elements.daily_tokens.value),daily_requests:Number(form.elements.daily_requests.value)};void run(()=>host.api(path,{method:'PUT',body}));};
     actions.querySelector('[data-refresh]').onclick=()=>void run(async()=>{});
     actions.querySelector('[data-reindex]').onclick=()=>void run(async()=>{const result=await host.api(path+'/reindex',{method:'POST',body:{cursor}});cursor=result.next_cursor||'';actions.querySelector('[data-reindex]').textContent=cursor?'继续下一批索引':'建立一批索引';});
     actions.querySelector('[data-erase]').onclick=()=>void run(()=>host.api(path+'/index',{method:'DELETE'}));window.YanlanPencilSwitch?.enhance(root);paint();
+  }
+  async function reviewerSettings(root,pid,host,loaded){
+    const path='/agents/'+enc(pid)+'/memory-recall-reviewer';let data;
+    const box=document.createElement('div');box.className='memory-reviewer-settings';root.append(box);
+    try{if(loaded){if(loaded.status==='rejected')throw loaded.reason;data=loaded.value;}else data=await host.api(path);if(!box.isConnected)return;}catch(e){box.textContent='召回审核影子 · '+e.message;return;}
+    const body=window.YanlanSettings.fold(box,'召回审核影子');
+    const form=document.createElement('form');form.className='form';body.append(form);
+    const mode=window.YanlanSettings.choice(form,'影子模式',[['off','关闭'],['shadow','开启']],data.config.mode);
+    form.insertAdjacentHTML('beforeend','<p class="fineprint">不会改变助手实际收到的记忆。保存模型不代表同意外发。</p><p class="fineprint" data-reviewer-destination></p><label class="switch">同意本伙伴审核外发<input type="checkbox" name="reviewer_consent"></label><p class="fineprint">发送当前用户原句、必要指代片段及至多12条标题和短摘要。每次最多4096输入 / 1024输出Token，可能产生费用；撤回停止新调用，不能撤回已送达资料。</p><label>每日审核调用（UTC，最多50次）<input name="reviewer_requests" type="number" min="1" max="50"></label><label>每日估算输入Token（UTC）<input name="reviewer_tokens" type="number" min="1000" max="100000"></label><button class="primary" type="submit">保存审核设置</button><button type="button" data-reviewer-stop>关闭并撤回授权</button><button type="button" data-reviewer-refresh>刷新状态</button><p class="fineprint" data-reviewer-status role="status"></p><div class="fineprint" data-reviewer-recent></div>');
+    const note=form.querySelector('[data-reviewer-status]');
+    const labels={off:'已关闭',ready:'就绪',not_authorized:'未授权当前审核模型',model_unconfigured:'未配置审核模型',model_unavailable:'审核连接或模型不可用',no_candidates:'没有候选',rules_only_no_consent:'规则评分完成 · 未外发',selected:'审核完成',empty:'审核完成 · 零条',reviewer_daily_limit:'达到每日上限',reviewer_candidate_changed:'记忆已变化，结果作废',reviewer_source_changed:'会话已变化，结果作废',reviewer_not_authorized:'授权或模型已变化',reviewer_context_limit:'审核模型窗口不足',reviewer_output_exhausted:'审核输出额度不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_ids:'审核返回编号无效',reviewer_timeout_or_cancelled:'审核超时或已取消',reviewer_rate_limit:'审核提供商限流',reviewer_stream_interrupted:'审核连接中断',reviewer_timeout:'审核连接超时',reviewer_unexpected_tool:'审核模型返回了不允许的工具调用',queue_expired_no_retry:'排队已过期，未重试',execution_uncertain_no_retry:'执行状态未知，未自动重试'};
+    const paint=()=>{
+      mode.value=data.config.mode;form.elements.reviewer_consent.checked=data.config.consent&&data.model?.fingerprint===data.config.fingerprint;
+      form.elements.reviewer_requests.value=data.config.daily_requests;form.elements.reviewer_tokens.value=data.config.daily_tokens;
+      form.querySelector('[data-reviewer-destination]').textContent='审核接收方：'+(data.model?data.model.name+' · '+data.model.model:'未配置');
+      note.textContent=(labels[data.state]||data.state)+(data.state==='ready'?' · 当前句向量证据不可用，不额外调用 Embedding':'');
+      const recent=form.querySelector('[data-reviewer-recent]');recent.replaceChildren();
+      const usage=document.createElement('p');usage.textContent='今日调用 '+(data.usage?.requests||0)+' · 预留输入 '+(data.usage?.reserved_tokens||0)+' Token · 金额以各次记录为准';recent.append(usage);
+      if(data.summary){const summary=document.createElement('p');summary.textContent='近7天运行 '+data.summary.runs+' · 失败 '+data.summary.failed+' · 零选择 '+(data.summary.reviewed?Math.round(data.summary.empty/data.summary.reviewed*100)+'%':'暂无有效审核');recent.append(summary);}
+      for(const r of data.recent){const p=document.createElement('p'),m=r.metrics||{};p.textContent=new Date(r.created_at).toLocaleString()+' · '+(labels[m.reason]||({queued:'排队中',running:'审核中',failed:'审核失败',skipped:'已跳过'}[r.status])||m.reason||r.status)+' · 候选 '+(m.candidate_count??'—')+' · 选中 '+(m.selected_count??0)+(typeof m.actual_cost==='number'?' · 金额 '+m.actual_cost+' '+(m.currency||'币种未提供'):' · 金额不可用')+(m.legacy_selected_overlap!==undefined?' · 与旧召回重合 '+m.legacy_selected_overlap:'')+(m.total_duration_ms!==undefined?' · 总耗时 '+m.total_duration_ms+'ms':m.scoring_wall_ms!==undefined?' · 评分 '+m.scoring_wall_ms+'ms':'');recent.append(p);}
+      window.YanlanPencilSwitch?.enhance(form);
+    };
+    let busy=false;const action=async(body)=>{if(busy)return;busy=true;const buttons=[...form.querySelectorAll('button,input')];buttons.forEach(b=>b.disabled=true);try{data=body?await host.api(path,{method:'PUT',body}):await host.api(path);if(box.isConnected)paint();}catch(e){note.textContent=e.message;try{data=await host.api(path);if(box.isConnected){paint();note.textContent=e.message;}}catch{/* keep the error and confirmed view */}}finally{busy=false;buttons.forEach(b=>b.disabled=false);}};
+    form.addEventListener('change',e=>{e.stopPropagation();note.textContent='尚未保存';});
+    form.onsubmit=e=>{e.preventDefault();void action({version:data.config.version,mode:mode.value,consent:form.elements.reviewer_consent.checked,fingerprint:data.model?.fingerprint??null,daily_requests:Number(form.elements.reviewer_requests.value),daily_tokens:Number(form.elements.reviewer_tokens.value)});};
+    form.querySelector('[data-reviewer-stop]').onclick=()=>void action({version:data.config.version,mode:'off',consent:false,fingerprint:null,daily_requests:data.config.daily_requests,daily_tokens:data.config.daily_tokens});
+    form.querySelector('[data-reviewer-refresh]').onclick=()=>void action();paint();
   }
   window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels, memoryModels, memorySettings };
 })();
