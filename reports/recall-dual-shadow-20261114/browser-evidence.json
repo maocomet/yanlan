@@ -1,0 +1,29 @@
+{
+  "checks": [
+    "no private comparison fetched before click",
+    "running shadow shows pending state, never exposes preliminary selection",
+    "open panel polls real persisted completion",
+    "actual/shadow columns remain side by side 360",
+    "no horizontal overflow 360",
+    "actual/shadow columns remain side by side 390",
+    "no horizontal overflow 390",
+    "actual/shadow columns remain side by side 430",
+    "no horizontal overflow 430",
+    "actual/shadow columns remain side by side 1024",
+    "no horizontal overflow 1024",
+    "detail only on explicit click",
+    "changed memory is not silently replaced with current prose",
+    "no per-generation shadow record restores single actual column",
+    "classic mode and new shadow are distinct",
+    "retired hybrid choices absent",
+    "outbound consent remains unchecked",
+    "settings no overflow 360",
+    "settings no overflow 390",
+    "settings no overflow 430",
+    "settings no overflow 1024",
+    "zero paid calls"
+  ],
+  "phoneTested": false,
+  "environment": "Chromium + real diary + authenticated Fastify + disposable PostgreSQL",
+  "paidCalls": 0
+}

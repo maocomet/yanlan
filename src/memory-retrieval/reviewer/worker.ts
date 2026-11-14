@@ -21,7 +21,7 @@ export class RecallReviewerWorker{
   if(!configs.length)return;
   await db.execute(sql`INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,fingerprint)
  SELECT g.id,g.agent_id,c.version,c.fingerprint FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_reviewer_config_v1 c ON c.agent_id=g.agent_id
- WHERE c.mode='shadow' AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.finished_at>now()-interval '5 minutes'
+ WHERE c.mode='shadow' AND g.status='completed' AND g.parent_generation_id IS NULL AND g.created_at>=c.updated_at AND g.finished_at>now()-interval '5 minutes' AND (g.runtime_snapshot->'recall_shadow' IS NULL OR (g.runtime_snapshot->'recall_shadow'->>'protocol'='2' AND (g.runtime_snapshot->'recall_shadow'->>'config_version')::int=c.version))
  AND g.runtime_snapshot->'wakeup' IS NULL AND g.runtime_snapshot->'reading' IS NULL AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND v.deleted_at IS NULL AND v.internal_task_id IS NULL
  AND (SELECT count(*) FROM memory_reviewer_run_v1 dayrun WHERE dayrun.agent_id=g.agent_id AND dayrun.created_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')<100
  AND NOT EXISTS(SELECT 1 FROM memory_reviewer_run_v1 old WHERE old.generation_id=g.id) ORDER BY g.finished_at LIMIT 20 ON CONFLICT DO NOTHING`);

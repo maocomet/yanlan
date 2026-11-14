@@ -224,3 +224,16 @@ body[data-mode="live"] .composer-note {
 
 /* Empty status must not become a third flex item beside the aligned switches. */
 .permission-row .resource-name [role="status"]:empty { display: none; }
+
+/* Actual vs shadow stays side by side at phone widths; no private diagnostics in chat. */
+.recall-compare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;min-width:0}
+.recall-compare>section{min-width:0;overflow-wrap:anywhere}
+.recall-compare>section+section{border-left:1px dashed var(--muted);padding-left:12px}
+.recall-content button.recall-item{display:block;text-align:left;width:100%;min-height:44px;border:0;background:none;padding:5px 0;color:inherit;font:inherit;white-space:normal;overflow-wrap:anywhere}
+.recall-content button.recall-item:focus-visible{outline:1px dashed currentColor;outline-offset:2px}
+.recall-detail-mask{position:fixed;inset:0;z-index:1000;background:#443c3438;backdrop-filter:blur(4px);display:grid;place-items:center;padding:20px}
+.recall-detail-card{position:relative!important;inset:auto!important;width:min(100%,440px);max-height:75dvh;overflow:auto;background:var(--paper,#faf6ee);padding:24px;border-radius:16px;color:var(--ink);box-sizing:border-box}
+.recall-detail-card p{white-space:pre-wrap;overflow-wrap:anywhere}
+.memory-retrieval-form .recall-limits,.memory-reviewer-settings .recall-limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.recall-limits input{width:100%;min-width:0;box-sizing:border-box}
+@media(max-width:370px){.recall-compare{gap:8px}.recall-compare>section+section{padding-left:8px}.recall-limits{grid-template-columns:1fr!important}}

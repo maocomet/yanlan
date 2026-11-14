@@ -74,6 +74,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;delete safe.toolbox_catalog;delete safe.artifact_grant_version;return safe;})}),
     ...(publicCc === undefined ? {} : { cc: publicCc }),
   };
+  delete publicSnapshot.recall_shadow;
   delete publicSnapshot.voice;
   delete publicSnapshot.maintenance_task_id;
   delete publicSnapshot.maintenance_part_id;
@@ -84,7 +85,7 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
   const safeMemory = { ...snapshot.memory_recall };
   delete safeMemory.renderedReference;
   delete safeMemory.promptSections;
-  if(safeMemory.retrieval){safeMemory.query=null;safeMemory.normalizedQuery=null;}
+  safeMemory.query=null;safeMemory.normalizedQuery=null;
   return {
     ...publicSnapshot,
     memory_recall: {

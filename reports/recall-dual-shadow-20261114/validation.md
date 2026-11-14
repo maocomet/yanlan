@@ -1,0 +1,34 @@
+# 验证记录
+
+当前阶段：实现候选，尚未正式部署。最终 CI 与部署回执另行记录。
+
+- 初始联合回归：29文件 / 406项通过（PG16隔离库、模拟模型，`--retry=0`）。
+- 新独立授权门槛后的相关复验：3文件 / 65项通过；随后补充撤销查询同意及旧授权不自动外发两项测试，最终结果待本轮CI。
+- TypeScript、Lint、主构建与脚本构建通过；最终提交还需精确SHA CI。
+- 独立数据库真实 dump/restore、0042→0043重复迁移、旧active归档、授权保留/外发暂停、受限应用角色授权、代码回退/再升级：6项通过，见 migration-evidence.json。
+- 新双栏真实浏览器：22项通过，见 browser-evidence.json，包含未点击零请求、运行中不展示预选、异步局部刷新、四尺寸双栏和无溢出、点击详情、变更拒绝、单栏回退和默认未授权。
+- 沿用功能模型与审核设置浏览器：并行读取/单次挂载、CAS、权限、离线错误、移动布局专项复验；结果待最终CI汇总。
+- 所有资料均为虚构；没有真实付费模型、私人记忆外发或真实手机测试。
+
+## 必要命令
+
+```
+npm run typecheck
+npm run lint
+npm run build
+npm run build:scripts
+npx vitest run <.github/workflows/recall-dual-shadow.yml 中列出的29个文件> --retry=0
+node tests/recall-dual-migration.mjs
+node tests/recall-reviewer-migration.mjs
+node tests/browser/recall-dual.browser.mjs
+node tests/browser/recall-reviewer.browser.mjs
+node tests/browser/memory-vector.browser.mjs
+node tests/browser/memory-relations.browser.mjs
+node tests/browser/memory-sky.browser.mjs
+```
+
+TEST_DATABASE_URL 只指向经确认的本地独立测试实例。不得使用正式环境连接串。Android仅资源打包与兼容测试，不生成或发布APK。
+
+## 发布门禁与回退
+
+精确候选SHA CI、当前版本/空闲预检、加密备份、实际独立恢复、原始表与文件校验、真实应用角色权限、当前生产代码在新schema上只读运行及再升级全部通过才切换。保留当前构建与配置；回退只切兼容代码/必要只读降级，保留0043、所有新增聊天及派生结果，不恢复旧数据库覆盖上线后数据。旧检索mode保持off，不自动重开旧混合；新影子与独立外发可单独关闭。Claude P Worker及其它服务保持原有进程和配置。

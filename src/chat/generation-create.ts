@@ -517,6 +517,10 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
+    if(!input.wakeup&&!input.reading&&!input.parentGenerationId){
+      const shadow=(await client.execute<{version:number}>(sql`SELECT version FROM memory_reviewer_config_v1 WHERE agent_id=${conv.agentId} AND mode='shadow'`)).rows[0];
+      if(shadow)runtimeSnapshot.recall_shadow={protocol:2,config_version:shadow.version};
+    }
     if(voice&&!input.reading)runtimeSnapshot.voice=voice;
     if(input.wakeup){runtimeSnapshot.wakeup={...input.wakeup,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${input.wakeup.runId}`);}
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}

@@ -2393,7 +2393,7 @@
     if(route.page==="function-models"){const epoch=sessionEpoch;await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui,isCurrent:()=>authenticated&&sessionEpoch===epoch&&ui.route().page==='function-models'});}
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
-    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,animate:ui.animatePanel,scope:article=>{
+    if(route.page==='chat')window.YanlanRecallPanels?.configure({api,notice:ui.notice,isCurrent:cid=>ui.route().page==='chat'&&ui.route().cid===cid,animate:ui.animatePanel,scope:article=>{
       const current=ui.route();if(current.page!=='chat')return null;
       const c=state.conversations.find(c=>c.id===current.cid);if(!c)return null;
       const m=c.messages.find(m=>m.id===article.dataset.message),f=flows.get(c.id);
