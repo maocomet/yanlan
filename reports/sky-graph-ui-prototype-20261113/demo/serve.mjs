@@ -9,6 +9,7 @@ const repo = path.resolve(root, "../../..");
 const DEMO_FILES = new Set([
   "/",
   "/index.html",
+  "/sky-graph-standalone.html",
   "/sky-graph.css",
   "/fixtures.js",
   "/layout.js",

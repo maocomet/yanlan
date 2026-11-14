@@ -1,0 +1,2598 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <title>天空 · 记忆星图原型（虚构数据）</title>
+    <link rel="stylesheet" href="../../../ui/vendor/fonts/lxgw-wenkai/400.css" />
+    <style>
+/* Sky graph prototype styles. Everything is scoped under .sky-proto so nothing can leak into
+ * stars / sea / lake. Tokens copy the existing diary prototype + memory.css values. */
+.sky-proto {
+  --paper: #f5f5f2;
+  --ink: #393d42;
+  --sky-ink: #254562;
+  --muted: #747971;
+  --rule: #d9ddd6;
+  --wash: #e3e9ef;
+  --gold: #c5a661;
+  --danger: #a4553f;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --header-h: 50px;
+  --foot-h: 52px;
+  font: 16px/1.75 "LXGW WenKai", "PingFang SC", "Microsoft YaHei", serif;
+  color: var(--ink);
+  background: var(--paper);
+  color-scheme: light;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+body.sky-proto {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.sky-proto *,
+.sky-proto *::before,
+.sky-proto *::after {
+  box-sizing: border-box;
+}
+.sky-proto button,
+.sky-proto input,
+.sky-proto textarea,
+.sky-proto select {
+  font: inherit;
+  color: inherit;
+}
+.sky-proto button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  padding: 10px;
+  min-height: 44px;
+  min-width: 44px;
+  border-radius: 10px;
+  touch-action: manipulation;
+  transition: background-color 120ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.sky-proto button:active {
+  transform: scale(0.97);
+}
+.sky-proto button:focus-visible,
+.sky-proto summary:focus-visible,
+.sky-proto input:focus-visible,
+.sky-proto textarea:focus-visible,
+.sky-proto [tabindex]:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.sky-proto button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- page frame (mirrors .memory-scene header/footer rhythm) ---------- */
+.sky-app {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding-top: env(safe-area-inset-top);
+  color: var(--sky-ink);
+}
+.sky-top {
+  height: var(--header-h);
+  flex: none;
+  display: grid;
+  grid-template-columns: 96px 1fr 96px;
+  align-items: center;
+  padding: 0 8px;
+}
+.sky-top h1 {
+  margin: 0;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 400;
+}
+.sky-top-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+.sky-top [data-back] {
+  justify-self: start;
+  padding: 10px 12px;
+}
+.sky-search {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 16px 6px;
+}
+.sky-search[hidden] {
+  display: none;
+}
+.sky-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  padding: 8px 2px;
+}
+.sky-search small {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sky-legend {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 0 12px 6px;
+}
+.sky-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sky-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 48% 52% 50% 46%;
+  background: var(--dot, #d4ab55);
+  box-shadow: 0.5px 0.4px 0 0.4px color-mix(in srgb, var(--dot) 60%, #000 25%);
+  flex: none;
+}
+.sky-dot[data-section="DAILY"] {
+  --dot: #d4ab55;
+}
+.sky-dot[data-section="AI_OPINIONS"] {
+  --dot: #3f9d90;
+}
+.sky-dot[data-section="USER_OPINIONS"] {
+  --dot: #bb7398;
+}
+.sky-legend .sky-line {
+  width: 18px;
+  height: 0;
+  border-top: 1px solid rgba(84, 104, 128, 0.6);
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* ---------- stage ---------- */
+.sky-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0 10px;
+  border-radius: 14px 18px 12px 16px / 16px 12px 18px 14px;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse 70% 55% at 38% 32%, rgba(218, 230, 243, 0.55), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 78% 78%, rgba(227, 233, 239, 0.45), transparent 70%);
+}
+.sky-stage::before {
+  /* hand-drawn border: one quiet pencil line */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(57, 61, 66, 0.12);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+}
+.sky-clouds {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+.sky-clouds path {
+  fill: none;
+  stroke: rgba(37, 69, 98, 0.12);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+}
+.sky-proto[data-decor="off"] .sky-clouds {
+  display: none;
+}
+.sky-graph-host {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.sky-graph-canvas {
+  display: block;
+  touch-action: none;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.sky-graph-canvas.is-panning {
+  cursor: grabbing;
+}
+.sky-graph-canvas:focus-visible {
+  outline: 2px dashed rgba(57, 61, 66, 0.5);
+  outline-offset: -6px;
+}
+.sky-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: grid;
+  gap: 2px;
+  background: rgba(245, 245, 242, 0.86);
+  border-radius: 14px 12px 15px 11px;
+  box-shadow: 0 0 0 1px rgba(57, 61, 66, 0.1);
+  padding: 2px;
+}
+.sky-zoom button {
+  font-size: 18px;
+  line-height: 1;
+  color: var(--ink);
+}
+.sky-zoom button:hover {
+  background: rgba(57, 61, 66, 0.06);
+}
+.sky-zoom [data-fit] {
+  font-size: 12px;
+  padding: 6px;
+}
+.sky-count {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  z-index: 3;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(245, 245, 242, 0.8);
+  border-radius: 8px;
+  padding: 2px 6px;
+  pointer-events: none;
+}
+.sky-empty {
+  position: absolute;
+  inset: 40% 12% auto;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  z-index: 3;
+}
+.sky-foot {
+  height: var(--foot-h);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.sky-foot button {
+  padding: 8px 12px;
+}
+
+/* ---------- prototype-only control (dashed = not product UI) ---------- */
+.demo-panel {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 4;
+  font-size: 12px;
+  color: var(--muted);
+  max-width: calc(100% - 16px);
+}
+.demo-panel > summary {
+  list-style: none;
+  cursor: pointer;
+  border: 1px dashed #b9b8ae;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: rgba(245, 245, 242, 0.9);
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+}
+.demo-panel > summary::-webkit-details-marker {
+  display: none;
+}
+.demo-panel[open] > summary {
+  color: var(--ink);
+}
+.demo-panel .demo-body {
+  margin-top: 6px;
+  width: min(300px, calc(100vw - 40px));
+  padding: 10px 12px;
+  background: var(--paper);
+  border: 1px dashed #b9b8ae;
+  border-radius: 12px;
+  display: grid;
+  gap: 6px;
+  color: var(--ink);
+  box-shadow: 0 6px 24px rgba(57, 61, 66, 0.08);
+}
+.demo-body fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.demo-body legend {
+  float: left;
+  margin-right: 6px;
+  color: var(--muted);
+}
+.demo-body label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.demo-body fieldset label {
+  padding: 0 8px;
+  border-radius: 8px;
+}
+.demo-body fieldset label:has(input:checked) {
+  background: rgba(197, 166, 97, 0.18);
+}
+.demo-body button {
+  text-align: left;
+  min-height: 36px;
+  padding: 6px 4px;
+}
+.demo-body p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+/* ---------- toast ---------- */
+.sky-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--foot-h) + 18px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 8px);
+  z-index: 60;
+  max-width: min(92vw, 420px);
+  padding: 8px 14px;
+  border-radius: 12px 10px 13px 9px;
+  background: #393d42;
+  color: #f5f5f2;
+  font-size: 13px;
+  line-height: 1.6;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+.sky-toast.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---------- sheet + mask (memory card, list, small dialogs) ---------- */
+.sky-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(57, 61, 66, 0.1);
+  opacity: 0;
+  transition: opacity 200ms var(--ease-out);
+}
+.sky-mask.is-on {
+  opacity: 1;
+}
+.sky-sheet {
+  position: fixed;
+  z-index: 41;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: min(70dvh, 640px);
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 18px 22px 0 0 / 16px 20px 0 0;
+  box-shadow: 0 -10px 40px rgba(57, 61, 66, 0.12), 0 -1px 0 rgba(57, 61, 66, 0.08);
+  transform: translateY(16px);
+  opacity: 0;
+  transition: transform 240ms var(--ease-out), opacity 200ms var(--ease-out);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.sky-sheet.is-on {
+  transform: none;
+  opacity: 1;
+}
+.sky-sheet.is-leaving {
+  transition-duration: 160ms;
+}
+@media (min-width: 720px) {
+  .sky-sheet {
+    left: auto;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: 420px;
+    max-height: none;
+    border-radius: 12px 16px 14px 18px;
+    box-shadow: 0 12px 50px rgba(57, 61, 66, 0.14), 0 0 0 1px rgba(57, 61, 66, 0.06);
+    transform: translateX(16px);
+  }
+  .sky-mask {
+    background: rgba(57, 61, 66, 0.05);
+  }
+}
+.sky-sheet__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 0 20px;
+  flex: none;
+}
+.sky-sheet__head .sky-kicker {
+  flex: 1;
+  min-width: 0;
+}
+.sky-sheet__scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 20px 18px;
+  min-height: 0;
+  flex: 1;
+}
+.sky-close {
+  font-size: 22px;
+  line-height: 1;
+  color: var(--ink);
+  flex: none;
+}
+.sky-kicker {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sky-back {
+  font-size: 13px;
+  padding: 8px 6px !important;
+  color: var(--muted);
+}
+
+/* ---------- memory card ---------- */
+.sky-card h2 {
+  margin: 2px 0 0;
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sky-card h2:focus {
+  outline: none;
+}
+.sky-card__meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sky-banner {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--gold);
+  background: rgba(197, 166, 97, 0.1);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.sky-card__text {
+  margin: 14px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  line-height: 1.9;
+  cursor: text;
+  touch-action: manipulation;
+  border-radius: 6px;
+}
+.sky-card__text[data-readonly] {
+  cursor: default;
+}
+.sky-appends {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 1px dashed #c8c7bd;
+  display: grid;
+  gap: 6px;
+}
+.sky-appends li {
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.sky-appends time,
+.sky-row small,
+.sky-revision small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sky-primary {
+  display: flex;
+  gap: 8px;
+  margin: 14px 0 4px;
+}
+.sky-primary button {
+  flex: 1;
+  border: 1px solid rgba(57, 61, 66, 0.22);
+  border-radius: 12px 10px 13px 9px;
+  padding: 8px 12px;
+}
+.sky-primary button:hover {
+  background: rgba(57, 61, 66, 0.04);
+}
+.sky-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+.sky-section h3,
+.sky-fold > summary {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink);
+}
+.sky-policy {
+  display: grid;
+  gap: 6px;
+}
+.sky-policy__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sky-policy__head small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sky-segment {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid rgba(57, 61, 66, 0.18);
+  border-radius: 12px 10px 12px 10px;
+  padding: 2px;
+  margin: 0;
+}
+.sky-segment label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 2px 4px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.25;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.sky-segment label small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.sky-segment input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.sky-segment label:has(input:checked) {
+  background: rgba(197, 166, 97, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(160, 124, 52, 0.45);
+}
+.sky-segment label:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.sky-keywords {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sky-fold {
+  margin-top: 6px;
+  border-top: 1px solid var(--rule);
+}
+.sky-fold > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  cursor: pointer;
+}
+.sky-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.sky-fold > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 1.3px solid var(--muted);
+  border-bottom: 1.3px solid var(--muted);
+  transform: rotate(45deg) translate(-2px, -2px);
+  transition: transform 160ms var(--ease-out);
+  flex: none;
+}
+.sky-fold[open] > summary::after {
+  transform: rotate(-135deg) translate(-2px, -2px);
+}
+.sky-fold > summary small {
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 6px;
+}
+.sky-fold__body {
+  padding-bottom: 10px;
+}
+.sky-rel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.sky-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sky-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  align-items: center;
+  text-align: left;
+  padding: 6px 8px 6px 2px;
+}
+.sky-row > button:first-child:hover {
+  background: rgba(57, 61, 66, 0.04);
+}
+.sky-row .sky-dot {
+  grid-row: 1 / span 2;
+}
+.sky-row .sky-rel-title {
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sky-rel-kind {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sky-row .sky-unlink {
+  font-size: 12px;
+  color: var(--danger);
+  flex: none;
+}
+.sky-quiet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 6px;
+}
+.sky-quiet-actions button,
+.sky-link-btn {
+  font-size: 13px;
+  padding: 6px 4px;
+  text-decoration: underline;
+  text-decoration-color: rgba(57, 61, 66, 0.25);
+  text-underline-offset: 4px;
+}
+.sky-revision {
+  border-left: 1px solid var(--rule);
+  padding: 2px 0 2px 10px;
+  margin: 6px 0;
+}
+.sky-revision summary {
+  cursor: pointer;
+  font-size: 13px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+.sky-revision p {
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 4px 0;
+}
+.sky-danger {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px dashed #d8c6bf;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sky-danger button {
+  color: var(--danger);
+  font-size: 13px;
+  padding: 8px 4px;
+}
+.sky-danger small {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: right;
+}
+.sky-status {
+  min-height: 18px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #8a7536;
+}
+.sky-status:empty {
+  display: none;
+}
+.sky-demo-note {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+/* forms inside the sheet */
+.sky-form {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+}
+.sky-form label {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sky-form input[type="text"],
+.sky-form textarea {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  padding: 8px 0;
+  font-size: 15px;
+  color: var(--ink);
+}
+.sky-form textarea {
+  min-height: 140px;
+  line-height: 1.9;
+  resize: vertical;
+  background: repeating-linear-gradient(transparent 0 28px, rgba(57, 61, 66, 0.03) 29px 30px);
+}
+.sky-form .sky-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.sky-form .sky-choices {
+  max-height: 220px;
+  overflow: auto;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  margin: 4px 0 8px;
+}
+.sky-form__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.sky-form__actions button[type="submit"] {
+  border: 1px solid rgba(57, 61, 66, 0.3);
+  border-radius: 12px 10px 13px 9px;
+  padding: 8px 18px;
+}
+.sky-form__actions .is-danger {
+  color: var(--danger);
+  border-color: rgba(164, 85, 63, 0.45) !important;
+}
+.sky-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.sky-list button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  font-size: 14px;
+  padding: 8px 4px;
+  overflow-wrap: anywhere;
+}
+.sky-list button:hover {
+  background: rgba(57, 61, 66, 0.04);
+}
+
+/* ---------- legacy mapping annotations (prototype toggle) ---------- */
+.sky-proto[data-legacy="on"] [data-legacy]::after {
+  content: "原：" attr(data-legacy);
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px dashed #b39a5c;
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: #8a7536;
+  vertical-align: middle;
+  white-space: normal;
+  text-decoration: none;
+}
+
+/* ---------- reduced motion (system preference or prototype toggle) ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .sky-proto *,
+  .sky-proto *::before,
+  .sky-proto *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.sky-proto[data-reduced="true"] *,
+.sky-proto[data-reduced="true"] *::before,
+.sky-proto[data-reduced="true"] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+</style>
+  </head>
+  <body class="sky-proto">
+    <div class="sky-app" data-app>
+      <header class="sky-top">
+        <button type="button" data-back aria-label="返回">‹ 返回</button>
+        <h1>天空</h1>
+        <div class="sky-top-tools">
+          <button type="button" data-search aria-label="搜索记忆" aria-expanded="false" aria-controls="sky-search">⌕</button>
+          <button type="button" data-new aria-label="新增记忆">＋</button>
+        </div>
+      </header>
+      <form class="sky-search" id="sky-search" data-search-form hidden role="search">
+        <input name="query" type="search" aria-label="查找记忆" placeholder="标题、内容或关键词" autocomplete="off" />
+        <small data-search-count aria-live="polite"></small>
+        <button type="button" data-clear-search>清除</button>
+      </form>
+      <p class="sky-legend" aria-label="图例">
+        <span><i class="sky-dot" data-section="DAILY"></i>日常</span>
+        <span><i class="sky-dot" data-section="AI_OPINIONS"></i>AI 观点</span>
+        <span><i class="sky-dot" data-section="USER_OPINIONS"></i>猫猫观点</span>
+        <span><i class="sky-line"></i>已记录的关联</span>
+      </p>
+      <main class="sky-stage" data-stage>
+        <svg class="sky-clouds" viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path d="M28 64c8-14 26-15 34-4 6-10 22-11 28 0 10-2 16 6 13 13" />
+          <path d="M300 352c6-11 20-12 27-3 5-8 18-8 22 1 8-1 13 5 10 10" />
+        </svg>
+        <div class="sky-graph-host" data-graph></div>
+        <details class="demo-panel" data-demo>
+          <summary>原型 · 虚构数据 <span data-demo-size></span></summary>
+          <div class="demo-body">
+            <fieldset>
+              <legend>星点数量</legend>
+              <label><input type="radio" name="size" value="25" />25</label>
+              <label><input type="radio" name="size" value="100" />100</label>
+              <label><input type="radio" name="size" value="300" />300</label>
+            </fieldset>
+            <button type="button" data-replay>重放进场散开</button>
+            <button type="button" data-add-node>模拟新增 1 条（只局部布局）</button>
+            <label><input type="checkbox" data-reduced-toggle />模拟“减少动态效果”</label>
+            <label><input type="checkbox" data-legacy-toggle />在卡片上标注旧入口</label>
+            <label><input type="checkbox" data-decor-toggle checked />背景云线装饰</label>
+            <button type="button" data-clear-cache>清除本地布局缓存</button>
+            <p>仅本页演示：全部为虚构内容，没有网络请求，所有“保存/删除”都不会写入任何地方。</p>
+          </div>
+        </details>
+        <div class="sky-zoom" role="group" aria-label="视图">
+          <button type="button" data-zoom-in aria-label="放大">＋</button>
+          <button type="button" data-zoom-out aria-label="缩小">−</button>
+          <button type="button" data-fit aria-label="适配全图">全图</button>
+        </div>
+        <p class="sky-count" data-count></p>
+      </main>
+      <footer class="sky-foot">
+        <button type="button" data-proposals>待确认观点</button>
+        <button type="button" data-deleted>历史记忆</button>
+        <button type="button" data-list>记忆列表</button>
+      </footer>
+    </div>
+    <p class="sr-only" aria-live="polite" data-announce></p>
+    <div class="sky-toast" role="status" aria-live="polite" data-toast></div>
+    <script>
+/* Fully fictional sky-memory fixtures. Deterministic: the same size always yields the same data.
+ * Shape mirrors only the fields the real sky card reads (section, title, content, keywords,
+ * read_policy, appends, revisions, lifecycle_state, important, version) and the real relation
+ * rows (from_memory_id, to_memory_id, kind, reason, created_at). No real user data. */
+(() => {
+  "use strict";
+  function rng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const SECTIONS = ["DAILY", "AI_OPINIONS", "USER_OPINIONS"];
+  const KINDS = ["same_topic", "continues", "revises", "split_from"];
+  // 25 hand-written fictional entries (small sample used for the default view and screenshots).
+  const BASE = [
+    ["DAILY", "雨天借出的那把伞", "周三傍晚突然下雨，猫猫把唯一的格子伞借给了楼下的同事，自己顶着帆布包跑回家。到家后说“淋一点雨也挺好闻的”。", ["雨天", "伞"]],
+    ["DAILY", "伞还回来了", "同事周五把伞还回来，伞柄上系了一张小纸条，写着谢谢和一颗画歪的星星。猫猫把纸条夹进了日记本。", ["伞", "纸条"]],
+    ["USER_OPINIONS", "下雨天适合慢慢走路", "猫猫认为小雨天不必赶路，慢慢走反而能注意到平时忽略的店铺招牌。", ["雨天", "散步"]],
+    ["DAILY", "阳台第一朵薄荷花", "春末阳台那盆薄荷开出第一串小白花，猫猫拍了三张照片，说想留着不摘叶子。", ["薄荷", "阳台"]],
+    ["DAILY", "薄荷被晒蔫了", "七月连续高温，薄荷叶子卷起来。挪到窗帘后面两天才恢复。", ["薄荷", "高温"]],
+    ["AI_OPINIONS", "植物照顾宜少量多次", "我觉得对阳台植物，少量多次浇水比一次浇透更适合猫猫的作息；这是根据前两次经历得出的看法，可以再修正。", ["浇水", "植物"]],
+    ["DAILY", "第一次自己做柠檬挞", "周末尝试做柠檬挞，挞皮有点厚但内馅很成功。猫猫说下次要少放一点糖。", ["烘焙", "柠檬挞"]],
+    ["USER_OPINIONS", "甜点要偏酸一点", "猫猫更喜欢带酸味的甜点，太甜的奶油蛋糕吃两口就够了。", ["甜点", "口味"]],
+    ["DAILY", "柠檬挞第二版", "第二次做的柠檬挞把糖减了三分之一，挞皮也压薄了。拍照时阳光刚好照在盘子上。", ["烘焙", "柠檬挞"]],
+    ["AI_OPINIONS", "烘焙记录值得留笔记", "我认为把每次配方的调整写下来，比只记成功版本更有帮助。", ["烘焙", "笔记"]],
+    ["DAILY", "旧书店里的地图册", "在街角旧书店淘到一本九十年代的地图册，封底写着前主人的名字和一个日期。", ["旧书", "地图"]],
+    ["DAILY", "照着地图册散步", "按地图册里的老街名走了一圈，有两条街已经改名，一条变成了小公园。", ["地图", "散步"]],
+    ["USER_OPINIONS", "旧物带着别人的时间", "猫猫觉得二手书最动人的地方是页边别人留下的痕迹。", ["旧书", "旧物"]],
+    ["AI_OPINIONS", "散步路线可以留白", "我的看法：周末散步不必提前规划完整路线，留一段随意拐弯的空白更符合猫猫的习惯。", ["散步", "周末"]],
+    ["DAILY", "夜里听到的鸟叫", "凌晨两点醒来，听到窗外有一只鸟反复叫同一个短句，后来查到可能是夜鹭。", ["夜晚", "鸟"]],
+    ["DAILY", "早起看到的薄雾", "十一月的一个早晨，河边起了很薄的雾，桥只露出一半。", ["清晨", "雾"]],
+    ["USER_OPINIONS", "早晨比夜晚更适合写字", "猫猫最近觉得早上头脑更清楚，写日记更顺；夜里更适合读东西。", ["写字", "作息"]],
+    ["AI_OPINIONS", "作息变化不必立刻纠正", "我认为季节变化带来的作息调整是自然的，不需要每次都当成问题处理。", ["作息", "季节"]],
+    ["DAILY", "给朋友寄的明信片", "给远方的朋友寄了一张手绘明信片，画的是阳台和薄荷。", ["明信片", "朋友"]],
+    ["DAILY", "收到回信", "朋友回了一张海边的明信片，邮戳盖歪了，字迹很潦草但很开心。", ["明信片", "回信"]],
+    ["DAILY", "整理了抽屉里的票根", "把这两年的电影票和展览票根按日期贴进了一个小本子。", ["票根", "整理"]],
+    ["USER_OPINIONS", "纸质记录更安心", "猫猫觉得纸本记录比手机相册更让人安心，翻起来有温度。", ["纸本", "记录"]],
+    ["DAILY", "第一次在公园写生", "带着小速写本在公园坐了一个下午，画了一棵很老的槐树。", ["写生", "公园"]],
+    ["AI_OPINIONS", "孤立的想法也值得记下", "我觉得有些记忆暂时找不到关联也没关系，先让它安静地待在天空里。", ["记忆", "整理"]],
+    ["DAILY", "楼下新开的面包店", "楼下开了一家面包店，第一天排队的人很多，猫猫买到了最后一个可颂。", ["面包", "街角"]],
+  ];
+  // Real relation rows for the 25-sample: clusters (rain, mint, baking, maps, mornings, mail), isolates.
+  const BASE_LINKS = [
+    [0, 1, "continues", "伞被归还"], [0, 2, "same_topic", "都与雨天有关"], [1, 18, "same_topic", "纸条与明信片"],
+    [3, 4, "continues", "同一盆薄荷"], [4, 5, "revises", "依据高温经验修正照顾方式"], [3, 18, "same_topic", "明信片画的是薄荷"],
+    [6, 8, "continues", "第二版配方"], [7, 8, "same_topic", "减糖来自口味偏好"], [6, 9, "same_topic", "烘焙笔记"], [8, 9, "same_topic", "配方调整记录"],
+    [10, 11, "continues", "按地图册散步"], [10, 12, "same_topic", "旧物"], [11, 13, "same_topic", "散步"], [2, 13, "same_topic", "慢慢走路"],
+    [14, 16, "same_topic", "夜晚与清晨"], [15, 16, "same_topic", "清晨"], [16, 17, "revises", "作息看法修正"],
+    [18, 19, "continues", "回信"], [20, 21, "same_topic", "纸本记录"], [12, 21, "same_topic", "纸上的痕迹"],
+  ];
+  const TOPICS = ["雨天", "薄荷", "烘焙", "旧书", "散步", "清晨", "明信片", "写生", "海边", "猫咪", "地铁", "咖啡", "电影", "围巾", "邻居", "旅行", "夏夜", "图书馆", "花市", "钢笔", "唱片", "早餐", "风筝", "积雪", "灯笼", "织毛线", "银杏", "果酱", "晚霞", "茶"];
+  const DAILY_T = ["第一次{t}", "{t}那天的小事", "又遇到{t}", "{t}的下午", "关于{t}的一张照片", "{t}之后的晚饭", "周末的{t}", "{t}时听到的话"];
+  const AI_T = ["我对{t}的看法", "{t}或许可以慢一点", "{t}这件事的另一面", "为什么{t}让人放松"];
+  const USER_T = ["猫猫喜欢{t}", "{t}比想象中更重要", "猫猫不太喜欢太吵的{t}", "{t}应该留给自己"];
+  const sentence = (t, r) =>
+    [
+      `这是一条完全虚构的演示记忆，主题是${t}。`,
+      `那天的光线很好，记录下来是为了以后翻看时还能想起当时的心情。`,
+      `后来又想到一些细节：路边的${TOPICS[Math.floor(r() * TOPICS.length)]}、一杯温热的茶、和一句没说完的话。`,
+      `这段文字只用于检验卡片排版与长正文滚动，不对应任何真实的人或事件。`,
+    ]
+      .slice(0, 1 + Math.floor(r() * 4))
+      .join("");
+
+  function decorate(m, i, r) {
+    m.read_policy = ["MANUAL", "RECALL", "RECALL", "ALWAYS"][Math.floor(r() * 4)];
+    if (m.read_policy === "RECALL" && !m.keywords.length) m.read_policy = "MANUAL";
+    m.type = m.section === "DAILY" ? "EVENT" : "OPINION";
+    m.version = 1 + Math.floor(r() * 4);
+    m.lifecycle_state = "active";
+    m.important = i % 17 === 5;
+    m.created_at = new Date(Date.UTC(2026, 3 + (i % 7), 1 + (i % 27), 9)).toISOString();
+    m.appends = r() < 0.3 ? [{ content: "补充：后来又想起一个小细节，记在这里。", created_at: new Date(Date.UTC(2026, 9, 1 + (i % 27))).toISOString() }] : [];
+    m.revisions =
+      m.version > 2
+        ? [{ reason: m.type === "OPINION" ? "看法有了新的体会" : "补全了时间", old_content: "（较早的版本，演示文本）", new_content: m.content.slice(0, 40) + "…", created_at: new Date(Date.UTC(2026, 9, 3 + (i % 20))).toISOString() }]
+        : [];
+    return m;
+  }
+
+  function build(size) {
+    const r = rng(20261113 + size);
+    const memories = [];
+    const relations = [];
+    const id = (i) => "sky-" + String(i + 1).padStart(3, "0");
+    for (let i = 0; i < size; i++) {
+      let section, title, content, keywords;
+      if (i < BASE.length) [section, title, content, keywords] = BASE[i];
+      else {
+        const t = TOPICS[Math.floor(r() * TOPICS.length)];
+        section = SECTIONS[r() < 0.5 ? 0 : r() < 0.5 ? 1 : 2];
+        const pool = section === "DAILY" ? DAILY_T : section === "AI_OPINIONS" ? AI_T : USER_T;
+        title = pool[Math.floor(r() * pool.length)].replace("{t}", t) + " · " + (i + 1);
+        content = sentence(t, r);
+        keywords = r() < 0.7 ? [t] : [];
+      }
+      memories.push(decorate({ id: id(i), agent_id: "demo-agent", section, title, content, keywords: [...keywords] }, i, r));
+    }
+    const seen = new Set();
+    const add = (a, b, kind, reason) => {
+      if (a === b) return;
+      const key = a < b ? a + ":" + b : b + ":" + a;
+      if (seen.has(key)) return;
+      seen.add(key);
+      relations.push({
+        id: "rel-" + (relations.length + 1),
+        from_memory_id: id(a),
+        to_memory_id: id(b),
+        kind,
+        reason,
+        version: 1,
+        created_at: new Date(Date.UTC(2026, 9, 1 + (relations.length % 27))).toISOString(),
+      });
+    };
+    for (const [a, b, kind, reason] of BASE_LINKS) if (a < size && b < size) add(a, b, kind, reason);
+    // Generated clusters for the larger stress fixtures: ~15% isolated, some hubs, few bridges.
+    if (size > BASE.length) {
+      const rest = [];
+      for (let i = BASE.length; i < size; i++) rest.push(i);
+      let cursor = 0;
+      while (cursor < rest.length) {
+        const clusterSize = r() < 0.18 ? 1 : 2 + Math.floor(r() * 9);
+        const members = rest.slice(cursor, cursor + clusterSize);
+        cursor += clusterSize;
+        for (let k = 1; k < members.length; k++) {
+          const parent = members[Math.floor(r() * k)];
+          add(parent, members[k], KINDS[Math.floor(r() * 4)], "演示关联");
+          if (r() < 0.22 && k > 1) add(members[k], members[Math.floor(r() * k)], "same_topic", "演示关联");
+        }
+        if (members.length > 1 && r() < 0.35) add(members[0], Math.floor(r() * (BASE.length + cursor - clusterSize)), "same_topic", "跨簇演示关联");
+      }
+    }
+    // A superseded (historical) memory reachable from a relation but not drawn on the sky graph,
+    // mirroring how the real card can open read-only historical items.
+    const historical = decorate(
+      { id: "sky-hist-1", agent_id: "demo-agent", section: "AI_OPINIONS", title: "（旧版）浇水一次浇透", content: "我曾认为一次浇透最好。这条观点已被新的看法取代，只读保留。", keywords: ["浇水"] },
+      999,
+      r,
+    );
+    historical.lifecycle_state = "superseded";
+    historical.revisions = [];
+    return { memories, relations, historical: [historical], historicalRelations: [{ id: "rel-h1", from_memory_id: id(5), to_memory_id: historical.id, kind: "revises", reason: "新看法取代旧看法", version: 1, created_at: "2026-07-20T09:00:00.000Z", to_state: "superseded" }] };
+  }
+  const cache = new Map();
+  window.SkyDemoFixtures = {
+    sizes: [25, 100, 300],
+    get(size) {
+      if (!cache.has(size)) cache.set(size, build(size));
+      return cache.get(size);
+    },
+    proposals: [
+      { title: "猫猫观点修改：甜点要偏酸一点", base: "猫猫更喜欢带酸味的甜点。", next: "猫猫更喜欢带酸味的甜点，但巧克力例外。", reason: "聊天中提到" },
+    ],
+  };
+})();
+
+</script>
+    <script>
+/* Deterministic, bounded force layout for the sky prototype (no dependency, no Math.random).
+ * - Same ids + same links + same seed => identical coordinates (stable reopen).
+ * - Runs to convergence synchronously once; the page then animates a one-off "spread" to the
+ *   final coordinates and stops. Nothing keeps simulating afterwards.
+ * - `pinned` (Map id -> {x,y}) keeps known nodes fixed so new data only relaxes locally.
+ * World units are abstract; the renderer fits them to the viewport. */
+(() => {
+  "use strict";
+  function hash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+  function components(ids, links) {
+    const adj = new Map(ids.map((id) => [id, []]));
+    for (const l of links) {
+      adj.get(l.source)?.push(l.target);
+      adj.get(l.target)?.push(l.source);
+    }
+    const seen = new Set(),
+      out = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const comp = [],
+        queue = [id];
+      seen.add(id);
+      while (queue.length) {
+        const cur = queue.shift();
+        comp.push(cur);
+        for (const n of adj.get(cur).slice().sort()) if (!seen.has(n)) (seen.add(n), queue.push(n));
+      }
+      out.push(comp);
+    }
+    // Larger clusters first, ties by first id: deterministic order.
+    return out.sort((a, b) => b.length - a.length || (a[0] < b[0] ? -1 : 1));
+  }
+  /**
+   * @param {string} seed
+   * @param {string[]} ids
+   * @param {{source:string,target:string}[]} links only real relation rows
+   * @param {{pinned?:Map<string,{x:number,y:number}>, iterations?:number}} [opts]
+   */
+  function layout(seed, ids, links, opts = {}) {
+    const sorted = ids.slice().sort();
+    const index = new Map(sorted.map((id, i) => [id, i]));
+    const valid = links.filter((l) => index.has(l.source) && index.has(l.target) && l.source !== l.target);
+    const n = sorted.length;
+    const x = new Float64Array(n),
+      y = new Float64Array(n),
+      vx = new Float64Array(n),
+      vy = new Float64Array(n),
+      fixed = new Uint8Array(n),
+      degree = new Uint16Array(n);
+    for (const l of valid) (degree[index.get(l.source)]++, degree[index.get(l.target)]++);
+    const pinned = opts.pinned || new Map();
+    // Initial placement: components laid out on a golden-angle spiral so clusters start together.
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    let slot = 0;
+    const comps = components(sorted, valid);
+    const jitter = (id, k) => ((hash(seed + ":" + k + ":" + id) % 1000) / 1000 - 0.5) * 6;
+    for (const comp of comps) {
+      for (const id of comp) {
+        const i = index.get(id);
+        if (pinned.has(id)) {
+          const p = pinned.get(id);
+          x[i] = p.x;
+          y[i] = p.y;
+          fixed[i] = 1;
+          continue;
+        }
+        // New node in an incremental update: start next to a pinned neighbour if there is one.
+        const nb = valid.find((l) => (l.source === id && pinned.has(l.target)) || (l.target === id && pinned.has(l.source)));
+        if (pinned.size && nb) {
+          const p = pinned.get(nb.source === id ? nb.target : nb.source);
+          x[i] = p.x + jitter(id, "ax") * 3;
+          y[i] = p.y + jitter(id, "ay") * 3;
+        } else {
+          const r = 14 * Math.sqrt(slot + 0.5),
+            a = slot * golden;
+          x[i] = r * Math.cos(a) + jitter(id, "x");
+          y[i] = r * Math.sin(a) + jitter(id, "y");
+        }
+        slot++;
+      }
+    }
+    const iterations = opts.iterations ?? (pinned.size ? 160 : 320);
+    const linkDist = 34,
+      repulse = 420,
+      collide = 15,
+      gravity = 0.035,
+      decay = 0.55;
+    const li = valid.map((l) => [index.get(l.source), index.get(l.target)]);
+    for (let step = 0; step < iterations; step++) {
+      const alpha = 1 - step / iterations;
+      // Pairwise repulsion + collision (O(n²); fine up to a few hundred nodes, see README).
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          let dx = x[j] - x[i],
+            dy = y[j] - y[i];
+          let d2 = dx * dx + dy * dy;
+          if (d2 < 0.01) {
+            dx = ((i * 7 + j * 3) % 5) - 2 || 1;
+            dy = ((i * 3 + j * 7) % 5) - 2 || 1;
+            d2 = dx * dx + dy * dy;
+          }
+          if (d2 > 160 * 160) continue;
+          const d = Math.sqrt(d2);
+          let f = (repulse * alpha) / d2;
+          if (d < collide) f += (collide - d) * 0.5;
+          const fx = (dx / d) * f,
+            fy = (dy / d) * f;
+          vx[i] -= fx;
+          vy[i] -= fy;
+          vx[j] += fx;
+          vy[j] += fy;
+        }
+      }
+      // Springs: only along real relation rows.
+      for (const [a, b] of li) {
+        const dx = x[b] - x[a],
+          dy = y[b] - y[a];
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const k = ((d - linkDist) / d) * 0.12 * alpha;
+        const wa = degree[b] / (degree[a] + degree[b]),
+          wb = 1 - wa;
+        vx[a] += dx * k * wa;
+        vy[a] += dy * k * wa;
+        vx[b] -= dx * k * wb;
+        vy[b] -= dy * k * wb;
+      }
+      for (let i = 0; i < n; i++) {
+        if (fixed[i]) {
+          vx[i] = vy[i] = 0;
+          continue;
+        }
+        // Gentle pull to centre keeps isolated memories in the sky instead of drifting away.
+        const g = degree[i] ? gravity : gravity * 1.6;
+        vx[i] -= x[i] * g * alpha;
+        vy[i] -= y[i] * g * alpha;
+        vx[i] *= decay;
+        vy[i] *= decay;
+        x[i] += Math.max(-12, Math.min(12, vx[i]));
+        y[i] += Math.max(-12, Math.min(12, vy[i]));
+      }
+    }
+    const out = new Map();
+    for (let i = 0; i < n; i++) out.set(sorted[i], { x: Math.round(x[i] * 100) / 100, y: Math.round(y[i] * 100) / 100 });
+    return out;
+  }
+  window.SkyDemoLayout = { hash, layout };
+})();
+
+</script>
+    <script>
+/* Sky memory graph renderer (prototype). Canvas 2D, render-on-demand, no continuous simulation.
+ * Interaction model:
+ *  - one pointer: drag pans (threshold before it counts as a drag, so drags never open a card)
+ *  - two pointers: pinch zoom + pan around the midpoint; a pinch never produces a tap
+ *  - tap/click: nearest node within a 22px radius (44×44 CSS px target) opens the card at once
+ *  - wheel / ctrl+wheel (trackpad pinch): zoom around the cursor
+ *  - keyboard on the focused canvas: arrows choose a node, Shift+arrows pan, + / - zoom,
+ *    0 fit, Enter / Space open the card. Escape is handled by the app (close card / clear).
+ * Lines come only from the given links (real relation rows). Nothing is inferred from proximity. */
+(() => {
+  "use strict";
+  const COLORS = {
+    DAILY: { fill: "#d4ab55", edge: "#9c7a2f", label: "日常" },
+    AI_OPINIONS: { fill: "#3f9d90", edge: "#28695f", label: "AI 观点" },
+    USER_OPINIONS: { fill: "#bb7398", edge: "#86496a", label: "猫猫观点" },
+  };
+  const INK = "#393d42";
+  const PAPER = "#f5f5f2";
+  const HIT_RADIUS = 22;
+  const hash = (s) => window.SkyDemoLayout.hash(s);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+
+  function create(host, options) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "sky-graph-canvas";
+    canvas.tabIndex = 0;
+    canvas.setAttribute("role", "application");
+    canvas.setAttribute("aria-roledescription", "记忆星图");
+    canvas.setAttribute(
+      "aria-label",
+      "天空记忆星图。方向键选择记忆，回车打开卡片，Shift 加方向键平移，加号减号缩放，0 适配全图。",
+    );
+    host.append(canvas);
+    const ctx = canvas.getContext("2d");
+    let W = 0,
+      H = 0,
+      dpr = 1;
+    let nodes = [],
+      byId = new Map(),
+      links = [],
+      adjacency = new Map();
+    let cam = { k: 1, tx: 0, ty: 0 },
+      fitK = 1;
+    let selected = null,
+      hover = null,
+      focused = null,
+      matches = null;
+    let anim = null; // entry spread animation {start, duration, centroid, ids:Set|null}
+    let camAnim = null;
+    let frame = 0,
+      dirty = false;
+    const stats = { renders: 0, lastMs: 0, maxMs: 0, drawnEdges: 0, samples: [] };
+    const reduced = () => options.reducedMotion();
+
+    // ---------- geometry ----------
+    function animatedPos(n, now) {
+      if (!anim || (anim.ids && !anim.ids.has(n.id))) return n;
+      const p = easeOut(clamp((now - anim.start) / anim.duration, 0, 1));
+      const c = anim.ids ? n.origin || n : anim.centroid;
+      const s = anim.ids ? 0 : 0.06;
+      return { x: c.x + (n.x - c.x) * (s + (1 - s) * p), y: c.y + (n.y - c.y) * (s + (1 - s) * p) };
+    }
+    const toScreen = (p) => ({ x: p.x * cam.k + cam.tx, y: p.y * cam.k + cam.ty });
+    const toWorld = (sx, sy) => ({ x: (sx - cam.tx) / cam.k, y: (sy - cam.ty) / cam.k });
+    function bbox() {
+      if (!nodes.length) return { x0: -50, y0: -50, x1: 50, y1: 50 };
+      let x0 = Infinity,
+        y0 = Infinity,
+        x1 = -Infinity,
+        y1 = -Infinity;
+      for (const n of nodes) {
+        x0 = Math.min(x0, n.x);
+        y0 = Math.min(y0, n.y);
+        x1 = Math.max(x1, n.x);
+        y1 = Math.max(y1, n.y);
+      }
+      return { x0, y0, x1, y1 };
+    }
+    function fitCamera() {
+      const b = bbox();
+      const pad = Math.max(30, Math.min(W, H) * 0.08);
+      const bw = Math.max(40, b.x1 - b.x0),
+        bh = Math.max(40, b.y1 - b.y0);
+      const k = clamp(Math.min((W - pad * 2) / bw, (H - pad * 2) / bh), 0.05, 2.4);
+      fitK = k;
+      return { k, tx: W / 2 - ((b.x0 + b.x1) / 2) * k, ty: H / 2 - ((b.y0 + b.y1) / 2) * k };
+    }
+    const kMin = () => fitK * 0.6;
+    const kMax = () => Math.max(fitK * 6, 3.5);
+    // Keep the graph centroid within the viewport (with a soft margin) so the user can always pan
+    // freely even when fit-to-view is active, while never losing the constellation off-screen.
+    function clampCamera(c) {
+      const b = bbox(),
+        margin = Math.min(48, Math.min(W, H) * 0.12);
+      const k = clamp(c.k, kMin(), kMax());
+      const cx = ((b.x0 + b.x1) / 2) * k + c.tx,
+        cy = ((b.y0 + b.y1) / 2) * k + c.ty;
+      const halfW = ((b.x1 - b.x0) * k) / 2,
+        halfH = ((b.y1 - b.y0) * k) / 2;
+      const minCx = margin - halfW * 0.6,
+        maxCx = W - margin + halfW * 0.6;
+      const minCy = margin - halfH * 0.6,
+        maxCy = H - margin + halfH * 0.6;
+      return {
+        k,
+        tx: c.tx + (clamp(cx, minCx, maxCx) - cx),
+        ty: c.ty + (clamp(cy, minCy, maxCy) - cy),
+      };
+    }
+    function nodeRadius() {
+      return clamp(4.2 * Math.pow(cam.k / Math.max(fitK, 0.05), 0.35), 3.2, 6);
+    }
+
+    // ---------- rendering ----------
+    function requestRender() {
+      if (dirty) return;
+      dirty = true;
+      frame = requestAnimationFrame(render);
+    }
+    function wobblyCircle(x, y, r, seed) {
+      const pts = 7;
+      ctx.beginPath();
+      const ring = [];
+      for (let i = 0; i < pts; i++) {
+        const a = (i / pts) * Math.PI * 2 + (seed % 7) * 0.3;
+        const m = 0.9 + ((seed >> (i * 3)) & 7) / 35;
+        ring.push([x + Math.cos(a) * r * m, y + Math.sin(a) * r * m]);
+      }
+      for (let i = 0; i <= pts; i++) {
+        const p = ring[i % pts],
+          q = ring[(i + 1) % pts];
+        const mx = (p[0] + q[0]) / 2,
+          my = (p[1] + q[1]) / 2;
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.quadraticCurveTo(p[0], p[1], mx, my);
+      }
+      ctx.closePath();
+    }
+    function render(now = performance.now()) {
+      dirty = false;
+      const t0 = performance.now();
+      if (camAnim) {
+        const p = easeOut(clamp((now - camAnim.start) / camAnim.duration, 0, 1));
+        cam = {
+          k: camAnim.from.k + (camAnim.to.k - camAnim.from.k) * p,
+          tx: camAnim.from.tx + (camAnim.to.tx - camAnim.from.tx) * p,
+          ty: camAnim.from.ty + (camAnim.to.ty - camAnim.from.ty) * p,
+        };
+        if (p >= 1) camAnim = null;
+      }
+      let spread = 1;
+      if (anim) {
+        spread = clamp((now - anim.start) / anim.duration, 0, 1);
+        if (spread >= 1) {
+          anim = null;
+          options.onSettled?.();
+        }
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const active = selected || hover;
+      const near = active ? adjacency.get(active) || new Set() : null;
+      const isLit = (id) => !active || id === active || near.has(id);
+      const isMatch = (id) => !matches || matches.has(id);
+      const screen = new Map();
+      for (const n of nodes) screen.set(n.id, toScreen(animatedPos(n, now)));
+      const nodeAlpha = anim && !anim.ids ? clamp(spread * 3, 0, 1) : 1;
+      const edgeAlpha = anim && !anim.ids ? clamp((spread - 0.35) / 0.65, 0, 1) : 1;
+      const r = nodeRadius();
+      // Edges: normal first, highlighted afterwards so they sit on top.
+      ctx.lineCap = "round";
+      let drawn = 0;
+      const lit = [];
+      for (const l of links) {
+        const a = screen.get(l.source),
+          b = screen.get(l.target);
+        if (!a || !b) continue;
+        drawn++;
+        const on = active && (l.source === active || l.target === active);
+        if (on) {
+          lit.push([l, a, b]);
+          continue;
+        }
+        const dim = (active && !on) || (matches && !(isMatch(l.source) && isMatch(l.target)));
+        ctx.strokeStyle = dim ? "rgba(84,104,128,0.13)" : "rgba(84,104,128,0.46)";
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = edgeAlpha;
+        strokeLink(l, a, b);
+      }
+      stats.drawnEdges = drawn;
+      ctx.globalAlpha = 1;
+      // Nodes (dimmed ones first).
+      const order = nodes.slice().sort((p, q) => Number(isLit(p.id) && isMatch(p.id)) - Number(isLit(q.id) && isMatch(q.id)));
+      for (const n of order) {
+        if (lit.length && isLit(n.id)) continue; // draw after highlighted edges
+        drawNode(n, screen.get(n.id), r, nodeAlpha * (isLit(n.id) && isMatch(n.id) ? 1 : 0.28));
+      }
+      for (const [l, a, b] of lit) {
+        ctx.strokeStyle = "rgba(160,124,52,0.95)";
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = edgeAlpha;
+        strokeLink(l, a, b);
+      }
+      ctx.globalAlpha = 1;
+      if (lit.length) for (const n of order) if (isLit(n.id)) drawNode(n, screen.get(n.id), r, nodeAlpha);
+      // Selection / keyboard focus rings.
+      for (const [id, kind] of [
+        [selected, "selected"],
+        [focused !== selected ? focused : null, "focus"],
+        [hover !== selected ? hover : null, "hover"],
+      ]) {
+        if (!id || !screen.has(id)) continue;
+        const p = screen.get(id);
+        ctx.strokeStyle = INK;
+        ctx.globalAlpha = kind === "hover" ? 0.45 : 0.9;
+        ctx.lineWidth = kind === "selected" ? 1.4 : 1.2;
+        ctx.setLineDash(kind === "focus" ? [3, 3] : []);
+        wobblyCircle(p.x, p.y, r + 5, byId.get(id).seed + 3);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 1;
+      drawLabels(screen, active, near, r);
+      const ms = performance.now() - t0;
+      stats.renders++;
+      stats.lastMs = ms;
+      stats.maxMs = Math.max(stats.maxMs, ms);
+      stats.samples.push(ms);
+      if (stats.samples.length > 240) stats.samples.shift();
+      if (anim || camAnim) requestRender();
+    }
+    function strokeLink(l, a, b) {
+      const dx = b.x - a.x,
+        dy = b.y - a.y,
+        len = Math.hypot(dx, dy) || 1;
+      // Hand-drawn feel: a slight, deterministic bow (capped) instead of a ruler-straight line.
+      const bow = clamp(((l.seed % 100) / 100 - 0.5) * 0.14 * len, -7, 7);
+      const cx = (a.x + b.x) / 2 - (dy / len) * bow,
+        cy = (a.y + b.y) / 2 + (dx / len) * bow;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+      ctx.stroke();
+    }
+    function drawNode(n, p, r, alpha) {
+      const c = COLORS[n.section] || COLORS.DAILY;
+      ctx.globalAlpha = alpha;
+      wobblyCircle(p.x, p.y, r, n.seed);
+      ctx.fillStyle = c.fill;
+      ctx.fill();
+      // Pencil echo: a thin, slightly offset outline for the hand-drawn feel.
+      ctx.save();
+      ctx.translate(0.5, 0.35);
+      wobblyCircle(p.x, p.y, r + 0.3, n.seed >> 2);
+      ctx.strokeStyle = c.edge;
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+    function drawLabels(screen, active, near, r) {
+      const visible = nodes.filter((n) => {
+        const p = screen.get(n.id);
+        return p.x > -20 && p.x < W + 20 && p.y > -20 && p.y < H + 20;
+      });
+      const wanted = [];
+      const push = (id, prio) => id && screen.has(id) && wanted.push([id, prio]);
+      push(selected, 0);
+      push(hover, 1);
+      push(focused, 1);
+      if (active) for (const id of near) push(id, 2);
+      if (matches && matches.size <= 30) for (const id of matches) push(id, 3);
+      if (!anim && visible.length <= 26) for (const n of visible) push(n.id, 4);
+      if (!wanted.length) return;
+      wanted.sort((a, b) => a[1] - b[1]);
+      ctx.font = '12px "LXGW WenKai", "PingFang SC", serif';
+      ctx.textBaseline = "middle";
+      const placed = [];
+      const done = new Set();
+      for (const [id, prio] of wanted) {
+        if (done.has(id)) continue;
+        done.add(id);
+        const n = byId.get(id),
+          p = screen.get(id);
+        let text = n.title;
+        if (text.length > 14) text = text.slice(0, 13) + "…";
+        const w = ctx.measureText(text).width;
+        let x = p.x + r + 6,
+          y = p.y;
+        if (x + w > W - 6) x = p.x - r - 6 - w;
+        const rect = [x - 3, y - 9, x + w + 3, y + 9];
+        if (prio > 0 && placed.some((q) => rect[0] < q[2] && rect[2] > q[0] && rect[1] < q[3] && rect[3] > q[1])) continue;
+        placed.push(rect);
+        ctx.globalAlpha = active && prio > 2 && !(near?.has(id) || id === active) ? 0.4 : 1;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = PAPER;
+        ctx.lineJoin = "round";
+        ctx.strokeText(text, x, y);
+        ctx.fillStyle = INK;
+        ctx.fillText(text, x, y);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // ---------- camera ----------
+    function setCamera(next, animate = false) {
+      const target = clampCamera(next);
+      if (animate && !reduced()) camAnim = { start: performance.now(), duration: 220, from: { ...cam }, to: target };
+      else {
+        camAnim = null;
+        cam = target;
+      }
+      requestRender();
+    }
+    function zoomAt(factor, sx, sy, animate = false) {
+      const k = clamp(cam.k * factor, kMin(), kMax());
+      const w = toWorld(sx, sy);
+      setCamera({ k, tx: sx - w.x * k, ty: sy - w.y * k }, animate);
+    }
+
+    // ---------- hit testing ----------
+    function hit(sx, sy) {
+      let best = null,
+        bestD = HIT_RADIUS;
+      const now = performance.now();
+      for (const n of nodes) {
+        const p = toScreen(animatedPos(n, now));
+        const d = Math.hypot(p.x - sx, p.y - sy);
+        if (d < bestD || (d === bestD && best && n.id < best.id)) {
+          best = n;
+          bestD = d;
+        }
+      }
+      return best;
+    }
+
+    // ---------- pointer / touch ----------
+    const pointers = new Map();
+    let gesture = null; // {type:'pending'|'pan'|'pinch', ...}
+    const local = (e) => {
+      const b = canvas.getBoundingClientRect();
+      return { x: e.clientX - b.left, y: e.clientY - b.top };
+    };
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic or non-capturable pointer */
+      }
+      pointers.set(e.pointerId, local(e));
+      camAnim = null;
+      if (pointers.size === 1) {
+        const p = local(e);
+        gesture = { type: "pending", start: p, last: p, time: performance.now(), pointerType: e.pointerType };
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        gesture = { type: "pinch", dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      }
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      const p = local(e);
+      if (!pointers.has(e.pointerId)) {
+        if (e.pointerType === "mouse") {
+          const n = hit(p.x, p.y);
+          const id = n?.id || null;
+          canvas.style.cursor = n ? "pointer" : "grab";
+          if (id !== hover) {
+            hover = id;
+            requestRender();
+          }
+        }
+        return;
+      }
+      pointers.set(e.pointerId, p);
+      if (!gesture) return;
+      if (gesture.type === "pinch" && pointers.size >= 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1,
+          mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const k = clamp(cam.k * (dist / gesture.dist), kMin(), kMax());
+        const w = toWorld(gesture.mid.x, gesture.mid.y);
+        cam = clampCamera({ k, tx: mid.x - w.x * k, ty: mid.y - w.y * k });
+        gesture.dist = dist;
+        gesture.mid = mid;
+        requestRender();
+        return;
+      }
+      const threshold = gesture.pointerType === "mouse" ? 4 : 8;
+      if (gesture.type === "pending" && Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) > threshold) {
+        gesture.type = "pan";
+        canvas.classList.add("is-panning");
+        if (hover) (hover = null), requestRender();
+      }
+      if (gesture.type === "pan") {
+        cam = clampCamera({ k: cam.k, tx: cam.tx + p.x - gesture.last.x, ty: cam.ty + p.y - gesture.last.y });
+        gesture.last = p;
+        requestRender();
+      }
+    });
+    function endPointer(e, cancelled) {
+      if (!pointers.has(e.pointerId)) return;
+      const p = local(e);
+      pointers.delete(e.pointerId);
+      if (!gesture) return;
+      if (gesture.type === "pinch") {
+        // Stay in a "finished" state until every finger lifts so the last finger cannot tap.
+        if (pointers.size === 0) gesture = null;
+        else gesture = { type: "done" };
+        return;
+      }
+      if (pointers.size) return;
+      const g = gesture;
+      gesture = null;
+      canvas.classList.remove("is-panning");
+      if (cancelled || g.type !== "pending") return;
+      if (performance.now() - g.time > 650) return; // long press is not a tap
+      const n = hit(p.x, p.y);
+      if (n) {
+        focused = n.id;
+        options.onOpen(n.id);
+      }
+    }
+    canvas.addEventListener("pointerup", (e) => endPointer(e, false));
+    canvas.addEventListener("pointercancel", (e) => endPointer(e, true));
+    canvas.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse" && hover && !pointers.size) {
+        hover = null;
+        requestRender();
+      }
+    });
+    canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const p = local(e);
+        const unit = e.deltaMode === 1 ? 16 : 1;
+        zoomAt(Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.01 : 0.0016)), p.x, p.y);
+      },
+      { passive: false },
+    );
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    // ---------- keyboard ----------
+    function moveFocus(dx, dy) {
+      const now = performance.now();
+      const from = focused && byId.get(focused);
+      if (!from) {
+        const c = toWorld(W / 2, H / 2);
+        let best = null,
+          bd = Infinity;
+        for (const n of nodes) {
+          const d = Math.hypot(n.x - c.x, n.y - c.y);
+          if (d < bd) (bd = d), (best = n);
+        }
+        return best && setFocus(best.id);
+      }
+      let best = null,
+        score = Infinity;
+      for (const n of nodes) {
+        if (n === from) continue;
+        const vx = n.x - from.x,
+          vy = n.y - from.y;
+        const along = vx * dx + vy * dy;
+        if (along <= 0) continue;
+        const across = Math.abs(vx * dy - vy * dx);
+        if (across > along * 1.8) continue;
+        const s = along + across * 2;
+        if (s < score) (score = s), (best = n);
+      }
+      void now;
+      if (best) setFocus(best.id);
+    }
+    function setFocus(id) {
+      focused = id;
+      ensureVisible(id);
+      const n = byId.get(id);
+      options.announce(`${n.title}，${COLORS[n.section].label}，${(adjacency.get(id) || new Set()).size} 条关联。回车打开卡片。`);
+      requestRender();
+    }
+    canvas.addEventListener("keydown", (e) => {
+      const step = 60;
+      const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      if (dirs[e.key]) {
+        e.preventDefault();
+        const [dx, dy] = dirs[e.key];
+        if (e.shiftKey) setCamera({ k: cam.k, tx: cam.tx - dx * step, ty: cam.ty - dy * step }, true);
+        else moveFocus(dx, dy);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        zoomAt(1.3, W / 2, H / 2, true);
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        zoomAt(1 / 1.3, W / 2, H / 2, true);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setCamera(fitCamera(), true);
+      } else if ((e.key === "Enter" || e.key === " ") && focused) {
+        e.preventDefault();
+        options.onOpen(focused);
+      }
+    });
+    canvas.addEventListener("focus", () => requestRender());
+    canvas.addEventListener("blur", () => requestRender());
+
+    // ---------- visibility helpers ----------
+    /** Pan (never zoom) just enough to show a node outside `avoid` (e.g. the bottom sheet). */
+    function ensureVisible(id, avoid = null, animate = true) {
+      const n = byId.get(id);
+      if (!n) return;
+      const p = toScreen(n);
+      const margin = 40;
+      const limitBottom = avoid ? Math.min(H, avoid.top) : H;
+      const limitRight = avoid?.left != null ? Math.min(W, avoid.left) : W;
+      let dx = 0,
+        dy = 0;
+      if (p.x < margin) dx = margin - p.x;
+      else if (p.x > limitRight - margin) dx = limitRight - margin - p.x;
+      if (p.y < margin) dy = margin - p.y;
+      else if (p.y > limitBottom - margin) dy = limitBottom - margin - p.y;
+      if (dx || dy) {
+        // Explicit move requested by opening a card: bypass the soft pan bounds only as far as needed.
+        const next = { k: cam.k, tx: cam.tx + dx, ty: cam.ty + dy };
+        if (animate && !reduced()) camAnim = { start: performance.now(), duration: 220, from: { ...cam }, to: next };
+        else cam = next;
+        requestRender();
+      }
+    }
+
+    // ---------- sizing ----------
+    let sized = false;
+    const ro = new ResizeObserver(() => {
+      const b = host.getBoundingClientRect();
+      const w = Math.round(b.width),
+        h = Math.round(b.height);
+      if (!w || !h || (w === W && h === H)) return;
+      const center = sized ? toWorld(W / 2, H / 2) : null;
+      W = w;
+      H = h;
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      canvas.style.width = W + "px";
+      canvas.style.height = H + "px";
+      if (!sized) {
+        cam = fitCamera();
+        sized = true;
+      } else {
+        fitCamera();
+        cam = clampCamera({ k: cam.k, tx: W / 2 - center.x * cam.k, ty: H / 2 - center.y * cam.k });
+      }
+      requestRender();
+    });
+    ro.observe(host);
+
+    // ---------- public api ----------
+    function setData(list, rels, positions, { animate = true, spreadIds = null } = {}) {
+      nodes = list.map((m) => ({
+        id: m.id,
+        title: m.title,
+        section: m.section,
+        x: positions.get(m.id).x,
+        y: positions.get(m.id).y,
+        seed: hash("node:" + m.id),
+        origin: null,
+      }));
+      byId = new Map(nodes.map((n) => [n.id, n]));
+      links = rels
+        .filter((r) => byId.has(r.from_memory_id) && byId.has(r.to_memory_id))
+        .map((r) => ({ source: r.from_memory_id, target: r.to_memory_id, kind: r.kind, seed: hash("link:" + r.id) }));
+      adjacency = new Map(nodes.map((n) => [n.id, new Set()]));
+      for (const l of links) {
+        adjacency.get(l.source).add(l.target);
+        adjacency.get(l.target).add(l.source);
+      }
+      if (selected && !byId.has(selected)) selected = null;
+      if (focused && !byId.has(focused)) focused = null;
+      if (sized && !spreadIds) cam = fitCamera();
+      else if (sized) fitCamera();
+      if (spreadIds) {
+        for (const id of spreadIds) {
+          const n = byId.get(id);
+          const nb = [...(adjacency.get(id) || [])].map((x) => byId.get(x)).find((x) => x && !spreadIds.has(x.id));
+          n.origin = nb ? { x: nb.x, y: nb.y } : { x: n.x, y: n.y };
+        }
+      }
+      if (animate && !reduced()) {
+        const b = bbox();
+        anim = { start: performance.now(), duration: spreadIds ? 600 : 1300, centroid: { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }, ids: spreadIds };
+      } else {
+        anim = null;
+        queueMicrotask(() => options.onSettled?.());
+      }
+      requestRender();
+    }
+    return {
+      canvas,
+      setData,
+      select(id) {
+        selected = id;
+        if (id) focused = id;
+        requestRender();
+      },
+      setHover(id) {
+        hover = id;
+        requestRender();
+      },
+      setMatches(set) {
+        matches = set;
+        requestRender();
+      },
+      fit(animate = true) {
+        setCamera(fitCamera(), animate);
+      },
+      zoomBy(f) {
+        zoomAt(f, W / 2, H / 2, true);
+      },
+      getCamera: () => ({ ...cam }),
+      restoreCamera(c, animate = true) {
+        if (animate && !reduced()) camAnim = { start: performance.now(), duration: 200, from: { ...cam }, to: { ...c } };
+        else (camAnim = null), (cam = { ...c });
+        requestRender();
+      },
+      ensureVisible,
+      focusNode: setFocus,
+      neighbours: (id) => [...(adjacency.get(id) || [])],
+      debug: () => ({
+        nodes: nodes.length,
+        links: links.length,
+        drawnEdges: stats.drawnEdges,
+        camera: { ...cam },
+        fitK,
+        animating: !!anim,
+        selected,
+        focused,
+        stats: { renders: stats.renders, lastMs: stats.lastMs, maxMs: stats.maxMs, samples: stats.samples.slice() },
+        screenOf(id) {
+          const n = byId.get(id);
+          if (!n) return null;
+          const p = toScreen(n),
+            b = canvas.getBoundingClientRect();
+          return { x: p.x + b.left, y: p.y + b.top };
+        },
+        positions: () => Object.fromEntries(nodes.map((n) => [n.id, [n.x, n.y]])),
+        resetStats() {
+          stats.maxMs = 0;
+          stats.samples = [];
+          stats.renders = 0;
+        },
+      }),
+      destroy() {
+        cancelAnimationFrame(frame);
+        ro.disconnect();
+        canvas.remove();
+      },
+    };
+  }
+  window.SkyGraph = { create, COLORS };
+})();
+
+</script>
+    <script>
+/* Paper memory card + sheet (prototype). All write actions are local demo stubs that clearly say
+ * nothing was saved. Every legacy entry from ui/memory-scene.js memoryCard()/relationDetails()
+ * keeps an equivalent here; `data-legacy` records where it used to live. */
+(() => {
+  "use strict";
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const SECTION = { DAILY: "日常", AI_OPINIONS: "AI 观点", USER_OPINIONS: "猫猫观点" };
+  const KIND = { same_topic: "同主题", continues: "后续发展", revises: "认知修正", split_from: "拆分来源" };
+  const POLICY = [
+    ["MANUAL", "手动", "需要时手动读取"],
+    ["RECALL", "召回", "提到关键词时召回"],
+    ["ALWAYS", "必读", "每次对话都读取"],
+  ];
+  const date = (iso) => new Date(iso).toLocaleDateString("zh-CN", { year: "numeric", month: "numeric", day: "numeric" });
+  const DEMO = "演示模式：没有保存，内容保持不变。";
+
+  function create(ctx) {
+    let mask = null,
+      sheet = null,
+      opener = null,
+      current = null, // {kind:'memory', id} | {kind:'other'}
+      leaveTimer = 0,
+      relManage = false;
+    const reduced = () => ctx.reducedMotion();
+
+    function ensureSheet() {
+      if (sheet) return;
+      clearTimeout(leaveTimer);
+      document.querySelectorAll(".sky-mask,.sky-sheet").forEach((n) => n.remove());
+      mask = document.createElement("div");
+      mask.className = "sky-mask";
+      mask.dataset.mask = "";
+      mask.addEventListener("click", () => close());
+      sheet = document.createElement("section");
+      sheet.className = "sky-sheet";
+      sheet.setAttribute("role", "dialog");
+      sheet.setAttribute("aria-modal", "true");
+      sheet.addEventListener("keydown", trapTab);
+      document.body.append(mask, sheet);
+      ctx.setBackgroundInert(true);
+      // Next frame so the transition runs; reduced motion skips it via CSS.
+      requestAnimationFrame(() => {
+        mask?.classList.add("is-on");
+        sheet?.classList.add("is-on");
+      });
+    }
+    function trapTab(e) {
+      if (e.key !== "Tab") return;
+      const list = [...sheet.querySelectorAll('button,summary,input,textarea,select,[tabindex="0"]')].filter((el) => !el.disabled && el.offsetParent !== null);
+      if (!list.length) return;
+      if (e.shiftKey && document.activeElement === list[0]) {
+        e.preventDefault();
+        list.at(-1).focus();
+      } else if (!e.shiftKey && document.activeElement === list.at(-1)) {
+        e.preventDefault();
+        list[0].focus();
+      }
+    }
+    function frame({ kicker = "", title, back = null, label }) {
+      ensureSheet();
+      sheet.setAttribute("aria-label", label || title);
+      sheet.innerHTML = `<div class="sky-sheet__head">${back ? `<button type="button" class="sky-back" data-sheet-back>‹ ${esc(back.label)}</button>` : ""}<p class="sky-kicker">${kicker}</p><button type="button" class="sky-close" data-sheet-close aria-label="关闭">×</button></div><div class="sky-sheet__scroll" data-sheet-scroll><div data-sheet-body></div><p class="sky-status" role="status" data-status></p></div>`;
+      sheet.querySelector("[data-sheet-close]").onclick = () => close();
+      if (back) sheet.querySelector("[data-sheet-back]").onclick = back.go;
+      return sheet.querySelector("[data-sheet-body]");
+    }
+    function status(text) {
+      const el = sheet?.querySelector("[data-status]");
+      if (el) el.textContent = text;
+      ctx.toast(text);
+    }
+    function open(nextOpener) {
+      if (!sheet && nextOpener && !nextOpener.closest?.(".sky-sheet")) opener = nextOpener;
+    }
+    function close() {
+      if (!sheet) return;
+      const s = sheet,
+        m = mask,
+        was = current;
+      sheet = mask = null;
+      current = null;
+      relManage = false;
+      ctx.setBackgroundInert(false);
+      if (reduced()) (s.remove(), m.remove());
+      else {
+        s.classList.add("is-leaving");
+        s.classList.remove("is-on");
+        m.classList.remove("is-on");
+        leaveTimer = setTimeout(() => (s.remove(), m.remove()), 180);
+      }
+      ctx.onClosed(was, opener);
+      opener = null;
+    }
+
+    // ---------------- memory card ----------------
+    function openMemory(id, nextOpener, { focusTitle = true } = {}) {
+      open(nextOpener || document.activeElement);
+      const m = ctx.memory(id);
+      if (!m) return;
+      if (current?.id !== id) relManage = false;
+      current = { kind: "memory", id };
+      const historical = m.lifecycle_state === "superseded";
+      const body = frame({
+        kicker: `<i class="sky-dot" data-section="${m.section}"></i>${SECTION[m.section]} · ${m.type === "OPINION" ? "观点" : "事件"}`,
+        title: m.title,
+        label: "记忆卡片：" + m.title,
+      });
+      const rels = ctx.relationsOf(id);
+      const pol = POLICY.find((p) => p[0] === m.read_policy);
+      body.innerHTML = `<article class="sky-card" data-card="${esc(m.id)}">
+        <h2 tabindex="-1" data-card-title>${esc(m.title)}</h2>
+        <p class="sky-card__meta">记于 ${date(m.created_at)} · 第 ${m.version} 版</p>
+        ${historical ? '<p class="sky-banner" data-legacy="关联区顶部提示">已被新的记忆取代 · 只读。可在“版本与历史”中查看与恢复。</p>' : ""}
+        <div class="sky-card__text" ${historical ? "data-readonly" : 'tabindex="0" role="button" aria-label="记忆正文，双击或按回车编辑" data-legacy="正文双击编辑"'} data-text></div>
+        ${m.appends.length ? `<ol class="sky-appends" aria-label="追加内容">${m.appends.map((a) => `<li><time>追加 · ${date(a.created_at)}</time>${esc(a.content)}</li>`).join("")}</ol>` : ""}
+        ${historical ? "" : `<div class="sky-primary"><button type="button" data-edit data-legacy="记录与历史›编辑">编辑</button><button type="button" data-append data-legacy="记录与历史›追加">追加</button></div>`}
+        ${
+          historical
+            ? ""
+            : `<section class="sky-section sky-policy" aria-labelledby="pol-h">
+          <div class="sky-policy__head"><h3 id="pol-h" data-legacy="顶部 MANUAL/RECALL/ALWAYS 圆点">读取规则</h3><small data-policy-hint>${esc(pol[2])}</small></div>
+          <fieldset class="sky-segment" aria-labelledby="pol-h">${POLICY.map(([v, l]) => `<label><input type="radio" name="policy" value="${v}" ${v === m.read_policy ? "checked" : ""}>${l}<small>${v}</small></label>`).join("")}</fieldset>
+          <p class="sky-keywords">召回关键词：${m.keywords.length ? esc(m.keywords.join("、")) : "未填写（切换为召回前需要先填写）"}</p>
+        </section>`
+        }
+        <details class="sky-fold" data-fold="relations" open>
+          <summary>关联记忆<small>${rels.length ? rels.length + " 条" : "暂无"}</small></summary>
+          <div class="sky-fold__body">
+            ${rels.length ? "" : '<p class="sky-keywords">这条记忆还没有已记录的关联。星图上不会为它画线。</p>'}
+            <ul class="sky-rel-list">${rels
+              .map(
+                (r) => `<li class="sky-row"><button type="button" data-goto="${esc(r.other.id)}"><i class="sky-dot" data-section="${r.other.section}"></i><span class="sky-rel-title">${esc(r.other.title)}${r.other.lifecycle_state === "superseded" ? " · 已被取代" : ""}</span><span class="sky-rel-kind">${KIND[r.kind]}${r.reason ? " · " + esc(r.reason) : ""} · ${date(r.created_at)}</span></button>${relManage && !historical && r.other.lifecycle_state !== "superseded" ? `<button type="button" class="sky-unlink" data-unlink="${esc(r.id)}" aria-label="解除与${esc(r.other.title)}的关联" data-legacy="关联行›解除">解除</button>` : ""}</li>`,
+              )
+              .join("")}</ul>
+            ${
+              historical
+                ? ""
+                : `<div class="sky-quiet-actions">${
+                    relManage
+                      ? `<button type="button" data-rel-action="link" data-legacy="关联›建立关联">建立关联</button><button type="button" data-rel-action="create_related" data-legacy="关联›新建关联记忆">新建关联记忆</button><button type="button" data-rel-manage aria-pressed="true">完成</button>`
+                      : `<button type="button" data-rel-manage aria-pressed="false" data-legacy="各行“解除”+底部按钮">管理关联</button>`
+                  }</div>`
+            }
+          </div>
+        </details>
+        <details class="sky-fold" data-fold="history">
+          <summary>版本与历史<small>${m.revisions.length ? "最近修订 " + m.revisions.length : "无修订"}</small></summary>
+          <div class="sky-fold__body">
+            ${m.revisions.map((v) => `<details class="sky-revision"><summary>${m.type === "OPINION" ? "观点修订" : "正文修订"}${v.reason ? "：" + esc(v.reason) : ""}</summary><p>${m.type === "OPINION" ? "原观点" : "原内容"}：${esc(v.old_content)}\n${m.type === "OPINION" ? "新观点" : "新内容"}：${esc(v.new_content)}</p><small>${date(v.created_at)}</small></details>`).join("")}
+            <div class="sky-quiet-actions"><button type="button" data-history="versions" data-legacy="记录与历史›完整历史">完整历史与恢复</button><button type="button" data-history="appends" data-legacy="完整历史›切换追加历史">追加历史</button></div>
+          </div>
+        </details>
+        ${
+          historical
+            ? ""
+            : `<details class="sky-fold" data-fold="organize">
+          <summary>整理<small>拆分 · 合并</small></summary>
+          <div class="sky-fold__body">${
+            m.important
+              ? '<p class="sky-keywords">这是一条重要记忆，按现有规则不可拆分或合并，仍可建立关联。</p>'
+              : `<div class="sky-quiet-actions"><button type="button" data-rel-action="split" data-legacy="关联记忆›拆分">拆分为多条</button><button type="button" data-rel-action="merge" data-legacy="关联记忆›合并">与同类合并</button></div>`
+          }</div>
+        </details>
+        <div class="sky-danger"><button type="button" data-delete data-legacy="记录与历史›删除记忆">删除记忆</button><small>删除后可在“历史记忆”查看与恢复</small></div>`
+        }
+        <p class="sky-demo-note">原型 · 虚构数据 · 所有操作只做演示，不会保存</p>
+      </article>`;
+      const text = body.querySelector("[data-text]");
+      text.textContent = m.content || (historical ? "（空）" : "双击开始记录");
+      if (!historical) {
+        text.ondblclick = () => editForm(m);
+        let tap = null;
+        text.onpointerup = (e) => {
+          if (e.pointerType !== "touch") return;
+          const now = performance.now();
+          if (tap && now - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 20) {
+            tap = null;
+            editForm(m);
+          } else tap = { t: now, x: e.clientX, y: e.clientY };
+        };
+        text.onkeydown = (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            editForm(m);
+          }
+        };
+        body.querySelector("[data-edit]").onclick = () => editForm(m);
+        body.querySelector("[data-append]").onclick = () => appendForm(m);
+        body.querySelectorAll('input[name="policy"]').forEach(
+          (input) =>
+            (input.onchange = () => {
+              const next = input.value;
+              // Revert immediately: the prototype never pretends to save.
+              body.querySelector(`input[name="policy"][value="${m.read_policy}"]`).checked = true;
+              if (next === "RECALL" && !m.keywords.length) {
+                editForm(m, "RECALL 需要关键词：正式版会先打开编辑表单填写关键词。" + DEMO);
+                return;
+              }
+              status(`正式版会把读取规则从 ${m.read_policy} 改为 ${next}${m.type === "OPINION" ? "（并记录观点修订原因）" : ""}。${DEMO}`);
+            }),
+        );
+        body.querySelector("[data-delete]").onclick = () => confirmDelete(m);
+        body.querySelectorAll("[data-unlink]").forEach((b) => (b.onclick = () => status("正式版会解除这条关联（需要版本校验）。" + DEMO)));
+        body.querySelector("[data-rel-manage]").onclick = () => {
+          relManage = !relManage;
+          const open = keepOpenFolds();
+          openMemory(id, null, { focusTitle: false });
+          restoreFolds(open);
+          sheet.querySelector("[data-rel-manage]")?.focus();
+        };
+      }
+      body.querySelectorAll("[data-rel-action]").forEach((b) => (b.onclick = () => relationForm(m, b.dataset.relAction)));
+      body.querySelectorAll("[data-history]").forEach((b) => (b.onclick = () => historyView(m, b.dataset.history === "appends")));
+      body.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => ctx.onNavigate(b.dataset.goto)));
+      if (focusTitle) body.querySelector("[data-card-title]").focus({ preventScroll: true });
+    }
+    const keepOpenFolds = () => [...sheet.querySelectorAll(".sky-fold[open]")].map((d) => d.dataset.fold);
+    const restoreFolds = (names) => sheet.querySelectorAll(".sky-fold").forEach((d) => (d.open = names.includes(d.dataset.fold)));
+    const backTo = (m) => ({ label: "返回卡片", go: () => openMemory(m.id) });
+
+    function editForm(m, note = "") {
+      const body = frame({ kicker: "编辑记忆", title: "编辑记忆", back: backTo(m) });
+      body.innerHTML = `<form class="sky-form" data-edit-form>
+        <label>标题<input type="text" name="title" value="${esc(m.title)}"></label>
+        <label>记忆<textarea name="content">${esc(m.content)}</textarea></label>
+        <label>召回关键词（逗号分隔）<input type="text" name="keywords" value="${esc(m.keywords.join("，"))}"></label>
+        ${m.type === "OPINION" ? '<label>观点修订原因<input type="text" name="reason"></label>' : ""}
+        <div class="sky-form__actions"><button type="submit">保存</button><button type="button" data-cancel>取消</button></div>
+      </form>`;
+      if (note) status(note);
+      body.querySelector("textarea").focus();
+      body.querySelector("[data-cancel]").onclick = () => openMemory(m.id);
+      body.querySelector("form").onsubmit = (e) => {
+        e.preventDefault();
+        openMemory(m.id);
+        status("正式版会提交修改（含版本校验）。" + DEMO);
+      };
+    }
+    function appendForm(m) {
+      const body = frame({ kicker: "追加记忆", title: "追加记忆", back: backTo(m) });
+      body.innerHTML = `<p class="sky-keywords">追加到「${esc(m.title)}」，原文不变。</p><form class="sky-form"><label>补充内容<textarea name="content"></textarea></label><div class="sky-form__actions"><button type="submit">保存追加</button><button type="button" data-cancel>取消</button></div></form>`;
+      body.querySelector("textarea").focus();
+      body.querySelector("[data-cancel]").onclick = () => openMemory(m.id);
+      body.querySelector("form").onsubmit = (e) => {
+        e.preventDefault();
+        openMemory(m.id);
+        status("正式版会保存这条追加。" + DEMO);
+      };
+    }
+    function confirmDelete(m) {
+      const body = frame({ kicker: "删除记忆", title: "删除记忆", back: backTo(m) });
+      body.innerHTML = `<h2 style="font-size:17px;font-weight:400;margin:8px 0" tabindex="-1">删除「${esc(m.title)}」？</h2><p class="sky-keywords">删除后它会离开天空，可在“历史记忆”中查看与恢复。</p><div class="sky-form__actions"><button type="button" class="is-danger" data-confirm style="border:1px solid">确认删除</button><button type="button" data-cancel>取消</button></div>`;
+      body.querySelector("h2").focus();
+      body.querySelector("[data-cancel]").onclick = () => openMemory(m.id);
+      body.querySelector("[data-confirm]").onclick = () => {
+        openMemory(m.id);
+        status("正式版会删除这条记忆。" + DEMO);
+      };
+    }
+    function relationForm(m, action) {
+      const titles = { link: "建立关联", create_related: "新建关联记忆", split: "拆分记忆", merge: "合并记忆" };
+      const body = frame({ kicker: titles[action], title: titles[action], back: backTo(m) });
+      const others = ctx
+        .allMemories()
+        .filter((n) => n.id !== m.id && (action !== "merge" || (n.section === m.section && !n.important)))
+        .slice(0, 40);
+      const choices = (type) => `<div class="sky-choices">${others.map((n) => `<label class="sky-choice"><input type="${type}" name="target" value="${esc(n.id)}"><i class="sky-dot" data-section="${n.section}"></i>${esc(n.title)}</label>`).join("")}</div>`;
+      let inner = "";
+      if (action === "link") inner = `<label>选择记忆（演示只列前 40 条）</label>${choices("radio")}<label>关系</label><div>${Object.entries(KIND).map(([k, v]) => `<label class="sky-choice"><input type="radio" name="kind" value="${k}" ${k === "same_topic" ? "checked" : ""}>${v}</label>`).join("")}</div>`;
+      else if (action === "create_related") inner = `<label>标题<input type="text" name="title"></label><label>正文<textarea name="content"></textarea></label><p class="sky-keywords">新记忆会以“后续发展”关联到当前记忆。</p>`;
+      else if (action === "split") inner = [1, 2].map((i) => `<label>标题 ${i}<input type="text" name="t${i}"></label><label>正文 ${i}<textarea name="c${i}" style="min-height:90px"></textarea></label>`).join("") + '<label class="sky-choice"><input type="checkbox" checked>同时保留来源为当前有效记忆</label>';
+      else inner = `<label>选择同类记忆</label>${choices("checkbox")}<label>合并后标题<input type="text" name="title"></label><label>合并后正文<textarea name="content"></textarea></label><label class="sky-choice"><input type="checkbox" checked>同时保留来源为当前有效记忆</label>`;
+      body.innerHTML = `<form class="sky-form">${inner}<label>原因<input type="text" name="reason"></label><div class="sky-form__actions"><button type="submit">保存</button><button type="button" data-cancel>取消</button></div></form>`;
+      body.querySelector("[data-cancel]").onclick = () => openMemory(m.id);
+      body.querySelector("form").onsubmit = (e) => {
+        e.preventDefault();
+        openMemory(m.id);
+        status(`正式版会执行“${titles[action]}”。星图上的线只会在保存成功后、按真实关系重画。${DEMO}`);
+      };
+      body.querySelector("input,textarea")?.focus();
+    }
+    function historyView(m, appendsOnly) {
+      const body = frame({ kicker: appendsOnly ? "追加历史" : "完整历史", title: "记忆历史", back: backTo(m) });
+      const items = appendsOnly
+        ? m.appends.map((a) => `<p class="sky-revision"><small>${date(a.created_at)} · 当前有效</small>${esc(a.content)}</p>`).join("") || '<p class="sky-keywords">还没有追加历史。</p>'
+        : [
+            ["创建", m.created_at, "用户操作", "（演示）最初的版本"],
+            ...m.revisions.map((v) => [m.type === "OPINION" ? "观点修订" : "更新正文", v.created_at, "模型工具", v.old_content]),
+          ]
+            .map(([op, at, src, text]) => `<details class="sky-revision"><summary>${op} · ${date(at)}</summary><small>${src}</small><p>${esc(text)}</p><button type="button" class="sky-link-btn" data-restore>恢复此版本为当前记忆</button></details>`)
+            .join("");
+      body.innerHTML = `<div class="sky-quiet-actions"><button type="button" data-switch>${appendsOnly ? "看版本历史" : "看追加历史"}</button></div>${items}`;
+      body.querySelector("[data-switch]").onclick = () => historyView(m, !appendsOnly);
+      body.querySelectorAll("[data-restore]").forEach((b) => (b.onclick = () => status("正式版会恢复所选版本（需要版本校验）。" + DEMO)));
+      body.querySelector("button").focus();
+    }
+
+    // ---------------- other sheets ----------------
+    function openPanel(kicker, build, nextOpener) {
+      open(nextOpener || document.activeElement);
+      current = { kind: "panel" };
+      const body = frame({ kicker, title: kicker });
+      build(body, status);
+      (body.querySelector("input,button") || sheet.querySelector("[data-sheet-close]")).focus();
+    }
+    return {
+      openMemory,
+      openPanel,
+      close,
+      isOpen: () => !!sheet,
+      currentId: () => (current?.kind === "memory" ? current.id : null),
+      sheetRect: () => (sheet ? { width: sheet.offsetWidth, height: sheet.offsetHeight } : null),
+      handleEscape() {
+        if (!sheet) return false;
+        close();
+        return true;
+      },
+    };
+  }
+  window.SkyCard = { create, SECTION, KIND };
+})();
+
+</script>
+    <script>
+/* Prototype wiring: fixtures -> deterministic layout -> graph -> card. Offline only. */
+(() => {
+  "use strict";
+  const $ = (s) => document.querySelector(s);
+  const params = new URLSearchParams(location.search);
+  const root = document.body;
+  const LAYOUT_VERSION = "v1";
+  const cacheKey = (n) => `yanlan.skyGraphPrototype.layout.${LAYOUT_VERSION}.${n}`;
+  const systemReduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let demoReduced = params.get("rm") === "1";
+  const reducedMotion = () => demoReduced || systemReduced.matches;
+  const syncReduced = () => (root.dataset.reduced = String(reducedMotion()));
+  syncReduced();
+  systemReduced.addEventListener?.("change", syncReduced);
+  if (params.get("legacy") === "1") root.dataset.legacy = "on";
+  if (params.get("decor") === "0") root.dataset.decor = "off";
+
+  let size = [25, 100, 300].includes(Number(params.get("n"))) ? Number(params.get("n")) : 25;
+  let data = null; // {memories, relations, historical, historicalRelations}
+  let extra = { memories: [], relations: [] };
+  let positions = new Map();
+  let savedCamera = null;
+  let lastLayoutMs = 0;
+
+  // ---------- small UI helpers ----------
+  let toastTimer = 0;
+  function toast(text) {
+    const el = $("[data-toast]");
+    el.textContent = text;
+    el.classList.add("is-on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("is-on"), 3200);
+  }
+  const announce = (text) => ($("[data-announce]").textContent = text);
+  const app = $("[data-app]");
+
+  // ---------- graph ----------
+  const graph = window.SkyGraph.create($("[data-graph]"), {
+    reducedMotion,
+    announce,
+    onOpen: (id) => openCard(id, graph.canvas),
+    onSettled: () => (root.dataset.settled = "true"),
+  });
+
+  // ---------- card ----------
+  const allActive = () => data.memories.concat(extra.memories);
+  const allRelations = () => data.relations.concat(extra.relations);
+  function memory(id) {
+    return allActive().find((m) => m.id === id) || data.historical.find((m) => m.id === id);
+  }
+  function relationsOf(id) {
+    return allRelations()
+      .concat(data.historicalRelations)
+      .filter((r) => r.from_memory_id === id || r.to_memory_id === id)
+      .map((r) => ({ ...r, other: memory(r.from_memory_id === id ? r.to_memory_id : r.from_memory_id) }))
+      .filter((r) => r.other);
+  }
+  const card = window.SkyCard.create({
+    memory,
+    relationsOf,
+    allMemories: allActive,
+    toast,
+    reducedMotion,
+    setBackgroundInert: (on) => app.toggleAttribute("inert", on),
+    onNavigate: (id) => openCard(id, null),
+    onClosed: (was, opener) => {
+      graph.select(null);
+      if (savedCamera) graph.restoreCamera(savedCamera, true);
+      savedCamera = null;
+      const target = opener?.isConnected ? opener : graph.canvas;
+      target.focus({ preventScroll: true });
+      if (target === graph.canvas && was?.id && memory(was.id)?.lifecycle_state !== "superseded") graph.focusNode(was.id);
+    },
+  });
+  function openCard(id, opener) {
+    const m = memory(id);
+    if (!m) return;
+    const inGraph = m.lifecycle_state !== "superseded" && positions.has(id);
+    if (!card.isOpen()) savedCamera = graph.getCamera();
+    graph.select(inGraph ? id : null);
+    card.openMemory(id, opener);
+    // Pan only (never zoom / re-layout) so the selected node stays visible beside the sheet.
+    if (inGraph) {
+      const r = card.sheetRect(),
+        stage = $("[data-stage]").getBoundingClientRect();
+      const wide = innerWidth >= 720;
+      graph.ensureVisible(id, wide ? { top: Infinity, left: innerWidth - r.width - 12 - stage.left } : { top: innerHeight - r.height - stage.top });
+    }
+  }
+
+  // ---------- data + layout ----------
+  function loadCache(n) {
+    try {
+      const raw = localStorage.getItem(cacheKey(n));
+      return raw ? new Map(Object.entries(JSON.parse(raw))) : null;
+    } catch {
+      return null;
+    }
+  }
+  function saveCache(n, map) {
+    try {
+      localStorage.setItem(cacheKey(n), JSON.stringify(Object.fromEntries(map)));
+    } catch {
+      /* storage unavailable (private mode): layout is deterministic anyway */
+    }
+  }
+  function computeLayout(list, rels, pinned) {
+    const t0 = performance.now();
+    const out = window.SkyDemoLayout.layout(
+      "sky-demo:" + LAYOUT_VERSION,
+      list.map((m) => m.id),
+      rels.map((r) => ({ source: r.from_memory_id, target: r.to_memory_id })),
+      pinned ? { pinned } : {},
+    );
+    lastLayoutMs = performance.now() - t0;
+    return out;
+  }
+  function load(n, { animate = true } = {}) {
+    size = n;
+    data = window.SkyDemoFixtures.get(n);
+    extra = { memories: [], relations: [] };
+    const list = allActive(),
+      rels = allRelations();
+    const cached = loadCache(n);
+    let source = "computed";
+    if (cached && list.every((m) => cached.has(m.id))) {
+      positions = new Map(list.map((m) => [m.id, cached.get(m.id)]));
+      source = "cache";
+      lastLayoutMs = 0;
+    } else if (cached && list.some((m) => cached.has(m.id))) {
+      const pinned = new Map(list.filter((m) => cached.has(m.id)).map((m) => [m.id, cached.get(m.id)]));
+      positions = computeLayout(list, rels, pinned);
+      source = "incremental";
+    } else positions = computeLayout(list, rels);
+    saveCache(n, positions);
+    root.dataset.layoutSource = source;
+    root.dataset.settled = "false";
+    graph.setData(list, rels, positions, { animate });
+    updateCount();
+    document.querySelectorAll('input[name="size"]').forEach((i) => (i.checked = Number(i.value) === n));
+    $("[data-demo-size]").textContent = "· " + n + " 条";
+    applySearch();
+  }
+  function updateCount() {
+    const list = allActive();
+    const drawable = allRelations().filter((r) => positions.has(r.from_memory_id) && positions.has(r.to_memory_id)).length;
+    $("[data-count]").textContent = `${list.length} 条记忆 · ${drawable} 条关联 · 全部在同一张图上`;
+  }
+
+  // ---------- search (highlight, not filter: every node stays on the sky) ----------
+  const searchForm = $("[data-search-form]");
+  function matchesFor(q) {
+    if (!q) return null;
+    const s = q.toLowerCase();
+    return new Set(allActive().filter((m) => (m.title + m.content + m.keywords.join(" ")).toLowerCase().includes(s)).map((m) => m.id));
+  }
+  function applySearch() {
+    const q = searchForm.elements.query.value.trim();
+    const set = matchesFor(q);
+    graph.setMatches(set);
+    $("[data-search-count]").textContent = set ? `找到 ${set.size} 条` : "";
+  }
+  $("[data-search]").onclick = (e) => {
+    searchForm.hidden = !searchForm.hidden;
+    e.currentTarget.setAttribute("aria-expanded", String(!searchForm.hidden));
+    if (!searchForm.hidden) searchForm.elements.query.focus();
+    else {
+      searchForm.elements.query.value = "";
+      applySearch();
+    }
+  };
+  searchForm.elements.query.addEventListener("input", applySearch);
+  searchForm.onsubmit = (e) => {
+    e.preventDefault();
+    openList(searchForm.elements.query.value.trim());
+  };
+  $("[data-clear-search]").onclick = () => {
+    searchForm.elements.query.value = "";
+    applySearch();
+    searchForm.elements.query.focus();
+  };
+
+  // ---------- lists / footer entries ----------
+  function openList(q = "") {
+    const set = matchesFor(q);
+    const list = allActive()
+      .filter((m) => !set || set.has(m.id))
+      .sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+    card.openPanel(q ? `记忆列表 · “${q}”` : "记忆列表", (body) => {
+      body.innerHTML = `<p class="sky-keywords">${list.length} 条 · 与星图上的点一一对应，选择后在图上高亮并打开卡片。</p><ul class="sky-list"></ul>`;
+      const ul = body.querySelector("ul");
+      for (const m of list) {
+        const li = document.createElement("li"),
+          b = document.createElement("button");
+        b.type = "button";
+        b.innerHTML = `<i class="sky-dot" data-section="${m.section}"></i>`;
+        b.append(m.title);
+        b.onclick = () => openCard(m.id, null);
+        li.append(b);
+        ul.append(li);
+      }
+    });
+  }
+  $("[data-list]").onclick = () => openList();
+  $("[data-proposals]").onclick = () =>
+    card.openPanel("待确认的用户观点", (body, status) => {
+      body.innerHTML = window.SkyDemoFixtures.proposals
+        .map(
+          (p) =>
+            `<section class="sky-section"><h3>${p.title}</h3><p class="sky-keywords" style="white-space:pre-wrap">原内容：${p.base}\n拟修改：${p.next}\n原因：${p.reason}</p><div class="sky-form__actions"><button type="button" data-a style="border:1px solid #393d4233">确认这次修改</button><button type="button" data-a>不采纳</button></div></section>`,
+        )
+        .join("");
+      body.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => status("演示模式：没有保存，内容保持不变。")));
+    });
+  $("[data-deleted]").onclick = () =>
+    card.openPanel("历史记忆", (body) => {
+      body.innerHTML = `<p class="sky-keywords">已删除或被取代的记忆（虚构）。不在星图上绘制。</p><ul class="sky-list"></ul>`;
+      for (const m of data.historical) {
+        const li = document.createElement("li"),
+          b = document.createElement("button");
+        b.type = "button";
+        b.innerHTML = `<i class="sky-dot" data-section="${m.section}"></i>`;
+        b.append(m.title + " · 已被取代 · 查看与恢复历史");
+        b.onclick = () => openCard(m.id, null);
+        li.append(b);
+        body.querySelector("ul").append(li);
+      }
+    });
+  $("[data-back]").onclick = () => toast("原型：正式版这里返回记忆入口。");
+  $("[data-new]").onclick = () =>
+    card.openPanel("留下一条记忆", (body) => {
+      body.innerHTML = `<p class="sky-keywords">新增表单（分类 / 标题 / 正文 / 读取规则 / 关键词）沿用现有实现，本原型不改动，也不演示保存。</p>`;
+    });
+
+  // ---------- view controls ----------
+  $("[data-zoom-in]").onclick = () => graph.zoomBy(1.35);
+  $("[data-zoom-out]").onclick = () => graph.zoomBy(1 / 1.35);
+  $("[data-fit]").onclick = () => graph.fit(true);
+
+  // ---------- prototype panel ----------
+  document.querySelectorAll('input[name="size"]').forEach(
+    (i) =>
+      (i.onchange = () => {
+        if (card.isOpen()) card.close();
+        load(Number(i.value));
+        const u = new URL(location.href);
+        u.searchParams.set("n", i.value);
+        history.replaceState(null, "", u);
+      }),
+  );
+  $("[data-replay]").onclick = () => load(size, { animate: true });
+  $("[data-reduced-toggle]").checked = demoReduced;
+  $("[data-reduced-toggle]").onchange = (e) => {
+    demoReduced = e.currentTarget.checked;
+    syncReduced();
+  };
+  $("[data-legacy-toggle]").checked = root.dataset.legacy === "on";
+  $("[data-legacy-toggle]").onchange = (e) => (root.dataset.legacy = e.currentTarget.checked ? "on" : "off");
+  $("[data-decor-toggle]").checked = root.dataset.decor !== "off";
+  $("[data-decor-toggle]").onchange = (e) => (root.dataset.decor = e.currentTarget.checked ? "on" : "off");
+  $("[data-clear-cache]").onclick = () => {
+    for (const n of [25, 100, 300]) localStorage.removeItem(cacheKey(n));
+    toast("已清除本地布局缓存（同一数据重新计算仍得到相同位置）。");
+  };
+  let added = 0;
+  $("[data-add-node]").onclick = () => {
+    added++;
+    const anchor = graph.debug().selected || allActive()[(added * 7) % allActive().length].id;
+    const m = {
+      id: "sky-new-" + added,
+      agent_id: "demo-agent",
+      section: ["DAILY", "AI_OPINIONS", "USER_OPINIONS"][added % 3],
+      title: "演示新增记忆 " + added,
+      content: "本地临时添加，用来观察新增数据时只有新点局部布局、其他点不移动。刷新后消失。",
+      keywords: [],
+      read_policy: "MANUAL",
+      type: "EVENT",
+      version: 1,
+      lifecycle_state: "active",
+      important: false,
+      created_at: new Date().toISOString(),
+      appends: [],
+      revisions: [],
+    };
+    extra.memories.push(m);
+    extra.relations.push({ id: "rel-new-" + added, from_memory_id: anchor, to_memory_id: m.id, kind: "continues", reason: "演示新增", version: 1, created_at: m.created_at });
+    const pinned = new Map(positions);
+    positions = computeLayout(allActive(), allRelations(), pinned);
+    graph.setData(allActive(), allRelations(), positions, { animate: true, spreadIds: new Set([m.id]) });
+    updateCount();
+    toast(`已在本页临时新增 1 条（局部布局 ${lastLayoutMs.toFixed(0)} ms），其他点位置不变。`);
+  };
+
+  // ---------- global keys ----------
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (card.handleEscape()) return e.preventDefault();
+    const demo = $("[data-demo]");
+    if (demo.open) {
+      demo.open = false;
+      demo.querySelector("summary").focus();
+      return;
+    }
+    if (!searchForm.hidden && searchForm.contains(document.activeElement)) {
+      $("[data-search]").click();
+      $("[data-search]").focus();
+    }
+  });
+  // Close the prototype panel when tapping elsewhere (never reacts on the graph's own drag).
+  document.addEventListener("pointerdown", (e) => {
+    const demo = $("[data-demo]");
+    if (demo.open && !demo.contains(e.target)) demo.open = false;
+  });
+
+  load(size, { animate: params.get("animate") !== "0" });
+  // When webfont subsets finish loading asynchronously, trigger a re-render so canvas text uses the loaded glyphs.
+  document.fonts?.addEventListener?.("loadingdone", () => graph.setMatches(matchesFor(searchForm.elements.query.value.trim())));
+  if (params.get("open")) {
+    const id = params.get("open");
+    const go = () => openCard(id, graph.canvas);
+    if (root.dataset.settled === "true") go();
+    else {
+      const t = setInterval(() => {
+        if (root.dataset.settled === "true") (clearInterval(t), go());
+      }, 50);
+    }
+  }
+  // Test/debug hook (prototype only).
+  window.__skyDemo = {
+    graph: () => graph.debug(),
+    layoutMs: () => lastLayoutMs,
+    layoutSource: () => root.dataset.layoutSource,
+    size: () => size,
+    relations: () => allRelations().map((r) => [r.from_memory_id, r.to_memory_id]),
+    neighbours: (id) => graph.neighbours(id),
+    openCard: (id) => openCard(id, graph.canvas),
+  };
+})();
+
+</script>
+  </body>
+</html>
