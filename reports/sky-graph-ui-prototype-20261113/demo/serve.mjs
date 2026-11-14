@@ -68,13 +68,14 @@ export function makeServer() {
           ".js": "text/javascript; charset=utf-8",
           ".woff2": "font/woff2",
         }[path.extname(file)] || "application/octet-stream";
+      const scriptSrc =
+        name === "/sky-graph-standalone.html" ? "'self' 'unsafe-inline'" : "'self'";
       res.writeHead(200, {
         "content-type": type,
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
-        "content-security-policy":
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "content-security-policy": `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
       });
       res.end(req.method === "HEAD" ? undefined : bytes);
     } catch {

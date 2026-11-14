@@ -181,7 +181,7 @@
   };
 
   // ---------- lists / footer entries ----------
-  function openList(q = "") {
+  function openList(q = searchForm.elements.query.value.trim()) {
     const set = matchesFor(q);
     const list = allActive()
       .filter((m) => !set || set.has(m.id))
@@ -313,8 +313,6 @@
   });
 
   load(size, { animate: params.get("animate") !== "0" });
-  // When webfont subsets finish loading asynchronously, trigger a re-render so canvas text uses the loaded glyphs.
-  document.fonts?.addEventListener?.("loadingdone", () => graph.setMatches(matchesFor(searchForm.elements.query.value.trim())));
   if (params.get("open")) {
     const id = params.get("open");
     const go = () => openCard(id, graph.canvas);

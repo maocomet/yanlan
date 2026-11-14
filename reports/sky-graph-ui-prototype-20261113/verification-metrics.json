@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-14T03:38:52.825Z",
+  "timestamp": "2026-11-14T05:22:47.928Z",
   "checks": [
     {
       "name": "server healthz reports standalone fictional prototype",
@@ -22,6 +22,10 @@
       "detail": "nodes=25, edges=20"
     },
     {
+      "name": "viewport 360x780 draws zero memory titles or tooltips on the sky graph canvas",
+      "detail": "canvasTextCalls=0"
+    },
+    {
       "name": "viewport 360x780 makes zero external requests and zero page errors",
       "detail": ""
     },
@@ -32,6 +36,10 @@
     {
       "name": "viewport 390x844 renders all 25 nodes on one continuous canvas without pagination",
       "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 390x844 draws zero memory titles or tooltips on the sky graph canvas",
+      "detail": "canvasTextCalls=0"
     },
     {
       "name": "viewport 390x844 makes zero external requests and zero page errors",
@@ -46,6 +54,10 @@
       "detail": "nodes=25, edges=20"
     },
     {
+      "name": "viewport 430x932 draws zero memory titles or tooltips on the sky graph canvas",
+      "detail": "canvasTextCalls=0"
+    },
+    {
       "name": "viewport 430x932 makes zero external requests and zero page errors",
       "detail": ""
     },
@@ -56,6 +68,10 @@
     {
       "name": "viewport 1024x768 renders all 25 nodes on one continuous canvas without pagination",
       "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 1024x768 draws zero memory titles or tooltips on the sky graph canvas",
+      "detail": "canvasTextCalls=0"
     },
     {
       "name": "viewport 1024x768 makes zero external requests and zero page errors",
@@ -70,19 +86,23 @@
       "detail": "drawn=20, fixtureRelations=20"
     },
     {
+      "name": "hover highlight shows connected cluster without drawing any node title on canvas",
+      "detail": ""
+    },
+    {
       "name": "single-finger drag pans canvas and does not accidentally open memory card",
-      "detail": "cardOpen=false, dragDist=57.7, p4={\"x\":286.98515416825273,\"y\":385.35078035782266}"
+      "detail": "cardOpen=false, dragDist=57.7"
     },
     {
       "name": "fit-to-view button restores initial camera framing",
       "detail": ""
     },
     {
-      "name": "two-finger pinch zooms canvas smoothly and lifting fingers never triggers a tap",
+      "name": "two-finger pinch zooms canvas smoothly without drawing labels or triggering a tap",
       "detail": "k: 2.36 -> 5.90"
     },
     {
-      "name": "tapping a dot immediately opens the memory card with all required sections and preserves zoom",
+      "name": "tapping a dot immediately opens the memory card with full title while canvas stays label-free",
       "detail": ""
     },
     {
@@ -94,7 +114,19 @@
       "detail": ""
     },
     {
-      "name": "keyboard Arrow + Enter focuses a star dot and opens its memory card",
+      "name": "keyboard focus announces memory title in aria-live without drawing text on canvas",
+      "detail": "植物照顾宜少量多次，AI 观点，1 条关联。回车打开卡片。"
+    },
+    {
+      "name": "keyboard Enter opens the focused node's memory card",
+      "detail": ""
+    },
+    {
+      "name": "search highlights matching dots and reports count without drawing titles on canvas",
+      "detail": "找到 3 条"
+    },
+    {
+      "name": "memory list sheet displays full memory titles and filters by active search",
       "detail": ""
     },
     {
@@ -106,12 +138,16 @@
       "detail": ""
     },
     {
-      "name": "stress test n=100 renders all nodes & edges without dropping or paging",
-      "detail": "layout=48.6ms, avgFrame=1.06ms, maxFrame=2.2ms"
+      "name": "stress test n=100 renders all nodes & edges with zero canvas labels",
+      "detail": "layout=64.5ms, avgFrame=0.93ms, maxFrame=1.1ms"
     },
     {
-      "name": "stress test n=300 renders all nodes & edges without dropping or paging",
-      "detail": "layout=289.9ms, avgFrame=2.99ms, maxFrame=6.1ms"
+      "name": "stress test n=300 renders all nodes & edges with zero canvas labels",
+      "detail": "layout=321.9ms, avgFrame=2.41ms, maxFrame=3.8ms"
+    },
+    {
+      "name": "standalone single-file HTML is synced: zero canvas labels and one-tap card shows full title",
+      "detail": ""
     }
   ],
   "perfMetrics": {
@@ -119,17 +155,19 @@
       "nodes": 100,
       "links": 91,
       "drawnEdges": 91,
-      "layoutMs": 48.6,
-      "avgRenderMs": 1.06,
-      "maxRenderMs": 2.2
+      "canvasTextCalls": 0,
+      "layoutMs": 64.5,
+      "avgRenderMs": 0.93,
+      "maxRenderMs": 1.1
     },
     "300": {
       "nodes": 300,
       "links": 292,
       "drawnEdges": 292,
-      "layoutMs": 289.9,
-      "avgRenderMs": 2.99,
-      "maxRenderMs": 6.1
+      "canvasTextCalls": 0,
+      "layoutMs": 321.9,
+      "avgRenderMs": 2.41,
+      "maxRenderMs": 3.8
     }
   }
 }

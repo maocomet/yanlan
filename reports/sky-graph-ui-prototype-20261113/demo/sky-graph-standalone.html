@@ -1283,7 +1283,6 @@ body.sky-proto {
     USER_OPINIONS: { fill: "#bb7398", edge: "#86496a", label: "猫猫观点" },
   };
   const INK = "#393d42";
-  const PAPER = "#f5f5f2";
   const HIT_RADIUS = 22;
   const hash = (s) => window.SkyDemoLayout.hash(s);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1489,7 +1488,8 @@ body.sky-proto {
         ctx.setLineDash([]);
       }
       ctx.globalAlpha = 1;
-      drawLabels(screen, active, near, r);
+      // Intentionally label-free on canvas: memory titles appear only in the memory card,
+      // memory list, search panel, and non-visual screen-reader announcements.
       const ms = performance.now() - t0;
       stats.renders++;
       stats.lastMs = ms;
@@ -1526,49 +1526,6 @@ body.sky-proto {
       ctx.lineWidth = 0.8;
       ctx.stroke();
       ctx.restore();
-      ctx.globalAlpha = 1;
-    }
-    function drawLabels(screen, active, near, r) {
-      const visible = nodes.filter((n) => {
-        const p = screen.get(n.id);
-        return p.x > -20 && p.x < W + 20 && p.y > -20 && p.y < H + 20;
-      });
-      const wanted = [];
-      const push = (id, prio) => id && screen.has(id) && wanted.push([id, prio]);
-      push(selected, 0);
-      push(hover, 1);
-      push(focused, 1);
-      if (active) for (const id of near) push(id, 2);
-      if (matches && matches.size <= 30) for (const id of matches) push(id, 3);
-      if (!anim && visible.length <= 26) for (const n of visible) push(n.id, 4);
-      if (!wanted.length) return;
-      wanted.sort((a, b) => a[1] - b[1]);
-      ctx.font = '12px "LXGW WenKai", "PingFang SC", serif';
-      ctx.textBaseline = "middle";
-      const placed = [];
-      const done = new Set();
-      for (const [id, prio] of wanted) {
-        if (done.has(id)) continue;
-        done.add(id);
-        const n = byId.get(id),
-          p = screen.get(id);
-        let text = n.title;
-        if (text.length > 14) text = text.slice(0, 13) + "…";
-        const w = ctx.measureText(text).width;
-        let x = p.x + r + 6,
-          y = p.y;
-        if (x + w > W - 6) x = p.x - r - 6 - w;
-        const rect = [x - 3, y - 9, x + w + 3, y + 9];
-        if (prio > 0 && placed.some((q) => rect[0] < q[2] && rect[2] > q[0] && rect[1] < q[3] && rect[3] > q[1])) continue;
-        placed.push(rect);
-        ctx.globalAlpha = active && prio > 2 && !(near?.has(id) || id === active) ? 0.4 : 1;
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = PAPER;
-        ctx.lineJoin = "round";
-        ctx.strokeText(text, x, y);
-        ctx.fillStyle = INK;
-        ctx.fillText(text, x, y);
-      }
       ctx.globalAlpha = 1;
     }
 
@@ -2437,7 +2394,7 @@ body.sky-proto {
   };
 
   // ---------- lists / footer entries ----------
-  function openList(q = "") {
+  function openList(q = searchForm.elements.query.value.trim()) {
     const set = matchesFor(q);
     const list = allActive()
       .filter((m) => !set || set.has(m.id))
@@ -2569,8 +2526,6 @@ body.sky-proto {
   });
 
   load(size, { animate: params.get("animate") !== "0" });
-  // When webfont subsets finish loading asynchronously, trigger a re-render so canvas text uses the loaded glyphs.
-  document.fonts?.addEventListener?.("loadingdone", () => graph.setMatches(matchesFor(searchForm.elements.query.value.trim())));
   if (params.get("open")) {
     const id = params.get("open");
     const go = () => openCard(id, graph.canvas);

@@ -39,23 +39,49 @@ const check = (name, ok, detail = "") => {
   console.log("PASS", name, detail ? `(${detail})` : "");
 };
 
+async function installCanvasTextSpy(context) {
+  await context.addInitScript(() => {
+    window.__canvasTextCalls = [];
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    const origStroke = CanvasRenderingContext2D.prototype.strokeText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+      window.__canvasTextCalls.push({ kind: "fillText", text: String(text) });
+      return origFill.call(this, text, ...rest);
+    };
+    CanvasRenderingContext2D.prototype.strokeText = function (text, ...rest) {
+      window.__canvasTextCalls.push({ kind: "strokeText", text: String(text) });
+      return origStroke.call(this, text, ...rest);
+    };
+  });
+}
+
 async function waitForSettled(page) {
   await page.waitForFunction(
     () => document.body.dataset.settled === "true",
     null,
     { timeout: 5000 },
   );
-  await page.evaluate(async () => {
-    const titles = window.SkyDemoFixtures.get(25).memories.map((m) => m.title);
-    for (const t of titles) {
-      await document.fonts?.load?.(`12px "LXGW WenKai"`, t);
-    }
-    await document.fonts?.ready;
-    // Force a clean canvas re-render after all subset glyphs are loaded
-    window.__skyDemo.graph();
-    window.dispatchEvent(new Event("resize"));
+  await page.evaluate(() => document.fonts?.ready);
+  await page.waitForTimeout(60);
+}
+
+async function inspectStageLabelFree(page) {
+  return page.evaluate(() => {
+    const stage = document.querySelector("[data-stage]");
+    const stageText = stage?.innerText || "";
+    const titles = window.SkyDemoFixtures.get(window.__skyDemo.size()).memories.map(
+      (m) => m.title,
+    );
+    const leakedDomTitle = titles.find((t) => stageText.includes(t)) || null;
+    const titledElements = [
+      ...(stage?.querySelectorAll("[title]") || []),
+    ].map((el) => el.getAttribute("title"));
+    return {
+      canvasTextCalls: (window.__canvasTextCalls || []).length,
+      leakedDomTitle,
+      titledElementsCount: titledElements.length,
+    };
   });
-  await page.waitForTimeout(80);
 }
 
 try {
@@ -83,6 +109,7 @@ try {
       hasTouch: w < 720,
       isMobile: w < 720,
     });
+    await installCanvasTextSpy(context);
     const page = await context.newPage();
     const externalRequests = [];
     const pageErrors = [];
@@ -105,6 +132,7 @@ try {
       drawnEdges: window.__skyDemo.graph().drawnEdges,
       hasLegacyPager: !!document.querySelector(".memory-star-navigation"),
     }));
+    const labelFree = await inspectStageLabelFree(page);
     check(
       `viewport ${w}x${h} has no horizontal or vertical overflow`,
       overflow.scrollW <= overflow.clientW && overflow.scrollH <= overflow.clientH,
@@ -118,6 +146,13 @@ try {
       `nodes=${overflow.nodes}, edges=${overflow.drawnEdges}`,
     );
     check(
+      `viewport ${w}x${h} draws zero memory titles or tooltips on the sky graph canvas`,
+      labelFree.canvasTextCalls === 0 &&
+        labelFree.leakedDomTitle === null &&
+        labelFree.titledElementsCount === 0,
+      `canvasTextCalls=${labelFree.canvasTextCalls}`,
+    );
+    check(
       `viewport ${w}x${h} makes zero external requests and zero page errors`,
       externalRequests.length === 0 && pageErrors.length === 0,
     );
@@ -126,7 +161,7 @@ try {
     await context.close();
   }
 
-  // 3. Detailed 390px interactions: highlight, card, drag vs tap, pinch zoom, wheel, keyboard, reduced-motion
+  // 3. Detailed 390px interactions: highlight, card, drag vs tap, pinch zoom, wheel, keyboard, search, list, reduced-motion
   {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -134,6 +169,7 @@ try {
       hasTouch: true,
       isMobile: true,
     });
+    await installCanvasTextSpy(context);
     const page = await context.newPage();
     await page.goto(`${base}/?n=25`);
     await waitForSettled(page);
@@ -163,11 +199,8 @@ try {
       `drawn=${edgeCheck.drawn}, fixtureRelations=${edgeCheck.relCount}`,
     );
 
-    // 3c. Highlight screenshot on 390px (hover / active node highlights neighbours & edges)
-    const p4 = await page.evaluate(() => {
-      window.__skyDemo.graph();
-      return window.__skyDemo.graph().screenOf("sky-004");
-    });
+    // 3c. Highlight screenshot on 390px (hover / active node highlights neighbours & edges, zero text labels)
+    const p4 = await page.evaluate(() => window.__skyDemo.graph().screenOf("sky-004"));
     await page.evaluate((pt) => {
       const c = document.querySelector(".sky-graph-canvas");
       c.dispatchEvent(
@@ -181,6 +214,11 @@ try {
       );
     }, p4);
     await page.waitForTimeout(80);
+    const hoverLabelFree = await inspectStageLabelFree(page);
+    check(
+      "hover highlight shows connected cluster without drawing any node title on canvas",
+      hoverLabelFree.canvasTextCalls === 0 && hoverLabelFree.leakedDomTitle === null,
+    );
     await page.screenshot({ path: path.join(shotDir, "sky-390-highlight.png") });
 
     // 3d. Drag gesture must pan and NOT open memory card even when starting on a node
@@ -215,7 +253,7 @@ try {
     check(
       "single-finger drag pans canvas and does not accidentally open memory card",
       !afterDrag.cardOpen && dragDist > 20,
-      `cardOpen=${afterDrag.cardOpen}, dragDist=${dragDist.toFixed(1)}, p4=${JSON.stringify(p4)}`,
+      `cardOpen=${afterDrag.cardOpen}, dragDist=${dragDist.toFixed(1)}`,
     );
 
     // 3e. Reset / fit-to-view button restores full-graph framing
@@ -228,7 +266,7 @@ try {
         Math.abs(afterFit.ty - camBeforeDrag.ty) < 1,
     );
 
-    // 3f. Two-finger pinch zoom via synthetic PointerEvents
+    // 3f. Two-finger pinch zoom via synthetic PointerEvents (still zero canvas labels when zoomed in)
     const beforePinchK = afterFit.k;
     await page.evaluate(() => {
       const c = document.querySelector(".sky-graph-canvas");
@@ -244,7 +282,7 @@ try {
             isPrimary: id === 1,
             clientX: x,
             clientY: y,
-             button: 0,
+            button: 0,
           }),
         );
       ev("pointerdown", 1, cx - 30, cy);
@@ -257,10 +295,13 @@ try {
     const afterPinch = await page.evaluate(() => ({
       k: window.__skyDemo.graph().camera.k,
       cardOpen: !!document.querySelector(".sky-sheet"),
+      textCalls: window.__canvasTextCalls.length,
     }));
     check(
-      "two-finger pinch zooms canvas smoothly and lifting fingers never triggers a tap",
-      afterPinch.k > beforePinchK * 1.4 && !afterPinch.cardOpen,
+      "two-finger pinch zooms canvas smoothly without drawing labels or triggering a tap",
+      afterPinch.k > beforePinchK * 1.4 &&
+        !afterPinch.cardOpen &&
+        afterPinch.textCalls === 0,
       `k: ${beforePinchK.toFixed(2)} -> ${afterPinch.k.toFixed(2)}`,
     );
 
@@ -268,7 +309,7 @@ try {
     await page.click("[data-fit]");
     await page.waitForTimeout(260);
 
-    // 3g. Single tap on node immediately opens paper memory card (Option A)
+    // 3g. Single tap on node immediately opens paper memory card showing full title (Option A)
     const targetPt = await page.evaluate(() => window.__skyDemo.graph().screenOf("sky-006"));
     const camBeforeOpen = await page.evaluate(() => window.__skyDemo.graph().camera);
     await page.touchscreen.tap(targetPt.x, targetPt.y);
@@ -279,11 +320,11 @@ try {
       const sheet = document.querySelector(".sky-sheet");
       const title = sheet?.querySelector("[data-card-title]")?.textContent;
       const g = window.__skyDemo.graph();
-      const scroll = sheet?.querySelector("[data-sheet-scroll]");
       return {
         title,
         selected: g.selected,
         k: g.camera.k,
+        canvasTextCalls: window.__canvasTextCalls.length,
         hasEdit: !!sheet?.querySelector("[data-edit]"),
         hasAppend: !!sheet?.querySelector("[data-append]"),
         hasPolicy: sheet?.querySelectorAll('input[name="policy"]').length === 3,
@@ -291,13 +332,13 @@ try {
         hasHistory: !!sheet?.querySelector('[data-fold="history"]'),
         hasOrganize: !!sheet?.querySelector('[data-fold="organize"]'),
         hasDelete: !!sheet?.querySelector("[data-delete]"),
-        scrollOverflow: scroll ? scroll.scrollHeight >= scroll.clientHeight : false,
       };
     });
     check(
-      "tapping a dot immediately opens the memory card with all required sections and preserves zoom",
+      "tapping a dot immediately opens the memory card with full title while canvas stays label-free",
       cardState.title === "植物照顾宜少量多次" &&
         cardState.selected === "sky-006" &&
+        cardState.canvasTextCalls === 0 &&
         Math.abs(cardState.k - camBeforeOpen.k) < 0.001 &&
         cardState.hasEdit &&
         cardState.hasAppend &&
@@ -310,7 +351,7 @@ try {
 
     await page.screenshot({ path: path.join(shotDir, "sky-390-card.png") });
 
-    // Also capture a screenshot with legacy entry mapping badges enabled for review
+    // Capture screenshot with legacy entry mapping badges enabled for review
     await page.evaluate(() => (document.body.dataset.legacy = "on"));
     await page.screenshot({ path: path.join(shotDir, "sky-390-card-legacy-map.png") });
     await page.evaluate(() => (document.body.dataset.legacy = "off"));
@@ -340,20 +381,61 @@ try {
         afterClose.activeTag.includes("sky-graph-canvas"),
     );
 
-    // 3i. Keyboard navigation on canvas (Arrow keys + Enter)
+    // 3i. Keyboard navigation on canvas (Arrow keys + Enter) & non-visual screen-reader announcement
     await page.keyboard.press("ArrowRight");
-    const focusedAfterArrow = await page.evaluate(() => window.__skyDemo.graph().focused);
+    const kbState = await page.evaluate(() => ({
+      focused: window.__skyDemo.graph().focused,
+      announced: document.querySelector("[data-announce]")?.textContent || "",
+      canvasTextCalls: window.__canvasTextCalls.length,
+    }));
+    check(
+      "keyboard focus announces memory title in aria-live without drawing text on canvas",
+      !!kbState.focused &&
+        kbState.announced.includes("回车打开卡片") &&
+        kbState.announced.length > 10 &&
+        kbState.canvasTextCalls === 0,
+      kbState.announced,
+    );
     await page.keyboard.press("Enter");
     await page.waitForSelector(".sky-sheet.is-on");
     const openedByEnter = await page.evaluate(() => window.__skyDemo.graph().selected);
     check(
-      "keyboard Arrow + Enter focuses a star dot and opens its memory card",
-      !!focusedAfterArrow && openedByEnter === focusedAfterArrow,
+      "keyboard Enter opens the focused node's memory card",
+      openedByEnter === kbState.focused,
     );
     await page.keyboard.press("Escape");
     await page.waitForTimeout(220);
 
-    // 3j. Incremental layout when adding 1 node keeps existing nodes fixed
+    // 3j. Search highlight & Memory List sheet keep titles accessible while canvas stays label-free
+    await page.click("[data-search]");
+    await page.fill('[data-search-form] input[name="query"]', "薄荷");
+    await page.waitForTimeout(60);
+    const searchState = await page.evaluate(() => ({
+      countText: document.querySelector("[data-search-count]")?.textContent || "",
+      canvasTextCalls: window.__canvasTextCalls.length,
+    }));
+    check(
+      "search highlights matching dots and reports count without drawing titles on canvas",
+      searchState.countText === "找到 3 条" && searchState.canvasTextCalls === 0,
+      searchState.countText,
+    );
+    await page.click("[data-list]");
+    await page.waitForSelector(".sky-sheet.is-on");
+    const listState = await page.evaluate(() => {
+      const items = [...document.querySelectorAll(".sky-list button")].map((b) =>
+        b.textContent.trim(),
+      );
+      return { count: items.length, hasMint: items.includes("阳台第一朵薄荷花") };
+    });
+    check(
+      "memory list sheet displays full memory titles and filters by active search",
+      listState.count === 3 && listState.hasMint,
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(220);
+    await page.click("[data-search]"); // close and clear search
+
+    // 3k. Incremental layout when adding 1 node keeps existing nodes fixed
     const beforeAddPos = await page.evaluate(() => window.__skyDemo.graph().positions());
     await page.click("[data-demo] summary");
     await page.click("[data-add-node]");
@@ -377,6 +459,7 @@ try {
       viewport: { width: 390, height: 844 },
       reducedMotion: "reduce",
     });
+    await installCanvasTextSpy(context);
     const page = await context.newPage();
     await page.goto(`${base}/?n=25`);
     const immediate = await page.evaluate(() => ({
@@ -398,6 +481,7 @@ try {
       hasTouch: true,
       isMobile: true,
     });
+    await installCanvasTextSpy(context);
     const page = await context.newPage();
     await page.goto(`${base}/?n=${n}`);
     await waitForSettled(page);
@@ -429,6 +513,7 @@ try {
         nodes: after.nodes,
         links: after.links,
         drawnEdges: after.drawnEdges,
+        canvasTextCalls: window.__canvasTextCalls.length,
         layoutMs: Math.round(layoutMs * 100) / 100,
         avgRenderMs: Math.round(avgMs * 100) / 100,
         maxRenderMs: Math.round(after.stats.maxMs * 100) / 100,
@@ -436,8 +521,10 @@ try {
     });
     perfMetrics[n] = metrics;
     check(
-      `stress test n=${n} renders all nodes & edges without dropping or paging`,
-      metrics.nodes === n && metrics.drawnEdges === metrics.links,
+      `stress test n=${n} renders all nodes & edges with zero canvas labels`,
+      metrics.nodes === n &&
+        metrics.drawnEdges === metrics.links &&
+        metrics.canvasTextCalls === 0,
       `layout=${metrics.layoutMs}ms, avgFrame=${metrics.avgRenderMs}ms, maxFrame=${metrics.maxRenderMs}ms`,
     );
 
@@ -445,6 +532,35 @@ try {
     await page.click("[data-fit]");
     await page.waitForTimeout(260);
     await page.screenshot({ path: path.join(shotDir, `sky-${n}-nodes-390.png`) });
+    await context.close();
+  }
+
+  // 6. Single-file standalone mobile HTML verification (sky-graph-standalone.html)
+  {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      hasTouch: true,
+      isMobile: true,
+    });
+    await installCanvasTextSpy(context);
+    const page = await context.newPage();
+    await page.goto(`${base}/sky-graph-standalone.html?n=25`);
+    await waitForSettled(page);
+    const pt = await page.evaluate(() => window.__skyDemo.graph().screenOf("sky-006"));
+    await page.touchscreen.tap(pt.x, pt.y);
+    await page.waitForSelector(".sky-sheet.is-on");
+    const standaloneState = await page.evaluate(() => ({
+      nodes: window.__skyDemo.graph().nodes,
+      canvasTextCalls: window.__canvasTextCalls.length,
+      cardTitle: document.querySelector("[data-card-title]")?.textContent,
+    }));
+    check(
+      "standalone single-file HTML is synced: zero canvas labels and one-tap card shows full title",
+      standaloneState.nodes === 25 &&
+        standaloneState.canvasTextCalls === 0 &&
+        standaloneState.cardTitle === "植物照顾宜少量多次",
+    );
     await context.close();
   }
 
