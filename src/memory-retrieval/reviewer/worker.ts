@@ -17,6 +17,7 @@ export class RecallReviewerWorker{
   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='uncertain',lease_token=NULL,metrics='{"reason":"execution_uncertain_no_retry","context_modified":false}',updated_at=now() WHERE status='running' AND lease_until<clock_timestamp()`);
   // A stale queue is not permission to start a delayed paid request after a long outage.
   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='skipped',metrics='{"reason":"queue_expired_no_retry","context_modified":false}',updated_at=now() WHERE status='queued' AND created_at<now()-interval '5 minutes'`);
+  await db.execute(sql`DELETE FROM memory_reviewer_run_v1 WHERE generation_id IN (SELECT generation_id FROM memory_reviewer_run_v1 WHERE created_at<now()-interval '7 days' AND status NOT IN ('queued','running') ORDER BY created_at LIMIT 100)`);
   if(!configs.length)return;
   await db.execute(sql`INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,fingerprint)
  SELECT g.id,g.agent_id,c.version,c.fingerprint FROM generation g JOIN conversation v ON v.id=g.conversation_id JOIN memory_reviewer_config_v1 c ON c.agent_id=g.agent_id
@@ -40,6 +41,5 @@ export class RecallReviewerWorker{
    const code=error instanceof ReviewerError?error.code:error instanceof ChatRuntimeError?'reviewer_'+error.kind:'reviewer_unavailable';
    await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='failed',metrics=${JSON.stringify({reason:code,context_modified:false,selected_count:0,...(error instanceof ReviewerError?error.diagnostics:{})})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
   }finally{clearInterval(watch);s.unbindController(job.agent_id);}
-  await db.execute(sql`DELETE FROM memory_reviewer_run_v1 WHERE generation_id IN (SELECT generation_id FROM memory_reviewer_run_v1 WHERE created_at<now()-interval '7 days' AND status NOT IN ('queued','running') ORDER BY created_at LIMIT 100)`);
  }
 }

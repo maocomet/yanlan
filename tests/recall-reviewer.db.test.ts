@@ -126,6 +126,7 @@ it('unchanged model catalog refresh does not silently revoke consent; capability
 });
 it('expired queued jobs never become delayed paid requests after restart',async()=>{
  await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,status,created_at) VALUES($1,$2,1,'queued',now()-interval '6 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('queue_expired_no_retry');expect(outbound).toBe(0);
+ const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);await w.tick();expect(await recent(gen.id)).toBeUndefined();expect(outbound).toBe(0);
 });
 it('double invocation of beforeSend cannot reserve or pay twice for the same job',async()=>{
  await configure();const{gen}=await generation();const double:ReviewerRunner=async(i,signal,before)=>{await before(800,512);await before(800,512);throw Error('unreachable');};
