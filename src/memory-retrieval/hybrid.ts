@@ -76,7 +76,7 @@ async function queryPlan(db:DbClient,conversationId:string,ids?:string[],edit?:E
 
 /** Network only in prepare(), BEFORE generation/conversation/agent transaction locks. */
 export class HybridRecallService{
- constructor(private readonly service:MemoryRetrievalService){}
+ constructor(private readonly service:MemoryRetrievalService,private readonly observe?:(agent:string,generationId:string,keyword:string[],vector:string[])=>void){}
  async prepare(input:GenerationCreateInput,edit?:EditQuery):Promise<HybridPrefetch|undefined>{
   if(input.wakeup||input.reading)return;
   const db=this.service.db;
@@ -129,6 +129,7 @@ export class HybridRecallService{
   const keyword=recall.filter(i=>i.matchedKeyword).map(i=>i.id),vectors=valid.map(i=>i.memory_id);
   const ids=fuse(keyword,vectors,20);snapshot.items=[...always,...ids.flatMap(id=>{const item=recall.find(i=>i.id===id);return item?[item]:[];})];
   snapshot.retrieval={algorithm:'hybrid-v1',mode:'active',reason,keywordCount:keyword.length,vectorCount:vectors.length,candidateCount:ids.length,elapsedMs:prefetch?.elapsedMs??0,inputTokens:prefetch?.inputTokens??null};
+  if(req.generationId)try{this.observe?.(req.agentId,req.generationId,keyword,vectors);}catch{/* Observation can never fail a chat transaction. */}
   return snapshot;
  }
 }

@@ -1,3 +1,7 @@
+import { RecallReviewerService } from '../memory-retrieval/reviewer/service.js';
+import { RecallReviewerWorker } from '../memory-retrieval/reviewer/worker.js';
+import { registerReviewerRoutes } from '../memory-retrieval/reviewer/routes.js';
+import { reviewerRuntime,type ReviewerRunner } from '../memory-retrieval/reviewer/core.js';
 import {ArtifactService,linkFinalArtifacts} from '../artifacts/service.js';
 import {ARTIFACT_TOOLS} from '../artifacts/tools.js';
 import {UnixPdfRenderer,type PdfRenderer} from '../artifacts/pdf.js';
@@ -300,7 +304,7 @@ export function createSnapshotRuntimeRegistry(
       opts.resolveExternalTokenByRef,
     );
   });
-  if (opts.resolveOpenRouterApiKey !== undefined) registry.register('openai-compatible', config => createCompatibleRuntime(config as OpenRouterSnapshotInput, opts.resolveOpenRouterApiKey!));
+  if (opts.resolveOpenRouterApiKey !== undefined) registry.register('openai-compatible', config => createCompatibleRuntime(config as OpenRouterSnapshotInput, opts.resolveOpenRouterApiKey!,(config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{maxRetries:0,baseDelayMs:0,maxDelayMs:0}:undefined));
   if (opts.resolveOpenRouterApiKey !== undefined) {
     registry.register('openrouter', (config) => {
       const snapshot = config as OpenRouterSnapshotInput | undefined;
@@ -312,6 +316,7 @@ export function createSnapshotRuntimeRegistry(
       return createOpenRouterRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveOpenRouterApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
       });
     });
   }
@@ -326,6 +331,7 @@ export function createSnapshotRuntimeRegistry(
       return createGlmRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveGlmApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
       });
     });
   }
@@ -340,6 +346,7 @@ export function createSnapshotRuntimeRegistry(
       return createDeepSeekRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveDeepSeekApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
       });
     });
   }
@@ -440,6 +447,7 @@ export interface BuildAppOptions {
    */
   skillFetch?: import('../skills/github.js').SkillFetch;
   memoryEmbeddingFetch?: typeof fetch;
+  memoryReviewerRunner?:ReviewerRunner;
   memoryCheckDatabases?:{reader:Database;writer:Database;close?:()=>Promise<void>};
   memoryInspectorRunner?:InspectorRunner;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
@@ -703,6 +711,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerManagedMemoryRoutes(app, managedMemory);
     const memoryRetrieval=new MemoryRetrievalService(opts.db,opts.secretStore,opts.memoryEmbeddingFetch);
     registerMemoryRetrievalRoutes(app,memoryRetrieval);
+    const recallReviewer=new RecallReviewerService(memoryRetrieval,opts.memoryReviewerRunner??reviewerRuntime(memoryRetrieval,()=>registry));
+    registerReviewerRoutes(app,recallReviewer);
+    const reviewerWorker=new RecallReviewerWorker(recallReviewer);
+    if(config.nodeEnv!=='test'&&!config.readOnlyMode)reviewerWorker.start();
+    app.addHook('onClose',()=>reviewerWorker.close());
     let checkWorker:MemoryCheckWorker|undefined;
     const checkService=new MemoryCheckService(opts.db,opts.db,!!opts.memoryCheckDatabases,()=>checkWorker?.health??'not_configured');
     registerMemoryCheckRoutes(app,checkService);
@@ -1108,7 +1121,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // 6.0：Agent 工具集解析（6-2）——创建 Generation 时冻结 `snapshot.tools`。
     // 工具集 = 内置（当前 web_search 占位/关闭）+ 启用 agent_mcp_link → mcp_server.cached_tools。
     const generationCreateService = new GenerationCreateService({
-      hybridRecall:new HybridRecallService(memoryRetrieval),
+      hybridRecall:new HybridRecallService(memoryRetrieval,(...args)=>recallReviewer.observe(...args)),
       voice,
       beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,
