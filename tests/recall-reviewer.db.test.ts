@@ -198,7 +198,8 @@ it('generation compare enforces login, conversation scope, frozen selections, li
  const app=buildApp({db:t.db,secretStore:secrets,logger:false,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})});const url='/api/v1/conversations/'+cid+'/generations/'+gen.id+'/memory-compare',headers={cookie:'yanlan_session='+session.token};
  try{
   expect((await app.inject({url})).statusCode).toBe(401);
-  const good=await app.inject({url,headers});expect(good.statusCode).toBe(200);expect(good.headers['cache-control']).toContain('no-store');expect(good.json().shadow.selected).toEqual([{id:memoryId,title:'草莓蛋糕偏好',viewable:true}]);expect(JSON.stringify(good.json())).not.toContain('不喜欢太甜');
+  const retry=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,parentGenerationId:gen.id,status:'completed',runtimeSnapshot:{recall_shadow:{protocol:2,config_version:1}},systemPromptSnapshot:'fictional retry'});expect((await app.inject({url:url.replace(gen.id,retry.id),headers})).json().shadow).toBeNull();
+  const good=await app.inject({url,headers});expect(good.statusCode).toBe(200);expect(good.headers['cache-control']).toContain('no-store');expect(good.json().shadow.selected).toEqual([{id:memoryId,title:'草莓蛋糕偏好',section:'DAILY',viewable:true}]);expect(JSON.stringify(good.json())).not.toContain('不喜欢太甜');
   expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).json().memory.content).toContain('【虚构】');
   const other=(await new ConversationRepository(t.db).create({agentId:a})).id;expect((await app.inject({url:url.replace(cid,other),headers})).statusCode).toBe(404);
   await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).statusCode).toBe(409);expect((await app.inject({url,headers})).json().shadow.selected[0].viewable).toBe(false);

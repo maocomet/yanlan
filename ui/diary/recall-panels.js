@@ -112,7 +112,7 @@
       if(cache.size>=20)cache.delete(cache.keys().next().value);cache.set(key(s),result);
       if(!article.isConnected){refresh();return;}
       parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result,s);root._cached=result;
-      if(['queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
+      if(['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
     }catch{
       if(ticket!==epoch||!article.isConnected||controller.signal.aborted)return;
       root.replaceChildren(element('p',navigator.onLine?'回忆读取失败，请重试':'网络已断开，暂时无法读取这轮回忆'));

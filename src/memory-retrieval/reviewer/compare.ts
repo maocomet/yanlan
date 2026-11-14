@@ -32,16 +32,16 @@ export function registerRecallCompareRoutes(app:FastifyInstance,s:RecallReviewer
    return{...item,...(frozen?.projectionHash?{id:frozen.id}:{}),viewable:!!frozen?.projectionHash};
   });
   const chosen=run?.status==='completed'&&['selected','empty'].includes(String(run.metrics.reason))?run.private_evidence.selected_ids??[]:[];
-  const participation=(g.runtimeSnapshot as {recall_shadow?:{config_version:number}}).recall_shadow;
+  const participation=g.parentGenerationId?undefined:(g.runtimeSnapshot as {recall_shadow?:{config_version:number}}).recall_shadow;
   let pending:null|{status:string;reason:string;selected:never[]}=null;
   if(!run&&participation){
-   const config=await s.config(c.agentId),age=Date.now()-g.createdAt.getTime();
+   const config=await s.config(c.agentId),age=Date.now()-(g.finishedAt??g.createdAt).getTime();
    const reason=age>7*86400000?'expired':config.mode!=='shadow'||config.version!==participation.config_version?'configuration_changed':age>300000?'queue_expired_no_retry':g.status==='completed'?'queued':g.status==='pending'||g.status==='running'?'not_ready':'generation_not_completed';
    pending={status:reason==='queued'?'queued':reason==='not_ready'?'not_ready':reason==='expired'?'expired':'skipped',reason,selected:[]};
   }
   const selected=[];
   for(const id of chosen){const meta=run!.private_evidence.candidates?.find(m=>m.id===id),live=await projection(s.db,c.agentId,id);
-   if(meta&&live?.version===meta.version&&live.append_epoch===meta.append_epoch&&live.hash===meta.content_hash)selected.push({id,title:live.title,viewable:true});else selected.push({id,title:'记忆已变更 / 不可查看',viewable:false});
+   if(meta&&live?.version===meta.version&&live.append_epoch===meta.append_epoch&&live.hash===meta.content_hash)selected.push({id,title:live.title,section:live.section,viewable:true});else selected.push({id,title:'记忆已变更 / 不可查看',viewable:false});
   }
   return{generation_id:g.id,conversation_id:c.id,agent_id:g.agentId,memory:{...view,items:actual},actual_algorithm:snapshot?.retrieval?.algorithm??'classic_keyword',
    shadow:run?{status:run.status,reason:run.metrics.reason??null,vector_status:run.private_evidence.vector_status??null,vector_reason:run.private_evidence.vector_reason??null,selected}:pending};
