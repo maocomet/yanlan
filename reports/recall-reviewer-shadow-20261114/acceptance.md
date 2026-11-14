@@ -57,3 +57,5 @@ node tests/browser/recall-reviewer.browser.mjs
 4. 点击「关闭并撤回授权」随时停止新的审核。已发出资料不能被撤回。
 
 待验证：实际便宜审核模型的筛选质量、真实手机键盘/读屏/PWA、Android打包版同步、天空UI联合PR、生产备份/恢复/迁移权限/切换及外网验收。未完成项不计为通过。
+
+CI环境修正：首次远端运行在259项业务测试及线程检查通过后，因 ubuntu-latest 已指向26.04、仓库无 postgresql-client-16 而停在工具安装（不是恢复验证通过）。专项工作流改用官方支持的 ubuntu-24.04 标签以匹配PG16客户端，随后完整重跑；最终结果看PR同SHA Checks。参考：[GitHub runner标签](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)。没有跳过恢复/浏览器步骤。
