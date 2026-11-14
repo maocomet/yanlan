@@ -1,0 +1,135 @@
+{
+  "timestamp": "2026-11-14T03:38:52.825Z",
+  "checks": [
+    {
+      "name": "server healthz reports standalone fictional prototype",
+      "detail": ""
+    },
+    {
+      "name": "server blocks path traversal outside prototype",
+      "detail": ""
+    },
+    {
+      "name": "server rejects non-GET/HEAD requests",
+      "detail": ""
+    },
+    {
+      "name": "viewport 360x780 has no horizontal or vertical overflow",
+      "detail": "360x780"
+    },
+    {
+      "name": "viewport 360x780 renders all 25 nodes on one continuous canvas without pagination",
+      "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 360x780 makes zero external requests and zero page errors",
+      "detail": ""
+    },
+    {
+      "name": "viewport 390x844 has no horizontal or vertical overflow",
+      "detail": "390x844"
+    },
+    {
+      "name": "viewport 390x844 renders all 25 nodes on one continuous canvas without pagination",
+      "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 390x844 makes zero external requests and zero page errors",
+      "detail": ""
+    },
+    {
+      "name": "viewport 430x932 has no horizontal or vertical overflow",
+      "detail": "430x932"
+    },
+    {
+      "name": "viewport 430x932 renders all 25 nodes on one continuous canvas without pagination",
+      "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 430x932 makes zero external requests and zero page errors",
+      "detail": ""
+    },
+    {
+      "name": "viewport 1024x768 has no horizontal or vertical overflow",
+      "detail": "1024x768"
+    },
+    {
+      "name": "viewport 1024x768 renders all 25 nodes on one continuous canvas without pagination",
+      "detail": "nodes=25, edges=20"
+    },
+    {
+      "name": "viewport 1024x768 makes zero external requests and zero page errors",
+      "detail": ""
+    },
+    {
+      "name": "reopening same dataset keeps deterministic identical coordinates (cache + seed)",
+      "detail": ""
+    },
+    {
+      "name": "only explicit fixture relations are drawn (no proximity-inferred edges)",
+      "detail": "drawn=20, fixtureRelations=20"
+    },
+    {
+      "name": "single-finger drag pans canvas and does not accidentally open memory card",
+      "detail": "cardOpen=false, dragDist=57.7, p4={\"x\":286.98515416825273,\"y\":385.35078035782266}"
+    },
+    {
+      "name": "fit-to-view button restores initial camera framing",
+      "detail": ""
+    },
+    {
+      "name": "two-finger pinch zooms canvas smoothly and lifting fingers never triggers a tap",
+      "detail": "k: 2.36 -> 5.90"
+    },
+    {
+      "name": "tapping a dot immediately opens the memory card with all required sections and preserves zoom",
+      "detail": ""
+    },
+    {
+      "name": "card controls clearly report demo mode without faking persistence",
+      "detail": ""
+    },
+    {
+      "name": "closing card with Escape restores previous camera position and returns focus to canvas",
+      "detail": ""
+    },
+    {
+      "name": "keyboard Arrow + Enter focuses a star dot and opens its memory card",
+      "detail": ""
+    },
+    {
+      "name": "adding a node only relaxes locally and keeps all 25 existing nodes at identical coordinates",
+      "detail": ""
+    },
+    {
+      "name": "prefers-reduced-motion skips entry spread animation immediately",
+      "detail": ""
+    },
+    {
+      "name": "stress test n=100 renders all nodes & edges without dropping or paging",
+      "detail": "layout=48.6ms, avgFrame=1.06ms, maxFrame=2.2ms"
+    },
+    {
+      "name": "stress test n=300 renders all nodes & edges without dropping or paging",
+      "detail": "layout=289.9ms, avgFrame=2.99ms, maxFrame=6.1ms"
+    }
+  ],
+  "perfMetrics": {
+    "100": {
+      "nodes": 100,
+      "links": 91,
+      "drawnEdges": 91,
+      "layoutMs": 48.6,
+      "avgRenderMs": 1.06,
+      "maxRenderMs": 2.2
+    },
+    "300": {
+      "nodes": 300,
+      "links": 292,
+      "drawnEdges": 292,
+      "layoutMs": 289.9,
+      "avgRenderMs": 2.99,
+      "maxRenderMs": 6.1
+    }
+  }
+}
