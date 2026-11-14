@@ -213,3 +213,14 @@ it('query or index consent revoked after embedding invalidates reviewer delivery
 it('legacy retained consent never enables independent Embedding until explicitly confirmed',async()=>{
  const queries=await embeddingFixture();await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);await configure();const{gen}=await generation();await w.tick();expect(queries).toHaveLength(0);expect((await recent(gen.id)).metrics.vector_reason).toBe('embedding_not_authorized');expect((await r.config(a)).consents.index?.allowed).toBe(true);
 });
+
+it('stale browser cannot activate independent Embedding without the explicit v2 request protocol',async()=>{
+ await embeddingFixture();const user=await new UserAccountRepository(t.db).create({username:'fictional-legacy-browser',passwordHash:'unused'}),session=await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{}),headers={cookie:'yanlan_session='+session.token};
+ await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);
+ const app=buildApp({db:t.db,logger:false,secretStore:secrets,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})}),url='/api/v1/agents/'+a+'/memory-retrieval',body={version:1,mode:'off',consents:{index:true,query:true},daily_requests:100,daily_tokens:100000};
+ try{
+  expect((await app.inject({method:'PUT',url,headers,payload:body})).statusCode).toBe(400);expect((await r.config(a)).embedding_enabled).toBe(false);
+  expect((await app.inject({method:'PUT',url,headers,payload:{...body,embedding_protocol:2}})).statusCode).toBe(200);expect((await r.config(a)).embedding_enabled).toBe(true);
+  expect((await app.inject({method:'PUT',url,headers,payload:{...body,version:2,consents:{index:false,query:false}}})).statusCode).toBe(200);expect(await r.permitted(a,'query')).toBeNull();
+ }finally{await app.close();}
+});
