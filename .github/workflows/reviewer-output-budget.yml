@@ -1,0 +1,40 @@
+name: Reviewer output budget scoped release checks
+on:
+  push:
+    branches: [codex/yanlan-reviewer-reasoning-headroom]
+permissions:
+  contents: read
+concurrency:
+  group: reviewer-output-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_reviewer_output_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_reviewer_output_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_reviewer_output_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_reviewer_output_test
+      REVIEWER_BROWSER_REPORT_DIR: /tmp/reviewer-output-browser
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - run: npx eslint src/memory-retrieval/reviewer/budget.ts src/memory-retrieval/reviewer/core.ts src/memory-retrieval/reviewer/service.ts tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts
+      - run: node --check ui/diary/resources.js && node --check ui/diary/recall-panels.js
+      - run: npx vitest run --retry=0 tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser/recall-reviewer.browser.mjs
