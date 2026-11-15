@@ -1,5 +1,4 @@
 import { publicProviderFetch } from '../network/public-fetch.js';
-import { estimateTokens } from '../context/truncation.js';
 export class EmbeddingError extends Error {
   constructor(readonly code:string){super(code);}
 }
@@ -11,8 +10,8 @@ export function validateVector(value:unknown,dimensions?:number):number[]{
 }
 /** No retries, redirects, hidden model fallback, provider error text or credentials in thrown errors. */
 export async function embed(input:{baseUrl:string;key:string;selection:EmbeddingSelection;text:string;signal?:AbortSignal},fetcher:typeof fetch=publicProviderFetch):Promise<EmbeddingResult>{
-  if(!input.text.trim()||estimateTokens(input.text)>8192)throw new EmbeddingError('embedding_input_limit');
-  const signal=AbortSignal.any([AbortSignal.timeout(4000),...(input.signal?[input.signal]:[])]);
+  if(!input.text.trim())throw new EmbeddingError('embedding_input_limit');
+  const signal=input.signal??new AbortController().signal;
   try{
     const response=await fetcher(input.baseUrl.replace(/\/+$/,'')+'/embeddings',{method:'POST',redirect:'error',signal,headers:{authorization:'Bearer '+input.key,'content-type':'application/json'},body:JSON.stringify({model:input.selection.model,input:input.text,encoding_format:'float',...(input.selection.dimensions?{dimensions:input.selection.dimensions}:{})})});
     if(!response.ok){await response.body?.cancel();throw new EmbeddingError('embedding_http_'+response.status);}

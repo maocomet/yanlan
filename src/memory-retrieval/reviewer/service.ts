@@ -1,152 +1,160 @@
-import { reviewerConsentFingerprint, REVIEWER_TOTAL_OUTPUT_CEILING, REVIEWER_OUTPUT_POLICY } from './budget.js';
 import { sql } from 'drizzle-orm';
-import type { DbClient } from '../../db/db.js';
-import { MemoryRetrievalService,fail } from '../service.js';
+import { MemoryRetrievalService, fail } from '../service.js';
 import { ManagedMemoryService } from '../../managed-memory/service.js';
 import { AppError } from '../../errors/AppError.js';
-import { digest,projection } from '../projection.js';
-import type { Candidate,ExperimentInput } from '../scoring-experiment/types.js';
+import { digest } from '../projection.js';
+import { recallCandidatePages, recallCandidate, recallCandidateStamps } from '../candidates.js';
+import type { Candidate, ExperimentInput } from '../scoring-experiment/types.js';
 import type { ShadowOutcome } from '../scoring-experiment/experiment.js';
-import { sanitizedDiagnostics } from '../scoring-experiment/diagnostics.js';
-import { randomBytes } from 'node:crypto';
 import { shadowSource } from './source.js';
-import { ReviewerError,parseReview,reviewerPrompt,type ReviewerRunner,type ReviewInput } from './core.js';
+import { ReviewerError, parseReview, type ReviewerRunner, type ReviewInput, type ReviewResult } from './core.js';
 import { REVIEWER_POLICY_VERSION } from './policy.js';
 import { currentVector } from './vector.js';
-import { scoreInWorker } from './thread-runner.js';
-export interface ReviewerConfig extends Record<string,unknown>{agent_id:string;version:number;mode:'off'|'shadow';consent:boolean;fingerprint:string|null;daily_requests:number;daily_tokens:number}
-type Evidence={keyword:string[];vector:string[];expires:number};
-export class RecallReviewerService{
- readonly enabled=new Set<string>();private observed=new Map<string,Evidence>();private controllers=new Map<string,AbortController>();
- constructor(readonly retrieval:MemoryRetrievalService,readonly runner:ReviewerRunner,private scorer:(input:ExperimentInput,signal:AbortSignal)=>Promise<ShadowOutcome>=scoreInWorker){}
- get db(){return this.retrieval.db;}
- /** Bounded metadata only; never changes or persists a Generation snapshot. OFF collects nothing. */
- observe(agent:string,generationId:string,keyword:string[],vector:string[]){if(!this.enabled.has(agent))return;for(const[id,e]of this.observed)if(e.expires<Date.now())this.observed.delete(id);while(this.observed.size>=128)this.observed.delete(this.observed.keys().next().value!);this.observed.set(generationId,{keyword:keyword.slice(0,20),vector:vector.slice(0,20),expires:Date.now()+300000});}
- async config(agent:string,db:DbClient=this.db):Promise<ReviewerConfig>{return(await db.execute<ReviewerConfig>(sql`SELECT * FROM memory_reviewer_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,version:0,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000};}
- async view(agent:string){
-  await this.retrieval.assertAgent(agent);const c=await this.config(agent),r=await this.retrieval.resolved('reviewer');
-  const recent=(await this.db.execute(sql`SELECT generation_id,(SELECT conversation_id FROM generation WHERE id=generation_id) conversation_id,status,metrics,created_at,updated_at FROM memory_reviewer_run_v1 WHERE agent_id=${agent} ORDER BY created_at DESC LIMIT 10`)).rows;
-  const usage=(await this.db.execute(sql`SELECT requests,reserved_tokens,reserved_output,known_input_tokens,known_output_tokens FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`)).rows[0]??null;
-  const summary=(await this.db.execute(sql`SELECT count(*)::int AS runs,count(*) FILTER(WHERE status='completed' AND metrics->>'reason' IN ('selected','empty'))::int AS reviewed,count(*) FILTER(WHERE status='completed' AND metrics->>'reason'='empty')::int AS empty,count(*) FILTER(WHERE status='failed')::int AS failed FROM memory_reviewer_run_v1 WHERE agent_id=${agent} AND created_at>now()-interval '7 days'`)).rows[0];
-  const embedding=await this.retrieval.resolved('embedding'),embeddingState=!embedding?'model_unconfigured':!embedding.verified?'model_unverified':!await this.retrieval.permitted(agent,'index')||!await this.retrieval.permitted(agent,'query')?'not_authorized':!await this.retrieval.vectorAvailable()?'vector_unavailable':'authorized';
-  return{embedding_state:embeddingState,summary,config:c,model:r?{name:r.connection.name,model:r.model.selection!.model,fingerprint:reviewerConsentFingerprint(r.fingerprint)}:null,state:c.mode==='off'?'off':!r?((await this.retrieval.model('reviewer')).selection?'model_unavailable':'model_unconfigured'):c.consent&&c.fingerprint===r.fingerprint?'budget_reconsent_required':!c.consent||c.fingerprint!==reviewerConsentFingerprint(r.fingerprint)?'not_authorized':'ready',recent,usage,active_supported:false};
- }
- async save(agent:string,input:{version:number;mode:string;consent:boolean;fingerprint:string|null;daily_requests:number;daily_tokens:number;output_policy?:string}){
-  if(!input||Object.keys(input).some(k=>!['version','mode','consent','fingerprint','daily_requests','daily_tokens','output_policy'].includes(k))||!Number.isInteger(input.version)||input.version<0||!['off','shadow'].includes(input.mode)||typeof input.consent!=='boolean'||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>50||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>100000)fail('审核影子设置无效；实际召回审核尚未开放');
-  if(input.consent&&input.output_policy!==REVIEWER_OUTPUT_POLICY)fail('审核输出预算已调整，请更新页面后重新确认费用授权');
-  await this.db.transaction(async db=>{
-   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);await this.retrieval.assertAgent(agent,db);const old=await this.config(agent,db);if(old.version!==input.version)throw new AppError('version_conflict',{message:'设置已变化，请重新读取后保存'});
-   const r=await this.retrieval.resolved('reviewer',db);if(input.consent&&(!r||input.fingerprint!==reviewerConsentFingerprint(r.fingerprint)))fail('审核模型已变化，请重新核对提供商并授权');
-   await db.execute(sql`INSERT INTO memory_reviewer_config_v1(agent_id,mode,consent,fingerprint,daily_requests,daily_tokens) VALUES(${agent},${input.mode},${input.consent},${input.consent?reviewerConsentFingerprint(r!.fingerprint):null},${input.daily_requests},${input.daily_tokens}) ON CONFLICT(agent_id) DO UPDATE SET version=memory_reviewer_config_v1.version+1,mode=excluded.mode,consent=excluded.consent,fingerprint=excluded.fingerprint,daily_requests=excluded.daily_requests,daily_tokens=excluded.daily_tokens,updated_at=now()`);
-   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='skipped',lease_token=NULL,metrics='{"reason":"configuration_changed","context_modified":false}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
-  });
-  if(input.mode==='shadow')this.enabled.add(agent);else this.enabled.delete(agent);this.controllers.get(agent)?.abort();return this.view(agent);
- }
- async permitted(agent:string,expected:ReviewerConfig,db:DbClient=this.db){
-  const c=await this.config(agent,db),r=await this.retrieval.resolved('reviewer',db);
-  if(c.mode!=='shadow'||!c.consent||!r||c.fingerprint!==reviewerConsentFingerprint(r.fingerprint)||c.version!==expected.version||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_not_authorized');
-  await this.retrieval.assertAgent(agent,db);return{c,r};
- }
- async corpus(agent:string,signal?:AbortSignal):Promise<Candidate[]>{
-  // A page size is a transport bound, not a limit on a partner's memory count.
-  // One read-only repeatable snapshot prevents mixed versions across pages.
-  return this.db.transaction(async db=>{
-   await db.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
-   const corpus:Candidate[]=[];let after='',footprint=0;
-   for(;;){
-    if(signal?.aborted)throw new ReviewerError('reviewer_cancelled');
-    const rows=(await db.execute<{id:string;title:string;content:string;keywords:string[];version:number;append_epoch:number;appends:{content:string;created_at:string}[]}>(sql`SELECT m.id,m.title,m.content,m.keywords,m.version,m.append_epoch,
- coalesce((SELECT jsonb_agg(jsonb_build_object('content',a.content,'created_at',a.created_at) ORDER BY a.created_at,a.id) FROM memory_append_v03 a WHERE a.memory_id=m.id AND a.append_epoch=m.append_epoch AND (a.append_epoch>0 OR NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.memory_id=a.memory_id AND c.action='clear' AND c.before_state->>'format' IS DISTINCT FROM '2' AND c.created_at>=a.created_at))),'[]') appends
- FROM managed_memory m WHERE m.agent_id=${agent} AND m.id>${after} AND m.read_policy='RECALL' AND m.fixed_slot IS NULL AND NOT(m.section='INTIMACY' AND m.keywords @> '["__yanlan_intimacy_preferences"]') AND m.deleted_at IS NULL AND m.lifecycle_state='active' ORDER BY m.id LIMIT 128`)).rows;
-    for(const m of rows){
-     const body=[m.content,...m.appends.map(a=>a.content)].filter(Boolean).join('\n');
-     const contentHash=digest([m.title,m.keywords.join('、'),body].join('\n'));
-     const deliveryContent=m.content+m.appends.map(a=>'\n[追加 '+new Date(a.created_at).toISOString()+'] '+a.content).join('');
-     // Retain finite per-job resource protection. Never silently cut off the corpus
-     // or increase the external model candidate/token/daily budget.
-     footprint+=body.length+deliveryContent.length+m.title.length+m.keywords.join('').length+512;
-     if(footprint>16_000_000)throw new ReviewerError('reviewer_corpus_resource_limit');
-     corpus.push({id:m.id,agentId:agent,kind:'managed_memory',title:m.title,keywords:m.keywords,body,deliveryContent,version:m.version,appendEpoch:m.append_epoch,contentHash,live:{version:m.version,appendEpoch:m.append_epoch,contentHash},authorized:true,deleted:false,lifecycle:'active',readPolicy:'RECALL'});
-    }
-    if(rows.length<128)return corpus;
-    after=rows.at(-1)!.id;
-   }
-  });
- }
+import { scorePagedCorpus, type CandidateEvidence } from './scoring.js';
+import { reviewBatches } from './batches.js';
+import { resolveContextBudget } from '../../context/budget.js';
+import { ProviderModelRepository } from '../../repository/index.js';
+import type { DbClient } from '../../db/db.js';
 
- async run(id:string,agent:string,expected:ReviewerConfig,lease:string,signal:AbortSignal){
-  const started=Date.now();
-  const initial=await this.config(agent);if(initial.mode!=='shadow'||initial.version!==expected.version)throw new ReviewerError('reviewer_configuration_changed');
-  if((await new ManagedMemoryService(this.db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_memory_disabled');
-  // Check revised paid-output consent BEFORE even an independently authorized query Embedding.
-  if(initial.consent){const r=await this.retrieval.resolved('reviewer');if(r&&initial.fingerprint===r.fingerprint)throw new ReviewerError('reviewer_budget_consent_required');await this.permitted(agent,expected);}
-  const source=await shadowSource(this.db,id,agent),pool=await this.corpus(agent,signal),captured=this.observed.get(id);this.observed.delete(id);
-  const old=captured&&captured.expires>Date.now()?{keywordIds:captured.keyword,vectorIds:captured.vector}:{keywordIds:source.g.frozen_ids,vectorIds:[]};
-  const vector=await currentVector(this,id,agent,expected,lease,source,pool,signal);
-  const scoringStarted=Date.now();
-  const experiment=await this.scorer({recallScoringExperiment:{enabled:true},scope:source.scope,query:source.query,corpus:pool,legacy:old,vectors:vector.evidence,dictionary:[...new Set(pool.flatMap(c=>c.keywords).filter(k=>Array.from(k).length>=2&&Array.from(k).length<=32))].slice(0,1000),now:new Date().toISOString()},signal);
-  if(experiment.status!=='completed')throw new ReviewerError('reviewer_scoring_unavailable');
-  const result=experiment.result;
-  const base={context_modified:false,scoring_wall_ms:Date.now()-scoringStarted,pre_review_ms:Date.now()-started,comparison:'post_generation_shadow',...sanitizedDiagnostics(result,randomBytes(32).toString('hex')),mode:'reviewer_shadow',legacy_evidence:captured?'pre_budget_observed':'frozen_subset_only',vector_evidence:vector.status,vector_reason:vector.reason,vector_indexed:vector.indexed,vector_total:vector.total,embedding_input_tokens:vector.input_tokens,candidate_count:result.customV1.length,selected_count:0,actual_cost:null};
-  const latest=await this.config(agent);
-  if(latest.mode!=='shadow'||latest.version!==expected.version||(await shadowSource(this.db,id,agent)).sourceKey!==source.sourceKey)throw new ReviewerError('reviewer_source_changed');
-  // Even rules-only diagnostics must not publish rankings for a changed/deleted candidate.
-  for(const candidateId of new Set([...result.legacyRRF,...result.bm25RRF,...result.customV1])){
-   const original=pool.find(c=>c.id===candidateId),live=await projection(this.db,agent,candidateId);
-   if(!original||!live||live.version!==original.version||live.append_epoch!==original.appendEpoch||live.hash!==original.contentHash)throw new ReviewerError('reviewer_candidate_changed');
-  }
-  if(signal.aborted||(await new ManagedMemoryService(this.db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_cancelled');
-  const scoresById=new Map(result.scored.map(c=>[c.id,c])),rejectionsById=new Map(result.rejected.map(c=>[c.id,c.reasons]));
-  const evidence={schema_version:1,source_key:source.sourceKey,query_hash:digest(source.query.current),vector_status:vector.status,vector_reason:vector.reason,embedding_fingerprint:vector.fingerprint,embedding_config_version:vector.config_version,
-   candidates:pool.map(c=>({id:c.id,version:c.version,append_epoch:c.appendEpoch,content_hash:c.contentHash,
-    bm25_rank:result.bm25.findIndex(x=>x.id===c.id)+1||null,vector_rank:((vector.evidence[0]?.hits.findIndex(x=>x.id===c.id)??-1)+1)||null,
-    distance:vector.evidence[0]?.hits.find(x=>x.id===c.id)?.distance??null,
-    custom_rank:result.customV1.indexOf(c.id)+1||null,legacy_rrf_rank:result.legacyRRF.indexOf(c.id)+1||null,bm25_rrf_rank:result.bm25RRF.indexOf(c.id)+1||null,
-    score:scoresById.get(c.id)?.shadowScore??null,features:scoresById.get(c.id)?.features??null,
-    reasons:rejectionsById.get(c.id)??scoresById.get(c.id)?.reasonCodes??[]})),selected_ids:[] as string[]};
-  const validateVectorPermission=async()=>{
-   if(!vector.fingerprint)return;
-   const query=await this.retrieval.permitted(agent,'query'),index=await this.retrieval.permitted(agent,'index');
-   if(query?.c.version!==vector.config_version||query.r.fingerprint!==vector.fingerprint||index?.r.fingerprint!==vector.fingerprint)throw new ReviewerError('reviewer_embedding_consent_changed');
-  };
-  const persist=async(selected:string[]=[])=>{
-   await validateVectorPermission();
-   if((await this.config(agent)).version!==expected.version||(await shadowSource(this.db,id,agent)).sourceKey!==source.sourceKey||signal.aborted)throw new ReviewerError('reviewer_source_changed');
-   const done=await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET private_evidence=${JSON.stringify({...evidence,selected_ids:selected})}::jsonb WHERE generation_id=${id} AND agent_id=${agent} AND status='running' AND lease_token=${lease} AND lease_until>clock_timestamp() RETURNING generation_id`);
-   if(!done.rows.length)throw new ReviewerError('reviewer_cancelled');
-  };
-  await persist();
-  if(!result.customV1.length)return{...base,reason:'no_candidates'};
-  if(!expected.consent)return{...base,reason:'rules_only_no_consent'};
-  const allowed=await this.permitted(agent,expected);
-  const currentPool=new Map(pool.map(c=>[c.id,c]));
-  const review:ReviewInput={agentId:agent,querySourceKey:source.sourceKey,currentUserText:source.query.current,auxiliary:source.query.auxiliary,fingerprint:allowed.r.fingerprint,policyVersion:REVIEWER_POLICY_VERSION,candidates:result.customV1.slice(0,12).map(id=>{const c=currentPool.get(id)!;return{id:c.id,kind:c.kind,title:Array.from(c.title).slice(0,64).join(''),excerpt:result.reviewExcerpts?.find(e=>e.id===c.id)?.excerpt??'',version:c.version,appendEpoch:c.appendEpoch,contentHash:c.contentHash};})};
-  reviewerPrompt(review);
-  const validate=async(db:DbClient=this.db)=>{
-   await this.permitted(agent,expected,db);await validateVectorPermission();if((await shadowSource(db,id,agent)).sourceKey!==source.sourceKey)throw new ReviewerError('reviewer_source_changed');
-   for(const c of review.candidates){const p=await projection(db,agent,c.id);if(!p||p.version!==c.version||p.append_epoch!==c.appendEpoch||p.hash!==c.contentHash)throw new ReviewerError('reviewer_candidate_changed');}
-   const row=(await db.execute(sql`SELECT 1 FROM memory_reviewer_run_v1 WHERE generation_id=${id} AND agent_id=${agent} AND status='running' AND lease_token=${lease} AND lease_until>clock_timestamp()`)).rows[0];if(!row||signal.aborted)throw new ReviewerError('reviewer_cancelled');
-  };
-  const out=await this.runner(review,signal,async(tokens,output)=>{
-   if(!Number.isInteger(tokens)||tokens<1||tokens>4096||!Number.isInteger(output)||output<1||output>REVIEWER_TOTAL_OUTPUT_CEILING)throw new ReviewerError('reviewer_context_limit');
-   await this.db.transaction(async db=>{
-    await db.execute(sql`SET LOCAL lock_timeout='1s'`);await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);await validate(db);
-    const shared=await this.retrieval.config(agent,db);
-    await db.execute(sql`INSERT INTO memory_reviewer_usage_v1(agent_id,day) VALUES(${agent},(now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING`);
-    const reserved=await db.execute(sql`UPDATE memory_reviewer_usage_v1 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},reserved_output=reserved_output+${output} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND requests<${expected.daily_requests} AND reserved_tokens+${tokens}<=${expected.daily_tokens}
- AND requests+1+coalesce((SELECT requests FROM memory_embedding_usage_v2 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<=${shared.daily_requests}
- AND reserved_tokens+${tokens}+coalesce((SELECT reserved_tokens FROM memory_embedding_usage_v2 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<=${shared.daily_tokens} RETURNING agent_id`);
-    if(!reserved.rows.length)throw new ReviewerError('reviewer_daily_limit');
-    const sent=await db.execute(sql`UPDATE memory_reviewer_run_v1 SET outbound_started_at=now() WHERE generation_id=${id} AND lease_token=${lease} AND outbound_started_at IS NULL RETURNING generation_id`);
-    if(!sent.rows.length)throw new ReviewerError('reviewer_outbound_already_started');
-   });
-   await validate(); // after quota/key resolution, immediately before adapter network send
-  });
-  parseReview(JSON.stringify({selected_ids:out.selected_ids}),review.candidates.map(c=>c.id));await validate();await persist(out.selected_ids);
-  if(out.inputTokens!==null||out.outputTokens!==null)await this.db.execute(sql`UPDATE memory_reviewer_usage_v1 SET known_input_tokens=known_input_tokens+${validUsage(out.inputTokens)},known_output_tokens=known_output_tokens+${validUsage(out.outputTokens)} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`);
-  return{...base,...out.outputMetrics,reason:out.status,selected_count:out.selected_ids.length,legacy_selected_overlap:out.selected_ids.filter(id=>source.g.frozen_ids.includes(id)).length,reviewer_duration_ms:out.durationMs,estimated_input:out.estimatedInput,output_limit:out.outputLimit,input_tokens:out.inputTokens,output_tokens:out.outputTokens,finish_reason:out.finishReason,total_duration_ms:Date.now()-started,policy_version:REVIEWER_POLICY_VERSION,actual_cost:out.costAmount??null,currency:out.currency??null};
+export interface ReviewerConfig extends Record<string,unknown>{agent_id:string;version:number;mode:'off'|'shadow';consent:boolean;fingerprint:string|null;daily_requests:number;daily_tokens:number}
+export class RecallReviewerService {
+ readonly enabled=new Set<string>();private controllers=new Map<string,AbortController>();
+ constructor(readonly retrieval:MemoryRetrievalService,readonly runner:ReviewerRunner,_legacyScorer?:(input:ExperimentInput,signal:AbortSignal)=>Promise<ShadowOutcome>){void _legacyScorer;}
+ get db(){return this.retrieval.db;}
+ observe(_agent:string,_generationId:string,_keyword:string[],_vector:string[]){void _agent;void _generationId;void _keyword;void _vector;/* Frozen snapshots provide legacy comparison; no expiring process-local corpus. */}
+ async config(agent:string,db:DbClient=this.db):Promise<ReviewerConfig>{return(await db.execute<ReviewerConfig>(sql`SELECT * FROM memory_reviewer_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,version:0,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000};}
+ async view(agent:string,before=''){
+  if(typeof before!=='string'||before.length>100)fail('记录分页标识无效');
+  await this.retrieval.assertAgent(agent);const c=await this.config(agent),formal=await this.retrieval.config(agent),r=await this.retrieval.resolved('reviewer'),e=await this.retrieval.resolved('embedding');
+  const recent=(await this.db.execute(sql`SELECT generation_id,(SELECT conversation_id FROM generation WHERE id=generation_id) conversation_id,status,execution_mode,metrics,created_at,updated_at FROM memory_reviewer_run_v1 WHERE agent_id=${agent} AND (${before}='' OR (created_at,generation_id)<(SELECT created_at,generation_id FROM memory_reviewer_run_v1 WHERE generation_id=${before} AND agent_id=${agent})) ORDER BY created_at DESC,generation_id DESC LIMIT 11`)).rows;
+  const summary=(await this.db.execute(sql`SELECT count(*)::int runs,count(*) FILTER(WHERE status='completed')::int reviewed,count(*) FILTER(WHERE status='completed' AND metrics->>'reason'='empty')::int empty,count(*) FILTER(WHERE status='failed')::int failed FROM memory_reviewer_run_v1 WHERE agent_id=${agent}`)).rows[0];
+  const index=(await this.db.execute(sql`SELECT state,count(*)::int n FROM memory_recall_embedding_v3 WHERE agent_id=${agent} GROUP BY state`)).rows;
+  return{index,config:c,formal_mode:formal.mode==='active'?'v1':'classic',retrieval_version:formal.version,model:r?{name:r.connection.name,model:r.model.selection!.model,fingerprint:r.fingerprint}:null,state:c.mode==='off'&&formal.mode!=='active'?'off':r?'ready':(await this.retrieval.model('reviewer')).selection?'model_unavailable':'model_unconfigured',embedding_state:e?await this.retrieval.vectorAvailable()?'available':'vector_unavailable':'model_unconfigured',recent:recent.slice(0,10),next_cursor:recent.length>10?(recent[9] as {generation_id:string}).generation_id:null,summary,active_supported:true};
  }
- bindController(agent:string,c:AbortController){this.controllers.set(agent,c);}
- unbindController(agent:string){this.controllers.delete(agent);}
+ async save(agent:string,input:{version:number;mode:string;formal_mode?:string;retrieval_version?:number;consent?:boolean;fingerprint?:string|null;daily_requests?:number;daily_tokens?:number;output_policy?:string}){
+  if(!input||!Number.isInteger(input.version)||input.version<0||!['off','shadow'].includes(input.mode)||input.formal_mode!==undefined&&!['classic','v1'].includes(input.formal_mode))fail('召回设置无效');
+  await this.db.transaction(async db=>{
+   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);await this.retrieval.assertAgent(agent,db);
+   const old=await this.config(agent,db);if(old.version!==input.version)throw new AppError('version_conflict',{message:'设置已变化，请重新读取后保存'});
+   if(input.formal_mode!==undefined){
+    const previous=await this.retrieval.config(agent,db);
+    if(input.retrieval_version!==previous.version)throw new AppError('version_conflict',{message:'召回方式已变化，请重新读取'});
+    await db.execute(sql`INSERT INTO memory_retrieval_config_v2(agent_id,mode) VALUES(${agent},${input.formal_mode==='v1'?'active':'off'}) ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode,version=memory_retrieval_config_v2.version+1,updated_at=now()`);
+   }
+   // Legacy consent/limits are retained as historical configuration, never used as permission.
+   await db.execute(sql`INSERT INTO memory_reviewer_config_v1(agent_id,mode) VALUES(${agent},${input.mode}) ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode,version=memory_reviewer_config_v1.version+1,updated_at=now()`);
+  });
+  for(const row of (await this.db.execute<{generation_id:string}>(sql`SELECT generation_id FROM memory_reviewer_run_v1 WHERE agent_id=${agent} AND status='running'`)).rows){if(input.mode==='off'&&(await this.retrieval.config(agent)).mode!=='active')this.cancel(row.generation_id);}
+  return this.view(agent);
+ }
+ async permitted(agent:string,_expected?:ReviewerConfig,db:DbClient=this.db){
+  const c=await this.config(agent,db),formal=await this.retrieval.config(agent,db),r=await this.retrieval.resolved('reviewer',db);
+  await this.retrieval.assertAgent(agent,db);
+  if((await new ManagedMemoryService(db).settings(agent)).memory!=='managed')throw new ReviewerError('reviewer_memory_disabled');
+  if(c.mode!=='shadow'&&formal.mode!=='active')throw new ReviewerError('reviewer_disabled');
+  if(!r)throw new ReviewerError((await this.retrieval.model('reviewer',db)).selection?'reviewer_model_unavailable':'reviewer_model_unconfigured');
+  return{c,r};
+ }
+ /** Compatibility/test helper. Live retrieval uses scorePagedCorpus and never collects bodies here. */
+ async corpus(agent:string,signal?:AbortSignal):Promise<Candidate[]>{const out:Candidate[]=[];for await(const page of recallCandidatePages(this.db,agent,signal))out.push(...page);return out;}
+ async validate(id:string,agent:string,epoch:string|null,lease:string,signal:AbortSignal){
+  if(signal.aborted)throw new ReviewerError('reviewer_cancelled');
+  const rows=await this.db.execute(sql`SELECT 1 FROM memory_reviewer_run_v1 r JOIN generation g ON g.id=r.generation_id JOIN conversation c ON c.id=g.conversation_id AND c.agent_id=g.agent_id JOIN ai_actor a ON a.id=g.agent_id WHERE r.generation_id=${id} AND r.agent_id=${agent} AND r.status='running' AND r.lease_token=${lease} AND c.deleted_at IS NULL AND c.internal_task_id IS NULL AND a.status='active' AND c.current_epoch_id IS NOT DISTINCT FROM ${epoch} AND g.status IN ('pending','running','completed') AND NOT EXISTS(SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=g.id AND l.direction='input' AND l.is_trigger AND (m.deleted_at IS NOT NULL OR m.hidden OR coalesce(m.edited_at>g.created_at,false)))`);
+  if(!rows.rows.length)throw new ReviewerError('reviewer_source_changed');
+ }
+ async run(id:string,agent:string,expected:ReviewerConfig,lease:string,signal:AbortSignal){
+  const started=Date.now(),allowed=await this.permitted(agent,expected);
+  const job=(await this.db.execute<{source_snapshot:Awaited<ReturnType<typeof shadowSource>>|null;execution_mode:string}>(sql`SELECT source_snapshot,execution_mode FROM memory_reviewer_run_v1 WHERE generation_id=${id} AND lease_token=${lease}`)).rows[0];
+  if(!job)throw new ReviewerError('reviewer_cancelled');
+  const source=job.source_snapshot??await shadowSource(this.db,id,agent);
+  // Source is frozen once. Subsequent messages/selections elsewhere do not change this job.
+  if(!job.source_snapshot)await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET source_snapshot=${JSON.stringify(source)}::jsonb WHERE generation_id=${id} AND lease_token=${lease} AND source_snapshot IS NULL`);
+  const validate=()=>this.validate(id,agent,source.g.epoch,lease,signal);
+  const progress=async(stage:string,extra:Record<string,unknown>={})=>{await validate();await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET metrics=metrics||${JSON.stringify({stage,...extra})}::jsonb,updated_at=now() WHERE generation_id=${id} AND lease_token=${lease}`);};
+  await progress('vector');
+  const vector=await currentVector(this,id,agent,expected,lease,source,[],signal);
+  await progress('scoring',{vector_status:vector.status,vector_reason:vector.reason});
+  const checkpoint=(await this.db.execute<{private_evidence:{candidates_ready?:boolean;corpus_count?:number;delivered_count?:number}}>(sql`SELECT private_evidence FROM memory_reviewer_run_v1 WHERE generation_id=${id}`)).rows[0]?.private_evidence;
+  const scored=checkpoint?.candidates_ready?{candidates:(await this.db.execute<{metadata:CandidateEvidence}>(sql`SELECT metadata FROM memory_reviewer_candidate_v1 WHERE generation_id=${id} ORDER BY (metadata->>'custom_rank')::int,source_id`)).rows.map(r=>r.metadata),corpusCount:checkpoint.corpus_count??0,delivered:checkpoint.delivered_count??0}:await scorePagedCorpus(this.db,agent,source.scope,source.query,vector.evidence,{keywordIds:source.g.frozen_ids,vectorIds:[]},signal);
+  await validate();
+  const base={context_modified:false,comparison:job.execution_mode==='active'?'pre_generation_active':'post_generation_shadow',vector_evidence:vector.status,vector_reason:vector.reason,vector_indexed:vector.indexed,vector_total:scored.corpusCount,embedding_input_tokens:vector.input_tokens,candidate_count:scored.candidates.length,delivered_count:scored.delivered,selected_count:0,actual_cost:null};
+  for(let offset=0;offset<scored.candidates.length;offset+=128){
+   const rows=scored.candidates.slice(offset,offset+128).map(c=>({generation_id:id,source_id:c.id,kind:c.kind,metadata:c}));
+   await this.db.execute(sql`INSERT INTO memory_reviewer_candidate_v1 SELECT generation_id,source_id,kind,metadata FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) x(generation_id text,source_id text,kind text,metadata jsonb) ON CONFLICT(generation_id,source_id) DO UPDATE SET metadata=excluded.metadata`);
+  }
+  const evidence={schema_version:2,candidates_ready:true,corpus_count:scored.corpusCount,delivered_count:scored.delivered,source_key:source.sourceKey,query_hash:digest(source.query.current),vector_status:vector.status,vector_reason:vector.reason,candidates:[] as CandidateEvidence[],selected_ids:[] as string[]};
+  await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET private_evidence=${JSON.stringify(evidence)}::jsonb WHERE generation_id=${id} AND lease_token=${lease}`);
+  if(!scored.candidates.length)return{...base,reason:'no_candidates',total_duration_ms:Date.now()-started};
+  const model=await new ProviderModelRepository(this.db).findByConnectionAndModel(allowed.r.connection.id,allowed.r.model.selection!.model);
+  const budget=resolveContextBudget({runtimeType:allowed.r.connection.provider,baseUrl:allowed.r.base,model:allowed.r.model.selection!.model,contextLength:model?.contextLength,params:{},capabilities:{},tools:[]});
+  const input:ReviewInput={agentId:agent,querySourceKey:source.sourceKey,currentUserText:source.query.current,auxiliary:source.query.auxiliary,fingerprint:allowed.r.fingerprint,policyVersion:REVIEWER_POLICY_VERSION,candidates:scored.candidates.map(c=>({id:c.id,kind:c.kind,title:c.title,excerpt:c.excerpt,version:c.version,appendEpoch:c.append_epoch,contentHash:c.content_hash,occurredAt:c.occurred_at}))};
+  const frozenBudget=(await this.db.execute<{reviewer_budget:{fingerprint:string;input_tokens:number}|null}>(sql`SELECT reviewer_budget FROM memory_reviewer_run_v1 WHERE generation_id=${id}`)).rows[0]?.reviewer_budget;
+  if(frozenBudget&&frozenBudget.fingerprint!==allowed.r.fingerprint)throw new ReviewerError('reviewer_model_changed');
+  if(!frozenBudget)await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET reviewer_budget=${JSON.stringify({fingerprint:allowed.r.fingerprint,input_tokens:budget.inputTokens})}::jsonb WHERE generation_id=${id} AND lease_token=${lease}`);
+  const batches=reviewBatches(input,frozenBudget?.input_tokens??budget.inputTokens),selected=new Set<string>();
+  let sent=0,inputTokens=0,outputTokens=0,knownInput=false,knownOutput=false,cost=0,knownCost=false,currency:string|null=null,last:ReviewResult|undefined,reasoning=0,visible=0,knownReasoning=false,knownVisible=false,characters=0;
+  const executeReview=async(n:number,batch:ReviewInput)=>{
+   const inputHash=digest(batch),old=(await this.db.execute<{status:string;input_hash:string;selected_ids:string[];metrics:ReviewResult}>(sql`SELECT status,input_hash,selected_ids,metrics FROM memory_reviewer_batch_v1 WHERE generation_id=${id} AND batch_no=${n}`)).rows[0];
+   let out:ReviewResult;
+   if(old?.status==='completed'){out={...old.metrics,selected_ids:old.selected_ids.filter(id=>batch.candidates.some(c=>c.id===id))};}
+   else{
+    if(old)throw new ReviewerError('reviewer_batch_uncertain_no_retry');
+    await this.db.execute(sql`INSERT INTO memory_reviewer_batch_v1(generation_id,batch_no,input_hash) VALUES(${id},${n},${inputHash})`);
+    out=await this.runner(batch,signal,async(tokens,output)=>{
+     await validate();await this.permitted(agent,expected);
+     const sentRow=await this.db.execute(sql`UPDATE memory_reviewer_batch_v1 SET status='running',outbound_started_at=now(),updated_at=now() WHERE generation_id=${id} AND batch_no=${n} AND status='queued' AND outbound_started_at IS NULL RETURNING batch_no`);
+     if(!sentRow.rows.length)throw new ReviewerError('reviewer_outbound_already_started');
+     await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET outbound_started_at=coalesce(outbound_started_at,now()) WHERE generation_id=${id} AND lease_token=${lease}`);
+     await this.db.execute(sql`INSERT INTO memory_reviewer_usage_v1(agent_id,day,requests,reserved_tokens,reserved_output) VALUES(${agent},(now() AT TIME ZONE 'UTC')::date,1,${tokens},${output}) ON CONFLICT(agent_id,day) DO UPDATE SET requests=memory_reviewer_usage_v1.requests+1,reserved_tokens=memory_reviewer_usage_v1.reserved_tokens+excluded.reserved_tokens,reserved_output=memory_reviewer_usage_v1.reserved_output+excluded.reserved_output`);
+    });
+    parseReview(JSON.stringify({selected_ids:out.selected_ids}),batch.candidates.map(c=>c.id));
+    await this.db.execute(sql`UPDATE memory_reviewer_batch_v1 SET status='completed',selected_ids=${JSON.stringify(out.selected_ids)}::jsonb,metrics=${JSON.stringify(out)}::jsonb,updated_at=now() WHERE generation_id=${id} AND batch_no=${n} AND status='running'`);
+   }
+   return out;
+  };
+  for(let n=0;n<batches.length;n++){
+   await progress('reviewing',{...base,batch_count:batches.length,batches_completed:n,sent_count:sent});
+   // Candidate-local edits/deletions skip that record, not every unrelated candidate.
+   const batch={...batches[n]!,candidates:[] as ReviewInput['candidates']};
+   const stamps=await recallCandidateStamps(this.db,agent,batches[n]!.candidates.map(c=>c.id));
+   for(const c of batches[n]!.candidates){const live=stamps.get(c.id);if(live&&live.version===c.version&&live.append_epoch===c.appendEpoch)batch.candidates.push(c);}
+   if(!batch.candidates.length)continue;
+   const out=await executeReview(n,batch);
+   sent+=batch.candidates.length;last=out;characters+=out.outputMetrics?.body_characters??0;
+   if(out.outputMetrics?.reasoning_tokens!==undefined&&out.outputMetrics.reasoning_tokens!==null){knownReasoning=true;reasoning+=out.outputMetrics.reasoning_tokens;}
+   if(out.outputMetrics?.visible_output_tokens!==undefined&&out.outputMetrics.visible_output_tokens!==null){knownVisible=true;visible+=out.outputMetrics.visible_output_tokens;}
+   for(const x of out.selected_ids)selected.add(x);
+   if(out.inputTokens!==null){knownInput=true;inputTokens+=out.inputTokens;}if(out.outputTokens!==null){knownOutput=true;outputTokens+=out.outputTokens;}
+   if(out.costAmount!==undefined&&out.costAmount!==null){knownCost=true;cost+=out.costAmount;currency=out.currency??currency;}
+  }
+  let globalReview='not_needed';
+  if(batches.length>1&&selected.size>1){
+   const finalInput={...input,candidates:input.candidates.filter(c=>selected.has(c.id))};
+   if(reviewBatches(finalInput,frozenBudget?.input_tokens??budget.inputTokens).length===1){
+    await progress('final_review',{...base,batch_count:batches.length,batches_completed:batches.length,sent_count:sent});
+    const stamps=await recallCandidateStamps(this.db,agent,finalInput.candidates.map(c=>c.id));
+    finalInput.candidates=finalInput.candidates.filter(c=>{const live=stamps.get(c.id);return live?.version===c.version&&live.append_epoch===c.appendEpoch;});
+    if(finalInput.candidates.length){
+     const out=await executeReview(batches.length,finalInput);selected.clear();for(const id of out.selected_ids)selected.add(id);last=out;
+     if(out.inputTokens!==null){knownInput=true;inputTokens+=out.inputTokens;}if(out.outputTokens!==null){knownOutput=true;outputTokens+=out.outputTokens;}
+     if(out.outputMetrics?.reasoning_tokens!==undefined&&out.outputMetrics.reasoning_tokens!==null){knownReasoning=true;reasoning+=out.outputMetrics.reasoning_tokens;}if(out.outputMetrics?.visible_output_tokens!==undefined&&out.outputMetrics.visible_output_tokens!==null){knownVisible=true;visible+=out.outputMetrics.visible_output_tokens;}characters+=out.outputMetrics?.body_characters??0;
+     if(out.costAmount!==undefined&&out.costAmount!==null){knownCost=true;cost+=out.costAmount;currency=out.currency??currency;}
+     globalReview='completed';
+    }
+   }else globalReview='selected_set_exceeds_reviewer_window';
+  }
+  const selectedBeforeValidation=selected.size;
+  const byId=new Map(scored.candidates.map(c=>[c.id,c]));
+  for(const id of selected){const meta=byId.get(id),live=await recallCandidate(this.db,agent,id);if(!meta||!live||meta.version!==live.version||meta.content_hash!==live.contentHash)selected.delete(id);}
+  const locallyChanged=selectedBeforeValidation-selected.size;
+  // Exact person FK dependency, never guessed from names and never competing for a slot.
+  const dependencyFor=new Map<string,string[]>();
+  for(const id of [...selected]){const m=byId.get(id);if(m?.kind==='social_event'&&m.person_id){const p=await recallCandidate(this.db,agent,m.person_id);if(p?.kind==='social_person'){selected.add(p.id);dependencyFor.set(p.id,[...(dependencyFor.get(p.id)??[]),id]);if(!byId.has(p.id))byId.set(p.id,{id:p.id,kind:p.kind,title:p.title,excerpt:'',version:p.version,append_epoch:p.appendEpoch,content_hash:p.contentHash,section:p.section,person_id:p.personId,bm25_rank:null,vector_rank:null,score:0,features:{E0:0,B0:0,E1:0,B1:0,D:0,N:0,T:0},reasons:[]});}}}
+  evidence.selected_ids=[...selected];evidence.candidates=evidence.selected_ids.map(id=>({...byId.get(id)!,...(dependencyFor.has(id)?{dependency_for:dependencyFor.get(id)}:{})}));
+  await validate();await this.permitted(agent,expected);await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET private_evidence=${JSON.stringify(evidence)}::jsonb WHERE generation_id=${id} AND lease_token=${lease} AND status='running'`);
+  return{...base,reason:selected.size?'selected':'empty',global_review:globalReview,reviewer_selected_count:selectedBeforeValidation,locally_changed_count:locallyChanged,reasoning_tokens:knownReasoning?reasoning:null,visible_output_tokens:knownVisible?visible:null,body_characters:characters,selected_count:selected.size,sent_count:sent,batch_count:batches.length,batches_completed:batches.length,input_tokens:knownInput?inputTokens:null,output_tokens:knownOutput?outputTokens:null,finish_reason:last?.finishReason??null,output_limit:0,output_budget_source:'provider-default',actual_cost:knownCost?cost:null,currency,total_duration_ms:Date.now()-started};
+ }
+ cancel(key:string){this.controllers.get(key)?.abort();}
+ bindController(key:string,c:AbortController){this.controllers.set(key,c);}
+ unbindController(key:string){this.controllers.delete(key);}
 }
-function validUsage(value:number|null){return Number.isSafeInteger(value)&&value!>=0?value:0;}

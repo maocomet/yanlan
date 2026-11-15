@@ -31,7 +31,8 @@ export class MemoryRetrievalService{
   if(!connection||connection.enabled!==1||purpose==='embedding'&&connection.provider!=='openai-compatible')return null;
   if(purpose==='reviewer'&&!['openai-compatible','openrouter','glm','deepseek'].includes(connection.provider))return null;
   let base:string;try{base=normalizeProviderBaseUrl(connection.provider,connection.baseUrl);}catch{return null;}
-  const fingerprint=digest({selection:model.selection,base,provider:connection.provider,key_ref:connection.keyRef,...(purpose==='reviewer'?{key_digest:digest(connection.apiKeyCiphertext??''),model_metadata:{contextLength:selectedModel?.contextLength,supportedParameters:selectedModel?.supportedParameters,inputModalities:selectedModel?.inputModalities,outputModalities:selectedModel?.outputModalities,pricing:selectedModel?.pricing,supportsStreaming:selectedModel?.supportsStreaming,outputCaps:Object.fromEntries(Object.entries((selectedModel?.rawMetadata??{}) as Record<string,unknown>).filter(([k])=>['max_output_tokens','max_completion_tokens','top_provider'].includes(k)))}}:{})});
+  // Stable execution identity, not a pricing/capability reconsent fingerprint.
+  const fingerprint=digest({selection:model.selection,base,provider:connection.provider,key_ref:connection.keyRef});
   return{model,connection,base,fingerprint,verified:model.verified_fingerprint===fingerprint};
  }
  async modelsView(){
@@ -66,40 +67,44 @@ export class MemoryRetrievalService{
  async view(agent:string){
   await this.assertAgent(agent);const c=await this.config(agent),r=await this.resolved();
   const inspector=await this.resolved('inspector');
-  const stats=(await this.db.execute(sql`SELECT state,count(*)::int AS n FROM memory_embedding_index_v2 WHERE agent_id=${agent} GROUP BY state`)).rows;
+  const stats=(await this.db.execute(sql`SELECT state,count(*)::int AS n FROM memory_recall_embedding_v3 WHERE agent_id=${agent} GROUP BY state`)).rows;
   const jobs=(await this.db.execute(sql`SELECT status,count(*)::int AS n FROM memory_embedding_job_v2 WHERE agent_id=${agent} GROUP BY status`)).rows;
   const automatic=(await this.db.execute(sql`SELECT id AS generation_id,created_at,runtime_snapshot->'memory_recall'->'retrieval' AS metrics FROM generation WHERE agent_id=${agent} AND runtime_snapshot->'memory_recall'->'retrieval' IS NOT NULL ORDER BY created_at DESC LIMIT 5`)).rows;
   const recent=(await this.db.execute(sql`SELECT status,metrics,created_at FROM memory_shadow_run_v2 WHERE agent_id=${agent} ORDER BY created_at DESC LIMIT 5`)).rows;
-  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:false,formal_mode:'classic',legacy_mode_retired:true,inspector_runtime_enabled:true,reviewer_runtime_enabled:true};
+  return{config:c,inspector:inspector?{name:inspector.connection.name,model:inspector.model.selection!.model,fingerprint:inspector.fingerprint}:null,model:r?{name:r.connection.name,model:r.model.selection!.model,verified:r.verified,fingerprint:r.fingerprint}:null,vector_available:await this.vectorAvailable(),index:stats,jobs,recent,automatic,active_supported:true,formal_mode:c.mode==='active'?'v1':'classic',legacy_mode_retired:true,inspector_runtime_enabled:true,reviewer_runtime_enabled:true};
  }
  async save(agent:string,input:{version:number;mode:string;consents:Record<string,boolean>;daily_tokens:number;daily_requests:number}){
-  if(!input||!Number.isInteger(input.version)||Object.keys(input).some(k=>!['version','mode','consents','daily_tokens','daily_requests'].includes(k))||input.mode!=='off'||!Number.isInteger(input.daily_tokens)||input.daily_tokens<1000||input.daily_tokens>1000000||!Number.isInteger(input.daily_requests)||input.daily_requests<1||input.daily_requests>1000||!input.consents||typeof input.consents!=='object'||Array.isArray(input.consents)||Object.keys(input.consents).some(k=>!['index','query','inspector'].includes(k))||Object.values(input.consents).some(v=>typeof v!=='boolean'))fail('旧混合模式已退役；正式召回为经典关键词，Embedding 授权独立管理');
+  if(!input||!Number.isInteger(input.version)||input.version<0||!['off','active'].includes(input.mode))fail('召回设置无效');
   await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} AND status='active' FOR UPDATE`);await this.assertAgent(agent,db);const old=await this.config(agent,db);if(old.version!==input.version)conflict();
-   const consents:Record<string,Consent>={};for(const scope of ['index','query','inspector']){const r=await this.resolved(scope==='inspector'?'inspector':'embedding',db);if(input.consents[scope]&&!r)fail('请先选择此范围的功能模型');consents[scope]={allowed:input.consents[scope]===true,fingerprint:r?.fingerprint??null};}
-   await db.execute(sql`INSERT INTO memory_retrieval_config_v2(agent_id,mode,consents,daily_tokens,daily_requests,embedding_enabled) VALUES(${agent},${input.mode},${JSON.stringify(consents)}::jsonb,${input.daily_tokens},${input.daily_requests},true) ON CONFLICT(agent_id) DO UPDATE SET version=memory_retrieval_config_v2.version+1,mode=excluded.mode,embedding_enabled=true,consents=excluded.consents,daily_tokens=excluded.daily_tokens,daily_requests=excluded.daily_requests,updated_at=now()`);
-   if(!consents.index!.allowed)await db.execute(sql`UPDATE memory_embedding_job_v2 SET status='cancelled',lease_token=NULL WHERE agent_id=${agent} AND status IN ('queued','running')`);
-   if(!consents.query!.allowed)await db.execute(sql`UPDATE memory_shadow_run_v2 SET status='skipped',lease_token=NULL,metrics='{"reason":"consent_revoked"}' WHERE agent_id=${agent} AND status IN ('queued','running')`);
+   // Keep old consent/usage values for history and old clients; they no longer gate recall.
+   await db.execute(sql`INSERT INTO memory_retrieval_config_v2(agent_id,mode) VALUES(${agent},${input.mode}) ON CONFLICT(agent_id) DO UPDATE SET version=memory_retrieval_config_v2.version+1,mode=excluded.mode,updated_at=now()`);
   });return this.view(agent);
  }
- async permitted(agent:string,scope:'index'|'query',db:DbClient=this.db){const c=await this.config(agent,db),r=await this.resolved('embedding',db);const s=c.consents[scope];if(c.embedding_enabled!==true||!s?.allowed||!r?.verified||s.fingerprint!==r.fingerprint||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;await this.assertAgent(agent,db);return{c,r};}
- async reindex(agent:string,cursor=''){
-  if(cursor.length>100)fail('分页标识无效');if(!await this.permitted(agent,'index'))fail('请先验证模型并单独允许索引外发');
-  const rows=(await this.db.execute<{id:string}>(sql`SELECT id FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND fixed_slot IS NULL AND NOT(section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND deleted_at IS NULL AND lifecycle_state='active' AND id>${cursor} ORDER BY id LIMIT 21`)).rows;
-  let queued=0;await this.db.transaction(async db=>{for(const m of rows.slice(0,20)){const result=await db.execute(sql`INSERT INTO memory_embedding_job_v2(agent_id,memory_id) VALUES(${agent},${m.id}) ON CONFLICT(agent_id,memory_id) DO UPDATE SET revision=memory_embedding_job_v2.revision+1,status='queued',attempts=0,lease_token=NULL,outbound_started_at=NULL,updated_at=now() WHERE memory_embedding_job_v2.status NOT IN ('running','queued') RETURNING memory_id`);queued+=result.rows.length;}});
-  return{queued,scanned:Math.min(20,rows.length),next_cursor:rows.length>20?rows[19]!.id:null};
+ async permitted(agent:string,_scope:'index'|'query',db:DbClient=this.db){
+  const c=await this.config(agent,db),r=await this.resolved('embedding',db);
+  const shadow=(await db.execute(sql`SELECT 1 FROM memory_reviewer_config_v1 WHERE agent_id=${agent} AND mode='shadow'`)).rows.length>0;
+  if(!r||c.mode!=='active'&&!shadow||(await new ManagedMemoryService(db).settings(agent)).memory!=='managed')return null;
+  await this.assertAgent(agent,db);return{c,r};
  }
- async erase(agent:string){await this.db.transaction(async db=>{if(await this.vectorAvailable())await db.execute(sql`DELETE FROM public.memory_embedding_value_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_index_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_job_v2 WHERE agent_id=${agent}`);});return this.view(agent);}
+ async reindex(agent:string,cursor=''){
+  if(cursor.length>100)fail('分页标识无效');if(!await this.permitted(agent,'index'))fail('请先配置 Embedding 模型并开启新 V1 或影子对照');
+  // Explicit retry of known rejected/unsent requests only. Unknown paid requests
+  // remain for reconciliation; ordinary discovery already includes every missing row.
+  const rows=await this.db.execute(sql`UPDATE memory_recall_embedding_v3 SET state='stale',owner_token=NULL,worker_owner=NULL,updated_at=now() WHERE agent_id=${agent} AND state='failed' AND (outbound_started_at IS NULL OR error_code IN ('embedding_http_400','embedding_http_401','embedding_http_403','embedding_http_404','embedding_http_413','embedding_http_422','embedding_http_429')) RETURNING source_id`);
+  return{queued:rows.rows.length,scanned:rows.rows.length,next_cursor:null};
+ }
+ async erase(agent:string){await this.db.transaction(async db=>{await db.execute(sql`DELETE FROM memory_recall_embedding_v3 WHERE agent_id=${agent}`);if(await this.vectorAvailable())await db.execute(sql`DELETE FROM public.memory_embedding_value_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_index_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_job_v2 WHERE agent_id=${agent}`);});return this.view(agent);}
  async reserve(agent:string,tokens:number,scope:'index'|'query',token=ulid()){
-  return this.db.transaction(async db=>{await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);const p=await this.permitted(agent,scope,db);if(!p)return false;
-   await db.execute(sql`INSERT INTO memory_embedding_usage_v2(agent_id,day) VALUES(${agent},(now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING`);
-   return(await db.execute(sql`UPDATE memory_embedding_usage_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${tokens},inflight_token=${token},inflight_until=now()+interval '30 seconds' WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date AND (inflight_until IS NULL OR inflight_until<now()) AND requests+coalesce((SELECT requests FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<${p.c.daily_requests} AND reserved_tokens+${tokens}+coalesce((SELECT reserved_tokens FROM memory_reviewer_usage_v1 WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date),0)<=${p.c.daily_tokens} RETURNING agent_id`)).rows.length>0;
-  });
+  if(!await this.permitted(agent,scope))return false;
+  // Accounting only: there is no Yanlan daily quota or paid-output reconsent gate.
+  await this.db.execute(sql`INSERT INTO memory_embedding_usage_v2(agent_id,day,requests,reserved_tokens,inflight_token,inflight_until) VALUES(${agent},(now() AT TIME ZONE 'UTC')::date,1,${tokens},${token},NULL) ON CONFLICT(agent_id,day) DO UPDATE SET requests=memory_embedding_usage_v2.requests+1,reserved_tokens=memory_embedding_usage_v2.reserved_tokens+excluded.reserved_tokens,inflight_token=excluded.inflight_token`);
+  return true;
  }
  async request(agent:string,scope:'index'|'query',text:string,signal?:AbortSignal,expected?:{version:number;fingerprint:string},beforeOutbound?:()=>Promise<void>){
   const p=await this.permitted(agent,scope);if(expected&&(p?.c.version!==expected.version||p.r.fingerprint!==expected.fingerprint))throw new EmbeddingError('embedding_config_changed');if(!p||!this.secrets)throw new EmbeddingError('embedding_not_authorized');
   const token=ulid();
-  if(estimateTokens(text)>8192)throw new EmbeddingError('embedding_input_limit');if(!await this.reserve(agent,estimateTokens(text),scope,token))throw new EmbeddingError('embedding_quota_or_consent');
+  if(!await this.reserve(agent,estimateTokens(text),scope,token))throw new EmbeddingError('embedding_quota_or_consent');
   try{
   const latest=await this.permitted(agent,scope);if(!latest||latest.r.fingerprint!==p.r.fingerprint||latest.c.version!==p.c.version)throw new EmbeddingError('embedding_config_changed');
   const key=await new ProviderConnectionSecretService(new ProviderConnectionRepository(this.db),this.secrets).getDecryptedApiKey(p.r.connection);
@@ -109,7 +114,10 @@ export class MemoryRetrievalService{
   await beforeOutbound?.();
   if(signal?.aborted)throw new EmbeddingError('embedding_not_authorized');
   const result=await embed({baseUrl:p.r.base,key,selection:p.r.model.selection!,text,signal},this.fetcher);
-  validateVector(result.vector,p.r.model.verified_dimensions!);
+  validateVector(result.vector,p.r.verified?p.r.model.verified_dimensions??undefined:p.r.model.selection?.dimensions);
+  const current=await this.resolved();if(current?.fingerprint!==p.r.fingerprint)throw new EmbeddingError('embedding_config_changed');
+  const dimension=await this.db.execute<{verified_dimensions:number}>(sql`UPDATE memory_function_model_v2 SET verified_fingerprint=${p.r.fingerprint},verified_dimensions=${result.vector.length},verified_at=now() WHERE purpose='embedding' AND version=${p.r.model.version} AND (verified_fingerprint IS DISTINCT FROM ${p.r.fingerprint} OR verified_dimensions=${result.vector.length}) RETURNING verified_dimensions`);
+  if(!dimension.rows.length)throw new EmbeddingError('embedding_invalid_vector');
   if(result.tokens!==null)await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET actual_tokens=actual_tokens+${result.tokens} WHERE agent_id=${agent} AND day=(now() AT TIME ZONE 'UTC')::date`);
   return{...result,fingerprint:p.r.fingerprint,configVersion:p.c.version};
   }finally{await this.db.execute(sql`UPDATE memory_embedding_usage_v2 SET inflight_token=NULL,inflight_until=NULL WHERE agent_id=${agent} AND inflight_token=${token}`);}

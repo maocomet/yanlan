@@ -450,7 +450,7 @@ export class GenerationCreateService {
     const recallRequest={generationId,includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
-    let memoryRecall=!input.wakeup&&!input.reading&&this.deps.hybridRecall
+    let memoryRecall=this.deps.hybridRecall
       ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
       :await this.deps.memoryRecall?.recall(recallRequest,client);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
@@ -503,7 +503,6 @@ export class GenerationCreateService {
         ?await nativeRecallEntries(client,nativeSession,{agentId:conv.agentId,conversationId:ccPlan?.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId}):[];
       const base=assembled;
       const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,nativeReferences,
-        ...(memoryRecall.retrieval?{recallLimit:4,recallTokenBudget:4000}:{}),
         // Resume/fork does not replay server history. Suppress only from independently verified native evidence.
         ...(nativeContinuation?{eligible:()=>false}:{}),
         fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
@@ -517,7 +516,8 @@ export class GenerationCreateService {
       cc: ccPlan,
     });
 
-    if(!input.wakeup&&!input.reading&&!input.parentGenerationId){
+    if(memoryRecall?.retrieval?.reason==='review_pending')runtimeSnapshot.recall_active={pending:true,historyRounds:assembled.historyRounds?.map(r=>r.map(m=>m.messageId))};
+    {
       const shadow=(await client.execute<{version:number}>(sql`SELECT version FROM memory_reviewer_config_v1 WHERE agent_id=${conv.agentId} AND mode='shadow'`)).rows[0];
       if(shadow)runtimeSnapshot.recall_shadow={protocol:2,config_version:shadow.version};
     }

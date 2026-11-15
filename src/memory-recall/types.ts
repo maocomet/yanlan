@@ -40,7 +40,7 @@ export interface MemoryRecallSnapshot {
   /** Number omitted because an identical version remains in this request's effective history. */
   deduplicatedCount?: number;
   /** Safe bounded observations only; no query text, private bodies, credentials or vector values. */
-  retrieval?: {algorithm:'hybrid-v1';mode:'active';reason:string;keywordCount:number;vectorCount:number;candidateCount:number;elapsedMs:number;estimatedTokens?:number;injectedCount?:number;inputTokens?:number|null};
+  retrieval?: {algorithm:'hybrid-v1'|'recall-v1'|'classic_keyword';mode:'active';reason:string;keywordCount:number;vectorCount:number;candidateCount:number;elapsedMs:number;estimatedTokens?:number;injectedCount?:number;inputTokens?:number|null};
   schemaVersion: 1;
   initializationGenerationId?: string;
   initializedThisGeneration?: boolean;

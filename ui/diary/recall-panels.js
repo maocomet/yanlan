@@ -62,7 +62,7 @@
   function memoryContent(root,view,s){
     root.replaceChildren();
     const memory=view.memory;
-    const messages={disabled:'该轮未启用记忆',empty:'该轮没有新增召回',truncated:'本轮召回已截断',unavailable:'该轮快照不可用',incompatible:'历史快照暂不兼容'};
+    const messages={loading:'正在检索与审核…',disabled:'该轮未启用记忆',empty:'该轮没有新增召回',truncated:'本轮召回已截断',unavailable:'该轮快照不可用',incompatible:'历史快照暂不兼容'};
     function row(parent,item,side){
       const line=element(item.viewable?'button':'div');line.className='recall-item';
       if(item.viewable){line.type='button';line.onclick=()=>void detail(item,side,s);}
@@ -74,14 +74,14 @@
     const grid=element('div');grid.className=view.shadow?'recall-compare':'recall-single';root.append(grid);
     const actual=element('section');actual.setAttribute('aria-label','实际召回');actual.append(element('h4',view.shadow?'实际召回':'本轮正式召回'));grid.append(actual);
     // Label comes from this Generation's frozen algorithm, never the current setting.
-    if(view.actual_algorithm)actual.append(element('small',({classic_keyword:'经典关键词','hybrid-v1':'历史混合召回'}[view.actual_algorithm]||view.actual_algorithm)));
+    if(view.actual_algorithm)actual.append(element('small',({classic_keyword:'经典关键词','recall-v1':'新召回 V1','hybrid-v1':'历史混合召回'}[view.actual_algorithm]||view.actual_algorithm)));
     const items=memory.items.filter(i=>i.policy==='RECALL');for(const item of items)row(actual,item,'actual');
     if(!items.length)actual.append(element('p',messages[memory.status]||'该轮没有新增召回'));
     if(!view.shadow)return;
     const shadow=element('section');shadow.setAttribute('aria-label','测试召回');shadow.append(element('h4','测试召回'),element('small','新 V1 · 影子'));grid.append(shadow);
     const test=view.shadow,reason=test.reason||test.status;
     shadow.append(element('p',shadowLabels[reason]||({failed:'审核失败',skipped:'已跳过',uncertain:'执行状态未知',completed:'测试已完成'}[test.status])||'本轮测试不可用'));
-    if(test.vector_status&&test.vector_status!=='complete')shadow.append(element('small','向量证据不完整'));
+    if(test.vector_status&&!['complete','available'].includes(test.vector_status))shadow.append(element('small','向量证据不完整'));
     for(const item of test.selected)row(shadow,item,'shadow');
   }
   async function detail(item,side,s){
@@ -112,7 +112,7 @@
       if(cache.size>=20)cache.delete(cache.keys().next().value);cache.set(key(s),result);
       if(!article.isConnected){refresh();return;}
       parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result,s);root._cached=result;
-      if(['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
+      if(result.memory?.status==='loading'||['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
     }catch{
       if(ticket!==epoch||!article.isConnected||controller.signal.aborted)return;
       root.replaceChildren(element('p',navigator.onLine?'回忆读取失败，请重试':'网络已断开，暂时无法读取这轮回忆'));

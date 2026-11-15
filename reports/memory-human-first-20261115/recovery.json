@@ -1,0 +1,28 @@
+{
+  "synthetic_only": true,
+  "migrations_twice": true,
+  "pg_dump_restore": true,
+  "table_hashes_match": true,
+  "upgrade_rollback_upgrade": [
+    {
+      "phase": "upgrade",
+      "completed": true,
+      "epoch_preserved": true,
+      "version_preserved": true
+    },
+    {
+      "phase": "rollback",
+      "completed": true,
+      "epoch_preserved": true,
+      "version_preserved": true
+    },
+    {
+      "phase": "upgrade-again",
+      "completed": true,
+      "epoch_preserved": true,
+      "version_preserved": true
+    }
+  ],
+  "no_paid_calls": true,
+  "table_count": 97
+}

@@ -107,6 +107,6 @@ export interface FutureReviewerInput {
   currentQuery: string;
   auxiliaryContext?: string;
   candidates: { id: string; title: string; kind: Candidate['kind']; summary: string; occurredAt?: string }[];
-  // <=12 authorized candidates; summaries 120–200 Unicode chars, independent outbound consent.
+  // All relevant authorized candidates, batched against the selected model window.
 }
-export type FutureReviewerOutput = string[]; // [] or <=4 distinct, unchanged candidate IDs; otherwise fail closed.
+export type FutureReviewerOutput = string[]; // [] or distinct unchanged offered IDs; no invented IDs or local count quota.

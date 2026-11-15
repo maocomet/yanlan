@@ -24,6 +24,7 @@ export async function createCompatibleRuntime(
   const apiKey = await resolveKey(snapshot.key_ref);
   return new OpenRouterRuntime({
     apiKey,
+    ...((snapshot as OpenRouterSnapshotInput & {request_purpose?:string}).request_purpose==='recall-reviewer-shadow'?{connectTimeoutMs:0}:{}),
     retry,
     baseUrl,
     model: snapshot.model,

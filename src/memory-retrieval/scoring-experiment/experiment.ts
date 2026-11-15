@@ -16,9 +16,8 @@ export function runRecallScoringExperiment(input: ExperimentInput): ShadowOutcom
   if (input.recallScoringExperiment?.enabled !== true) return { status: 'disabled' };
   if (input.scope.sourceKey !== input.scope.currentSourceKey || input.query.sourceKey !== input.scope.sourceKey) return { status: 'failed', errorCode: 'shadow_source_changed' };
   const start = performance.now();
-  // Offline resource guard: fail shadow, never silently truncate the candidate corpus.
-  if (input.corpus.reduce((n, c) => n + c.body.length + c.deliveryContent.length + c.title.length + c.keywords.join('').length + 512, 0) > 16_000_000
-    || input.query.current.length > 8000 || (input.query.auxiliary?.length ?? 0) > 1600) return { status: 'failed', errorCode: 'shadow_capacity' };
+  // Offline reference implementation only; production streams bodies through SQL.
+  if (input.query.current.length > 8000 || (input.query.auxiliary?.length ?? 0) > 1600) return { status: 'failed', errorCode: 'shadow_capacity' };
   try {
     const rejected: ExperimentResult['rejected'] = [], allowed: Candidate[] = [], ids = new Set<string>();
     for (const c of input.corpus) {
@@ -54,7 +53,7 @@ export function runRecallScoringExperiment(input: ExperimentInput): ShadowOutcom
         const c = pool.find(c => c.id === h.id);
         if (!c || seen.has(h.id) || !sameStamp(c, h.stamp) || !Number.isFinite(h.distance) || h.distance < 0 || h.distance > .35) return false;
         seen.add(h.id); return true;
-      }).slice(0, 20);
+      });
     };
     const currentVector = vectorList('current'), auxiliaryVector = vectorList('auxiliary');
     const entityOwners = new Map<string, Set<string>>();
@@ -70,10 +69,10 @@ export function runRecallScoringExperiment(input: ExperimentInput): ShadowOutcom
     const cleanLegacy = (list: string[]) => [...new Set(list)].filter(id => pool.some(c => c.id === id)).slice(0, 20);
     return { status: 'completed', result: { mode: 'offline_shadow',
       legacyRRF: fuse(cleanLegacy(input.legacy.keywordIds), cleanLegacy(input.legacy.vectorIds), 12),
-      bm25RRF: fuse(bm25.map(h => h.id), currentVector.map(h => h.id), 12),
-      customV1: scored.slice(0, 12).map(c => c.id), scored, rejected, bm25,
+      bm25RRF: fuse(bm25.slice(0,20).map(h => h.id), currentVector.slice(0,20).map(h => h.id), 12),
+      customV1: scored.map(c => c.id), scored, rejected, bm25,
       socialLegacyIds: [...new Set([...input.legacy.keywordIds, ...input.legacy.vectorIds])].filter(id => input.corpus.some(c => c.id === id && c.kind !== 'managed_memory' && gateCandidate(c, input.scope).every(reason => reason === 'social_legacy_only'))),
-      reviewExcerpts: scored.slice(0,12).map(c=>({id:c.id,excerpt:Array.from(remaining.get(c.id)!).slice(0,160).join('')})),
+      reviewExcerpts: scored.map(c=>({id:c.id,excerpt:Array.from(remaining.get(c.id)!).slice(0,160).join('')})),
       elapsedMs: performance.now() - start, missingCurrentVector: currentVector.length === 0 } };
   } catch {
     // Never export arbitrary exception messages (may contain private text).

@@ -21,7 +21,7 @@ export class ChineseBM25 {
     });
     this.avgdl = this.docs.reduce((sum, d) => sum + d.length, 0) / (this.docs.length || 1) || 1;
   }
-  search(query: string, limit = 20): { id: string; score: number }[] {
+  search(query: string, limit = Number.POSITIVE_INFINITY): { id: string; score: number }[] {
     const terms = [...new Set(this.tokenize(query))];
     const { k1, b } = this.params, n = this.docs.length;
     return this.docs.map(d => ({ id: d.id, score: terms.reduce((sum, term) => {
@@ -29,7 +29,7 @@ export class ChineseBM25 {
       const df = this.df.get(term) ?? 0;
       const idf = Math.log(1 + (n - df + .5) / (df + .5));
       return sum + idf * f * (k1 + 1) / (f + k1 * (1 - b + b * d.length / this.avgdl));
-    }, 0) })).filter(d => d.score > 0).sort((a, b) => b.score - a.score || compareIds(a.id, b.id)).slice(0, Math.max(0, Math.min(20, Math.floor(limit))));
+    }, 0) })).filter(d => d.score > 0).sort((a, b) => b.score - a.score || compareIds(a.id, b.id)).slice(0, Math.max(0, Math.floor(limit)));
   }
 }
 export const compareIds = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
