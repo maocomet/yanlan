@@ -134,14 +134,19 @@ it('an unknown outbound batch is retained as uncertain, never paid again after r
 });
 it('migration inherits only the existing full-DML application role, not PUBLIC or read-only roles',async()=>{
  const migration=readFileSync('drizzle/0044_recall_human_first.sql','utf8').split('--> statement-breakpoint').find(x=>x.includes('DECLARE role_name'))!;
- await t.pool.query('BEGIN');try{
-  await t.pool.query('CREATE ROLE fictional_human_app NOLOGIN;CREATE ROLE fictional_human_reader NOLOGIN');
-  await t.pool.query('GRANT USAGE ON SCHEMA public TO fictional_human_app,fictional_human_reader;GRANT SELECT,INSERT,UPDATE,DELETE ON memory_reviewer_run_v1 TO fictional_human_app;GRANT SELECT ON memory_reviewer_run_v1 TO fictional_human_reader');
-  await t.pool.query(migration);
+ const client=await t.pool.connect();await client.query('BEGIN');try{
+  await client.query('CREATE ROLE fictional_human_app NOLOGIN;CREATE ROLE fictional_human_reader NOLOGIN');
+  await client.query('GRANT USAGE ON SCHEMA public TO fictional_human_app,fictional_human_reader;GRANT SELECT,INSERT,UPDATE,DELETE ON memory_reviewer_run_v1 TO fictional_human_app;GRANT SELECT ON memory_reviewer_run_v1 TO fictional_human_reader');
+  await client.query(migration);
   for(const table of ['memory_reviewer_batch_v1','memory_reviewer_candidate_v1','memory_recall_embedding_v3']){
-   for(const privilege of ['SELECT','INSERT','UPDATE','DELETE'])expect((await t.pool.query('SELECT has_table_privilege($1,$2,$3) ok',['fictional_human_app',table,privilege])).rows[0].ok).toBe(true);
-   expect((await t.pool.query("SELECT has_table_privilege('fictional_human_reader',$1,'SELECT') ok",[table])).rows[0].ok).toBe(false);
+   for(const privilege of ['SELECT','INSERT','UPDATE','DELETE'])expect((await client.query('SELECT has_table_privilege($1,$2,$3) ok',['fictional_human_app',table,privilege])).rows[0].ok).toBe(true);
+   expect((await client.query("SELECT has_table_privilege('fictional_human_reader',$1,'SELECT') ok",[table])).rows[0].ok).toBe(false);
   }
-  await t.pool.query('SET LOCAL ROLE fictional_human_app');await t.pool.query('CREATE TEMP TABLE fictional_human_acl_probe(id integer) ON COMMIT DROP');
- }finally{await t.pool.query('ROLLBACK');}
+  await client.query('SET LOCAL ROLE fictional_human_app');await client.query('CREATE TEMP TABLE fictional_human_acl_probe(id integer) ON COMMIT DROP');
+ }finally{await client.query('ROLLBACK');client.release();}
+});
+it('multi-batch selections receive a global review when their summaries fit the real model window',async()=>{
+ await seed(50);await enable();const {g}=await generation();let count=0;
+ const service=new RecallReviewerService(r,async(input,_signal,before)=>{count++;await before(1000,512);return{selected_ids:[input.candidates[0]!.id],status:'selected',durationMs:1,inputTokens:1000,outputTokens:20,finishReason:'stop',estimatedInput:1000,outputLimit:0};});
+ await new RecallReviewerWorker(service).tick();const run=(await t.pool.query('SELECT metrics,status FROM memory_reviewer_run_v1 WHERE generation_id=$1',[g.id])).rows[0];expect(run.status).toBe('completed');expect(run.metrics.global_review).toBe('completed');expect(count).toBe(run.metrics.batch_count+1);expect(run.metrics.sent_count).toBe(50);expect(run.metrics.selected_count).toBe(1);
 });

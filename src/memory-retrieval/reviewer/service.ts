@@ -92,13 +92,7 @@ export class RecallReviewerService {
   if(!frozenBudget)await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET reviewer_budget=${JSON.stringify({fingerprint:allowed.r.fingerprint,input_tokens:budget.inputTokens})}::jsonb WHERE generation_id=${id} AND lease_token=${lease}`);
   const batches=reviewBatches(input,frozenBudget?.input_tokens??budget.inputTokens),selected=new Set<string>();
   let sent=0,inputTokens=0,outputTokens=0,knownInput=false,knownOutput=false,cost=0,knownCost=false,currency:string|null=null,last:ReviewResult|undefined,reasoning=0,visible=0,knownReasoning=false,knownVisible=false,characters=0;
-  for(let n=0;n<batches.length;n++){
-   await progress('reviewing',{...base,batch_count:batches.length,batches_completed:n,sent_count:sent});
-   // Candidate-local edits/deletions skip that record, not every unrelated candidate.
-   const batch={...batches[n]!,candidates:[] as ReviewInput['candidates']};
-   const stamps=await recallCandidateStamps(this.db,agent,batches[n]!.candidates.map(c=>c.id));
-   for(const c of batches[n]!.candidates){const live=stamps.get(c.id);if(live&&live.version===c.version&&live.append_epoch===c.appendEpoch)batch.candidates.push(c);}
-   if(!batch.candidates.length)continue;
+  const executeReview=async(n:number,batch:ReviewInput)=>{
    const inputHash=digest(batch),old=(await this.db.execute<{status:string;input_hash:string;selected_ids:string[];metrics:ReviewResult}>(sql`SELECT status,input_hash,selected_ids,metrics FROM memory_reviewer_batch_v1 WHERE generation_id=${id} AND batch_no=${n}`)).rows[0];
    let out:ReviewResult;
    if(old?.status==='completed'){out={...old.metrics,selected_ids:old.selected_ids.filter(id=>batch.candidates.some(c=>c.id===id))};}
@@ -115,6 +109,16 @@ export class RecallReviewerService {
     parseReview(JSON.stringify({selected_ids:out.selected_ids}),batch.candidates.map(c=>c.id));
     await this.db.execute(sql`UPDATE memory_reviewer_batch_v1 SET status='completed',selected_ids=${JSON.stringify(out.selected_ids)}::jsonb,metrics=${JSON.stringify(out)}::jsonb,updated_at=now() WHERE generation_id=${id} AND batch_no=${n} AND status='running'`);
    }
+   return out;
+  };
+  for(let n=0;n<batches.length;n++){
+   await progress('reviewing',{...base,batch_count:batches.length,batches_completed:n,sent_count:sent});
+   // Candidate-local edits/deletions skip that record, not every unrelated candidate.
+   const batch={...batches[n]!,candidates:[] as ReviewInput['candidates']};
+   const stamps=await recallCandidateStamps(this.db,agent,batches[n]!.candidates.map(c=>c.id));
+   for(const c of batches[n]!.candidates){const live=stamps.get(c.id);if(live&&live.version===c.version&&live.append_epoch===c.appendEpoch)batch.candidates.push(c);}
+   if(!batch.candidates.length)continue;
+   const out=await executeReview(n,batch);
    sent+=batch.candidates.length;last=out;characters+=out.outputMetrics?.body_characters??0;
    if(out.outputMetrics?.reasoning_tokens!==undefined&&out.outputMetrics.reasoning_tokens!==null){knownReasoning=true;reasoning+=out.outputMetrics.reasoning_tokens;}
    if(out.outputMetrics?.visible_output_tokens!==undefined&&out.outputMetrics.visible_output_tokens!==null){knownVisible=true;visible+=out.outputMetrics.visible_output_tokens;}
@@ -122,14 +126,32 @@ export class RecallReviewerService {
    if(out.inputTokens!==null){knownInput=true;inputTokens+=out.inputTokens;}if(out.outputTokens!==null){knownOutput=true;outputTokens+=out.outputTokens;}
    if(out.costAmount!==undefined&&out.costAmount!==null){knownCost=true;cost+=out.costAmount;currency=out.currency??currency;}
   }
+  let globalReview='not_needed';
+  if(batches.length>1&&selected.size>1){
+   const finalInput={...input,candidates:input.candidates.filter(c=>selected.has(c.id))};
+   if(reviewBatches(finalInput,frozenBudget?.input_tokens??budget.inputTokens).length===1){
+    await progress('final_review',{...base,batch_count:batches.length,batches_completed:batches.length,sent_count:sent});
+    const stamps=await recallCandidateStamps(this.db,agent,finalInput.candidates.map(c=>c.id));
+    finalInput.candidates=finalInput.candidates.filter(c=>{const live=stamps.get(c.id);return live?.version===c.version&&live.append_epoch===c.appendEpoch;});
+    if(finalInput.candidates.length){
+     const out=await executeReview(batches.length,finalInput);selected.clear();for(const id of out.selected_ids)selected.add(id);last=out;
+     if(out.inputTokens!==null){knownInput=true;inputTokens+=out.inputTokens;}if(out.outputTokens!==null){knownOutput=true;outputTokens+=out.outputTokens;}
+     if(out.outputMetrics?.reasoning_tokens!==undefined&&out.outputMetrics.reasoning_tokens!==null){knownReasoning=true;reasoning+=out.outputMetrics.reasoning_tokens;}if(out.outputMetrics?.visible_output_tokens!==undefined&&out.outputMetrics.visible_output_tokens!==null){knownVisible=true;visible+=out.outputMetrics.visible_output_tokens;}characters+=out.outputMetrics?.body_characters??0;
+     if(out.costAmount!==undefined&&out.costAmount!==null){knownCost=true;cost+=out.costAmount;currency=out.currency??currency;}
+     globalReview='completed';
+    }
+   }else globalReview='selected_set_exceeds_reviewer_window';
+  }
+  const selectedBeforeValidation=selected.size;
   const byId=new Map(scored.candidates.map(c=>[c.id,c]));
   for(const id of selected){const meta=byId.get(id),live=await recallCandidate(this.db,agent,id);if(!meta||!live||meta.version!==live.version||meta.content_hash!==live.contentHash)selected.delete(id);}
+  const locallyChanged=selectedBeforeValidation-selected.size;
   // Exact person FK dependency, never guessed from names and never competing for a slot.
   const dependencyFor=new Map<string,string[]>();
   for(const id of [...selected]){const m=byId.get(id);if(m?.kind==='social_event'&&m.person_id){const p=await recallCandidate(this.db,agent,m.person_id);if(p?.kind==='social_person'){selected.add(p.id);dependencyFor.set(p.id,[...(dependencyFor.get(p.id)??[]),id]);if(!byId.has(p.id))byId.set(p.id,{id:p.id,kind:p.kind,title:p.title,excerpt:'',version:p.version,append_epoch:p.appendEpoch,content_hash:p.contentHash,section:p.section,person_id:p.personId,bm25_rank:null,vector_rank:null,score:0,features:{E0:0,B0:0,E1:0,B1:0,D:0,N:0,T:0},reasons:[]});}}}
   evidence.selected_ids=[...selected];evidence.candidates=evidence.selected_ids.map(id=>({...byId.get(id)!,...(dependencyFor.has(id)?{dependency_for:dependencyFor.get(id)}:{})}));
   await validate();await this.permitted(agent,expected);await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET private_evidence=${JSON.stringify(evidence)}::jsonb WHERE generation_id=${id} AND lease_token=${lease} AND status='running'`);
-  return{...base,reason:selected.size?'selected':'empty',reasoning_tokens:knownReasoning?reasoning:null,visible_output_tokens:knownVisible?visible:null,body_characters:characters,selected_count:selected.size,sent_count:sent,batch_count:batches.length,batches_completed:batches.length,input_tokens:knownInput?inputTokens:null,output_tokens:knownOutput?outputTokens:null,finish_reason:last?.finishReason??null,output_limit:0,output_budget_source:'provider-default',actual_cost:knownCost?cost:null,currency,total_duration_ms:Date.now()-started};
+  return{...base,reason:selected.size?'selected':'empty',global_review:globalReview,reviewer_selected_count:selectedBeforeValidation,locally_changed_count:locallyChanged,reasoning_tokens:knownReasoning?reasoning:null,visible_output_tokens:knownVisible?visible:null,body_characters:characters,selected_count:selected.size,sent_count:sent,batch_count:batches.length,batches_completed:batches.length,input_tokens:knownInput?inputTokens:null,output_tokens:knownOutput?outputTokens:null,finish_reason:last?.finishReason??null,output_limit:0,output_budget_source:'provider-default',actual_cost:knownCost?cost:null,currency,total_duration_ms:Date.now()-started};
  }
  cancel(key:string){this.controllers.get(key)?.abort();}
  bindController(key:string,c:AbortController){this.controllers.set(key,c);}

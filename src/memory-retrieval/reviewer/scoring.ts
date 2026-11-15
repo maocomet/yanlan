@@ -45,6 +45,7 @@ export async function scorePagedCorpus(db:Database,agent:string,scope:Scope,quer
     }
     const meta={id:c.id,kind:c.kind,title:Array.from(c.title).slice(0,64).join(''),excerpt:Array.from(remaining.content).slice(0,160).join(''),version:c.version,append_epoch:c.appendEpoch,content_hash:c.contentHash,section:c.section,person_id:c.personId,event_id:c.eventId,occurred_at:c.occurredAt,entities:c.entities};
     insert.push({id:c.id,dl,tf,meta});
+    await new Promise<void>(resolve=>setImmediate(resolve));
    }
    if(insert.length)await tx.execute(sql`INSERT INTO recall_bm25_work SELECT id,dl,tf,meta FROM jsonb_to_recordset(${JSON.stringify(insert)}::jsonb) AS x(id text,dl integer,tf jsonb,meta jsonb)`);
   }

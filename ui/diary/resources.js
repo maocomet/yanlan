@@ -488,11 +488,11 @@
     const refresh=document.createElement('button');refresh.type='button';refresh.className='quiet';refresh.textContent='刷新';details.append(refresh);
     const recent=document.createElement('div');recent.className='memory-reviewer-recent';details.append(recent);
     root.replaceChildren(form);
-    const labels={queued:'排队中',running:'检索中',completed:'已完成',failed:'未完成',uncertain:'执行结果待核对，未重复调用',skipped:'已跳过',selected:'审核完成',empty:'审核完成 · 零条',no_candidates:'没有相关候选',reviewer_model_unconfigured:'审核模型未配置',reviewer_model_unavailable:'审核连接不可用',embedding_model_unconfigured:'Embedding 模型未配置',reviewer_source_changed:'本轮输入或周期已变化',reviewer_output_exhausted:'上游输出已耗尽',reviewer_cancelled:'已取消',reviewer_context_limit:'审核模型窗口不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_ids:'审核返回了未提供的编号',reviewer_rate_limit:'提供商限流',reviewer_stream_interrupted:'审核连接中断',execution_uncertain_no_retry:'执行结果待核对，未重复调用'};
+    const labels={model_unconfigured:'审核模型未配置',model_unavailable:'审核连接不可用',queued:'排队中',running:'检索中',completed:'已完成',failed:'未完成',uncertain:'执行结果待核对，未重复调用',skipped:'已跳过',selected:'审核完成',empty:'审核完成 · 零条',no_candidates:'没有相关候选',reviewer_model_unconfigured:'审核模型未配置',reviewer_model_unavailable:'审核连接不可用',embedding_model_unconfigured:'Embedding 模型未配置',reviewer_source_changed:'本轮输入或周期已变化',reviewer_output_exhausted:'上游输出已耗尽',reviewer_cancelled:'已取消',reviewer_context_limit:'审核模型窗口不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_ids:'审核返回了未提供的编号',reviewer_rate_limit:'提供商限流',reviewer_stream_interrupted:'审核连接中断',execution_uncertain_no_retry:'执行结果待核对，未重复调用'};
     const label=value=>labels[value]||value;
     function paint(){
       mode.value=data.formal_mode||'classic';toggle.checked=data.config.mode==='shadow';
-      note.textContent=label(data.state==='ready'?'审核就绪':data.state==='off'?'':data.state)+(data.embedding_state==='model_unconfigured'?' · Embedding 未配置':'');
+      note.textContent=label(data.state==='ready'?'审核就绪':data.state==='off'?'':data.state)+(data.state!=='off'&&data.embedding_state==='model_unconfigured'?' · Embedding 未配置':'');
       recent.replaceChildren();
       if(!data.recent.length){const empty=document.createElement('p');empty.className='fineprint';empty.textContent='还没有记录';recent.append(empty);}
       for(const r of data.recent){
@@ -514,11 +514,11 @@
         }
         recent.append(item);
       }
-      if(data.next_cursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早记录';recent.append(more);more.onclick=async()=>{if(busy)return;busy=true;more.disabled=true;const draft=mode.value,comparison=toggle.checked;try{const older=await host.api(path+'?before='+enc(data.next_cursor));data={...data,recent:[...data.recent,...older.recent],next_cursor:older.next_cursor};if(root.isConnected){paint();mode.value=draft;toggle.checked=comparison;window.YanlanPencilSwitch?.sync(toggle);}}catch(e){note.textContent=e.message;}finally{busy=false;more.disabled=false;}};}
+      if(data.next_cursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早记录';recent.append(more);more.onclick=async()=>{if(busy)return;busy=true;more.disabled=true;try{const older=await host.api(path+'?before='+enc(data.next_cursor));data={...data,recent:[...data.recent,...older.recent],next_cursor:older.next_cursor};if(root.isConnected){const draft=mode.value,comparison=toggle.checked;paint();mode.value=draft;toggle.checked=comparison;window.YanlanPencilSwitch?.sync(toggle);}}catch(e){note.textContent=e.message;}finally{busy=false;more.disabled=false;}};}
       window.YanlanPencilSwitch?.enhance(form);window.YanlanPencilSwitch?.sync(toggle);
     }
     form.addEventListener('change',()=>{note.textContent='尚未保存';});
-    async function action(save){if(busy)return;busy=true;const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);try{data=save?await host.api(path,{method:'PUT',body:{version:data.config.version,mode:toggle.checked?'shadow':'off',formal_mode:mode.value,retrieval_version:data.retrieval_version}}):await host.api(path);if(root.isConnected){paint();if(save)note.textContent='已保存';}}catch(e){note.textContent=e.message;}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
+    async function action(save){if(busy)return;busy=true;const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);try{data=save?await host.api(path,{method:'PUT',body:{version:data.config.version,mode:toggle.checked?'shadow':'off',formal_mode:mode.value,retrieval_version:data.retrieval_version}}):await host.api(path);if(root.isConnected){paint();if(save)note.textContent=data.state==='off'||data.state==='ready'&&data.embedding_state!=='model_unconfigured'?'已保存':note.textContent+' · 已保存';}}catch(e){note.textContent=e.message;}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
     form.onsubmit=e=>{e.preventDefault();void action(true);};refresh.onclick=()=>void action(false);paint();
   }
   window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels, memoryModels, memorySettings };
