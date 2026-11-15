@@ -89,9 +89,10 @@ export class MemoryRetrievalService{
  }
  async reindex(agent:string,cursor=''){
   if(cursor.length>100)fail('分页标识无效');if(!await this.permitted(agent,'index'))fail('请先配置 Embedding 模型并开启新 V1 或影子对照');
-  const rows=(await this.db.execute<{id:string}>(sql`SELECT id FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND fixed_slot IS NULL AND NOT(section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND deleted_at IS NULL AND lifecycle_state='active' AND id>${cursor} ORDER BY id LIMIT 21`)).rows;
-  let queued=0;await this.db.transaction(async db=>{for(const m of rows.slice(0,20)){const result=await db.execute(sql`INSERT INTO memory_embedding_job_v2(agent_id,memory_id) VALUES(${agent},${m.id}) ON CONFLICT(agent_id,memory_id) DO UPDATE SET revision=memory_embedding_job_v2.revision+1,status='queued',attempts=0,lease_token=NULL,outbound_started_at=NULL,updated_at=now() WHERE memory_embedding_job_v2.status NOT IN ('running','queued') RETURNING memory_id`);queued+=result.rows.length;}});
-  return{queued,scanned:Math.min(20,rows.length),next_cursor:rows.length>20?rows[19]!.id:null};
+  // Explicit retry of known rejected/unsent requests only. Unknown paid requests
+  // remain for reconciliation; ordinary discovery already includes every missing row.
+  const rows=await this.db.execute(sql`UPDATE memory_recall_embedding_v3 SET state='stale',owner_token=NULL,worker_owner=NULL,updated_at=now() WHERE agent_id=${agent} AND state='failed' AND (outbound_started_at IS NULL OR error_code IN ('embedding_http_400','embedding_http_401','embedding_http_403','embedding_http_404','embedding_http_413','embedding_http_422','embedding_http_429')) RETURNING source_id`);
+  return{queued:rows.rows.length,scanned:rows.rows.length,next_cursor:null};
  }
  async erase(agent:string){await this.db.transaction(async db=>{await db.execute(sql`DELETE FROM memory_recall_embedding_v3 WHERE agent_id=${agent}`);if(await this.vectorAvailable())await db.execute(sql`DELETE FROM public.memory_embedding_value_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_index_v2 WHERE agent_id=${agent}`);await db.execute(sql`DELETE FROM memory_embedding_job_v2 WHERE agent_id=${agent}`);});return this.view(agent);}
  async reserve(agent:string,tokens:number,scope:'index'|'query',token=ulid()){

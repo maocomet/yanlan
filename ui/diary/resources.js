@@ -494,6 +494,7 @@
       mode.value=data.formal_mode||'classic';toggle.checked=data.config.mode==='shadow';
       note.textContent=label(data.state==='ready'?'审核就绪':data.state==='off'?'':data.state)+(data.state!=='off'&&data.embedding_state==='model_unconfigured'?' · Embedding 未配置':'');
       recent.replaceChildren();
+      if(data.index?.some(x=>x.state==='failed'&&x.n)){const retry=document.createElement('button');retry.type='button';retry.className='quiet';retry.textContent='重试失败索引';retry.onclick=async()=>{retry.disabled=true;try{const result=await host.api('/agents/'+enc(pid)+'/memory-retrieval/reindex',{method:'POST',body:{}});note.textContent=result.queued?'已安排重试':'没有可安全重试的请求；结果不明的调用已保留';}catch(e){note.textContent=e.message;}finally{retry.disabled=false;}};recent.append(retry);}
       if(!data.recent.length){const empty=document.createElement('p');empty.className='fineprint';empty.textContent='还没有记录';recent.append(empty);}
       for(const r of data.recent){
         const item=document.createElement('details');item.className='paper-fold memory-run-item';
@@ -518,7 +519,7 @@
       window.YanlanPencilSwitch?.enhance(form);window.YanlanPencilSwitch?.sync(toggle);
     }
     form.addEventListener('change',()=>{note.textContent='尚未保存';});
-    async function action(save){if(busy)return;busy=true;const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);try{data=save?await host.api(path,{method:'PUT',body:{version:data.config.version,mode:toggle.checked?'shadow':'off',formal_mode:mode.value,retrieval_version:data.retrieval_version}}):await host.api(path);if(root.isConnected){paint();if(save)note.textContent=data.state==='off'||data.state==='ready'&&data.embedding_state!=='model_unconfigured'?'已保存':note.textContent+' · 已保存';}}catch(e){note.textContent=e.message;}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
+    async function action(save){if(busy)return;busy=true;const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent=save?'保存中…':'读取中…';try{data=save?await host.api(path,{method:'PUT',body:{version:data.config.version,mode:toggle.checked?'shadow':'off',formal_mode:mode.value,retrieval_version:data.retrieval_version}}):await host.api(path);if(root.isConnected){paint();if(save)note.textContent=data.state==='off'||data.state==='ready'&&data.embedding_state!=='model_unconfigured'?'已保存':note.textContent+' · 已保存';}}catch(e){note.textContent=e.message;}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
     form.onsubmit=e=>{e.preventDefault();void action(true);};refresh.onclick=()=>void action(false);paint();
   }
   window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels, memoryModels, memorySettings };

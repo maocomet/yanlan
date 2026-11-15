@@ -46,12 +46,12 @@ export async function recallCandidate(db:DbClient,agent:string,id:string):Promis
 }
 export function frozenCandidate(c:RecallCandidate):FrozenMemoryItem{return{id:c.id,title:c.title,policy:'RECALL',content:c.deliveryContent,contentHash:digest(c.deliveryContent),memoryVersion:c.version,projectionHash:c.contentHash,appendEpoch:c.appendEpoch,section:c.section,personId:c.personId,eventId:c.eventId,truncated:false};}
 /** Cheap index work discovery: never reloads every already indexed body each poll. */
-export async function recallCandidatesToIndex(db:DbClient,agent:string,fingerprint:string){
+export async function recallCandidatesToIndex(db:DbClient,agent:string,fingerprint:string,after=''){
  return(await db.execute<{id:string}>(sql`WITH sources AS(
   SELECT id,version FROM managed_memory WHERE agent_id=${agent} AND read_policy='RECALL' AND fixed_slot IS NULL AND NOT(section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb) AND deleted_at IS NULL AND lifecycle_state='active'
   UNION ALL SELECT id,version FROM social_person_v03 WHERE agent_id=${agent} AND deleted_at IS NULL AND coalesce(data->>'read_policy','RECALL')='RECALL'
   UNION ALL SELECT e.id,e.version FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${agent} AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND coalesce(p.data->>'read_policy','RECALL')='RECALL'
- ) SELECT s.id FROM sources s LEFT JOIN memory_recall_embedding_v3 i ON i.agent_id=${agent} AND i.source_id=s.id WHERE i.source_id IS NULL OR i.version<>s.version OR i.fingerprint<>${fingerprint} OR i.state='stale' ORDER BY s.id LIMIT 128`)).rows.map(r=>r.id);
+ ) SELECT s.id FROM sources s LEFT JOIN memory_recall_embedding_v3 i ON i.agent_id=${agent} AND i.source_id=s.id WHERE s.id>${after} AND (i.source_id IS NULL OR i.version<>s.version OR i.fingerprint<>${fingerprint} OR i.state='stale') ORDER BY s.id LIMIT 128`)).rows.map(r=>r.id);
 }
 /** One bounded metadata query immediately before a review batch, not N full-body reads. */
 export async function recallCandidateStamps(db:DbClient,agent:string,ids:string[]){

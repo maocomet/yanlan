@@ -17,7 +17,10 @@ export class MemoryRetrievalWorker{
   const agents=(await db.execute<{id:string}>(sql`SELECT a.id FROM ai_actor a WHERE a.status='active' AND (EXISTS(SELECT 1 FROM memory_retrieval_config_v2 c WHERE c.agent_id=a.id AND c.mode='active') OR EXISTS(SELECT 1 FROM memory_reviewer_config_v1 c WHERE c.agent_id=a.id AND c.mode='shadow')) ORDER BY a.id`)).rows;
   for(const a of agents){
    const allowed=await s.permitted(a.id,'index');if(!allowed)continue;
-   for(const id of await recallCandidatesToIndex(db,a.id,allowed.r.fingerprint)){
+   let cursor='';
+   for(;;){
+    if(this.controller.signal.aborted)return;const ids=await recallCandidatesToIndex(db,a.id,allowed.r.fingerprint,cursor);if(!ids.length)break;cursor=ids.at(-1)!;
+   for(const id of ids){
     const c=await recallCandidate(db,a.id,id);if(!c)continue;
     {
      if(!c.body.trim())continue;
@@ -43,6 +46,7 @@ export class MemoryRetrievalWorker{
      }catch(e){await db.execute(sql`UPDATE memory_recall_embedding_v3 SET state='failed',error_code=${e instanceof EmbeddingError?e.code:'embedding_unavailable'},updated_at=now() WHERE agent_id=${a.id} AND source_id=${c.id} AND owner_token=${token}`);}
      return; // bounded concurrent requests, not a corpus/fee limit
     }
+   }
    }
   }
  }

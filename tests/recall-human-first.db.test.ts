@@ -150,3 +150,20 @@ it('multi-batch selections receive a global review when their summaries fit the 
  const service=new RecallReviewerService(r,async(input,_signal,before)=>{count++;await before(1000,512);return{selected_ids:[input.candidates[0]!.id],status:'selected',durationMs:1,inputTokens:1000,outputTokens:20,finishReason:'stop',estimatedInput:1000,outputLimit:0};});
  await new RecallReviewerWorker(service).tick();const run=(await t.pool.query('SELECT metrics,status FROM memory_reviewer_run_v1 WHERE generation_id=$1',[g.id])).rows[0];expect(run.status).toBe('completed');expect(run.metrics.global_review).toBe('completed');expect(count).toBe(run.metrics.batch_count+1);expect(run.metrics.sent_count).toBe(50);expect(run.metrics.selected_count).toBe(1);
 });
+it('a cancelled Generation aborts a reviewer owned by another service instance through its database heartbeat',async()=>{
+ await seed(1);await enable();const {g}=await generation();let start!:()=>void;const ready=new Promise<void>(r=>{start=r;});
+ const remote=new RecallReviewerService(r,async(_input,abort,before)=>{await before(1000,2048);start();await new Promise<void>(resolve=>{abort.addEventListener('abort',()=>resolve(),{once:true});});throw new Error('synthetic cancelled transport');});
+ const worker=new RecallReviewerWorker(remote),running=worker.tick();await ready;await t.pool.query("UPDATE generation SET status='aborted' WHERE id=$1",[g.id]);await running;
+ const row=(await t.pool.query('SELECT status FROM memory_reviewer_run_v1 WHERE generation_id=$1',[g.id])).rows[0];expect(row.status).toBe('failed');
+},20000);
+it('empty cleared sources on earlier pages cannot starve a valid tail index record',async()=>{
+ await seed(1);await enable();await r.saveModel('embedding',{connection_id:connectionId,model:'fictional-embedding'},0);
+ await t.pool.query(`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) SELECT '0-empty-'||lpad(i::text,6,'0'),$1,'DAILY','DAILY','NORMAL','已清空的虚构记忆','','["虚构空记录"]','RECALL' FROM generate_series(1,301)i`,[a]);
+ let requests=0;const retrieval=new MemoryRetrievalService(t.db,fixtureSecrets,async()=>{requests++;return Response.json({data:[{index:0,embedding:[1,0,0]}]});});await new MemoryRetrievalWorker(retrieval).indexOne();expect(requests).toBe(1);expect((await t.pool.query("SELECT state FROM memory_recall_embedding_v3 WHERE source_id='fixture-0000000001'")).rows[0].state).toBe('ready');
+});
+it('only an explicit retry resumes known rejected indexing; uncertain transport results are not resent',async()=>{
+ await seed(1);await enable();await r.saveModel('embedding',{connection_id:connectionId,model:'fictional-embedding'},0);let requests=0,fail=true;
+ const retrieval=new MemoryRetrievalService(t.db,fixtureSecrets,async()=>{requests++;return fail?new Response(null,{status:429}):Response.json({data:[{index:0,embedding:[1,0,0]}]});}),index=new MemoryRetrievalWorker(retrieval);
+ await index.indexOne();await index.indexOne();expect(requests).toBe(1);expect((await retrieval.reindex(a)).queued).toBe(1);fail=false;await index.indexOne();expect(requests).toBe(2);
+ await t.pool.query("UPDATE memory_recall_embedding_v3 SET state='failed',error_code='embedding_transport_error' WHERE agent_id=$1",[a]);expect((await retrieval.reindex(a)).queued).toBe(0);await index.indexOne();expect(requests).toBe(2);
+});
