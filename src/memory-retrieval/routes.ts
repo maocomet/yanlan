@@ -13,7 +13,7 @@ export function registerMemoryRetrievalRoutes(app:FastifyInstance,s:MemoryRetrie
  app.put(base,async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);const raw=req.body as Parameters<typeof s.save>[1]&{embedding_protocol?:unknown};
  if(!raw||typeof raw!=='object'||Array.isArray(raw))fail('检索设置无效');
  const {embedding_protocol,...settings}=raw;
- if(embedding_protocol!==undefined&&embedding_protocol!==2||embedding_protocol!==2&&(raw.consents?.index===true||raw.consents?.query===true))fail('Embedding 独立授权协议已更新，请刷新页面、核对接收方后重新保存；旧客户端仅可撤销授权');
+ void embedding_protocol; // Legacy consent fields remain readable but no longer gate recall.
  return s.save(a,settings);});
  app.post(base+'/reindex',async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);return s.reindex(a,String((req.body as{cursor?:string})?.cursor??''));});
  app.delete(base+'/index',async(req,reply)=>{const a=(req.params as{agentId:string}).agentId;await auth(req,reply,a);const c=await s.config(a);if(c.mode!=='off')fail('请先关闭检索再清理向量');return s.erase(a);});

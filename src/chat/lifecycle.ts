@@ -92,6 +92,7 @@ export interface LifecycleLogger {
 
 export interface GenerationLifecycleDeps {
   voice?:import('../tts/service.js').VoiceService;
+  beforePrepare?:(generationId:string)=>Promise<void>;
   beforeExecute?:(generationId:string)=>Promise<void>;
   onCompletedInTransaction?:(client:import('../db/db.js').DbClient,generationId:string)=>Promise<void>;
   tx: TransactionManager;
@@ -805,7 +806,8 @@ export class GenerationLifecycleService {
   }
 
   private async execute(generationId: string, runLog?: Partial<LifecycleLogger>): Promise<void> {
-    const gen = await this.deps.generationRepo.findById(generationId);
+    let gen = await this.deps.generationRepo.findById(generationId);
+    if(gen&&(gen.runtimeSnapshot as RuntimeSnapshot).recall_active?.pending){await this.deps.beforePrepare?.(generationId);gen=await this.deps.generationRepo.findById(generationId);}
     if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return; // 已终态 / 不存在
 
     const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;

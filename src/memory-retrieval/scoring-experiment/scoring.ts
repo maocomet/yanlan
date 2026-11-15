@@ -15,7 +15,6 @@ export function gateCandidate(c: Candidate, scope: Scope): Reason[] {
   if (c.appendEpoch !== c.live.appendEpoch) reasons.push('stale_append_epoch');
   if (c.contentHash !== c.live.contentHash || c.contentHash !== candidateHash(c)) reasons.push('stale_content');
   if (!c.body.trim() || !c.deliveryContent.trim()) reasons.push('empty');
-  if (c.kind !== 'managed_memory') reasons.push('social_legacy_only');
   return reasons;
 }
 export interface ScoreParams { weights: Omit<Features, 'T'>; eventTimeBonus: number }
@@ -26,6 +25,11 @@ export function scoreRecallCandidate(e: CandidateEvidence, params: ScoreParams =
   const features: Features = { E0: 0, B0: 0, E1: 0, B1: 0, D: 0, N: 0, T: 0 };
   const rejected = [...new Set([...gateCandidate(e.candidate, e.scope), ...e.rejectionReasons])];
   if (rejected.length) return { id: e.candidate.id, version: e.candidate.version, appendEpoch: e.candidate.appendEpoch, eligible: false, reasonCodes: rejected, features, shadowScore: 0 };
+  return scoreQualifiedRecallCandidate(e, params);
+}
+/** Scoring only, for rows already qualified while streaming canonical database projections. */
+export function scoreQualifiedRecallCandidate(e: CandidateEvidence, params: ScoreParams = SCORE_DEFAULTS): ScoredCandidate {
+  const features: Features = { E0: 0, B0: 0, E1: 0, B1: 0, D: 0, N: 0, T: 0 };
   features.E0 = normalizeRank(e.currentVectorRank); features.B0 = normalizeRank(e.currentBM25Rank);
   features.E1 = e.auxiliaryAllowed ? normalizeRank(e.auxiliaryVectorRank) : 0;
   features.B1 = e.auxiliaryAllowed ? normalizeRank(e.auxiliaryBM25Rank) : 0;

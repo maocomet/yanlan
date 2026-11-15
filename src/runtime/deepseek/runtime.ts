@@ -427,7 +427,7 @@ export class DeepSeekRuntime implements ChatRuntime {
 
   /** 带连接/首字节超时的 POST（超时即 abort 调用方 controller；响应头到达后清除超时定时器）。 */
   private async openChatStream(body: Record<string, unknown>, controller: AbortController): Promise<Response> {
-    const timer = setTimeout(() => controller.abort(), this.connectTimeoutMs);
+    const timer = this.connectTimeoutMs>0?setTimeout(() => controller.abort(), this.connectTimeoutMs):undefined;
     try {
       return await this.fetchImpl(providerEndpoint(this.baseUrl, '/chat/completions'), {
         method: 'POST',
@@ -437,7 +437,7 @@ export class DeepSeekRuntime implements ChatRuntime {
         redirect: 'error',
       });
     } finally {
-      clearTimeout(timer);
+      if(timer)clearTimeout(timer);
     }
   }
 

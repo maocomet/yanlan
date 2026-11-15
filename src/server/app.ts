@@ -1,3 +1,4 @@
+import {prepareActiveRecall} from '../memory-retrieval/reviewer/active.js';
 import { registerRecallCompareRoutes } from '../memory-retrieval/reviewer/compare.js';
 import { RecallReviewerService } from '../memory-retrieval/reviewer/service.js';
 import { RecallReviewerWorker } from '../memory-retrieval/reviewer/worker.js';
@@ -317,7 +318,7 @@ export function createSnapshotRuntimeRegistry(
       return createOpenRouterRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveOpenRouterApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -332,7 +333,7 @@ export function createSnapshotRuntimeRegistry(
       return createGlmRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveGlmApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -347,7 +348,7 @@ export function createSnapshotRuntimeRegistry(
       return createDeepSeekRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveDeepSeekApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -1091,6 +1092,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           }
         },
         onCompletedInTransaction:async(db,id)=>{await linkFinalArtifacts(db,id);await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
+        beforePrepare:async(id)=>{await prepareActiveRecall(reviewerWorker,assembler,id);},
         beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{
           if(status==='completed'&&!config.readOnlyMode)try{await memoryRetrieval.enqueueShadow(generationId);}catch{app.log.warn('memory shadow enqueue unavailable; chat completion preserved');}

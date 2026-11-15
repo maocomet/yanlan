@@ -23,6 +23,7 @@ import type {
 /** 冻结的 Runtime 快照（5.4 编排据此 + SecretStore(ref) 组装 `NormalizedGenerateRequest`）。 */
 export interface RuntimeSnapshot {
   /** Frozen participation only, no model input or native Session configuration change. */
+  recall_active?:{pending:boolean;historyRounds?:string[][]};
   recall_shadow?:{protocol:2;config_version:number};
   voice?:import('../tts/provider.js').VoiceConfig;
   readingSummaryIds?:string[];

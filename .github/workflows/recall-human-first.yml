@@ -1,0 +1,56 @@
+name: Recall human-first scoped checks
+on:
+  push:
+    branches: [codex/yanlan-memory-human-first-v1]
+    paths: ['src/**','ui/**','drizzle/**','tests/**','package*.json','.github/workflows/recall-human-first.yml']
+permissions:
+  contents: read
+concurrency:
+  group: recall-human-first-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_recall_human_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_recall_human_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PG_BIN: /usr/lib/postgresql/16/bin
+      TEST_DATABASE_NAME: yanlan_recall_human_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_recall_human_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - name: Lint changed execution surfaces
+        run: npx eslint src/memory-retrieval src/memory-checkup/service.ts src/memory-checkup/worker.ts src/chat/generation-create.ts src/chat/lifecycle.ts src/chat/types.ts src/memory-recall/types.ts src/routes/generation.ts src/runtime/openai-compatible/runtime.ts src/runtime/openrouter/runtime.ts src/runtime/deepseek/runtime.ts src/runtime/glm/runtime.ts src/server/app.ts tests/recall-human-first*.ts
+      - name: Initialize disposable schema twice
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import pg from 'pg';
+          import {drizzle} from 'drizzle-orm/node-postgres';
+          import {migrate} from 'drizzle-orm/node-postgres/migrator';
+          const url=new URL(process.env.TEST_DATABASE_URL);assert.equal(url.hostname,'127.0.0.1');assert.equal(url.pathname,'/yanlan_recall_human_test');
+          const pool=new pg.Pool({connectionString:url.href});
+          try{await migrate(drizzle(pool),{migrationsFolder:'drizzle'});await migrate(drizzle(pool),{migrationsFolder:'drizzle'});}finally{await pool.end();}
+          JS
+      - name: Retrieval, real Lifecycle, native Session, version and privacy regressions
+        run: npx vitest run --retry=0 tests/recall-human-first.unit.test.ts tests/recall-human-first.db.test.ts tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts tests/recall-dedup.test.ts tests/cc-recall-dedup.db.test.ts tests/wakeup-recall-dedup-cc.db.test.ts tests/memory-integrity.db.test.ts tests/memory-todo-privacy.db.test.ts
+      - name: Synthetic pg_dump restore and upgrade / old-code rollback / upgrade
+        run: node tests/recall-human-first-recovery.mjs
+      - run: npx playwright install --with-deps chromium
+      - name: Real diary, authenticated backend, disposable database and mobile widths
+        run: node tests/browser/recall-human-first.browser.mjs

@@ -58,23 +58,23 @@ export class MemoryCheckWorker{
    if(pairs.length){
     if(after.semantic_result){semantic=(after.semantic_result as {issues:Candidate[]}).issues;partialCoverage=after.metrics.partial_coverage===true;}
     else{
-     const retrieval=new MemoryRetrievalService(this.reader),c=await retrieval.config(run.agent_id),r=await retrieval.resolved('inspector');
-     if(!r||!c.consents.inspector?.allowed||c.consents.inspector.fingerprint!==r.fingerprint||r.fingerprint!==run.snapshot.model_fingerprint||c.version!==run.snapshot.consent_version)semanticReason='inspector_not_authorized';
+     const retrieval=new MemoryRetrievalService(this.reader),r=await retrieval.resolved('inspector');
+     if(!r||r.fingerprint!==run.snapshot.model_fingerprint)semanticReason='inspector_not_authorized';
      else{
       const current=await sources(this.reader,run.agent_id,[...new Set(pairs.flatMap(p=>p.refs.map(r=>r.id)))]);
       if(pairs.some(p=>p.refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash))))semanticReason='source_changed';
       else{const plan=await planInspector(retrieval,run.snapshot.config,pairs,current);
        if(!plan)semanticReason='inspector_unavailable';else{
         const result=await this.inspector(plan.input,this.controller.signal,async()=>{
-         const active=await this.allowed(run.agent_id),rc=await retrieval.config(run.agent_id),rm=await retrieval.resolved('inspector');
-         if(!active||active.version!==run.config_version||rc.version!==run.snapshot.consent_version||!rc.consents.inspector?.allowed||rm?.fingerprint!==plan.input.fingerprint||rc.consents.inspector.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
+         const active=await this.allowed(run.agent_id),rm=await retrieval.resolved('inspector');
+         if(!active||active.version!==run.config_version||rm?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
          const fresh=await sources(this.reader,run.agent_id,current.map(m=>m.id));if(current.some(m=>!fresh.some(f=>f.id===m.id&&f.version===m.version&&f.content_hash===m.content_hash)))throw new NoSend('source_changed');
          const busy=(await this.reader.execute(sql`SELECT 1 FROM generation WHERE agent_id=${run.agent_id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length;if(busy)throw new NoSend('foreground_chat_priority');
          const valid=await this.writer.execute(sql`UPDATE memory_check_run_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)},outbound_started_at=${this.clock()} WHERE id=${run.id} AND status='running' AND lease_token=${token} AND lease_until>${this.clock()} AND outbound_started_at IS NULL AND requests<${run.snapshot.config.request_limit} AND reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)}<=${run.snapshot.config.token_limit} RETURNING id`);if(!valid.rows.length)throw new NoSend('quota_or_lease_changed');
         });
         if(this.controller.signal.aborted)throw new Error('inspector_cancelled');
         if(['length','max_tokens','content_filter','error'].includes(result.finish_reason??''))throw new Error('inspector_incomplete');
-        const latestConsent=await retrieval.config(run.agent_id),latestModel=await retrieval.resolved('inspector');if(latestConsent.version!==run.snapshot.consent_version||!latestConsent.consents.inspector?.allowed||latestConsent.consents.inspector.fingerprint!==plan.input.fingerprint||latestModel?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
+        const latestModel=await retrieval.resolved('inspector');if(!(await this.allowed(run.agent_id))||latestModel?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
         partialCoverage=plan.partial;semantic=validateIssues(result.text,pairs,plan.visible);await this.writer.execute(sql`UPDATE memory_check_run_v2 SET semantic_result=${JSON.stringify({issues:semantic})}::jsonb,metrics=metrics||${JSON.stringify({finish_reason:result.finish_reason,output_tokens:result.output_tokens,reasoning_tokens:result.reasoning_tokens,partial_coverage:plan.partial,semantic_checked:true})}::jsonb WHERE id=${run.id} AND lease_token=${token} AND status='running'`);
        }
       }

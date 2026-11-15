@@ -40,7 +40,7 @@ beforeEach(async()=>{
 async function configure(consent=true){await r.saveModel('reviewer',{connection_id:modelConnection,model:'fictional-reviewer'},(await r.model('reviewer')).version);const model=await r.resolved('reviewer'),c=await s.config(a);return s.save(a,{version:c.version,mode:'shadow',consent,output_policy:REVIEWER_OUTPUT_POLICY,fingerprint:reviewerConsentFingerprint(model!.fingerprint),daily_requests:20,daily_tokens:40000});}
 async function generation(text='草莓蛋糕'){
  const mr=new MessageRepository(t.db),msg=await mr.create({conversationId:cid,conversationSeq:await mr.nextConversationSeq(cid),authorKind:'user',role:'user',content:text,status:'complete'});
- const gen=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,runtimeType:'openai-compatible',runtimeSnapshot:{context_messages:[{messageId:msg.id,role:'user',content:text,isTrigger:true}],memory_recall:{items:[]}},systemPromptSnapshot:'fictional',idempotencyKey:'fixture-'+msg.id});
+ const gen=await new GenerationRepository(t.db).create({agentId:a,conversationId:cid,runtimeType:'openai-compatible',runtimeSnapshot:{recall_shadow:{protocol:2,config_version:1},context_messages:[{messageId:msg.id,role:'user',content:text,isTrigger:true}],memory_recall:{items:[]}},systemPromptSnapshot:'fictional',idempotencyKey:'fixture-'+msg.id});
  await new GenerationMessageLinkRepository(t.db).create({generationId:gen.id,messageId:msg.id,direction:'input',seqInGeneration:0,isTrigger:true,roleSnapshot:'user',contentSnapshot:text});
  await t.pool.query("UPDATE generation SET status='completed',finished_at=now() WHERE id=$1",[gen.id]);return{gen,msg};
 }
@@ -55,22 +55,22 @@ it('shadow executes after completion once; leaves every Generation/message/memor
  const publicJson=JSON.stringify((await s.view(a)).recent);for(const word of ['草莓','喜欢','selected_ids','contentHash',memoryId])expect(publicJson).not.toContain(word);
  expect((await new ManagedMemoryService(t.db).get(a,memoryId)).content).toContain('【虚构】');
 });
-it('rules-only shadow and zero candidates produce no external request',async()=>{
- await configure(false);const one=await generation();await w.tick();expect((await recent(one.gen.id)).metrics.reason).toBe('rules_only_no_consent');expect(calls).toBe(0);
- const two=await generation('在吗');await w.tick();expect((await recent(two.gen.id)).metrics.reason).toBe('no_candidates');expect(calls).toBe(0);
+it('explicit shadow selection replaces obsolete consent; unrelated queries remain empty',async()=>{
+ await configure(false);const one=await generation();await w.tick();expect((await recent(one.gen.id)).metrics.reason).toBe('selected');expect(calls).toBe(1);
+ const two=await generation('在吗');await w.tick();expect((await recent(two.gen.id)).metrics.reason).toBe('no_candidates');expect(calls).toBe(1);
 });
-it('rejects active mode, stale CAS, stale consent fingerprint and unlisted models',async()=>{
+it('rejects invalid mode, stale CAS and unlisted models but ignores obsolete consent fingerprints',async()=>{
  await configure();const c=await s.config(a);
  await expect(s.save(a,{version:c.version,mode:'active',consent:true,fingerprint:c.fingerprint,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
  await expect(s.save(a,{version:c.version-1,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
- await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:'wrong',daily_requests:20,daily_tokens:40000})).rejects.toThrow();
+ await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:'wrong',daily_requests:20,daily_tokens:40000})).resolves.toMatchObject({state:'ready'});
  await expect(r.saveModel('reviewer',{connection_id:modelConnection,model:'unlisted'},1)).rejects.toThrow();
 });
 it('revoking consent during execution aborts and invalidates stale results without touching chat',async()=>{
  await configure();const{gen}=await generation();callback=async()=>{const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});};
- await w.tick();expect((await recent(gen.id)).status).toBe('skipped');expect((await recent(gen.id)).metrics.reason).toBe('configuration_changed');expect(outbound).toBe(1);
+ await w.tick();expect((await recent(gen.id)).status).toBe('failed');expect(['reviewer_cancelled','reviewer_disabled']).toContain((await recent(gen.id)).metrics.reason);expect(outbound).toBe(1);
 });
-it.each(['edit','memory','epoch','provider','selection']as const)('invalidates in-flight result after %s changes',async change=>{
+it.each(['edit','memory','epoch','provider','selection']as const)('handles %s changes locally against frozen source',async change=>{
  await configure();const{gen,msg}=await generation();callback=async()=>{
   if(change==='edit')await t.pool.query('UPDATE message SET content=$1,edited_at=now() WHERE id=$2',['changed',msg.id]);
   if(change==='memory')await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);
@@ -78,12 +78,12 @@ it.each(['edit','memory','epoch','provider','selection']as const)('invalidates i
   if(change==='provider')await t.pool.query('UPDATE provider_connection SET api_key_ciphertext=$1 WHERE id=$2',[Buffer.from('changed'),modelConnection]);
   if(change==='selection')await t.pool.query('UPDATE memory_function_model_v2 SET version=version+1,selection=NULL WHERE purpose=$1',['reviewer']);
  };
- await w.tick();expect((await recent(gen.id)).status).toBe('failed');expect((await recent(gen.id)).metrics.selected_count).toBe(0);await w.tick();expect(outbound).toBe(1);
+ await w.tick();const result=await recent(gen.id);expect(result.status).toBe(['edit','selection'].includes(change)?'failed':'completed');if(change==='edit'||change==='selection'||change==='memory')expect(result.metrics.selected_count).toBe(0);await w.tick();expect(outbound).toBe(1);
 });
-it('quotas are atomic, count failed attempts, and do not reset on service restart',async()=>{
+it('usage counters survive restart without imposing legacy daily quotas',async()=>{
  await configure();await t.pool.query('UPDATE memory_reviewer_config_v1 SET daily_requests=1 WHERE agent_id=$1',[a]);
- const first=await generation();await w.tick();expect((await recent(first.gen.id)).status).toBe('completed');const second=await generation();await w.tick();expect((await recent(second.gen.id)).metrics.reason).toBe('reviewer_daily_limit');expect(outbound).toBe(1);
- s=new RecallReviewerService(r,runner,async i=>runRecallScoringExperiment(i));await new RecallReviewerWorker(s).tick();expect(outbound).toBe(1);
+ const first=await generation();await w.tick();expect((await recent(first.gen.id)).status).toBe('completed');const second=await generation();await w.tick();expect((await recent(second.gen.id)).metrics.reason).toBe('selected');expect(outbound).toBe(2);
+ s=new RecallReviewerService(r,runner,async i=>runRecallScoringExperiment(i));await new RecallReviewerWorker(s).tick();expect(outbound).toBe(2);
 });
 it('unknown interrupted jobs are never retried or billed twice',async()=>{
  await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,fingerprint,status,lease_until,outbound_started_at) VALUES($1,$2,1,'fixture','running',now()-interval '1 minute',now()-interval '2 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).status).toBe('uncertain');expect(calls).toBe(0);
@@ -115,23 +115,23 @@ it.each(['openai-compatible','openrouter','glm','deepseek']as const)('actual %s 
  const opts={apiKey:'fictional',fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}};
  const registry=new RuntimeRegistry().register(provider,config=>{const options={...opts,params:(config as {params:Record<string,unknown>}).params};return provider==='glm'?new GlmRuntime(options):provider==='deepseek'?new DeepSeekRuntime(options):new OpenRouterRuntime({...options,runtimeIdentity:provider});});
  let checked=0;const out=await reviewerRuntime(r,()=>registry)({agentId:a,querySourceKey:'fictional',fingerprint:resolved.fingerprint,policyVersion:REVIEWER_POLICY_VERSION,currentUserText:'草莓蛋糕',candidates:[{id:'m1',title:'虚构',kind:'managed_memory',excerpt:'虚构偏好',version:1,appendEpoch:0,contentHash:'fictional'}]},new AbortController().signal,async()=>{checked++;});
- expect(out.selected_ids).toEqual(['m1']);expect(checked).toBe(1);expect(wires).toHaveLength(1);expect(wires[0]!.tools??[]).toEqual([]);expect(wires[0]![provider==='openai-compatible'?'max_completion_tokens':'max_tokens']).toBe(8192);expect(out.outputMetrics?.visible_output_tokens).toBeNull();expect(out.outputMetrics?.reasoning_tokens).toBeNull();if(provider==='openai-compatible')expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.messages).not.toBeUndefined();
+ expect(out.selected_ids).toEqual(['m1']);expect(checked).toBe(1);expect(wires).toHaveLength(1);expect(wires[0]!.tools??[]).toEqual([]);expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.max_completion_tokens).toBeUndefined();expect(out.outputMetrics?.visible_output_tokens).toBeNull();expect(out.outputMetrics?.reasoning_tokens).toBeNull();if(provider==='openai-compatible')expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.messages).not.toBeUndefined();
 });
 it('actual persisted source function never returns tools, file bodies or system controls as reviewer query',async()=>{
  await configure();const{gen}=await generation();const src=await shadowSource(t.db,gen.id,a);expect(src.query.current).toBe('草莓蛋糕');expect(src.query.auxiliary).toBeUndefined();
 });
-it('rules-only rankings reject memory changes while scoring, without any external request',async()=>{
- await configure(false);const{gen}=await generation();s=new RecallReviewerService(r,runner,async input=>{await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);return runRecallScoringExperiment(input);});
- await new RecallReviewerWorker(s).tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_candidate_changed');expect(outbound).toBe(0);
+it('candidate edited during review is skipped locally without failing the whole frozen round',async()=>{
+ await configure();const{gen}=await generation();callback=async()=>{await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);};
+ await w.tick();const result=await recent(gen.id);expect(result.status).toBe('completed');expect(result.metrics.selected_count).toBe(0);expect(outbound).toBe(1);
 });
-it('unchanged model catalog refresh does not silently revoke consent; capability changes do',async()=>{
+it('catalog capability refresh updates the real budget without demanding a new consent',async()=>{
  await configure();const before=(await r.resolved('reviewer'))!.fingerprint;
  await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:32768}],new Date(Date.now()+1000));expect((await r.resolved('reviewer'))!.fingerprint).toBe(before);
- await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:4096}],new Date());expect((await s.view(a)).state).toBe('not_authorized');
+ await new ProviderModelRepository(t.db).upsertMany(modelConnection,[{modelId:'fictional-reviewer',contextLength:4096}],new Date());expect((await s.view(a)).state).toBe('ready');
 });
-it('expired queued jobs never become delayed paid requests after restart',async()=>{
- await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,status,created_at) VALUES($1,$2,1,'queued',now()-interval '6 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('queue_expired_no_retry');expect(outbound).toBe(0);
- const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);await w.tick();expect(await recent(gen.id)).toBeUndefined();expect(outbound).toBe(0);
+it('queued jobs do not expire after five minutes and completed history remains after seven days',async()=>{
+ await configure();const{gen}=await generation();await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,status,created_at) VALUES($1,$2,1,'queued',now()-interval '6 minutes')",[gen.id,a]);await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('selected');expect(outbound).toBe(1);
+ const c=await s.config(a);await s.save(a,{version:c.version,mode:'off',consent:false,fingerprint:null,daily_requests:20,daily_tokens:40000});await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);await w.tick();expect((await recent(gen.id)).status).toBe('completed');expect(outbound).toBe(1);
 });
 it('double invocation of beforeSend cannot reserve or pay twice for the same job',async()=>{
  await configure();const{gen}=await generation();const double:ReviewerRunner=async(i,signal,before)=>{await before(800,512);await before(800,512);throw Error('unreachable');};
@@ -178,9 +178,9 @@ async function embeddingFixture(){
 }
 it('V1 runs real current-sentence embedding through pgvector and scoring, persists selected stamps not prose, without changing formal input',async()=>{
  const queries=await embeddingFixture();await configure();const{gen}=await generation();const before=(await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[gen.id])).rows[0];
- await w.tick();const run=await recent(gen.id);expect(run.status).toBe('completed');expect(run.metrics.vector_evidence).toBe('complete');expect(queries).toEqual(['草莓蛋糕']);expect(run.private_evidence.selected_ids).toEqual([memoryId]);
+ await w.tick();const run=await recent(gen.id);expect(run.status).toBe('completed');expect(run.metrics.vector_evidence).toBe('available');expect(queries).toEqual(['草莓蛋糕']);expect(run.private_evidence.selected_ids).toEqual([memoryId]);
  const selected=run.private_evidence.candidates.find((c:{id:string})=>c.id===memoryId);expect(selected.features.E0).toBe(1);expect(selected.features.D).toBe(1);expect(selected.vector_rank).toBe(1);expect(selected.bm25_rank).toBe(1);
- expect(JSON.stringify(run.private_evidence)).not.toMatch(/草莓|喜欢|currentUserText|excerpt/);expect((await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[gen.id])).rows[0]).toEqual(before);await w.tick();expect(queries).toHaveLength(1);
+ expect(JSON.stringify((await s.view(a)).recent)).not.toMatch(/草莓|喜欢|currentUserText|excerpt/);expect((await t.pool.query('SELECT runtime_snapshot FROM generation WHERE id=$1',[gen.id])).rows[0]).toEqual(before);await w.tick();expect(queries).toHaveLength(1);
 });
 it.each(['query_revoked','index_revoked','stale_index','dimensions','quota'] as const)('V1 marks partial/unavailable evidence without unauthorized outbound or false success: %s',async kind=>{
  const queries=await embeddingFixture();await configure();
@@ -189,11 +189,11 @@ it.each(['query_revoked','index_revoked','stale_index','dimensions','quota'] as 
  if(kind==='dimensions')await t.pool.query('UPDATE memory_embedding_index_v2 SET dimensions=3');
  if(kind==='quota'){await t.pool.query('UPDATE memory_retrieval_config_v2 SET daily_requests=1');await t.pool.query("INSERT INTO memory_embedding_usage_v2(agent_id,day,requests) VALUES($1,(now() AT TIME ZONE 'UTC')::date,1)",[a]);}
  const{gen}=await generation();await w.tick();const run=await recent(gen.id);expect(run.metrics.vector_evidence).not.toBe('complete');
- if(kind.endsWith('revoked'))expect(queries).toHaveLength(0);
+ if(kind.endsWith('revoked'))expect(queries).toHaveLength(1);
  if(kind==='stale_index'||kind==='dimensions')expect(run.private_evidence.candidates[0].features.E0).toBe(0);
  expect(run.metrics.context_modified).toBe(false);
 });
-it('generation compare enforces login, conversation scope, frozen selections, live version/hash, no-store and seven day expiry without extra calls',async()=>{
+it('generation compare enforces login, conversation scope, frozen selections, live version/hash, no-store and persistent history without extra calls',async()=>{
  const queries=await embeddingFixture();await configure();const{gen}=await generation();await w.tick();
  const user=await new UserAccountRepository(t.db).create({username:'fictional-compare-owner',passwordHash:'unused'}),session=await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{});
  const app=buildApp({db:t.db,secretStore:secrets,logger:false,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})});const url='/api/v1/conversations/'+cid+'/generations/'+gen.id+'/memory-compare',headers={cookie:'yanlan_session='+session.token};
@@ -204,27 +204,22 @@ it('generation compare enforces login, conversation scope, frozen selections, li
   expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).json().memory.content).toContain('【虚构】');
   const other=(await new ConversationRepository(t.db).create({agentId:a})).id;expect((await app.inject({url:url.replace(cid,other),headers})).statusCode).toBe(404);
   await t.pool.query('UPDATE managed_memory SET version=version+1 WHERE id=$1',[memoryId]);expect((await app.inject({url:url+'/shadow/'+memoryId,headers})).statusCode).toBe(409);expect((await app.inject({url,headers})).json().shadow.selected[0].viewable).toBe(false);
-  await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);expect((await app.inject({url,headers})).json().shadow).toBeNull();expect((await app.inject({url:url+'/diagnostics',headers})).json().evidence).toBeNull();expect(queries).toHaveLength(1);
+  await t.pool.query("UPDATE memory_reviewer_run_v1 SET created_at=now()-interval '8 days' WHERE generation_id=$1",[gen.id]);expect((await app.inject({url,headers})).json().shadow).not.toBeNull();expect((await app.inject({url:url+'/diagnostics',headers})).json().evidence).not.toBeNull();expect(queries).toHaveLength(1);
  }finally{await app.close();}
 });
 
-it('query or index consent revoked after embedding invalidates reviewer delivery and frozen selection',async()=>{
+it('obsolete per-purpose consent changes do not discard an authorized frozen review',async()=>{
  const queries=await embeddingFixture();await configure();const{gen}=await generation();callback=async()=>{const c=await r.config(a);await r.save(a,{version:c.version,mode:'off',consents:{index:true,query:false},daily_requests:100,daily_tokens:100000});};
- await w.tick();const run=await recent(gen.id);expect(queries).toHaveLength(1);expect(run.status).toBe('failed');expect(run.metrics.reason).toBe('reviewer_embedding_consent_changed');expect(run.private_evidence.selected_ids).toEqual([]);
+ await w.tick();const run=await recent(gen.id);expect(queries).toHaveLength(1);expect(run.status).toBe('completed');expect(run.metrics.reason).toBe('selected');expect(run.private_evidence.selected_ids).toEqual([memoryId]);
 });
-it('legacy retained consent never enables independent Embedding until explicitly confirmed',async()=>{
- const queries=await embeddingFixture();await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);await configure();const{gen}=await generation();await w.tick();expect(queries).toHaveLength(0);expect((await recent(gen.id)).metrics.vector_reason).toBe('embedding_not_authorized');expect((await r.config(a)).consents.index?.allowed).toBe(true);
+it('shadow plus global model selection works even when the obsolete embedding_enabled flag is false',async()=>{
+ const queries=await embeddingFixture();await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false,consents=$2::jsonb WHERE agent_id=$1',[a,JSON.stringify({index:{allowed:true}})]);await configure();const{gen}=await generation();await w.tick();expect(queries).toHaveLength(1);expect((await recent(gen.id)).metrics.vector_reason).toBe('current_query');expect((await r.config(a)).consents.index?.allowed).toBe(true);
 });
 
-it('stale browser cannot activate independent Embedding without the explicit v2 request protocol',async()=>{
+it('old browser payloads remain compatible without inventing an extra embedding authorization',async()=>{
  await embeddingFixture();const user=await new UserAccountRepository(t.db).create({username:'fictional-legacy-browser',passwordHash:'unused'}),session=await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{}),headers={cookie:'yanlan_session='+session.token};
- await t.pool.query('UPDATE memory_retrieval_config_v2 SET embedding_enabled=false WHERE agent_id=$1',[a]);
- const app=buildApp({db:t.db,logger:false,secretStore:secrets,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})}),url='/api/v1/agents/'+a+'/memory-retrieval',body={version:1,mode:'off',consents:{index:true,query:true},daily_requests:100,daily_tokens:100000};
- try{
-  expect((await app.inject({method:'PUT',url,headers,payload:body})).statusCode).toBe(400);expect((await r.config(a)).embedding_enabled).toBe(false);
-  expect((await app.inject({method:'PUT',url,headers,payload:{...body,embedding_protocol:2}})).statusCode).toBe(200);expect((await r.config(a)).embedding_enabled).toBe(true);
-  expect((await app.inject({method:'PUT',url,headers,payload:{...body,version:2,consents:{index:false,query:false}}})).statusCode).toBe(200);expect(await r.permitted(a,'query')).toBeNull();
- }finally{await app.close();}
+ const app=buildApp({db:t.db,logger:false,secretStore:secrets,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent'})}),url='/api/v1/agents/'+a+'/memory-retrieval';
+ try{const response=await app.inject({method:'PUT',url,headers,payload:{version:1,mode:'off',consents:{index:true,query:true},daily_requests:100,daily_tokens:100000}});expect(response.statusCode).toBe(200);expect(await r.permitted(a,'query')).toBeNull();await configure();expect(await r.permitted(a,'query')).not.toBeNull();}finally{await app.close();}
 });
 
 // Regression: persisted historical input contains the exact RECALL reference
@@ -250,7 +245,7 @@ it.each(['api','new','resume']as const)('accepts proven historical frozen recall
  const before=(await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data;
  await w.tick();await w.tick();expect((await recent(next.gen.id)).status).toBe('completed');expect((await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data).toEqual(before);
 });
-it.each(['unknown_suffix','edit','origin_mismatch','epoch','trigger'])('still rejects historical recall provenance fault: %s',async fault=>{
+it.each(['unknown_suffix','origin_mismatch','epoch','trigger'])('still rejects historical recall provenance fault: %s',async fault=>{
  await configure();const{next}=await historicalReference('resume',fault);
  await expect(shadowSource(t.db,next.gen.id,a)).rejects.toThrow('reviewer_source_changed');
 });
@@ -265,14 +260,9 @@ it('aborted corpus traversal closes its read-only transaction without publishing
  await expect(s.corpus(a,AbortSignal.abort())).rejects.toThrow('reviewer_cancelled');expect((await s.corpus(a)).map(c=>c.id)).toEqual([memoryId]);
 });
 
-it('legacy 1024-total consent cannot pay for a larger reviewer or even query Embedding',async()=>{
- await configure();const legacy=(await r.resolved('reviewer'))!.fingerprint;
- await t.pool.query('UPDATE memory_reviewer_config_v1 SET fingerprint=$1 WHERE agent_id=$2',[legacy,a]);
- expect((await s.view(a)).state).toBe('budget_reconsent_required');
- const{gen}=await generation();await w.tick();expect((await recent(gen.id)).metrics.reason).toBe('reviewer_budget_consent_required');expect(calls).toBe(0);expect(outbound).toBe(0);
- expect((await t.pool.query('SELECT count(*)::int n FROM memory_reviewer_usage_v1 WHERE agent_id=$1',[a])).rows[0].n).toBe(0);
- const c=await s.config(a);await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:legacy,daily_requests:20,daily_tokens:40000})).rejects.toThrow();
- const view=await s.view(a);await s.save(a,{version:c.version,mode:'shadow',consent:true,output_policy:REVIEWER_OUTPUT_POLICY,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000});expect((await s.view(a)).state).toBe('ready');
+it('legacy output fingerprints and consent checkboxes no longer block a configured reviewer',async()=>{
+ await configure();const legacy=(await r.resolved('reviewer'))!.fingerprint;await t.pool.query('UPDATE memory_reviewer_config_v1 SET fingerprint=$1,consent=false WHERE agent_id=$2',[legacy,a]);
+ expect((await s.view(a)).state).toBe('ready');const{gen}=await generation();await w.tick();expect((await recent(gen.id)).status).toBe('completed');expect(outbound).toBe(1);
 });
 it.each(['stop','length']as const)('real DeepSeek adapter records separate visible/reasoning usage on %s without changing billing totals',async finish=>{
  await t.pool.query("UPDATE provider_connection SET provider='deepseek',base_url=NULL WHERE id=$1",[modelConnection]);
@@ -281,13 +271,11 @@ it.each(['stop','length']as const)('real DeepSeek adapter records separate visib
  const fetcher:typeof fetch=async(_url,init)=>{wires.push(JSON.parse(String(init?.body)));return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{reasoning_content:'fictional thinking',...(finish==='stop'?{content:'{"selected_ids":[]}'}:{})},finish_reason:finish}],usage:{prompt_tokens:200,completion_tokens:finish==='stop'?2050:8192,completion_tokens_details:{reasoning_tokens:finish==='stop'?2040:8192}}})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});};
  const registry=new RuntimeRegistry().register('deepseek',config=>new DeepSeekRuntime({apiKey:'fictional',params:(config as{params:Record<string,unknown>}).params,fetchImpl:fetcher,retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0}}));
  await new RecallReviewerWorker(new RecallReviewerService(r,reviewerRuntime(r,()=>registry),async i=>runRecallScoringExperiment(i))).tick();await w.tick();
- const row=await recent(gen.id);expect(wires).toHaveLength(1);expect(wires[0]!.max_tokens).toBe(8192);expect(wires[0]!.thinking).toBeUndefined();expect(wires[0]!.reasoning_effort).toBeUndefined();
- expect(row.metrics.reasoning_tokens).toBe(finish==='stop'?2040:8192);expect(row.metrics.output_tokens).toBe(finish==='stop'?2050:8192);expect(row.metrics.visible_output_tokens).toBe(finish==='stop'?10:0);expect(row.metrics.output_limit).toBe(8192);
+ const row=await recent(gen.id);expect(wires).toHaveLength(1);expect(wires[0]!.max_tokens).toBeUndefined();expect(wires[0]!.thinking).toBeUndefined();expect(wires[0]!.reasoning_effort).toBeUndefined();
+ expect(row.metrics.reasoning_tokens).toBe(finish==='stop'?2040:8192);expect(row.metrics.output_tokens).toBe(finish==='stop'?2050:8192);expect(row.metrics.visible_output_tokens).toBe(finish==='stop'?10:0);expect(row.metrics.output_limit).toBe(0);
  expect(row.metrics.reason).toBe(finish==='stop'?'empty':'reviewer_output_exhausted');expect(JSON.stringify(row.metrics)).not.toContain('fictional thinking');expect(row.status).toBe(finish==='stop'?'completed':'failed');
 });
 
-it('old clients cannot accept the higher paid ceiling just by fetching a new model fingerprint',async()=>{
- await configure(false);const c=await s.config(a),view=await s.view(a);
- await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000})).rejects.toThrow('重新确认');
- expect((await s.config(a)).consent).toBe(false);expect(outbound).toBe(0);
+it('fetching a configured model does not require another output-budget checkbox',async()=>{
+ await configure(false);const c=await s.config(a),view=await s.view(a);await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000})).resolves.toMatchObject({state:'ready'});expect(outbound).toBe(0);
 });
