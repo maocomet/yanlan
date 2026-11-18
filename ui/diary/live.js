@@ -2274,7 +2274,7 @@
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
-    if (!authenticated) return;
+    if (!authenticated) {if(route.page==='chat')window.YanlanVoiceInput?.mount(document.querySelector('#app'),{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
         document.querySelector("#app main") ||

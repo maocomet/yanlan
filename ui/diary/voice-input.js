@@ -4,7 +4,7 @@
  const MAX_BYTES=8*1024*1024,MAX_SECONDS=60,TTL=7*86400000,MAX_CACHE=24*1024*1024;
  const icon='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11c0 11 14 11 14 0M12 19v3m-4 0h8"/></svg>';
  let context=null,rec=null,mask=null,frame=null,stream=null,audioContext=null,permissionSeq=0,busy=false,generation=0;
- const audioViews=new Map(),drafts=new Map();let dbPromise;
+ const audioViews=new Map(),drafts=new Map();const ownerKey='yanlan.voice-draft-owner.v1';let dbPromise;
  function db(){return dbPromise??=new Promise((resolve,reject)=>{const r=indexedDB.open('yanlan-private-voice-drafts-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('drafts',{keyPath:'key'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('本机无法保存录音草稿，请勿关闭页面'));});}
  async function store(action,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('drafts',action==='getAll'?'readonly':'readwrite');let r;try{r=tx.objectStore('drafts')[action](value);}catch{tx.abort();reject(Error('录音草稿保存失败，请保留当前页面'));return;}let result;r.onsuccess=()=>result=r.result;tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(Error('录音草稿保存失败，请保留当前页面'));tx.onabort=()=>reject(Error('录音草稿保存失败'));});}
  async function persist(d){
@@ -104,8 +104,10 @@
   composer.classList.add('voice-composer');const tools=node('div',null,'composer-tools');const attach=form.querySelector('[data-action=attach]'),send=form.querySelector('.send'),mic=button('',()=>{
    if(!c.key){notice('正在确认账号，请稍后');return;}const d=drafts.get(c.key);if(d)preview(c,d);else showHold(c);
   },'voice-mic');mic.innerHTML=icon;mic.setAttribute('aria-label','语音输入');if(attach){attach.setAttribute('aria-label','添加附件');tools.append(attach);}const spacer=node('span');tools.append(spacer,mic);if(send)tools.append(send);form.append(tools);c.voice=node('div',null,'voice-input');composer.append(c.voice);
-  try{const status=await c.api('/voice-input/status');if(!current(c))return;c.key=status.owner_id+':'+c.cid;const old=drafts.get(c.key)||(await store('getAll')).find(d=>d.key===c.key&&Date.now()-d.created<TTL);if(!current(c))return;if(old){drafts.set(c.key,old);preview(c,old);}}
-  catch{mic.disabled=true;mic.title='连接后可录音；已有草稿不会删除';}
+  let owner;try{const status=await c.api('/voice-input/status');if(!current(c))return;owner=status.owner_id;try{sessionStorage.setItem(ownerKey,owner);}catch{/* No identity fallback when session storage is unavailable. */}}
+  catch{try{owner=sessionStorage.getItem(ownerKey);}catch{/* Fail closed without a known account. */}}
+  if(!current(c))return;if(!owner){mic.disabled=true;mic.title='连接后可录音；已有草稿不会删除';return;}
+  c.key=owner+':'+c.cid;try{const old=drafts.get(c.key)||(await store('getAll')).find(d=>d.key===c.key&&Date.now()-d.created<TTL);if(!current(c))return;if(old){drafts.set(c.key,old);preview(c,old);}}catch(e){notice(e.message);}
  }
  function attachment(a,{api,messageId=''}){
   const key=messageId+':'+a.id;if(audioViews.has(key))return audioViews.get(key);
@@ -114,7 +116,7 @@
   audioViews.set(key,box);if(audioViews.size>64){const oldest=audioViews.keys().next().value;audioViews.get(oldest)?.querySelector('audio')?.pause();audioViews.delete(oldest);}
   fold.ontoggle=async()=>{if(!fold.open||loaded)return;const stamp=generation;title.textContent='读取转写…';try{const r=await api('/attachments/'+encodeURIComponent(a.id)+'/voice-input');if(stamp!==generation||!box.isConnected)return;const text=node('p',r.status==='ready'?r.text:'暂无可用转写');fold.append(text);if(r.tone?.emotion||r.tone?.hint)fold.append(node('small','语气推断 · '+[r.tone.emotion,r.tone.hint].filter(Boolean).join(' · ')));title.textContent='转写';loaded=true;}catch{title.textContent='转写暂不可用';}};return box;
  }
- function clear(){generation++;leave();for(const box of audioViews.values())box.querySelector('audio')?.pause();audioViews.clear();drafts.clear();void store('clear').catch(()=>{});}
+ function clear(){generation++;try{sessionStorage.removeItem(ownerKey);}catch{/* No stored identity. */}leave();for(const box of audioViews.values())box.querySelector('audio')?.pause();audioViews.clear();drafts.clear();void store('clear').catch(()=>{});}
  function interrupt(){if(rec||stream){stop(true);notice('录音已停止，未发送');}else permissionSeq++;}
  for(const name of ['pointerdown','click'])document.addEventListener(name,e=>{if(rec&&!e.target.closest?.('.voice-hold')){e.preventDefault();e.stopImmediatePropagation();}},true);
  document.addEventListener('keydown',e=>{if(rec&&!['Escape',' ','Enter'].includes(e.key)){e.preventDefault();e.stopImmediatePropagation();}},true);
