@@ -47,3 +47,10 @@ it('extracts real Unicode tail/append evidence while keeping full canonical cont
  expect(item.excerpt).toContain('星砂桥');expect(item.excerpt).toContain('后来我们约定');expect(item).toMatchObject({truncated:true,mode:'matched_windows'});
  const full=(await recallCandidate(t.db,a,target.id))!;expect(full.body.length).toBeGreaterThan(4000);expect(item.content_hash).toBe(full.contentHash);expect(item.append_epoch).toBe(full.appendEpoch);
 });
+
+it('uses the undelivered corpus as the DF denominator after native-context dedup',async()=>{
+ await seed(50);const target=await memory('蓝莓灯塔','蓝莓灯塔的约定',['蓝莓灯塔']),s=scope();
+ const {recallCandidatePages}=await import('../src/memory-retrieval/candidates.js');
+ for await(const page of recallCandidatePages(t.db,a))for(const c of page)if(c.id!==target.id)s.nativeReferences.push({id:c.id,contentHash:digest(c.deliveryContent),memoryVersion:c.version,generationId:'fictional-proven',createdAt:new Date().toISOString()});
+ const result=await score('蓝莓灯塔',undefined,[],s);expect(result.delivered).toBe(50);expect(result.diagnostics).toMatchObject({corpus_count:51,evidence_corpus_count:1});expect(result.candidates.map(c=>c.id)).toEqual([target.id]);
+});

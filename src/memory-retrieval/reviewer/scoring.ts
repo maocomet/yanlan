@@ -69,7 +69,7 @@ export async function scorePagedCorpus(db:Database,agent:string,scope:Scope,quer
   const dfs=(await tx.execute<{term:string;df:number}>(sql`SELECT t.key term,count(*)::int df FROM recall_bm25_work d CROSS JOIN LATERAL jsonb_each_text(d.tf) t GROUP BY t.key`)).rows;
   const df=new Map(dfs.map(t=>[t.term,t.df]));
   const noCue=lacksRetrievalCue(query.current)||(needsDisambiguation(query.current)&&!query.auxiliary);
-  const diagnostics={corpus_count:corpusCount,bm25_hits:currentHits.length,auxiliary_hits:auxHits.length,no_retrieval_cue:noCue,terms:dfs.map(t=>({term_hash:digest(t.term),df:t.df})),raw_bm25:currentHits.map(h=>h.score).sort((a,b)=>a-b).filter((_,i,a)=>i===0||i===a.length-1||i===Math.floor(a.length/2)),qualified:0,rejected_weak:0,unmatched:0,routes:{} as Record<string,number>};
+  const diagnostics={corpus_count:corpusCount,evidence_corpus_count:corpusCount-delivered,bm25_hits:currentHits.length,auxiliary_hits:auxHits.length,no_retrieval_cue:noCue,terms:dfs.map(t=>({term_hash:digest(t.term),df:t.df})),raw_bm25:currentHits.map(h=>h.score).sort((a,b)=>a-b).filter((_,i,a)=>i===0||i===a.length-1||i===Math.floor(a.length/2)),qualified:0,rejected_weak:0,unmatched:0,routes:{} as Record<string,number>};
   const rank=(ids:{id:string}[])=>new Map(ids.map((x,i)=>[x.id,i+1]));
   const bm25Rank=rank(currentHits),auxRank=rank(auxHits);
   const currentVectors=vectors.find(v=>v.provenance==='current'&&v.sourceKey===scope.sourceKey&&v.queryHash===digest(query.current))?.hits??[];
@@ -86,7 +86,7 @@ export async function scorePagedCorpus(db:Database,agent:string,scope:Scope,quer
    for(const {meta:m}of rows){
     const vector=vectorById.get(m.id),v=vector&&vector.stamp.version===m.version&&vector.stamp.appendEpoch===m.append_epoch&&vector.stamp.contentHash===m.content_hash?vector:undefined;
     const av=auxiliaryById.get(m.id),a=av&&av.stamp.version===m.version&&av.stamp.appendEpoch===m.append_epoch&&av.stamp.contentHash===m.content_hash?av:undefined;
-    const lexical=(words:string[])=>lexicalEvidence(words.filter(t=>Object.hasOwn(m.fields??{},t)).map(term=>({term,df:df.get(term)??corpusCount,title:m.fields![term]!.includes('title'),keyword:m.fields![term]!.includes('keyword'),body:m.fields![term]!.includes('body')} satisfies LexicalTerm)),corpusCount,words.length);
+    const lexical=(words:string[])=>lexicalEvidence(words.filter(t=>Object.hasOwn(m.fields??{},t)).map(term=>({term,df:df.get(term)??corpusCount,title:m.fields![term]!.includes('title'),keyword:m.fields![term]!.includes('keyword'),body:m.fields![term]!.includes('body')} satisfies LexicalTerm)),corpusCount-delivered,words.length);
     const explicit=(m.entities??[]).some(name=>owners.get(name.normalize('NFKC').toLowerCase())===1&&query.current.normalize('NFKC').toLowerCase().includes(name.normalize('NFKC').toLowerCase()));
     const qualification=qualifiesForReview({current:lexical(current),auxiliary:lexical(auxiliary),currentVector:!!v,auxiliaryVector:!!a,explicitEntity:explicit,auxiliaryAllowed:auxiliary.length>0,noCue});
     if(!qualification.eligible){if(bm25Rank.has(m.id)||auxRank.has(m.id)||v||a||explicit)diagnostics.rejected_weak++;else diagnostics.unmatched++;continue;}
