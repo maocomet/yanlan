@@ -598,6 +598,18 @@
     if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw, { skipMath: streaming });
     else element.textContent = raw;
   }
+  // An attachment is content; do not manufacture an empty text bubble beside it.
+  function hasMessageBody(m) { return Boolean(String(m.text ?? "").trim() || m.voiceSegments?.length); }
+  function syncMessageBody(article, m, streaming = false) {
+    if (!article) return;
+    let body = article.querySelector(":scope > .message-text");
+    if (!hasMessageBody(m)) { body?.remove(); return; }
+    if (!body) {
+      body = document.createElement("div"); body.className = "message-text";
+      article.insertBefore(body, article.querySelector(":scope > .message-attachments, :scope > .user-avatar, :scope > .user-message-meta, :scope > .ink-status, :scope > .reply-footer"));
+    }
+    renderChatText(body, String(m.text ?? ""), streaming, m.voiceSegments, m.id);
+  }
   function fitComposer(input) {
     if (!input) return;
     input.style.height = "auto";
@@ -672,7 +684,7 @@
   }
   function hydrateArticle(article, m) {
     if (!article || !m || m.role !== "assistant") return;
-    renderChatText(article.querySelector(".message-text"), m.text, false, m.voiceSegments, m.id);
+    syncMessageBody(article, m);
     const shell = article.querySelector(".thought-shell");
     if (shell) {
       const content = shell.querySelector(".thought");
@@ -728,7 +740,7 @@
     if(m.readingInvitation){const invitation=m.readingInvitation;return `<article class="message assistant reading-invitation-message" data-message="${esc(id)}" data-index="${index}"><div class="message-head">${av(partner())}</div><div class="message-text" hidden aria-hidden="true">${esc(m.text)}</div><button type="button" class="reading-invitation-card" data-action="reading-invitation" data-book="${esc(invitation.book_id)}" data-room="${esc(invitation.room_id)}" aria-label="一起读《${esc(invitation.book_title)}》"><svg class="reading-invitation-book" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 14q12-5 24 3 12-8 24-3l-1 37q-11-4-23 2-12-6-23-2zM32 17v36M14 25q7-2 12 1M38 26q6-3 12-1M14 35q7-2 12 1"/></svg><span><small>邀你一起读</small><strong>${esc(invitation.book_title)}</strong></span><svg class="reading-invitation-corner" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v17h17M3 3l17 17"/></svg></button></article>`;}
     const thinking = m.role === "assistant" && (m.thought || (m.pending && generation?.phase !== "sending"));
     const label=m.wakeup&&conv().messages.findIndex(x=>x.wakeup?.wakeup_run_id===m.wakeup.wakeup_run_id)===index?`<button class="wakeup-trigger" data-action="wake-record" data-id="${esc(m.wakeup.wakeup_run_id)}">定时唤醒：${esc(m.wakeup.name)}</button>`:'';
-    return `${label}<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}<div class="message-text">${esc(m.text)}</div>${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
+    return `${label}<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}${hasMessageBody(m) ? `<div class="message-text">${esc(m.text ?? "")}</div>` : ""}${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
   }
   function generationLabel() {
     return ({sending:"发送中", replying:"回复中", stopping:"停止中"})[generation?.phase] || "思考中";
@@ -1750,10 +1762,10 @@
       timer: setInterval(() => {
         m.text += response.slice(i, i + 2);
         i += 2;
-        const el = app.querySelector(`[data-message="${mid}"] .message-text`);
+        const el = app.querySelector(`[data-message="${mid}"]`);
         if (el) {
           const follow = chatFollow;
-          renderChatText(el, m.text);
+          syncMessageBody(el, m, true);
           const list = document.getElementById("messages");
           if (follow) list.scrollTop = list.scrollHeight;
         }
@@ -2596,13 +2608,7 @@
             if (article) {
               const isStreaming = Boolean(m.streaming || m.pending);
               if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
-                renderChatText(
-                  article.querySelector(".message-text"),
-                  m.text,
-                  isStreaming,
-                  m.voiceSegments,
-                  m.id,
-                );
+                syncMessageBody(article, m, isStreaming);
               const thought = article.querySelector(".thought");
               if (thought) {
                 const follow = thought._follow !== false;
@@ -2637,13 +2643,7 @@
           if (article) {
             const isStreaming = Boolean(m.streaming || m.pending);
             if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
-              renderChatText(
-                article.querySelector(".message-text"),
-                m.text,
-                isStreaming,
-                m.voiceSegments,
-                m.id,
-              );
+              syncMessageBody(article, m, isStreaming);
             const thought = article.querySelector(".thought");
             if (thought) {
               const follow = thought._follow !== false;

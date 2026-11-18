@@ -2484,6 +2484,7 @@
         link.onclick = () => ui.go("reading");
         article.append(link);
       }
+      article.toggleAttribute('data-attachment-only', m.role === 'user' && !String(m.text ?? '').trim() && Boolean(m.attachments?.length));
       const attachmentSignature = JSON.stringify(m.attachments || []);
       const previousFiles = article.querySelector("[data-message-attachments]");
       if (previousFiles?.dataset.signature !== attachmentSignature) {

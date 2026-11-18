@@ -3,6 +3,9 @@
  'use strict';
  const MAX_BYTES=8*1024*1024,MAX_SECONDS=60,TTL=7*86400000,MAX_CACHE=24*1024*1024;
  const icon='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11c0 11 14 11 14 0M12 19v3m-4 0h8"/></svg>';
+ const lineIcon=paths=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'+paths+'</svg>';
+ const icons={retry:lineIcon('<path d="M19 9a8 8 0 1 0 1 6M19 4v5h-5"/>'),cancel:lineIcon('<path d="m6 6 12 12M18 6 6 18"/>'),text:lineIcon('<path d="M5 4q7-1 14 0v15H5zM8 8h8M8 12h8M8 16h5"/>'),send:lineIcon('<path d="M12 20V4m-6 6 6-6 6 6M5 19v2h14v-2"/>'),keyboard:lineIcon('<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M7 16h10"/>'),transcript:lineIcon('<path d="M5 5q7-1 14 0v12l-5 3v-3H5zM8 9h8M8 12h6"/>')};
+ function iconButton(label,svg,fn,cls){const b=button('',fn,cls);b.innerHTML=svg;b.setAttribute('aria-label',label);b.title=label;return b;}
  let context=null,rec=null,mask=null,frame=null,stream=null,audioContext=null,permissionSeq=0,busy=false,generation=0;
  const audioViews=new Map(),drafts=new Map();const ownerKey='yanlan.voice-draft-owner.v1';let dbPromise;
  function db(){return dbPromise??=new Promise((resolve,reject)=>{const r=indexedDB.open('yanlan-private-voice-drafts-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('drafts',{keyPath:'key'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('本机无法保存录音草稿，请勿关闭页面'));});}
@@ -31,10 +34,10 @@
  function preview(c,d){
   if(!current(c))return;releasePreview(c);c.mode=true;const box=c.voice;box.replaceChildren();
   const row=node('div',null,'voice-preview');const audio=node('audio');audio.preload='metadata';const url=URL.createObjectURL(d.blob);audio.src=url;c.urls.push(url);row.append(player(audio,d.seconds,'试听录音'));box.append(row);
-  const state=node('p',d.problem||'试听后再发送','voice-input-state');state.setAttribute('role','status');box.append(state);
+  const state=node('p',d.problem||'','voice-input-state');state.setAttribute('role','status');box.append(state);
   const actions=node('div',null,'voice-input-actions');box.append(actions);
   const discard=async()=>{if(busy)return false;try{await store('delete',d.key);}catch(e){notice(e.message);return false;}drafts.delete(d.key);showHold(c);return true;};
-  actions.append(button('重录',discard),button('取消',async()=>{if(await discard()&&current(c))textMode(c);}));
+  actions.append(iconButton('重录',icons.retry,discard),iconButton('取消',icons.cancel,async()=>{if(await discard()&&current(c))textMode(c);}));
   async function process(mode){
    if(busy||!current(c))return;busy=true;const epoch=generation;actions.querySelectorAll('button').forEach(b=>b.disabled=true);
    try{
@@ -60,14 +63,14 @@
    }catch(e){if(epoch===generation){d.problem=e.name==='AbortError'||e.name==='TimeoutError'?'请求结果待核对，录音仍保留；稍后点击会先查询已有结果':e.message;await persist(d).catch(()=>{});if(current(c))state.textContent=d.problem;}}
    finally{busy=false;if(current(c))actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
   }
-  actions.append(button('转成文字',()=>void process('stt')),button('发送语音',()=>void process('voice'),'primary'));
+  actions.append(iconButton('转成文字',icons.text,()=>void process('stt')),iconButton('发送语音',icons.send,()=>void process('voice'),'primary'));
   c.composer.classList.add('voice-mode','voice-has-preview');
  }
  function textMode(c){if(!current(c))return;c.mode=false;c.composer.classList.remove('voice-mode','voice-has-preview');releasePreview(c);c.voice.replaceChildren();c.form.querySelector('textarea')?.focus();}
  function showHold(c){
   if(!current(c))return;releasePreview(c);c.mode=true;c.composer.classList.remove('voice-has-preview');c.composer.classList.add('voice-mode');c.voice.replaceChildren();
-  const back=button('文字',()=>textMode(c),'voice-text');back.setAttribute('aria-label','返回文字输入');
-  const hold=button('按住说话',()=>{},'voice-hold');hold.setAttribute('aria-label','按住说话，松开试听，上滑取消');c.voice.append(back,hold);hold.focus({preventScroll:true});
+  const back=iconButton('返回文字输入',icons.keyboard,()=>textMode(c),'voice-keyboard');
+  const hold=button('speak',()=>{},'voice-hold');hold.setAttribute('aria-label','按住说话，松开试听，上滑取消');c.voice.append(back,hold);hold.focus({preventScroll:true});
   let pointer=null,startY=0,cancel=false;
   hold.onpointerdown=e=>{if(e.button!==0||busy)return;e.preventDefault();pointer=e.pointerId;startY=e.clientY;cancel=false;hold.setPointerCapture(pointer);void start(c);};
   hold.onpointermove=e=>{if(pointer!==e.pointerId)return;cancel=e.clientY<startY-70;if(mask){mask.classList.toggle('cancel-recording',cancel);mask.querySelector('p').textContent=cancel?'松开取消':'上滑取消 · 松开试听';}};
@@ -114,9 +117,19 @@
  function attachment(a,{api,messageId=''}){
   const key=messageId+':'+a.id;if(audioViews.has(key))return audioViews.get(key);
   const box=node('div',null,'user-voice'),audio=node('audio');audio.preload='none';audio.src=a.content_url;audio.setAttribute('aria-label','播放用户语音');box.append(player(audio,Number(a.duration_seconds||a.metadata?.duration_seconds)||undefined,'播放用户语音'));
-  const fold=node('details'),title=node('summary','转写');fold.append(title);box.append(fold);let loaded=false;
+  const row=box.firstElementChild,toggle=iconButton('查看文字',icons.transcript,()=>{},'voice-transcript-button'),fold=node('div',null,'voice-transcript user-voice-transcript');fold.id='user-voice-text-'+a.id+'-'+messageId;fold.hidden=true;toggle.setAttribute('aria-controls',fold.id);toggle.setAttribute('aria-expanded','false');row.append(toggle);box.append(fold);let loaded=false,loading=false;
   audioViews.set(key,box);if(audioViews.size>64){const oldest=audioViews.keys().next().value;audioViews.get(oldest)?.querySelector('audio')?.pause();audioViews.delete(oldest);}
-  fold.ontoggle=async()=>{if(!fold.open||loaded)return;const stamp=generation;title.textContent='读取转写…';try{const r=await api('/attachments/'+encodeURIComponent(a.id)+'/voice-input');if(stamp!==generation||!box.isConnected)return;const text=node('p',r.status==='ready'?r.text:'暂无可用转写');fold.append(text);if(r.tone?.emotion||r.tone?.hint)fold.append(node('small','语气推断 · '+[r.tone.emotion,r.tone.hint].filter(Boolean).join(' · ')));title.textContent='转写';loaded=true;}catch{title.textContent='转写暂不可用';}};return box;
+  toggle.onclick=async()=>{
+   const open=fold.hidden;fold.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+   if(!open||loaded||loading)return;loading=true;const stamp=generation;fold.replaceChildren(node('p','正在读取…'));fold.setAttribute('aria-busy','true');
+   try{
+    const r=await api('/attachments/'+encodeURIComponent(a.id)+'/voice-input');if(stamp!==generation||!box.isConnected)return;
+    const text=r.status==='ready'&&r.text?r.text:r.status==='processing'?'转写处理中，请稍后重试':r.status==='failed'?'转写未完成，录音仍可播放':'暂无可用转写';fold.replaceChildren(node('p',text));
+    if(r.status==='ready'&&r.tone_status==='available'&&(r.tone?.emotion||r.tone?.hint)){const tone=node('small','语气 · '+[r.tone.emotion,r.tone.hint].filter(Boolean).join(' · '));fold.append(tone);}
+    loaded=r.status==='ready';
+   }catch{if(stamp===generation&&box.isConnected)fold.replaceChildren(node('p','转写暂不可用，请稍后重试'));}
+   finally{loading=false;fold.removeAttribute('aria-busy');}
+  };return box;
  }
  function clear(){generation++;try{sessionStorage.removeItem(ownerKey);}catch{/* No stored identity. */}leave();for(const box of audioViews.values())box.querySelector('audio')?.pause();audioViews.clear();drafts.clear();void store('clear').catch(()=>{});}
  function interrupt(){if(rec||stream){stop(true);notice('录音已停止，未发送');}else permissionSeq++;}
