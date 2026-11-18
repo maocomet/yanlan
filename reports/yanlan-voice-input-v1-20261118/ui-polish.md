@@ -37,3 +37,10 @@
 - CI：[44303374931](https://github.com/maocomet/yanlan/actions/runs/44303374931)，运行中；当前报告没有将其写成通过。
 
 PR #37 保持 Draft / NOT MERGED / NOT DEPLOYED；手机真机手感由用户验收。真实 Ears 声纹未就绪的原结论不变，本轮没有改变或绕过声纹策略。
+
+### 最终编辑兼容补查
+
+- 补丁 `19a8d58eb0da9e4421b30b577799a395377ca0b9`：进入纯语音的“最后消息编辑”时暂时移除附件首行布局标记，附件置于编辑器下方；取消后恢复纯附件布局。
+- 此补丁已原子更新到同一手机预览，后端/PID/数据库/账号均未改变；5个公网资源再次逐字节核对通过。最终前端SHA为 `19a8d58`，后端仍 `d9e2f08`。
+- **公网增加3项真实UI检查通过**：纯语音最后消息编辑无空引用、附件不与编辑器重叠、取消后没有空泡。未提交编辑或启动新生成。证据 `browser/public-editor-evidence.json`。因此公网检查共14项。
+- `6bab39b` 的 [CI 44303374931](https://github.com/maocomet/yanlan/actions/runs/44303374931) 已 SUCCESS；最终一行编辑布局补丁的 [CI 44304097757](https://github.com/maocomet/yanlan/actions/runs/44304097757) 仍在运行，不能把上一候选绿灯代替本候选结果。该补丁的针对性公网浏览器检查与相关ESLint已通过。

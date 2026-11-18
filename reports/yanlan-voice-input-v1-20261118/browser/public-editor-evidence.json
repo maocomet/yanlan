@@ -1,0 +1,9 @@
+{
+  "checks": [
+    "voice-only last-message editor mounts without null reference",
+    "attachment stays below explicit editor",
+    "cancel restores voice-only layout without empty bubble"
+  ],
+  "realPhone": false,
+  "paidCalls": 0
+}
