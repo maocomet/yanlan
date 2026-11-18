@@ -9,8 +9,8 @@
       "labelled_relevant": 1,
       "relevant_found": 1,
       "false_positives": 0,
-      "elapsed_ms": 241,
-      "rss_delta_bytes": 12509184
+      "elapsed_ms": 211,
+      "rss_delta_bytes": 13156352
     },
     {
       "corpus": 2001,
@@ -19,8 +19,8 @@
       "labelled_relevant": 1,
       "relevant_found": 1,
       "false_positives": 0,
-      "elapsed_ms": 828,
-      "rss_delta_bytes": 18628608
+      "elapsed_ms": 765,
+      "rss_delta_bytes": 20217856
     },
     {
       "corpus": 5001,
@@ -29,8 +29,8 @@
       "labelled_relevant": 1,
       "relevant_found": 1,
       "false_positives": 0,
-      "elapsed_ms": 1863,
-      "rss_delta_bytes": 16580608
+      "elapsed_ms": 1982,
+      "rss_delta_bytes": 16908288
     }
   ]
 }

@@ -32,7 +32,7 @@ it('retains rare body mentions, vector-only and dual evidence; rejects stale vec
  const vector:VectorEvidence={sourceKey:scope().sourceKey,queryHash:digest('记得那次远航吗'),provenance:'current',hits:[{id:live.id,stamp:live,distance:.2}]};
  expect((await score('记得那次远航吗',undefined,[vector])).candidates).toEqual(expect.arrayContaining([expect.objectContaining({id:live.id,review_evidence:{reason:'current_vector',current:expect.any(Object),auxiliary:expect.any(Object)}})]));
  const bad=structuredClone(vector);bad.hits[0]!.stamp.version++;expect((await score('记得那次远航吗',undefined,[bad])).candidates.map(c=>c.id)).not.toContain(live.id);
- expect((await score('抱抱')).candidates).toEqual([]);expect((await score('她怎么样了')).candidates).toEqual([]);
+ expect((await score('constructor')).candidates).toEqual([]);expect((await score('抱抱')).candidates).toEqual([]);expect((await score('她怎么样了')).candidates).toEqual([]);
 });
 it('uses only supplied effective auxiliary topic and wires E1/B1 without querying older epochs',async()=>{
  await seed(500);const tail=await memory('蓝莓灯塔','蓝莓灯塔的后续已经安排好',['蓝莓灯塔']);
