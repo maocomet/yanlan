@@ -171,6 +171,7 @@
       };
       actions.append(save, cancel);
       f.append(input, actions);
+      article.removeAttribute("data-attachment-only");
       text.replaceChildren(f);
       f.onsubmit = (e) => {
         e.preventDefault();
