@@ -60,3 +60,9 @@ Ears 完整模式与纯 STT 使用不同配置入口；前端不能提交上游�
 ### 收尾与下一门槛
 
 PR #37 仍为 Draft。真实 Ears 声纹模型修复/替代策略需要明确授权后单独处理；本轮未改 Ears。用户确认 UI 后再按规范整合与准备正式 PWA；未经批准不合并、不发布。Preview 4 APK 在正式 PWA/真实语音/记忆联合验收后再构建。
+
+## 最终 CI
+
+实现提交 `d9e2f08` 的 [Actions 44281715412](https://github.com/maocomet/yanlan/actions/runs/44281715412) **SUCCESS**：完整 TypeScript / ESLint / 构建、空白隔离数据库迁移、相关传输/附件/TTS/Claude 回归、原生媒体策略/JVM 检查、真实浏览器交互全部通过。后续提交仅补充报告/截图，不改变实现或预览构建。
+
+公网验收证据：`browser/public-preview-evidence.json`、`browser/public-preview-390.png`。录音是浏览器合成音源；未使用真实私人音频。

@@ -1,0 +1,18 @@
+{
+  "checks": [
+    "public anonymous private endpoint 401",
+    "HTTPS login sets Secure HttpOnly cookie",
+    "authenticated HTTPS API 200",
+    "public secure-context microphone + slide cancel",
+    "public real recorder + playback",
+    "public upload + mock Ears + real Generation + chat UI",
+    "public private audio authenticated range 206 / anonymous 401",
+    "public cross-origin write blocked 403"
+  ],
+  "headless": true,
+  "syntheticMicrophone": true,
+  "realPhone": false,
+  "mockASR": true,
+  "mockModel": true,
+  "paidCalls": 0
+}
