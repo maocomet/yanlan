@@ -71,6 +71,7 @@ export function toAttachmentSummaryDto(row: AttachmentAssetRow) {
     mime_type: row.mimeType,
     size_bytes: row.sizeBytes,
     kind: row.kind,
+    ...(row.kind==='audio'&&typeof (row.metadata as Record<string,unknown>)?.duration_seconds==='number'?{duration_seconds:(row.metadata as Record<string,unknown>).duration_seconds}:{}),
     status: row.status,
     content_url: row.status === 'ready' ? `/api/v1/attachments/${row.id}/content` : null,
     created_at: row.createdAt.toISOString(),

@@ -49,7 +49,7 @@ if (window.Capacitor?.isNativePlatform()) {
     } catch(e){if(!closed){closed=true;controller.close();}cleanup();throw e;}
    }
    let r;
-   if(options.body instanceof FormData){const file=options.body.get('file');if(!file||file.size>20*1024*1024)throw new Error('附件超过20MB限制');const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));const staged=await plugin.importFile({name:file.name,mime:file.type,base64:btoa(binary)});r=await plugin.upload({id,path,headers,fileId:staged.nativeFileId});}
+   if(options.body instanceof FormData){const file=options.body.get('file');if(!file||file.size>20*1024*1024)throw new Error('附件超过20MB限制');const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));const staged=await plugin.importFile({name:file.name,mime:file.type,base64:btoa(binary),uploadKey:headers['idempotency-key']||null});r=await plugin.upload({id,path,headers,fileId:staged.nativeFileId});}
    else r=await plugin.request({id,path,method,headers,body:options.body||null});
    if(aborted)throw new DOMException('请求已取消','AbortError');
    if(r.cached){window.YanlanStatus?.set('offline');online=false;window.YanlanDiaryLive?.nativeOffline();message('离线资料 · 云端状态尚未核对',{label:'重新连接',run:()=>window.YanlanDiaryLive?.nativeReconnect()});}

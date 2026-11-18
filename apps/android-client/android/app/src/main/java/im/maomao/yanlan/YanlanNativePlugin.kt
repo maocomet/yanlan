@@ -121,8 +121,9 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun importFile(call: PluginCall)=task(call){
         val b64=call.getString("base64")?:error("data");require(b64.length<=28*1024*1024)
         val bytes=android.util.Base64.decode(b64,android.util.Base64.DEFAULT);require(bytes.size<=20*1024*1024)
+        val uploadKey=call.getString("uploadKey")?:UUID.randomUUID().toString();require(UUID.fromString(uploadKey).toString()==uploadKey)
         val id=UUID.randomUUID().toString();val dir=File(context.filesDir,"pending-files").apply{mkdirs()}
-        File(dir,id).writeBytes(vault.encrypt("file:$id",bytes));vault.put("file:$id",JSONObject().put("name",(call.getString("name")?:"附件").take(255)).put("mime",call.getString("mime")?:"application/octet-stream").put("size",bytes.size).put("uploadKey",UUID.randomUUID().toString()).toString())
+        File(dir,id).writeBytes(vault.encrypt("file:$id",bytes));vault.put("file:$id",JSONObject().put("name",(call.getString("name")?:"附件").take(255)).put("mime",call.getString("mime")?:"application/octet-stream").put("size",bytes.size).put("uploadKey",uploadKey).toString())
         call.resolve(JSObject().put("nativeFileId",id))
     }
     @PluginMethod fun upload(call: PluginCall)=task(call){
