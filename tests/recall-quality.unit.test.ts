@@ -28,3 +28,10 @@ it('batches relevance windows by true input budget, permits empty review and pre
  const input:ReviewInput={agentId:'fixture',querySourceKey:'f',currentUserText:'星砂桥',fingerprint:'f',policyVersion:REVIEWER_POLICY_VERSION,candidates:Array.from({length:80},(_,i)=>({id:'fixture-'+i,title:'桥',kind:'managed_memory',excerpt:'星砂桥。'.repeat(50),keywords:['星砂桥'],version:1,appendEpoch:0,contentHash:'f',truncated:true}))};
  const batches=reviewBatches(input,1500);expect(batches.length).toBeGreaterThan(1);expect(batches.flatMap(b=>b.candidates.map(c=>c.id))).toEqual(input.candidates.map(c=>c.id));expect(parseReview('{"selected_ids":[]}',input.candidates.map(c=>c.id))).toEqual([]);
 });
+
+it('does not scan any corpus or open a transaction for cue-free greetings or unresolved references',async()=>{
+ const {scorePagedCorpus}=await import('../src/memory-retrieval/reviewer/scoring.js');
+ const db={transaction:()=>{throw Error('must not scan');}} as unknown as import('../src/db/db.js').Database;
+ const scope={agentId:'fixture',sourceKey:'f',currentSourceKey:'f',retainedMessages:[],nativeReferences:[]};
+ for(const current of['咪','抱抱','她怎么样了']){const out=await scorePagedCorpus(db,'fixture',scope,{current,sourceKey:'f'},[],{keywordIds:[],vectorIds:[]},new AbortController().signal);expect(out.candidates).toEqual([]);expect(out.diagnostics.corpus_not_scanned).toBe(true);}
+});

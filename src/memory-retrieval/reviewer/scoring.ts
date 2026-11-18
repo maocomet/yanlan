@@ -17,6 +17,7 @@ export interface CandidateEvidence extends Record<string,unknown>{id:string;kind
  * Temporary weighted query-term postings preserve exactly the existing TF/DF/avgdl formula.
  * The transaction contains ONLY database/CPU work, never model/network calls. */
 export async function scorePagedCorpus(db:Database,agent:string,scope:Scope,query:QueryPlan,vectors:VectorEvidence[],legacy:{keywordIds:string[];vectorIds:string[]},signal:AbortSignal){
+ if(lacksRetrievalCue(query.current)||(needsDisambiguation(query.current)&&!query.auxiliary))return{candidates:[] as CandidateEvidence[],corpusCount:0,delivered:0,bm25Count:0,legacyRRF:[] as string[],bm25RRF:[] as string[],diagnostics:{corpus_count:0,corpus_not_scanned:true,bm25_hits:0,auxiliary_hits:0,no_retrieval_cue:true,terms:[] as {term_hash:string;df:number}[],raw_bm25:[] as number[],qualified:0,rejected_weak:0,unmatched:0,routes:{} as Record<string,number>}};
  return db.transaction(async tx=>{
   await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`);
   const dictionary:string[]=[];const seen=new Set<string>();
