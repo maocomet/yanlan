@@ -19,6 +19,8 @@ import {MemoryRetrievalWorker} from '../memory-retrieval/worker.js';
 import {registerMemoryRetrievalRoutes} from '../memory-retrieval/routes.js';
 import {VoiceService,voiceLimits} from '../tts/service.js';
 import {registerVoiceRoutes} from '../tts/routes.js';
+import {VoiceInputService} from '../voice-input/service.js';
+import {registerVoiceInputRoutes} from '../voice-input/routes.js';
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
 import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js';
 import {ReadingRunner} from '../reading/runner.js';
@@ -450,6 +452,8 @@ export interface BuildAppOptions {
   skillFetch?: import('../skills/github.js').SkillFetch;
   memoryEmbeddingFetch?: typeof fetch;
   memoryReviewerRunner?:ReviewerRunner;
+  /** Isolated tests only; production adapters use validated server configuration. */
+  voiceInputTransport?:import('../voice-input/adapter.js').VoiceTransport;
   memoryCheckDatabases?:{reader:Database;writer:Database;close?:()=>Promise<void>};
   memoryInspectorRunner?:InspectorRunner;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
@@ -650,6 +654,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccSessionBindingRepo,
     });
     const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false'}):undefined;
+    if(providerConnectionService)registerVoiceInputRoutes(app,new VoiceInputService(opts.db,providerConnectionService,attachmentStorage,{transport:opts.voiceInputTransport}));
     if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test'&&!config.readOnlyMode)voice.start();app.addHook('onClose',()=>voice.close());}
     registerMessageRoutes(app, {
       voice,

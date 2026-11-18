@@ -14,6 +14,7 @@ import {
   UserAccountRepository,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
+import {probeRecordedAudio} from '../voice-input/probe.js';
 import { detectAttachmentType } from './mime.js';
 import { probeAudioDuration, probeUploadedImageDimensions, probePdfPages } from './probe.js';
 import { AttachmentStorage } from './storage.js';
@@ -155,8 +156,13 @@ export class AttachmentService {
 
     // 2. 魔数 MIME 探测（不信任扩展名与浏览器 Content-Type）。
     const detected = detectAttachmentType(stats.header);
-    const mimeType = detected?.mimeType ?? 'application/octet-stream';
-    const kind: AttachmentKind = detected?.kind ?? 'other';
+    let mimeType = detected?.mimeType ?? 'application/octet-stream';
+    let kind: AttachmentKind = detected?.kind ?? 'other';
+    // Browser MediaRecorder WebM / Safari BMFF: promote only after real audio-only decoding.
+    const container = stats.header.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3])) || stats.header.toString('latin1',4,8)==='ftyp';
+    const recordingProbe = container && stats.bytes <= 8*1024*1024
+      ? await probeRecordedAudio(this.deps.storage.tempPathFor(storageKey)) : undefined;
+    if(recordingProbe){mimeType=recordingProbe.mime;kind='audio';}
     const originalName = sanitizeFilename(input.filename);
 
     // 3. kind 限额 + 元数据 + 派生行；探测失败 → 原文件仍可保存（派生行标 failed）。
@@ -209,7 +215,7 @@ export class AttachmentService {
         });
       } else if (kind === 'audio') {
         // 同 PDF：探测读临时文件路径（commitTemp 之前）。
-        const probe = await probeAudioDuration(this.deps.storage.tempPathFor(storageKey), mimeType, {
+        const probe = recordingProbe ? {durationSeconds:recordingProbe.seconds} : await probeAudioDuration(this.deps.storage.tempPathFor(storageKey), mimeType, {
           timeoutMs: this.probeTimeoutMs,
           scanLimitBytes: this.probeScanLimitBytes,
         });
