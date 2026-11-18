@@ -42,4 +42,6 @@
 
 ## CI
 
-待最终候选提交后填入运行地址与真实结果。流程仅使用一次性 PostgreSQL、mock、ffprobe 和原生小型 JVM 测试，不使用生产密钥或 Android 签名环境。
+统一候选 `c152181eb9d97e11e5b3d4dc3a352d801c3ca081`：[专项 CI](https://github.com/maocomet/yanlan/actions/runs/44254949168)。目前仍在测试工具依赖安装步骤，尚不报告远端绿灯。流程仅使用一次性 PostgreSQL、mock、ffprobe 和原生小型 JVM 测试，不使用生产密钥或 Android 签名环境。
+
+本机独立交互预览额外烟雾验证：实际 HTML 包含语音模块，虚构账号通过原登录接口返回 200；测试实例退出后清理自己的临时库。没有绕过正式认证。
