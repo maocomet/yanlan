@@ -48,7 +48,7 @@ MediaRecorder / getUserMedia + AnalyserNode
 
 数据库 user/asset 短事务锁 + 已有 derivative 唯一约束，在任何外发前持久化 processing；事务不包住网络请求。并发、浏览器重试及进程重启均先查同一 derivative，不重复 ASR。已关联消息的音频不允许重写；正在处理的语音不能以空转写伪装完整输入。正文、语气只随对应附件进入生成冻结快照，API 和 Claude P 共用，不引入全局情绪，也不改 Session/工具/记忆。
 
-未知请求结果保留音频和失败状态，不自动重复付费。超过 90 秒仍 processing 的查询标识 `voice_outcome_unknown`，需要人工核对或重新录音；仅确定未发出请求的缺配置错误允许用户配置后显式重试。没有自动后台重发消息。纯 STT 不创建消息或 Generation；发送语音仍走已有 message/generation 双幂等键。
+未知请求结果保留音频和失败状态，不自动重复付费。超过 90 秒仍 processing 的查询标识 `voice_outcome_unknown`，需要人工核对或重新录音；仅确定未发出请求的缺配置错误允许用户配置后显式重试。私有结果接口同时返回这份音频已有的消息关联；本机清理失败或刷新后重发会先核对已保存的消息，不重复新建 user turn / 付费生成。没有自动后台重发消息。纯 STT 不创建消息或 Generation；发送语音仍走已有 message/generation 双幂等键。
 
 ## 录音、存储与平台
 

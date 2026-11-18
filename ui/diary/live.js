@@ -1436,7 +1436,7 @@
     if (a === "live-logout")
       return handled(async () => {
         window.YanlanVoice?.clear();
-    window.YanlanVoiceInput?.clear();
+        window.YanlanVoiceInput?.clear();
         await api("/auth/logout", { method: "POST", body: {} });
         privateClear();
         location.reload();
@@ -2648,6 +2648,7 @@
   window.YanlanDiaryLive = {
     voiceCommit:async(cid,attachment)=>{
       if(!authenticated||ui.route().cid!==cid||flows.has(cid))throw new Error("请回到原聊天，等待当前回复结束后发送");
+      if(state.conversations.find(c=>c.id===cid)?.messages.some(m=>!m.id.startsWith('sending-')&&m.role==='user'&&m.attachments?.some(a=>a.id===attachment.id)))return true;
       if(!attempts.has(cid))uploads.set(cid,[...(uploads.get(cid)||[]).filter(a=>a.id!==attachment.id),attachment]);
       await send(state.drafts[cid]||"");
       const pending=attempts.get(cid);

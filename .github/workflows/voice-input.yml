@@ -31,7 +31,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 24, cache: npm}
       - name: Test-only local media probe and JVM compiler
-        run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg kotlin
+        run: |
+          packages=()
+          command -v ffprobe >/dev/null || packages+=(ffmpeg)
+          command -v kotlinc >/dev/null || packages+=(kotlin)
+          if (( ${#packages[@]} )); then
+            sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=20 update -qq
+            sudo timeout 240s apt-get --no-install-recommends install -y "${packages[@]}"
+          fi
+          ffprobe -version
+          kotlinc -version
       - run: npm ci && npm run typecheck && npm run lint && npm run build
       - name: Initialize isolated schema
         run: |

@@ -13,7 +13,8 @@ export class VoiceInputService {
   const asset=await new AttachmentAssetRepository(this.db).findReadyByIdAndOwner(id,owner);if(!asset)throw new AppError('not_found',{message:'voice attachment not found'});
   const d=(await new AttachmentDerivativeRepository(this.db).listByAttachment(id)).find(d=>d.kind==='audio_transcript');
   const meta=(d?.metadata??{}) as Record<string,unknown>;
-  return{status:d?.status??'pending',text:d?.status==='ready'?d.textContent:null,tone:meta.tone??null,tone_status:meta.tone_status??null,source:meta.source??null,retry_safe:meta.retry_safe===true,error_code:d?.status==='processing'&&Date.now()-d.updatedAt.getTime()>90000?'voice_outcome_unknown':d?.errorCode??null,attachment_id:id};
+  const bound=(await this.db.execute(sql`SELECT m.id,m.conversation_id FROM message_attachment ma JOIN message m ON m.id=ma.message_id WHERE ma.attachment_id=${id} AND m.role='user' ORDER BY m.created_at LIMIT 1`)).rows[0];
+  return{bound_message:bound?{id:String(bound.id),conversation_id:String(bound.conversation_id)}:null,status:d?.status??'pending',text:d?.status==='ready'?d.textContent:null,tone:meta.tone??null,tone_status:meta.tone_status??null,source:meta.source??null,retry_safe:meta.retry_safe===true,error_code:d?.status==='processing'&&Date.now()-d.updatedAt.getTime()>90000?'voice_outcome_unknown':d?.errorCode??null,attachment_id:id};
  }
  async process(owner:string,id:string,mode:'voice'|'stt'){
   // User + asset lock serializes claims against deletion/linking; durable claim precedes every paid request.

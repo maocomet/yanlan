@@ -53,17 +53,19 @@
      if(d.textApplied||c.live.voiceDraft(c.cid,result.text)){d.textApplied=true;await store('delete',d.key);drafts.delete(d.key);textMode(c);}
     }else{
      state.textContent=result.tone_status==='available'?'转写已就绪，正在发送…':'转写已就绪（无语气分析），正在发送…';
-     if(await c.live.voiceCommit(c.cid,d.attachment)){await store('delete',d.key);drafts.delete(d.key);if(current(c))textMode(c);}else throw Error('发送结果待核对，请先查看聊天；不会重复新建消息');
+     if(result.bound_message&&result.bound_message.conversation_id!==c.cid)throw Error('录音已关联另一段聊天，不会跨聊天重复发送');
+     const sent=result.bound_message||await c.live.voiceCommit(c.cid,d.attachment);if(epoch!==generation)return;
+     if(sent){drafts.delete(d.key);try{await store('delete',d.key);}catch{notice('消息已保存，本机草稿未清理；再次打开会先核对已有消息');}if(context?.key===d.key&&current(context))textMode(context);}else throw Error('发送结果待核对，请先查看聊天；不会重复新建消息');
     }
    }catch(e){if(epoch===generation){d.problem=e.name==='AbortError'||e.name==='TimeoutError'?'请求结果待核对，录音仍保留；稍后点击会先查询已有结果':e.message;await persist(d).catch(()=>{});if(current(c))state.textContent=d.problem;}}
    finally{busy=false;if(current(c))actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
   }
   actions.append(button('转成文字',()=>void process('stt')),button('发送语音',()=>void process('voice'),'primary'));
-  c.composer.classList.add('voice-mode');
+  c.composer.classList.add('voice-mode','voice-has-preview');
  }
- function textMode(c){if(!current(c))return;c.mode=false;c.composer.classList.remove('voice-mode');releasePreview(c);c.voice.replaceChildren();c.form.querySelector('textarea')?.focus();}
+ function textMode(c){if(!current(c))return;c.mode=false;c.composer.classList.remove('voice-mode','voice-has-preview');releasePreview(c);c.voice.replaceChildren();c.form.querySelector('textarea')?.focus();}
  function showHold(c){
-  if(!current(c))return;releasePreview(c);c.mode=true;c.composer.classList.add('voice-mode');c.voice.replaceChildren();
+  if(!current(c))return;releasePreview(c);c.mode=true;c.composer.classList.remove('voice-has-preview');c.composer.classList.add('voice-mode');c.voice.replaceChildren();
   const back=button('文字',()=>textMode(c),'voice-text');back.setAttribute('aria-label','返回文字输入');
   const hold=button('按住说话',()=>{},'voice-hold');hold.setAttribute('aria-label','按住说话，松开试听，上滑取消');c.voice.append(back,hold);hold.focus({preventScroll:true});
   let pointer=null,startY=0,cancel=false;
