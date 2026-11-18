@@ -44,7 +44,10 @@ export class MemoryCheckService{
 
  /** Only inserts/refreshes neutral issues. This method never calls a memory mutation. */
  async publish(db:DbClient,run:CheckRun,c:Candidate,now:Date):Promise<'saved'|'duplicate'|'full'> {
-  await checkLock(db,run.agent_id);const refs=[...c.refs].sort((a,b)=>a.id.localeCompare(b.id)),key=refs.map(r=>r.id).join(':'),fingerprint=digest({refs,kinds:[...c.kinds].sort()});
+  await checkLock(db,run.agent_id);
+  const allowed=await sources(this.reader,run.agent_id,c.refs.map(r=>r.id));
+  if(!c.refs.length||c.refs.some(r=>!allowed.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash)))return'duplicate';
+  const refs=[...c.refs].sort((a,b)=>a.id.localeCompare(b.id)),key=refs.map(r=>r.id).join(':'),fingerprint=digest({refs,kinds:[...c.kinds].sort()});
   if((await db.execute(sql`SELECT 1 FROM memory_todo_event_v2 WHERE agent_id=${run.agent_id} AND event_key=${'check:'+run.id+':'+key}`)).rows.length)return'duplicate';
   const active=(await db.execute<Todo>(sql`SELECT * FROM memory_todo_v2 WHERE agent_id=${run.agent_id} AND issue_key=${key} AND status IN ('pending','deferred') FOR UPDATE`)).rows[0];
   if(active){const kinds=[...new Set([...active.kinds,...c.kinds])].sort(),mergedFingerprint=digest({refs,kinds}),evidence={...active.evidence,...c.evidence};await db.execute(sql`UPDATE memory_todo_v2 SET memory_refs=${JSON.stringify(refs)}::jsonb,kinds=${JSON.stringify(kinds)}::jsonb,evidence=${JSON.stringify(evidence)}::jsonb,fingerprint=${mergedFingerprint},checked_at=${now},version=version+1 WHERE id=${active.id}`);await this.event(db,run.agent_id,active.id,'check:'+run.id+':'+key,'checkup','refreshed',active,{refs,kinds,evidence,version:active.version+1});return'saved';}

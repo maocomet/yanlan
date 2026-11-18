@@ -79,9 +79,9 @@ describe('query/source and hard security boundaries',()=>{
   const input=fixtureInput(cases[5]!);expect(result(input).scored.every(c=>c.features.N===0)).toBe(true);
   input.query.current='霁岚舟';expect(result(input).scored.find(c=>c.id==='rare')?.features.N).toBe(1);
  });
- it('keeps social cards on their existing controlled path, not full-body BM25 expansion',()=>{
+ it('includes authorized social cards while preserving the legacy RRF comparison',()=>{
   const input=fixtureInput(cases[3]!);input.legacy.keywordIds.push('person');input.corpus.push(candidate('person','草莓蛋糕','private card',{kind:'social_person'}));
-  const r=result(input);expect(r.socialLegacyIds).toEqual(['person']);expect(r.customV1).not.toContain('person');expect(r.rejected).toContainEqual({id:'person',reasons:['social_legacy_only']});
+  const r=result(input);expect(r.socialLegacyIds).toEqual(['person']);expect(r.customV1).toContain('person');expect(r.rejected.some(c=>c.id==='person')).toBe(false);expect(r.legacyRRF).toContain('person');
  });
 });
 describe('reuse actual fragment / effective context / native evidence rules',()=>{
@@ -112,10 +112,10 @@ describe('strict offline isolation and privacy',()=>{
   const input=fixtureInput(cases[0]!);input.recallScoringExperiment=undefined;input.tokenizer=()=>{throw Error('must not run');};
   expect(runRecallScoringExperiment(input)).toEqual({status:'disabled'});
  });
- it('tokenizer exceptions and capacity failures only return a fixed private-safe code and do not mutate input',()=>{
+ it('tokenizer errors stay private while large valid inputs have no obsolete character quota',()=>{
   const input=fixtureInput(cases[3]!),before=structuredClone(input);input.tokenizer=()=>{throw Error('PRIVATE token=secret');};
   expect(runRecallScoringExperiment(input)).toEqual({status:'failed',errorCode:'shadow_unavailable'});delete input.tokenizer;expect(input).toEqual(before);
-  input.corpus=[candidate('huge','x','x'.repeat(16_000_001))];expect(runRecallScoringExperiment(input)).toEqual({status:'failed',errorCode:'shadow_capacity'});
+  input.corpus=[candidate('huge','x','x'.repeat(16_000_001))];const large=runRecallScoringExperiment(input);expect(large.status).toBe('completed');expect(JSON.stringify(large).length).toBeLessThan(20000);
  });
  it('removes raw identifiers, titles, queries, bodies and vectors from diagnostics; salt scopes identifiers',()=>{
   const r=result(fixtureInput(cases[3]!)),a=sanitizedDiagnostics(r,'fictional-run-salt-a'),b=sanitizedDiagnostics(r,'fictional-run-salt-b');

@@ -54,7 +54,11 @@ export class MemoryCheckWorker{
   try{if(!await this.allowed(run.agent_id))throw new NoSend('memory_disabled');
    await this.objectives(run,now);
    const after=(await this.writer.execute<CheckRun>(sql`SELECT *,target_day::text AS target_day FROM memory_check_run_v2 WHERE id=${run.id}`)).rows[0]!;if(after.status!=='running')return;
-   const pairs=run.candidates.filter(c=>c.check_kind==='semantic');let semantic:Candidate[]=[],semanticReason:string|null=null,partialCoverage=false;
+   const queuedPairs=run.candidates.filter(c=>c.check_kind==='semantic');
+   // Revalidate old frozen queues before prompts or cached semantic results are used.
+   const eligible=await sources(this.reader,run.agent_id,[...new Set(queuedPairs.flatMap(c=>c.refs.map(r=>r.id)))]);
+   const pairs=queuedPairs.filter(c=>c.refs.every(r=>eligible.some(m=>m.id===r.id)));
+   let semantic:Candidate[]=[],semanticReason:string|null=null,partialCoverage=false;
    if(pairs.length){
     if(after.semantic_result){semantic=(after.semantic_result as {issues:Candidate[]}).issues;partialCoverage=after.metrics.partial_coverage===true;}
     else{
