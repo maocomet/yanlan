@@ -4,6 +4,7 @@ import {EmbeddingError} from '../embedding.js';
 import type {VectorEvidence,Candidate} from '../scoring-experiment/types.js';
 import type {RecallReviewerService,ReviewerConfig} from './service.js';
 import {shadowSource} from './source.js';
+import {lacksRetrievalCue,needsDisambiguation} from '../scoring-experiment/query.js';
 import {ReviewerError} from './core.js';
 /** One paid current-sentence query per frozen job. No short local deadline, no paid GET. */
 export async function currentVector(s:RecallReviewerService,id:string,agent:string,config:ReviewerConfig,lease:string,source:Awaited<ReturnType<typeof shadowSource>>,_pool:Candidate[],signal:AbortSignal){
@@ -12,6 +13,7 @@ export async function currentVector(s:RecallReviewerService,id:string,agent:stri
  if(prior?.query_result)return prior.query_result as {evidence:VectorEvidence[];status:string;reason:string;indexed:number;total:number;input_tokens:number|null;fingerprint:string|null;config_version:number|null};
  if(prior?.query_started_at)throw new ReviewerError('reviewer_query_uncertain_no_retry');
  const save=async(result:ReturnType<typeof empty>)=>{await s.db.execute(sql`UPDATE memory_reviewer_run_v1 SET query_result=${JSON.stringify(result)}::jsonb WHERE generation_id=${id} AND lease_token=${lease} AND status='running'`);return result;};
+ if(lacksRetrievalCue(source.query.current)||(needsDisambiguation(source.query.current)&&!source.query.auxiliary))return save(empty('query_without_retrieval_cue'));
  const p=await s.retrieval.permitted(agent,'query');
  if(!p)return save(empty((await s.retrieval.model('embedding')).selection?'embedding_unavailable':'embedding_model_unconfigured'));
  if(!await s.retrieval.vectorAvailable())return save(empty('vector_unavailable'));

@@ -10,7 +10,7 @@ import type { GenerationCompletedPayload } from '../../events/types.js';
 export interface ReviewerOutputMetrics {reasoning_tokens:number|null;visible_output_tokens:number|null;body_characters:number;visible_output_estimate:number;visible_output_budget:number;output_budget_source:string;reasoning_headroom:number}
 export interface ReviewerFailureMetrics extends Partial<ReviewerOutputMetrics> {finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
 export class ReviewerError extends Error { constructor(readonly code:string,readonly diagnostics?:ReviewerFailureMetrics){super(code);} }
-export interface ReviewCandidate {id:string;kind:string;title:string;excerpt:string;version:number;appendEpoch:number;contentHash:string;occurredAt?:string}
+export interface ReviewCandidate {id:string;kind:string;title:string;excerpt:string;version:number;appendEpoch:number;contentHash:string;occurredAt?:string;keywords?:string[];excerptMode?:string;truncated?:boolean}
 export interface ReviewInput {agentId:string;querySourceKey:string;currentUserText:string;auxiliary?:string;candidates:ReviewCandidate[];fingerprint:string;policyVersion:string}
 export interface ReviewResult {selected_ids:string[];status:'selected'|'empty';durationMs:number;inputTokens:number|null;outputTokens:number|null;finishReason:string|null;estimatedInput:number;outputLimit:number;outputMetrics?:ReviewerOutputMetrics;costAmount?:number|null;currency?:string|null}
 export type ReviewerRunner=(input:ReviewInput,signal:AbortSignal,beforeSend:(estimated:number,output:number)=>Promise<void>)=>Promise<ReviewResult>;
@@ -22,8 +22,8 @@ export function parseReview(text:string,ids:string[]):string[]{
  return selected;
 }
 export function reviewerPrompt(input:ReviewInput){
- if(input.policyVersion!==REVIEWER_POLICY_VERSION||!input.currentUserText.trim()||Array.from(input.currentUserText).length>2000||!input.candidates.length||new Set(input.candidates.map(c=>c.id)).size!==input.candidates.length||input.candidates.some(c=>Array.from(c.title).length>64||Array.from(c.excerpt).length>200))throw new ReviewerError('reviewer_input_limit');
- return JSON.stringify({current_user:input.currentUserText,...(input.auxiliary?{necessary_previous_prose:Array.from(input.auxiliary).slice(0,400).join('')}:{}),candidates:input.candidates.map(c=>({id:c.id,kind:c.kind,title:c.title,excerpt:c.excerpt,...(c.occurredAt?{occurred_at:c.occurredAt}:{})}))});
+ if(input.policyVersion!==REVIEWER_POLICY_VERSION||!input.currentUserText.trim()||Array.from(input.currentUserText).length>2000||!input.candidates.length||new Set(input.candidates.map(c=>c.id)).size!==input.candidates.length||input.candidates.some(c=>Array.from(c.title).length>64||Array.from(c.excerpt).length>400))throw new ReviewerError('reviewer_input_limit');
+ return JSON.stringify({current_user:input.currentUserText,...(input.auxiliary?{necessary_previous_prose:Array.from(input.auxiliary).slice(0,400).join('')}:{}),candidates:input.candidates.map(c=>({id:c.id,kind:c.kind,title:c.title,keywords:c.keywords??[],excerpt:c.excerpt,excerpt_mode:c.excerptMode??'legacy_prefix',truncated:c.truncated??true,...(c.occurredAt?{occurred_at:c.occurredAt}:{})}))});
 }
 /** Existing provider adapters and secret/URL policy, but no tools, DB handle, native Session or chat Lifecycle in the request. */
 export function reviewerRuntime(service:MemoryRetrievalService,registry:()=>RuntimeRegistry|undefined):ReviewerRunner{return async(input,signal,beforeSend)=>{

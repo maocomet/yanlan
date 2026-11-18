@@ -1,0 +1,36 @@
+{
+  "synthetic_only": true,
+  "paid_calls": 0,
+  "measurements": [
+    {
+      "corpus": 501,
+      "old_positive_rank_candidates": 181,
+      "new_qualified": 1,
+      "labelled_relevant": 1,
+      "relevant_found": 1,
+      "false_positives": 0,
+      "elapsed_ms": 241,
+      "rss_delta_bytes": 12509184
+    },
+    {
+      "corpus": 2001,
+      "old_positive_rank_candidates": 181,
+      "new_qualified": 1,
+      "labelled_relevant": 1,
+      "relevant_found": 1,
+      "false_positives": 0,
+      "elapsed_ms": 828,
+      "rss_delta_bytes": 18628608
+    },
+    {
+      "corpus": 5001,
+      "old_positive_rank_candidates": 181,
+      "new_qualified": 1,
+      "labelled_relevant": 1,
+      "relevant_found": 1,
+      "false_positives": 0,
+      "elapsed_ms": 1863,
+      "rss_delta_bytes": 16580608
+    }
+  ]
+}

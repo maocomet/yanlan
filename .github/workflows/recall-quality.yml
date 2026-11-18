@@ -1,0 +1,46 @@
+name: Recall quality and checkup scoped checks
+on:
+  push:
+    branches: [codex/yanlan-recall-checkup-quality]
+    paths: ['src/**','tests/**','package*.json','.github/workflows/recall-quality.yml']
+permissions:
+  contents: read
+concurrency:
+  group: recall-quality-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: yanlan_quality_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d yanlan_quality_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_NAME: yanlan_quality_test
+      TEST_DATABASE_URL: postgresql://fixture:fixture-only@127.0.0.1:5432/yanlan_quality_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - name: Types and build
+        run: npm run typecheck && npm run build
+      - name: Scoped lint
+        run: npx eslint src/memory-checkup src/memory-retrieval/reviewer src/memory-retrieval/scoring-experiment/query.ts src/managed-memory/prompts.ts tests/recall-quality*.ts tests/memory-checkup.db.test.ts tests/memory-todo-privacy.db.test.ts
+      - name: Initialize disposable schema
+        run: |
+          node --input-type=module <<'JS'
+          import pg from 'pg';import {drizzle} from 'drizzle-orm/node-postgres';import {migrate} from 'drizzle-orm/node-postgres/migrator';
+          const url=new URL(process.env.TEST_DATABASE_URL);if(url.hostname!=='127.0.0.1'||url.pathname!=='/yanlan_quality_test')throw Error('fixture only');
+          const pool=new pg.Pool({connectionString:url.href});try{await migrate(drizzle(pool),{migrationsFolder:'drizzle'});}finally{await pool.end();}
+          JS
+      - name: Quality, anchors, lifecycle, native context and privacy
+        run: npx vitest run --retry=0 tests/recall-quality.unit.test.ts tests/recall-quality.db.test.ts tests/recall-human-first.unit.test.ts tests/recall-human-first.db.test.ts tests/recall-reviewer.unit.test.ts tests/recall-reviewer.db.test.ts tests/memory-checkup.db.test.ts tests/memory-todo-privacy.db.test.ts tests/recall-scoring.unit.test.ts tests/recall-scoring.db.test.ts tests/recall-dedup.test.ts tests/cc-recall-dedup.db.test.ts
