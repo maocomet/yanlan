@@ -1,0 +1,21 @@
+{
+  "checks": [
+    "existing preview account remains valid",
+    "public keyboard icon and speak",
+    "public slide cancellation creates no preview",
+    "public four icons fit 360",
+    "public four icons fit 390",
+    "public four icons fit 430",
+    "public preview playback",
+    "public voice-only message has no empty bubble",
+    "public lazy transcript plus small tone",
+    "public toggle folds and reopens",
+    "public audio remains authenticated"
+  ],
+  "realPhone": false,
+  "syntheticMicrophone": true,
+  "mockASR": true,
+  "mockModel": true,
+  "paidCalls": 0,
+  "productionChanges": false
+}
