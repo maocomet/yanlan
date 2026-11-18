@@ -21,6 +21,7 @@
     "private transcript is lazily readable per clip",
     "private audio supports Range",
     "anonymous audio denied",
+    "cleanup failure + reload + send does not create a second message or paid generation",
     "different conversation never gets prior clip",
     "return to original conversation restores unsent clip",
     "recording honors reduced motion",
