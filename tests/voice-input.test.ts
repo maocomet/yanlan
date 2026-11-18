@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {processVoice} from '../src/voice-input/adapter.js';
+import {processVoice,checkEarsConnection,sttFromEnvironment} from '../src/voice-input/adapter.js';
 const bytes=Buffer.from('synthetic-only');
 const ears={url:'https://ears.example.com',token:'fictional',ownerLabel:'fictional-owner'},stt={baseUrl:'https://asr.example.com/v1',key:'fictional',model:'fictional-asr'};
 describe('voice input transport boundaries',()=>{
@@ -14,4 +14,26 @@ describe('voice input transport boundaries',()=>{
  it('rejects non-public destinations before sending audio',async()=>{let calls=0;await expect(processVoice(bytes,'audio/webm','stt',{stt:{...stt,baseUrl:'http://127.0.0.1'},fetchImpl:async()=>{calls++;return Response.json({text:'x'});}})).rejects.toThrow();expect(calls).toBe(0);});
  it('bounds response sizes and does not silently truncate speech',async()=>{await expect(processVoice(bytes,'audio/webm','stt',{stt,fetchImpl:async()=>Response.json({text:'字'.repeat(20001)})})).rejects.toThrow('stt_result_too_large');});
  it('empty transcription is failure; pure STT cannot fall back into full listen',async()=>{let calls=0;await expect(processVoice(bytes,'audio/webm','stt',{ears,stt,fetchImpl:async()=>{calls++;return Response.json({text:''});}})).rejects.toThrow('stt_empty_result');expect(calls).toBe(1);});
+});
+
+describe('real adapter connection and independent STT contract',()=>{
+ it('checks readiness with GET only; auth failure never reports success',async()=>{
+  const calls:string[]=[];const r=await checkEarsConnection(ears,async(u,i)=>{calls.push(String(u));expect(i?.method??'GET').toBe('GET');expect(i?.body).toBeUndefined();return String(u).endsWith('/health')?Response.json({transcription_ready:true,voiceprint_ready:false}):new Response(null,{status:405});});
+  expect(r).toMatchObject({authenticated:true,transcription_ready:true,voiceprint_ready:false});expect(calls).toHaveLength(2);
+  expect((await checkEarsConnection(ears,async u=>String(u).endsWith('/health')?Response.json({}):new Response(null,{status:401}))).authenticated).toBe(false);
+ });
+ it('independent adapter STT disables both analysis flags and does not send model parameters',async()=>{
+  const r=await processVoice(bytes,'audio/webm','stt',{ears,stt:{...stt,protocol:'authenticated-adapter'},fetchImpl:async(u,i)=>{expect(String(u)).toBe('https://asr.example.com/v1/api/listen');const f=i!.body as FormData;expect(f.get('tone')).toBe('false');expect(f.get('voiceprint')).toBe('false');expect(f.has('model')).toBe(false);return Response.json({text:'独立中文转写',inference:{emotion:'不应该使用'}});}});
+  expect(r).toEqual({text:'独立中文转写',source:'stt',tone_status:'not_requested'});
+ });
+ it('missing voiceprint is not treated as permission to bypass identity through another ASR',async()=>{
+  let n=0;await expect(processVoice(bytes,'audio/webm','voice',{ears:{...ears,protocol:'authenticated-adapter'},stt,fetchImpl:async()=>{n++;return Response.json({detail:'voiceprint_model_not_configured'},{status:503});}})).rejects.toThrow('voice_identity_unavailable');expect(n).toBe(1);
+ });
+ it('pure STT unknown network outcome is never replayed',async()=>{
+  let n=0;await expect(processVoice(bytes,'audio/webm','stt',{stt:{...stt,protocol:'authenticated-adapter'},fetchImpl:async()=>{n++;throw Error('private upstream diagnostics');}})).rejects.toThrow('voice_outcome_unknown');expect(n).toBe(1);
+ });
+ it('independent configuration requires both server-only URL and token file',async()=>{
+  const old=process.env.YANLAN_STT_URL,oldFile=process.env.YANLAN_STT_TOKEN_FILE;delete process.env.YANLAN_STT_TOKEN_FILE;process.env.YANLAN_STT_URL='https://asr.example.com';
+  try{await expect(sttFromEnvironment()).rejects.toThrow('stt_configuration_invalid');}finally{if(old===undefined)delete process.env.YANLAN_STT_URL;else process.env.YANLAN_STT_URL=old;if(oldFile===undefined)delete process.env.YANLAN_STT_TOKEN_FILE;else process.env.YANLAN_STT_TOKEN_FILE=oldFile;}
+ });
 });

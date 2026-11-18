@@ -26,7 +26,7 @@ MediaRecorder / getUserMedia + AnalyserNode
 
 `voice` 优先已配置 Ears；未配置时仅使用用户现有 STT 配置。只对明确的上游 429/503 做一次已授权 STT 降级；声纹/身份拒绝、4xx、未知网络结果不转发至第二个付费服务。正常转写但语气分析失败时使用已获得转写，不伪造「平静」。
 
-`stt` 仅调用设置→功能模型现有选择的 **OpenAI 兼容连接** `/audio/transcriptions`，携带所选模型、multipart file 和 JSON response_format；不调用 `/api/listen`，不执行声学分析、judge、基线写入或 webhook。其他 Provider 的转写协议没有验证，不能仅因列在聊天模型中就宣称支持，未配置时明确提示。
+`stt` 优先调用设置→功能模型现有选择的 **OpenAI 兼容连接** `/audio/transcriptions`，携带所选模型、multipart file 和 JSON response_format；未设置此连接时，可以由后端独立配置受鉴权适配器的纯 STT 路线：`YANLAN_STT_URL` + `YANLAN_STT_TOKEN_FILE`，显式 `tone=false, voiceprint=false`；该独立路线不执行声学分析、judge、基线写入或 webhook，也不依赖聊天模型。其他 Provider 的转写协议没有验证，不能仅因列在聊天模型中就宣称支持，未配置时明确提示。
 
 ## Ears 真实只读调查
 
@@ -36,7 +36,7 @@ MediaRecorder / getUserMedia + AnalyserNode
 
 因此后端支持 `YANLAN_EARS_PROTOCOL=authenticated-adapter`：显式 `tone=true, voiceprint=true`，读取 nested inference。上游协议则检查实际 speaker 标签；如上游返回 speaker，必须匹配后端配置的 owner label，不能把陌生声音的 HTTP 200 空结果当分析失败再上传给 ASR。
 
-没有读取声纹、历史音频或服务密钥，没有调用真实 listen/转写/LLM，也没有修改该服务。已查明 SSH 和服务代码可达，**尚未验证 Yanlan 到 Ears 的实际 HTTPS 端到端鉴权及声纹模型就绪情况**。真实 ASR 去向取决于服务配置（该源码有云 ASR）；不声称本地或免费。
+没有读取声纹、历史音频或服务密钥，没有调用真实 listen/转写/LLM，也没有修改该服务。已查明 SSH 和服务代码可达，后续联通验证见 `connection-preview-followup.md`：实际 HTTPS 与 Bearer 鉴权通过，纯转写配置就绪，但声纹模型未就绪，完整身份校验语音链路仍有阻塞。真实 ASR 去向取决于服务配置（该源码有云 ASR）；不声称本地或免费。
 
 ## 权限、费用与不确定结果
 

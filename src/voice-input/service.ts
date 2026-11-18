@@ -5,7 +5,7 @@ import {AttachmentAssetRepository,AttachmentDerivativeRepository} from '../repos
 import type {AttachmentStorage} from '../attachment/storage.js';
 import {AppError} from '../errors/AppError.js';
 import {readFile} from 'node:fs/promises';
-import {MAX_VOICE_BYTES,processVoice,VoiceInputError,earsFromEnvironment,type VoiceTransport,type VoiceInputResult} from './adapter.js';
+import {MAX_VOICE_BYTES,processVoice,VoiceInputError,earsFromEnvironment,sttFromEnvironment,type VoiceTransport,type VoiceInputResult} from './adapter.js';
 import {probeRecordedAudio} from './probe.js';
 export class VoiceInputService {
  constructor(readonly db:Database,readonly connections:ProviderConnectionSecretService,readonly storage:AttachmentStorage,readonly options:{transport?:VoiceTransport}={}){}
@@ -41,7 +41,7 @@ export class VoiceInputService {
     const row=(await this.db.execute(sql`SELECT selection FROM voice_preferences_v1 WHERE owner_id=${owner}`)).rows[0],selection=row?.selection as {connection_id?:string;model?:string}|undefined;
     let stt:VoiceTransport['stt'];
     if(selection?.connection_id&&selection.model){const c=await this.connections.findById(selection.connection_id);if(c?.enabled&&c.provider==='openai-compatible'&&c.baseUrl&&c.keyRef)stt={baseUrl:c.baseUrl,key:await this.connections.resolveApiKeyByRefOrThrow(c.keyRef),model:selection.model};}
-    transport={stt,ears:mode==='voice'?await earsFromEnvironment():undefined};
+    transport={stt:stt??await sttFromEnvironment(),ears:mode==='voice'?await earsFromEnvironment():undefined};
    }
    const result:VoiceInputResult=await processVoice(await readFile(this.storage.resolvePath(claimed.asset.storageKey)),probe.mime,mode,transport);
    await this.db.transaction(async db=>{
@@ -50,6 +50,6 @@ export class VoiceInputService {
     await new AttachmentDerivativeRepository(db).update(claimed.derivative.id,{status:'ready',textContent:result.text,metadata:{voice_input_v1:true,mode,source:result.source,tone_status:result.tone_status,tone:result.tone??null},errorCode:null});
    });
    return this.result(owner,id);
-  }catch(error){const reason=error instanceof VoiceInputError?error.reason:'voice_processing_failed';await new AttachmentDerivativeRepository(this.db).update(claimed.derivative.id,{status:'failed',errorCode:reason,metadata:{voice_input_v1:true,mode,retry_safe:['stt_not_configured','ears_configuration_invalid'].includes(reason)}});throw new AppError('provider_error',{message:reason,userMessage:reason==='stt_not_configured'?'请在设置 → 功能模型中选择支持纯转写的 OpenAI 兼容语音转文字模型':reason==='voice_outcome_unknown'?'转写结果未知，原音频已保留；不会自动重复付费请求':reason.includes('reject')||reason==='voice_access_denied'?'语音验证未通过，未转发给其他服务':'语音转写未完成，原音频和草稿已保留',technicalDetails:{stage:'voice_input',reason}});}
+  }catch(error){const reason=error instanceof VoiceInputError?error.reason:'voice_processing_failed';await new AttachmentDerivativeRepository(this.db).update(claimed.derivative.id,{status:'failed',errorCode:reason,metadata:{voice_input_v1:true,mode,retry_safe:['stt_not_configured','stt_configuration_invalid','ears_configuration_invalid'].includes(reason)}});throw new AppError('provider_error',{message:reason,userMessage:reason==='voice_identity_unavailable'?'Ears 声纹模型尚未就绪，未绕过身份验证；录音和草稿仍保留':reason==='stt_not_configured'?'请在设置 → 功能模型中选择支持纯转写的 OpenAI 兼容语音转文字模型':reason==='voice_outcome_unknown'?'转写结果未知，原音频已保留；不会自动重复付费请求':reason.includes('reject')||reason==='voice_access_denied'?'语音验证未通过，未转发给其他服务':'语音转写未完成，原音频和草稿已保留',technicalDetails:{stage:'voice_input',reason}});}
  }
 }
