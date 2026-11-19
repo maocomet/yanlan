@@ -19,6 +19,7 @@ import { requireSession } from './session-guard.js';
 
 export interface MessageRouteDeps {
   voice?:import('../tts/service.js').VoiceService;
+  stickers?:import('../stickers/service.js').StickerService;
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   revisionRepo: MessageRevisionRepository;
@@ -217,20 +218,51 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
               maxItems: 20,
               items: { type: 'string', minLength: 1, maxLength: 64 },
             },
+            sticker_bindings: {
+              type: 'array',
+              maxItems: 24,
+              items: {
+                type: 'object',
+                required: ['occurrence_index', 'name', 'sticker_id'],
+                additionalProperties: false,
+                properties: {
+                  occurrence_index: { type: 'integer', minimum: 0, maximum: 24 },
+                  name: { type: 'string', minLength: 1, maxLength: 64 },
+                  sticker_id: { type: 'string', minLength: 1, maxLength: 64 },
+                },
+              },
+            },
           },
         },
       },
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const body = req.body as { content?: string; attachment_ids?: string[] };
+      const body = req.body as {
+        content?: string;
+        attachment_ids?: string[];
+        sticker_bindings?: import('../stickers/service.js').StickerClientBinding[];
+      };
       const ownerUserId = (body.attachment_ids?.length ?? 0) > 0 ? requireSession(req).userId : undefined;
       const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }], ownerUserId);
       const attachments = await loadAttachmentsByMessages(deps, [message!]);
+      const stickerSegments = await deps.stickers?.resolveAndPersistMessage({
+        messageId: message!.id,
+        conversationId: id,
+        role: 'user',
+        content: message!.content,
+        bindings: body.sticker_bindings,
+        ownerUserId,
+      });
       req.idemResourceId = message!.id;
       deps.syncNotifier?.bump();
       reply.code(201);
-      return { message: toMessageDto(message!, attachments.get(message!.id) ?? []) };
+      return {
+        message: {
+          ...toMessageDto(message!, attachments.get(message!.id) ?? []),
+          ...(stickerSegments && stickerSegments.length > 0 ? { sticker_segments: stickerSegments } : {}),
+        },
+      };
     },
   );
 
@@ -305,8 +337,9 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     const attachments = await loadAttachmentsByMessages(deps, page.items);
     const usage = await deps.messageRepo.usageForMessages(page.items.map(m=>m.id));
     const voices=await deps.voice?.views(page.items.map(m=>m.id));
+    const stickers=await deps.stickers?.views(page.items);
     return {
-      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id),...(voices?.has(m.id)?{voice_segments:voices.get(m.id)}:{})})),
+      messages: page.items.map((m) => ({...toMessageDto(m, attachments.get(m.id) ?? []),...usage.get(m.id),...(voices?.has(m.id)?{voice_segments:voices.get(m.id)}:{}),...(stickers?.has(m.id)?{sticker_segments:stickers.get(m.id)}:{})})),
       next_cursor: page.next_cursor,
     };
   });

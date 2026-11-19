@@ -400,7 +400,7 @@
       const current=()=>target.isConnected&&(!host.isCurrent||host.isCurrent());
       target.setAttribute('aria-busy','true');
       const loading=document.createElement('p');loading.className='fineprint';loading.setAttribute('role','status');loading.textContent='正在读取功能模型…';target.replaceChildren(loading);
-      const loaded=await Promise.allSettled(['/function-models','/function-models/stt','/function-models/memory'].map(path=>api(path)));
+      const loaded=await Promise.allSettled(['/function-models','/function-models/stt','/function-models/memory','/function-models/stickers'].map(path=>api(path)));
       if(!current())return;
       const root=document.createElement('div');
       const errorBlock=(label,error)=>{const node=document.createElement('p');node.className='fineprint';node.setAttribute('role','status');node.textContent=label+' · '+(error?.message||'暂时无法读取，请返回重试');return node;};
@@ -438,10 +438,48 @@
     cp.onchange=()=>{stt={...stt,selection:null};sttModels();};sttModels();
     }
     if(loaded[2].status==='fulfilled')await memoryModels(root,{api,ui},loaded[2].value);else root.append(errorBlock('记忆功能模型',loaded[2].reason));
+    if(loaded[3]?.status==='fulfilled')await stickerEmbeddingModel(root,{api,ui},loaded[3].value);else if(loaded[3])root.append(errorBlock('表情包 Embedding 模型',loaded[3].reason));
 
       if(!current())return;
       target.replaceChildren(root);target.dataset.functionModelsMounted='true';target.removeAttribute('aria-busy');
     })();functionMounts.set(target,task);return task;
+  }
+  async function stickerEmbeddingModel(root,host,loaded){
+    let data=loaded??await host.api('/function-models/stickers');
+    let model=data.model??{purpose:'sticker_embedding',version:0,selection:null,status:'unconfigured'};
+    const body=window.YanlanSettings.fold(root,'表情包 Embedding 模型');
+    const hint=document.createElement('p');hint.className='fineprint';hint.textContent='可选增强 · 仅用于表情包名称语义匹配，与记忆 Embedding 完全独立；未配置时使用本地精确与模糊匹配。';body.append(hint);
+    const form=document.createElement('form');form.className='form';form.dataset.stickerEmbeddingForm='true';body.append(form);
+    const available=(data.connections||[]).filter(c=>c.embedding_adapter);
+    const provider=window.YanlanSettings.choice(form,'提供商',[['','未选择'],...available.map(c=>[c.id,c.name])],model.selection?.connection_id||'');
+    form.insertAdjacentHTML('beforeend',field('实际模型 ID','model',model.selection?.model||'')+'<label>输出维度（可留空）<input name="dimensions" type="number" min="1" max="16000" value="'+esc(model.selection?.dimensions||'')+'"></label><button class="primary">保存模型</button><p class="fineprint" data-model-state role="status"></p>');
+    const note=form.querySelector('[data-model-state]');
+    form.elements.model.required=false;
+    const statusLabel=s=>({verified:'已验证',unverified:'首次使用时自动校验',connection_unavailable:'连接已失效，已自动回退本地匹配',unconfigured:'未配置（当前使用本地匹配）'}[s]||'未配置');
+    note.textContent=statusLabel(model.status);
+    provider.addEventListener('change',()=>{form.elements.model.value='';form.elements.dimensions.value='';note.textContent=provider.value?'尚未保存 · 请填写实际模型 ID':'尚未保存 · 保存后将仅使用本地匹配';});
+    for(const input of form.querySelectorAll('input'))input.addEventListener('input',()=>{note.textContent='尚未保存';});
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const value=form.elements.model.value.trim(),dim=form.elements.dimensions?.value;
+      if(provider.value&&!value){note.textContent='请选择或填写实际模型 ID';return;}
+      const selection=provider.value&&value?{connection_id:provider.value,model:value,...(dim?{dimensions:Number(dim)}:{})}:null;
+      const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent='保存中…';
+      try{
+        const result=await host.api('/function-models/stickers',{method:'PUT',body:{selection,version:model.version}});
+        model=result.model;
+        note.textContent='已保存 · '+statusLabel(model.status);
+      }catch(error){
+        try{
+          const current=await host.api('/function-models/stickers');
+          model=current.model;
+          provider.value=model.selection?.connection_id||'';
+          form.elements.model.value=model.selection?.model||'';
+          form.elements.dimensions.value=model.selection?.dimensions||'';
+        }catch{/* Keep failed edits visible offline. */}
+        note.textContent=error.message;
+      }finally{controls.forEach(n=>n.disabled=false);}
+    };
   }
   async function memoryModels(root,host,loaded){
     const data=loaded??await host.api('/function-models/memory');

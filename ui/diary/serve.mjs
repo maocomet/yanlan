@@ -29,6 +29,32 @@ const vendor = new Set([
 
 const csp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+const artifactSandboxCsp =
+  "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+const artifactSandboxPermissionsPolicy =
+  "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()";
+const artifactSandboxHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"><title>HTML Artifact Sandbox</title></head><body style="margin:0;background:#fff"><script>
+(function(){
+  "use strict";
+  if (window.parent === window) {
+    document.body.textContent = "Isolated sandbox frame only.";
+    return;
+  }
+  var mounted = false;
+  function onMessage(e) {
+    if (mounted) return;
+    if (!e || e.source !== window.parent) return;
+    var data = e.data;
+    if (!data || typeof data !== "object" || data.type !== "yanlan-artifact-mount" || typeof data.html !== "string") return;
+    mounted = true;
+    window.removeEventListener("message", onMessage);
+    document.open();
+    document.write(data.html);
+    document.close();
+  }
+  window.addEventListener("message", onMessage);
+})();
+</script></body></html>`;
 // Frozen releases use their Git SHA; development servers get a fresh identity.
 const assetVersion = /^[a-f0-9]{40}$/.test(path.basename(repo))
   ? path.basename(repo) : String(Date.now());
@@ -177,6 +203,16 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.writeHead(200, { ...headers, "content-type": "text/html; charset=utf-8" });
       res.end(await readFile(path.join(root,"diagnostics-offline.html"),"utf8"));return;
     }
+    if (name === "/html-artifact-sandbox" || name === "/html-artifact-sandbox.html") {
+      res.writeHead(200, {
+        ...headers,
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": artifactSandboxCsp,
+        "permissions-policy": artifactSandboxPermissionsPolicy,
+      });
+      res.end(req.method === "HEAD" ? undefined : artifactSandboxHtml);
+      return;
+    }
     let file;
     if (name === "/" || name === "/index.html") {
       let html = await readFile(path.join(demo, "index.html"), "utf8");
@@ -188,11 +224,11 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         .replace('</head>', '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/pwa/icon-192.png"><script src="/pwa/install.js" defer></script></head>')
         .replace(
           '<link rel="stylesheet" href="style.css" />',
-          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/voice.css"><link rel="stylesheet" href="/voice-input.css"><link rel="stylesheet" href="/html-artifact.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><script src="/splash.js" defer></script>',
+          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/voice.css"><link rel="stylesheet" href="/voice-input.css"><link rel="stylesheet" href="/stickers.css"><link rel="stylesheet" href="/html-artifact.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><script src="/splash.js" defer></script>',
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/stickers.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
@@ -221,6 +257,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "/voice.js",
         "/voice-input.js",
         "/voice-input.css",
+        "/stickers.js",
+        "/stickers.css",
         "/html-artifact.js",
         "/html-artifact.css",
         "/voice.css",

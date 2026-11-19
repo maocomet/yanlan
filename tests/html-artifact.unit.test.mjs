@@ -80,9 +80,12 @@ test("YanlanHtmlArtifact helpers extract safe titles, filenames, and qualificati
   assert.equal(api.isQualifiedHtml("<!doctype html><html></html>"), true);
   assert.equal(api.isQualifiedHtml("纯文本说明，不含标签"), false);
   assert.equal(api.isQualifiedHtml("   \n  "), false);
+  assert.match(api.PREVIEW_CSP, /script-src 'unsafe-inline'/);
+  assert.match(api.PREVIEW_CSP, /connect-src 'none'/);
+  assert.match(api.PREVIEW_CSP, /default-src 'none'/);
 });
 
-test("serve.mjs serves html-artifact assets with strict unchanged parent CSP", async () => {
+test("serve.mjs serves html-artifact & sticker assets with strict unchanged parent CSP and isolated sandbox CSP", async () => {
   const server = makeConnectedServer({ backendPort: 4503 });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -96,6 +99,17 @@ test("serve.mjs serves html-artifact assets with strict unchanged parent CSP", a
     const html = await index.text();
     assert.match(html, /\/html-artifact\.css\?rev=/);
     assert.match(html, /\/html-artifact\.js\?rev=/);
+    assert.match(html, /\/stickers\.css\?rev=/);
+    assert.match(html, /\/stickers\.js\?rev=/);
+
+    const sandboxRes = await fetch(base + "/html-artifact-sandbox");
+    assert.equal(sandboxRes.status, 200);
+    const sandboxCsp = sandboxRes.headers.get("content-security-policy") || "";
+    assert.match(sandboxCsp, /sandbox allow-scripts/);
+    assert.match(sandboxCsp, /default-src 'none'/);
+    assert.match(sandboxCsp, /script-src 'unsafe-inline'/);
+    assert.match(sandboxCsp, /connect-src 'none'/);
+    assert.match(sandboxCsp, /frame-ancestors 'self'/);
 
     const jsRes = await fetch(base + "/html-artifact.js");
     assert.equal(jsRes.status, 200);
@@ -104,6 +118,14 @@ test("serve.mjs serves html-artifact assets with strict unchanged parent CSP", a
     const cssRes = await fetch(base + "/html-artifact.css");
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers.get("content-type") || "", /text\/css/);
+
+    const stickerJsRes = await fetch(base + "/stickers.js");
+    assert.equal(stickerJsRes.status, 200);
+    assert.match(stickerJsRes.headers.get("content-type") || "", /text\/javascript/);
+
+    const stickerCssRes = await fetch(base + "/stickers.css");
+    assert.equal(stickerCssRes.status, 200);
+    assert.match(stickerCssRes.headers.get("content-type") || "", /text\/css/);
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
