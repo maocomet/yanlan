@@ -17,7 +17,8 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
  const fetcher=options.fetchImpl??publicProviderFetch;
  const request=async(url:string,key:string,model?:string,earsFlags?:'voice'|'stt')=>{
   normalizePublicBaseUrl(url);const form=new FormData();const ext=({'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/wav':'wav','audio/mpeg':'mp3'} as Record<string,string>)[mime]??'audio';
-  if(earsFlags){form.append('tone',String(earsFlags==='voice'));form.append('voiceprint',String(earsFlags==='voice'));}
+  // Yanlan voice mode requests tone only; speaker enrollment is not enabled.
+  if(earsFlags){form.append('tone',String(earsFlags==='voice'));form.append('voiceprint','false');}
   form.append('file',new Blob([new Uint8Array(bytes)],{type:mime}),'voice.'+ext);if(model){form.append('model',model);form.append('response_format','json');}
   return boundedJson(await fetcher(url,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key},body:form,signal:AbortSignal.timeout(60000)}));
  };
