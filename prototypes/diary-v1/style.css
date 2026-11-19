@@ -1408,11 +1408,14 @@ dialog.closing .sheet-surface {
   border-radius: 0;
   box-shadow: none;
   background: transparent;
-  font-size: 16px;
+  font-size: var(--chat-font, 16px);
   line-height: 1.75;
   min-height: 46px;
   padding: 8px 0;
   overflow-y: hidden;
+}
+.composer textarea::placeholder {
+  font-size: inherit;
 }
 .composer .icon {
   align-self: flex-end;

@@ -105,6 +105,7 @@
     window.YanlanReading?.clearPrivateState();
     window.YanlanVoice?.clear();
     window.YanlanVoiceInput?.clear();
+    window.YanlanHtmlArtifact?.clearPrivateState();
     sessionEpoch++;
     preferences = null;
     remembered = "";

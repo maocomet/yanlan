@@ -1,0 +1,127 @@
+{
+  "checks": [
+    "parent CSP remains strict and unchanged",
+    "composer removes rogue bottom green line (::after content none)",
+    "composer is wider at 390px (>=360px vs 320px before)",
+    "composer empty single-line height is shorter (<=96px vs 116px before)",
+    "composer touch targets remain >=44px",
+    "composer grows smoothly on multi-line input",
+    "voice mode hides text composer form cleanly",
+    "voice mode toggle preserves draft and restores form without double line",
+    "composer fits keyboard-sized 390x480 viewport",
+    "composer font follows --chat-font 12px without resizing icon buttons",
+    "composer font follows --chat-font 16px without resizing icon buttons",
+    "composer font follows --chat-font 22px without resizing icon buttons",
+    "composer font follows --chat-font 28px without resizing icon buttons",
+    "appearance fontSize=22px persists across reload into composer",
+    "mixed message renders exactly 2 HTML Artifact cards (ignoring python, nested md, inline html, plain text html)",
+    "normal markdown list, table, KaTeX, and python code block preserved",
+    "card 1 extracts Chinese <title> and defaults to preview",
+    "card 1 iframe uses strict empty sandbox attribute",
+    "card 1 renders real styled HTML/CSS inside iframe",
+    "toggling card 1 to code keeps card 2 independently in preview",
+    "card 1 copy preserves exact original raw HTML",
+    "card 2 copy preserves its own exact raw HTML without cross-card mixup",
+    "normal python code block copy still works",
+    "card 1 download has safe Chinese .html filename and exact UTF-8 bytes",
+    "card 2 download sanitizes unsafe filename chars and preserves exact UTF-8 bytes",
+    "re-rendering message preserves mounted iframe node without flicker/rebuild",
+    "short HTML snippet renders in sandboxed body",
+    "malicious HTML cannot execute scripts or access parent DOM",
+    "malicious HTML triggers ZERO external requests and ZERO /api/v1/auth/session leaks",
+    "security restrictions are honestly disclosed to user",
+    "security card download preserves untouched original raw HTML source",
+    "oversized HTML (>256 KiB) downgrades to code view with disabled preview and clear note",
+    "oversized HTML download preserves full un-truncated source bytes",
+    "mid-stream HTML fence stays in code mode with zero iframe created",
+    "completed stream automatically upgrades to live sandboxed preview",
+    "switching conversations and returning restores local code/preview mode preference",
+    "older paginated messages hydrate HTML artifacts cleanly",
+    "viewport 360px has zero horizontal overflow",
+    "viewport 390px has zero horizontal overflow",
+    "viewport 430px has zero horizontal overflow",
+    "viewport 1024px has zero horizontal overflow"
+  ],
+  "measurements": {
+    "composerAfter390": {
+      "viewportWidth": 390,
+      "formLeft": 12,
+      "formRight": 378,
+      "formWidth": 366,
+      "formHeight": 88,
+      "afterContent": "none",
+      "afterDisplay": "none",
+      "textareaFontSize": "16px",
+      "buttons": [
+        {
+          "label": "添加附件",
+          "w": 44,
+          "h": 44
+        },
+        {
+          "label": "语音输入",
+          "w": 44,
+          "h": 44
+        },
+        {
+          "label": "发送消息",
+          "w": 44,
+          "h": 44
+        }
+      ],
+      "overflowX": false
+    },
+    "fontChecks": {
+      "12": {
+        "textareaFont": "12px",
+        "messageFont": "12px",
+        "sendHeight": 44
+      },
+      "16": {
+        "textareaFont": "16px",
+        "messageFont": "16px",
+        "sendHeight": 44
+      },
+      "22": {
+        "textareaFont": "22px",
+        "messageFont": "22px",
+        "sendHeight": 44
+      },
+      "28": {
+        "textareaFont": "28px",
+        "messageFont": "28px",
+        "sendHeight": 44
+      }
+    },
+    "viewports": {
+      "360": {
+        "overflowX": false,
+        "formWidth": 336,
+        "formHeight": 97
+      },
+      "390": {
+        "overflowX": false,
+        "formWidth": 366,
+        "formHeight": 97
+      },
+      "430": {
+        "overflowX": false,
+        "formWidth": 406,
+        "formHeight": 97
+      },
+      "1024": {
+        "overflowX": false,
+        "formWidth": 786,
+        "formHeight": 97
+      }
+    }
+  },
+  "externalRequestsBlocked": true,
+  "parentCspUnchanged": true,
+  "pageErrors": [],
+  "realBrowser": true,
+  "mockBackend": true,
+  "realPhone": false,
+  "androidRealDevice": false,
+  "paidCalls": 0
+}
