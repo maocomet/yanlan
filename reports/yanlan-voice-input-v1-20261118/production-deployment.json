@@ -1,0 +1,23 @@
+{
+  "deployed": true,
+  "backend_sha": "77e4b6c67ef47fcc80af2b5649f68b4e81e8fc05",
+  "frontend_sha": "77e4b6c67ef47fcc80af2b5649f68b4e81e8fc05",
+  "worker_sha": "fe28e6d682874964936badb8be12955f5fdd7c4e",
+  "own_worker_restarted_as_backend_dependency": true,
+  "migration_count": 45,
+  "migration_executed": false,
+  "protected_records_and_modes_unchanged": true,
+  "unrelated_service_pids_unchanged": true,
+  "shared_postgres_not_restarted": true,
+  "credential_systemd_mount_verified": true,
+  "voiceprint_enabled": false,
+  "known_verified_backup_checked": true,
+  "new_full_backup_created": false,
+  "ci": 44446662474,
+  "real_test_calls": {
+    "transcription": 2,
+    "tone": 1
+  },
+  "recognition_accuracy_requires_phone_acceptance": true,
+  "apk_built": false
+}
