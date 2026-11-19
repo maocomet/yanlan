@@ -18,6 +18,7 @@ import type {RuntimeSnapshot} from '../src/chat/types.js';
 import {ManagedMemoryService} from '../src/managed-memory/service.js';
 import {MemoryRetrievalWorker} from '../src/memory-retrieval/worker.js';
 import {MemoryRetrievalService} from '../src/memory-retrieval/service.js';
+import {ReviewerError} from '../src/memory-retrieval/reviewer/core.js';
 import {RecallReviewerService} from '../src/memory-retrieval/reviewer/service.js';
 import {RecallReviewerWorker} from '../src/memory-retrieval/reviewer/worker.js';
 import {scorePagedCorpus} from '../src/memory-retrieval/reviewer/scoring.js';
@@ -78,7 +79,7 @@ it('social events use the exact person dependency and cannot expose a deleted/pr
  await t.pool.query('UPDATE social_person_v03 SET deleted_at=now() WHERE id=$1',['fictional-person']);expect(await recallCandidate(t.db,a,'fictional-event')).toBeNull();expect(await recallCandidate(t.db,a,'fictional-person')).toBeNull();
 });
 it('migrations expose new derived tables and preserve canonical data on code rollback',async()=>{await seed(1);const before=(await t.pool.query('SELECT content FROM managed_memory WHERE agent_id=$1',[a])).rows;for(const table of ['memory_reviewer_batch_v1','memory_reviewer_candidate_v1','memory_recall_embedding_v3'])await t.db.execute(sql.raw('SELECT 1 FROM '+table+' LIMIT 1'));expect((await t.pool.query('SELECT content FROM managed_memory WHERE agent_id=$1',[a])).rows).toEqual(before);});
-it.each(['api','claude'] as const)('active V1: five actual %s Lifecycle turns freeze reviewer output, dedup and re-enable after Epoch',async mode=>{
+it.each([{mode:'api',reviewFailure:false},{mode:'claude',reviewFailure:false},{mode:'api',reviewFailure:true},{mode:'claude',reviewFailure:true}] as const)('active V1: five $mode Lifecycle turns; classic fallback=$reviewFailure',async({mode,reviewFailure})=>{
  const user=await new UserAccountRepository(t.db).create({username:'fictional-active',passwordHash:'unused'}),cookie='yanlan_session='+(await new DeviceSessionService(new DeviceSessionRepository(t.db)).issue(user.id,{})).token;
  const memory=await new ManagedMemoryService(t.db).mutate(a,'create',{section:'DAILY',title:'虚构草莓蛋糕',content:'fictional-active-memory-payload',keywords:['草莓蛋糕'],read_policy:'RECALL'}) as {id:string};
  await s.save(a,{version:0,mode:'off',formal_mode:'v1',retrieval_version:0});
@@ -92,11 +93,11 @@ it.each(['api','claude'] as const)('active V1: five actual %s Lifecycle turns fr
   let session='';
   registry.register('external',()=>new ExternalRuntimeChatRuntime({baseUrl:'http://fixture.invalid',serviceToken:'fictional',onControl:async e=>{if(e.type==='session.captured')await coordinator.capture(e.generationId,e.sessionId);else if(e.type==='terminal')await coordinator.finish(e.generationId,e.status);},fetchImpl:async(_url,init)=>{const wire=JSON.parse(String(init?.body));wires.push(wire);if(wire.params.cc_session.mode==='new')session='fictional-session-'+wires.length;const frame=(type:string,data:unknown)=>`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;return new Response(frame('started',{cc_session_id:session})+frame('message.started',{external_message_id:'reply-'+wires.length,seq_in_generation:1})+frame('text.delta',{external_message_id:'reply-'+wires.length,delta:'fictional reply'})+frame('message.completed',{external_message_id:'reply-'+wires.length,content:'fictional reply',role:'assistant',seq:1})+frame('done',{external_message_ids:['reply-'+wires.length],usage:{}}),{headers:{'content-type':'text/event-stream'}});}}));
  }
- const dir=await mkdtemp('/tmp/yanlan-human-chat-'),app=buildApp({db:t.db,logger:false,secretStore:new InMemorySecretStore(Buffer.alloc(32,31).toString('base64')),runtimeRegistry:registry,memoryReviewerRunner:s.runner,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});
+ const dir=await mkdtemp('/tmp/yanlan-human-chat-'),app=buildApp({db:t.db,logger:false,secretStore:new InMemorySecretStore(Buffer.alloc(32,31).toString('base64')),runtimeRegistry:registry,memoryReviewerRunner:reviewFailure?async()=>{throw new ReviewerError('reviewer_rate_limit');}:s.runner,config:loadConfig({NODE_ENV:'test',LOG_LEVEL:'silent',YANLAN_ATTACHMENT_DIR:dir,AVATAR_DATA_DIR:dir+'/avatars'})});
  const post=async(path:string,body:unknown)=>{const result=await app.inject({method:'POST',url:'/api/v1'+path,headers:{cookie,'idempotency-key':ulid()},payload:body as never});expect(result.statusCode,result.body).toBeLessThan(400);return result.json();};
  const turn=async()=>{const m=(await post('/conversations/'+cid+'/messages',{content:'虚构草莓蛋糕'})).message;const g=(await post('/conversations/'+cid+'/generations',{message_ids:[m.id]})).generation;await expect.poll(async()=>(await new GenerationRepository(t.db).findById(g.generation_id))?.status,{timeout:15000}).toBe('completed');return(await new GenerationRepository(t.db).findById(g.generation_id))!.runtimeSnapshot as RuntimeSnapshot;};
  try{
-  const first=await turn();expect(first.recall_active?.pending).toBe(false);expect(first.memory_recall?.items.some(i=>i.id===memory.id)).toBe(true);expect(JSON.stringify(wires[0])).toContain('fictional-active-memory-payload');
+  const first=await turn();expect(first.recall_active?.pending).toBe(false);if(reviewFailure){expect(first.memory_recall?.failureCode).toBe('reviewer_rate_limit');expect(first.memory_recall?.retrieval?.algorithm).toBe('classic_keyword');}expect(first.memory_recall?.items.some(i=>i.id===memory.id)).toBe(true);expect(JSON.stringify(wires[0])).toContain('fictional-active-memory-payload');
   const second=await turn();expect(second.memory_recall?.items.some(i=>i.id===memory.id)).toBe(false);await turn();
   const boundary=(await t.pool.query('SELECT max(conversation_seq) n FROM message WHERE conversation_id=$1',[cid])).rows[0].n,task=ulid(),epoch=ulid();
   await t.pool.query("INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot) VALUES($1,$2,$3,'auto','completed','rotated',$4,'{}')",[task,a,cid,'fictional-active']);

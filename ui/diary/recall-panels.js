@@ -58,7 +58,7 @@
       parts.thought.setAttribute('aria-expanded',String(mode==='thought'));parts.recall.setAttribute('aria-expanded',String(mode==='recall'));
     }
   }
-  const shadowLabels={reviewer_budget_consent_required:'输出预算待重新授权',reviewer_output_exhausted:'审核总输出额度不足（可能包含思考）',reviewer_output_limit:'审核正文过长',expired:'影子记录已过期',not_ready:'该轮尚未完成',queued:'排队中',running:'审核中',selected:'审核完成',empty:'审核完成 · 未选中',no_candidates:'没有候选',rules_only_no_consent:'未授权审核 · 仅规则对照',reviewer_daily_limit:'达到每日上限',embedding_not_authorized:'向量未授权',reviewer_model_unavailable:'审核模型不可用',configuration_changed:'配置已变化',reviewer_source_changed:'会话已变化',execution_uncertain_no_retry:'执行状态未知',queue_expired_no_retry:'排队已过期'};
+  const shadowLabels={reviewer_budget_consent_required:'输出预算待重新授权',reviewer_output_exhausted:'审核总输出额度不足（可能包含思考）',reviewer_output_limit:'审核正文过长',expired:'影子记录已过期',not_ready:'该轮尚未完成',queued:'排队中',running:'审核中',selected:'审核完成',empty:'审核完成 · 未选中',no_candidates:'没有候选',rules_only_no_consent:'未授权审核 · 仅规则对照',reviewer_daily_limit:'达到每日上限',embedding_not_authorized:'向量未授权',reviewer_model_unavailable:'审核模型不可用',configuration_changed:'配置已变化',reviewer_source_changed:'该轮来源已变更或失效',execution_uncertain_no_retry:'执行状态未知',queue_expired_no_retry:'排队已过期'};
   function memoryContent(root,view,s){
     root.replaceChildren();
     const memory=view.memory;

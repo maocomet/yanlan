@@ -27,6 +27,7 @@
     "real frozen provider request contains user transcript and bounded tone",
     "voice plus text preserves the existing text bubble",
     "transcript initially folded",
+    "user transcript control precedes capsule in DOM and geometry",
     "private transcript is lazily readable per clip",
     "transcript second click folds without playing",
     "private audio supports Range",

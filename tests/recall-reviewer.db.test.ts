@@ -279,3 +279,35 @@ it.each(['stop','length']as const)('real DeepSeek adapter records separate visib
 it('fetching a configured model does not require another output-budget checkbox',async()=>{
  await configure(false);const c=await s.config(a),view=await s.view(a);await expect(s.save(a,{version:c.version,mode:'shadow',consent:true,fingerprint:view.model!.fingerprint,daily_requests:20,daily_tokens:40000})).resolves.toMatchObject({state:'ready'});expect(outbound).toBe(0);
 });
+
+async function epoch(ordinal:number){const id='fictional-epoch-'+ordinal;await t.pool.query(`INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES($1,$2,$3,0,'[]','[]','fictional-task')`,[id,cid,ordinal]);await t.pool.query('UPDATE conversation SET current_epoch_id=$1 WHERE id=$2',[id,cid]);return id;}
+it.each(['api','new','resume']as const)('aborted historical input is exact provenance, never native delivery: %s',async mode=>{
+ await configure();const{prior,next}=await historicalReference(mode);await t.pool.query("UPDATE generation SET status='aborted' WHERE id=$1",[prior.gen.id]);const before=(await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data;
+ await w.tick();expect((await recent(next.gen.id)).status).toBe('completed');expect(outbound).toBe(1);expect((await t.pool.query('SELECT row_to_json(g) data FROM generation g WHERE id=$1',[next.gen.id])).rows[0].data).toEqual(before);await w.tick();expect(outbound).toBe(1);
+});
+it.each(['queued','during','checkpoint']as const)('trusted historical shadow survives normal Epoch rotation: %s',async timing=>{
+ await configure();const first=await epoch(1),{gen}=await generation();await t.pool.query('UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2',[JSON.stringify({context_epoch_id:first}),gen.id]);
+ if(timing==='checkpoint'){const source=await shadowSource(t.db,gen.id,a,'shadow');await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,source_snapshot) VALUES($1,$2,$3,$4::jsonb)",[gen.id,a,(await s.config(a)).version,JSON.stringify(source)]);}
+ if(timing==='during')callback=async()=>{await epoch(2);await generation('【虚构】后续另一个问题');};else await epoch(2);
+ await w.tick();expect((await recent(gen.id)).status).toBe('completed');expect((await recent(gen.id)).metrics.context_modified).toBe(false);expect(outbound).toBe(1);
+ // Strong active validation still rejects this frozen prior Epoch.
+ await expect(shadowSource(t.db,gen.id,a,'active')).rejects.toThrow('reviewer_source_changed');
+});
+it('active review fails closed when Epoch rotates during review; no stale injection',async()=>{
+ await configure();const first=await epoch(1),{gen}=await generation();await t.pool.query("UPDATE generation SET status='pending',runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2",[JSON.stringify({context_epoch_id:first}),gen.id]);await t.pool.query("INSERT INTO memory_reviewer_run_v1(generation_id,agent_id,config_version,execution_mode) VALUES($1,$2,$3,'active')",[gen.id,a,(await s.config(a)).version]);callback=async()=>{await epoch(2);};await w.tick();expect((await recent(gen.id)).status).toBe('failed');expect((await recent(gen.id)).metrics.context_modified).toBe(false);expect(outbound).toBe(1);
+});
+it.each(['edit','delete','selection','generation_abort','history_edit','history_delete']as const)('shadow frozen checkpoint rejects real source invalidation: %s',async fault=>{
+ await configure();const{prior,next}=await historicalReference('api');await t.pool.query("UPDATE generation SET status='aborted' WHERE id=$1",[prior.gen.id]);callback=async()=>{
+  if(fault==='edit'||fault==='history_edit')await t.pool.query('UPDATE message SET content=content||$1,edited_at=clock_timestamp() WHERE id=$2',[' changed',fault==='edit'?next.msg.id:prior.msg.id]);
+  if(fault==='delete'||fault==='history_delete')await t.pool.query('UPDATE message SET deleted_at=clock_timestamp() WHERE id=$1',[fault==='delete'?next.msg.id:prior.msg.id]);
+  if(fault==='generation_abort')await t.pool.query("UPDATE generation SET status='aborted' WHERE id=$1",[next.gen.id]);
+  if(fault==='selection')await t.pool.query('INSERT INTO chat_turn_selection(message_id,generation_id) VALUES($1,$2)',[next.msg.id,prior.gen.id]);
+ };await w.tick();const job=await recent(next.gen.id);expect(job.status).toBe('failed');expect(job.metrics.reason).toBe('reviewer_source_changed');expect(job.metrics.context_modified).toBe(false);
+});
+
+it('shadow heartbeat keeps its lease across a real later Epoch change',async()=>{
+ await configure();const first=await epoch(1),{gen}=await generation();await t.pool.query('UPDATE generation SET runtime_snapshot=runtime_snapshot||$1::jsonb WHERE id=$2',[JSON.stringify({context_epoch_id:first}),gen.id]);callback=async()=>{await epoch(2);await new Promise(resolve=>setTimeout(resolve,11000));};await w.tick();expect((await recent(gen.id)).status).toBe('completed');expect(outbound).toBe(1);
+});
+it('exact failed-origin reference does not poison a later normal round',async()=>{
+ await configure();const{prior,next}=await historicalReference('api');await t.pool.query("UPDATE generation SET status='failed' WHERE id=$1",[prior.gen.id]);await w.tick();expect((await recent(next.gen.id)).status).toBe('completed');expect(outbound).toBe(1);
+});

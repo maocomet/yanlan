@@ -117,7 +117,7 @@
  function attachment(a,{api,messageId=''}){
   const key=messageId+':'+a.id;if(audioViews.has(key))return audioViews.get(key);
   const box=node('div',null,'user-voice'),audio=node('audio');audio.preload='none';audio.src=a.content_url;audio.setAttribute('aria-label','播放用户语音');box.append(player(audio,Number(a.duration_seconds||a.metadata?.duration_seconds)||undefined,'播放用户语音'));
-  const row=box.firstElementChild,toggle=iconButton('查看文字',icons.transcript,()=>{},'voice-transcript-button'),fold=node('div',null,'voice-transcript user-voice-transcript');fold.id='user-voice-text-'+a.id+'-'+messageId;fold.hidden=true;toggle.setAttribute('aria-controls',fold.id);toggle.setAttribute('aria-expanded','false');row.append(toggle);box.append(fold);let loaded=false,loading=false;
+  const row=box.firstElementChild,toggle=iconButton('查看文字',icons.transcript,()=>{},'voice-transcript-button'),fold=node('div',null,'voice-transcript user-voice-transcript');fold.id='user-voice-text-'+a.id+'-'+messageId;fold.hidden=true;toggle.setAttribute('aria-controls',fold.id);toggle.setAttribute('aria-expanded','false');row.prepend(toggle);box.append(fold);let loaded=false,loading=false;
   audioViews.set(key,box);if(audioViews.size>64){const oldest=audioViews.keys().next().value;audioViews.get(oldest)?.querySelector('audio')?.pause();audioViews.delete(oldest);}
   toggle.onclick=async()=>{
    const open=fold.hidden;fold.hidden=!open;toggle.setAttribute('aria-expanded',String(open));

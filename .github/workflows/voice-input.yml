@@ -50,7 +50,9 @@ jobs:
           const pool=new pg.Pool({connectionString:url.href});try{await migrate(drizzle(pool),{migrationsFolder:'drizzle'});}finally{await pool.end();}
           JS
       - name: Transport, durable claims, attachments, TTS and Claude attachment regressions
-        run: npx vitest run --retry=0 tests/voice-input.test.ts tests/voice-input.probe.test.ts tests/voice-input.db.test.ts tests/voice-input.routes.test.ts tests/attachment-route.test.ts tests/tts-protocol.test.ts tests/cc-attachments.test.ts
+        run: npx vitest run --retry=0 tests/voice-input.test.ts tests/voice-input.probe.test.ts tests/voice-input.db.test.ts tests/voice-input.routes.test.ts tests/attachment-route.test.ts tests/tts-protocol.test.ts tests/cc-attachments.test.ts tests/recall-reviewer.db.test.ts tests/recall-reviewer.unit.test.ts
+      - name: Active recall isolation and classic fallback regression
+        run: npx vitest run --retry=0 tests/recall-human-first.db.test.ts -t 'active V1|fallback'
       - name: Native media policy only, no APK or signing
         run: |
           node --test apps/android-client/test/policy.test.mjs
