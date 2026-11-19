@@ -1,0 +1,25 @@
+{
+  "version": "6.1.6",
+  "source_sha256": "d4fcb164028dd3beee5d92c0ac72e46aac6973c75ea12dc14de07bf8f407370a",
+  "binary_sha256": "dcff5f08611e565b011d2977b5bef638113e04c6b8377e382d7d56cae7c7e7ba",
+  "release_signer": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+  "configure": [
+    "./configure",
+    "--disable-everything",
+    "--enable-ffprobe",
+    "--disable-ffmpeg",
+    "--disable-ffplay",
+    "--disable-network",
+    "--disable-autodetect",
+    "--disable-x86asm",
+    "--disable-doc",
+    "--disable-debug",
+    "--enable-protocol=file,pipe",
+    "--enable-demuxer=matroska,mov,wav,mp3,ogg",
+    "--enable-parser=aac,mpegaudio,opus,vorbis",
+    "--extra-cflags=-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=3",
+    "--extra-ldflags=-Wl,-z,relro,-z,now"
+  ],
+  "network_compiled": false,
+  "system_packages_modified": false
+}
