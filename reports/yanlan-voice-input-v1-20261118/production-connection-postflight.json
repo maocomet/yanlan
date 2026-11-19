@@ -1,0 +1,11 @@
+{
+  "actual_service_namespace": true,
+  "actual_application_user": true,
+  "credential_readable": true,
+  "stt_configured": true,
+  "authenticated": true,
+  "transcription_ready": true,
+  "voiceprint_ready": false,
+  "audio_submitted": false,
+  "paid_calls": 0
+}

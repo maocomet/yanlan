@@ -1,0 +1,10 @@
+{
+  "http": 200,
+  "secure_context": true,
+  "media_devices_available": true,
+  "microphone_allowed": true,
+  "authenticated": false,
+  "recording_started": false,
+  "model_calls": 0,
+  "real_phone": false
+}

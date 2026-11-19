@@ -1,0 +1,45 @@
+{
+  "results": [
+    {
+      "mode": "stt",
+      "http": 200,
+      "text_length": 55,
+      "fixture_words_found": false,
+      "tone_present": false,
+      "analysis_failed": false,
+      "profile_created": false
+    },
+    {
+      "mode": "tone",
+      "http": 200,
+      "text_length": 55,
+      "fixture_words_found": false,
+      "tone_present": true,
+      "analysis_failed": false,
+      "profile_created": true
+    }
+  ],
+  "upstream": [
+    {
+      "kind": "transcription",
+      "http": 200
+    },
+    {
+      "kind": "transcription",
+      "http": 200
+    },
+    {
+      "kind": "tone",
+      "http": 200
+    }
+  ],
+  "outbound_calls": {
+    "transcription": 2,
+    "tone": 1
+  },
+  "voiceprint_created": false,
+  "isolated_empty_baseline": true,
+  "production_service_modified": false,
+  "real_provider": true,
+  "synthetic_audio": true
+}
