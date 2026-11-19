@@ -1,0 +1,22 @@
+{
+  "deployed": true,
+  "site": "https://miao.maomao.im",
+  "frontend_sha": "82f21dfdcfad79f688e42905797f3f0e57aea18d",
+  "backend_sha": "77e4b6c67ef47fcc80af2b5649f68b4e81e8fc05",
+  "worker_sha": "fe28e6d682874964936badb8be12955f5fdd7c4e",
+  "previous_frontend_sha": "77e4b6c67ef47fcc80af2b5649f68b4e81e8fc05",
+  "parent_csp_unchanged": true,
+  "html_artifact_module_loaded": true,
+  "richtext_fences_loaded": true,
+  "sw_revision_matches": true,
+  "unauthenticated_api_401": true,
+  "login_boundary_rendered": true,
+  "page_errors": [],
+  "unrelated_services_restarted": false,
+  "new_full_backup_created": false,
+  "migration_executed": false,
+  "apk_built": false,
+  "paid_calls": 0,
+  "real_phone_acceptance_pending": true,
+  "verified_at": "2026-11-19T05:08:36.126Z"
+}
