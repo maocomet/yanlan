@@ -104,6 +104,7 @@
     authenticated = false;
     window.YanlanReading?.clearPrivateState();
     window.YanlanVoice?.clear();
+    window.YanlanVoiceInput?.clear();
     sessionEpoch++;
     preferences = null;
     remembered = "";
@@ -812,6 +813,7 @@
     await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
   }
   async function beforeNavigate(page, next) {
+    window.YanlanVoiceInput?.leave();
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
       if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
@@ -1434,6 +1436,7 @@
     if (a === "live-logout")
       return handled(async () => {
         window.YanlanVoice?.clear();
+        window.YanlanVoiceInput?.clear();
         await api("/auth/logout", { method: "POST", body: {} });
         privateClear();
         location.reload();
@@ -2271,7 +2274,7 @@
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
-    if (!authenticated) return;
+    if (!authenticated) {if(route.page==='chat')window.YanlanVoiceInput?.mount(document.querySelector('#app'),{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
         document.querySelector("#app main") ||
@@ -2414,6 +2417,7 @@
             ? "正在停止…"
             : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
           : "";
+      window.YanlanVoiceInput?.mount(root,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});
       const pending = uploads.get(route.cid) || [];
       document.querySelectorAll(".live-uploads").forEach((n) => n.remove());
       if (pending.length) {
@@ -2428,8 +2432,9 @@
       }
     }
   }
-  function attachmentLink(a) {
+  function attachmentLink(a, messageId="") {
     if (!/^\/api\/v1\/attachments\/[^/]+\/content$/.test(a.content_url || '')) return null;
+    if(a.kind==='audio'||/^audio\//.test(a.mime_type||''))return window.YanlanVoiceInput?.attachment(a,{api,messageId})||null;
     const link=document.createElement('a');link.href=a.content_url;link.title=a.original_name||'附件';link.className='live-attachment';
     if(/^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime_type||'')){
       link.target='_blank';link.rel='noopener';link.classList.add('image-attachment');
@@ -2479,6 +2484,7 @@
         link.onclick = () => ui.go("reading");
         article.append(link);
       }
+      article.toggleAttribute('data-attachment-only', m.role === 'user' && !String(m.text ?? '').trim() && Boolean(m.attachments?.length));
       const attachmentSignature = JSON.stringify(m.attachments || []);
       const previousFiles = article.querySelector("[data-message-attachments]");
       if (previousFiles?.dataset.signature !== attachmentSignature) {
@@ -2487,7 +2493,7 @@
         files.className = "message-attachments";
         files.dataset.messageAttachments = "";
         files.dataset.signature = attachmentSignature;
-        for (const a of m.attachments || []) {const link=attachmentLink(a);if(link)files.append(link);}
+        for (const a of m.attachments || []) {const link=attachmentLink(a,m.id);if(link)files.append(link);}
         if (files.childElementCount)
           article.insertBefore(files, article.querySelector(".user-message-meta,.reply-footer") || null);
       }
@@ -2641,6 +2647,16 @@
   };
   window.showToast = (message) => ui?.notice(message);
   window.YanlanDiaryLive = {
+    voiceCommit:async(cid,attachment)=>{
+      if(!authenticated||ui.route().cid!==cid||flows.has(cid))throw new Error("请回到原聊天，等待当前回复结束后发送");
+      if(state.conversations.find(c=>c.id===cid)?.messages.some(m=>!m.id.startsWith('sending-')&&m.role==='user'&&m.attachments?.some(a=>a.id===attachment.id)))return true;
+      if(!attempts.has(cid))uploads.set(cid,[...(uploads.get(cid)||[]).filter(a=>a.id!==attachment.id),attachment]);
+      await send(state.drafts[cid]||"");
+      const pending=attempts.get(cid);
+      const confirmed=pending?.message||state.conversations.find(c=>c.id===cid)?.messages.find(m=>!m.id.startsWith('sending-')&&m.attachments?.some(a=>a.id===attachment.id));
+      return !!confirmed;
+    },
+    voiceDraft:(cid,text)=>{if(ui.route().cid!==cid)return false;state.drafts[cid]=[state.drafts[cid],text].filter(Boolean).join("\n");const ta=document.querySelector('.composer textarea');if(ta){ta.value=state.drafts[cid];ta.dispatchEvent(new Event('input',{bubbles:true}));ta.focus();}return true;},
     bootstrap,
     loadOlderMessages,
     decorateChat,
@@ -2652,7 +2668,7 @@
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,
     nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
-    nativeBack: () => { if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
+    nativeBack: () => { if(window.YanlanVoiceInput?.closeTop())return true;if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,

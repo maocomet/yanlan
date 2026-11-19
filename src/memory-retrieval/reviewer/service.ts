@@ -6,7 +6,7 @@ import { digest } from '../projection.js';
 import { recallCandidatePages, recallCandidate, recallCandidateStamps } from '../candidates.js';
 import type { Candidate, ExperimentInput } from '../scoring-experiment/types.js';
 import type { ShadowOutcome } from '../scoring-experiment/experiment.js';
-import { shadowSource } from './source.js';
+import { shadowSource,reviewerSourceProof,type ReviewerExecutionMode } from './source.js';
 import { ReviewerError, parseReview, type ReviewerRunner, type ReviewInput, type ReviewResult } from './core.js';
 import { REVIEWER_POLICY_VERSION } from './policy.js';
 import { currentVector } from './vector.js';
@@ -57,19 +57,21 @@ export class RecallReviewerService {
  }
  /** Compatibility/test helper. Live retrieval uses scorePagedCorpus and never collects bodies here. */
  async corpus(agent:string,signal?:AbortSignal):Promise<Candidate[]>{const out:Candidate[]=[];for await(const page of recallCandidatePages(this.db,agent,signal))out.push(...page);return out;}
- async validate(id:string,agent:string,epoch:string|null,lease:string,signal:AbortSignal){
+ async validate(id:string,agent:string,epoch:string|null,lease:string,signal:AbortSignal,expectedSourceKey?:string){
   if(signal.aborted)throw new ReviewerError('reviewer_cancelled');
-  const rows=await this.db.execute(sql`SELECT 1 FROM memory_reviewer_run_v1 r JOIN generation g ON g.id=r.generation_id JOIN conversation c ON c.id=g.conversation_id AND c.agent_id=g.agent_id JOIN ai_actor a ON a.id=g.agent_id WHERE r.generation_id=${id} AND r.agent_id=${agent} AND r.status='running' AND r.lease_token=${lease} AND c.deleted_at IS NULL AND c.internal_task_id IS NULL AND a.status='active' AND c.current_epoch_id IS NOT DISTINCT FROM ${epoch} AND g.status IN ('pending','running','completed') AND NOT EXISTS(SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=g.id AND l.direction='input' AND l.is_trigger AND (m.deleted_at IS NOT NULL OR m.hidden OR coalesce(m.edited_at>g.created_at,false)))`);
-  if(!rows.rows.length)throw new ReviewerError('reviewer_source_changed');
+  const rows=await this.db.execute<{execution_mode:ReviewerExecutionMode}>(sql`SELECT r.execution_mode FROM memory_reviewer_run_v1 r JOIN generation g ON g.id=r.generation_id JOIN conversation c ON c.id=g.conversation_id AND c.agent_id=g.agent_id JOIN ai_actor a ON a.id=g.agent_id WHERE r.generation_id=${id} AND r.agent_id=${agent} AND r.status='running' AND r.lease_token=${lease} AND c.deleted_at IS NULL AND c.internal_task_id IS NULL AND a.status='active' AND (r.execution_mode='shadow' AND g.status='completed' OR r.execution_mode='active' AND g.status IN ('pending','running') AND c.current_epoch_id IS NOT DISTINCT FROM ${epoch}) AND g.status IN ('pending','running','completed') AND NOT EXISTS(SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id WHERE l.generation_id=g.id AND l.direction='input' AND l.is_trigger AND (m.deleted_at IS NOT NULL OR m.hidden OR coalesce(m.edited_at>g.created_at,false)))`);
+  if(!rows.rows.length)throw new ReviewerError('reviewer_source_changed',{source_reason:'lease_generation_or_active_epoch_changed'});
+  const proof=await reviewerSourceProof(this.db,id,agent,rows.rows[0]!.execution_mode);
+  if(expectedSourceKey&&proof.sourceKey!==expectedSourceKey)throw new ReviewerError('reviewer_source_changed',{source_reason:'frozen_proof_changed'});
  }
  async run(id:string,agent:string,expected:ReviewerConfig,lease:string,signal:AbortSignal){
   const started=Date.now(),allowed=await this.permitted(agent,expected);
-  const job=(await this.db.execute<{source_snapshot:Awaited<ReturnType<typeof shadowSource>>|null;execution_mode:string}>(sql`SELECT source_snapshot,execution_mode FROM memory_reviewer_run_v1 WHERE generation_id=${id} AND lease_token=${lease}`)).rows[0];
+  const job=(await this.db.execute<{source_snapshot:Awaited<ReturnType<typeof shadowSource>>|null;execution_mode:ReviewerExecutionMode}>(sql`SELECT source_snapshot,execution_mode FROM memory_reviewer_run_v1 WHERE generation_id=${id} AND lease_token=${lease}`)).rows[0];
   if(!job)throw new ReviewerError('reviewer_cancelled');
-  const source=job.source_snapshot??await shadowSource(this.db,id,agent);
+  const source=job.source_snapshot??await shadowSource(this.db,id,agent,job.execution_mode);
   // Source is frozen once. Subsequent messages/selections elsewhere do not change this job.
   if(!job.source_snapshot)await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET source_snapshot=${JSON.stringify(source)}::jsonb WHERE generation_id=${id} AND lease_token=${lease} AND source_snapshot IS NULL`);
-  const validate=()=>this.validate(id,agent,source.g.epoch,lease,signal);
+  const validate=()=>this.validate(id,agent,source.g.epoch,lease,signal,source.sourceKey);
   const progress=async(stage:string,extra:Record<string,unknown>={})=>{await validate();await this.db.execute(sql`UPDATE memory_reviewer_run_v1 SET metrics=metrics||${JSON.stringify({stage,...extra})}::jsonb,updated_at=now() WHERE generation_id=${id} AND lease_token=${lease}`);};
   await progress('vector');
   const vector=await currentVector(this,id,agent,expected,lease,source,[],signal);

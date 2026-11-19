@@ -8,8 +8,8 @@ import type { RuntimeRegistry } from '../../runtime/registry.js';
 import { ulid } from '../../types/ulid.js';
 import type { GenerationCompletedPayload } from '../../events/types.js';
 export interface ReviewerOutputMetrics {reasoning_tokens:number|null;visible_output_tokens:number|null;body_characters:number;visible_output_estimate:number;visible_output_budget:number;output_budget_source:string;reasoning_headroom:number}
-export interface ReviewerFailureMetrics extends Partial<ReviewerOutputMetrics> {finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
-export class ReviewerError extends Error { constructor(readonly code:string,readonly diagnostics?:ReviewerFailureMetrics){super(code);} }
+export interface ReviewerFailureMetrics extends Partial<ReviewerOutputMetrics> {source_reason?:string;finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
+export class ReviewerError extends Error { constructor(readonly code:string,readonly diagnostics?:Partial<ReviewerFailureMetrics>){super(code);} }
 export interface ReviewCandidate {id:string;kind:string;title:string;excerpt:string;version:number;appendEpoch:number;contentHash:string;occurredAt?:string;keywords?:string[];excerptMode?:string;truncated?:boolean}
 export interface ReviewInput {agentId:string;querySourceKey:string;currentUserText:string;auxiliary?:string;candidates:ReviewCandidate[];fingerprint:string;policyVersion:string}
 export interface ReviewResult {selected_ids:string[];status:'selected'|'empty';durationMs:number;inputTokens:number|null;outputTokens:number|null;finishReason:string|null;estimatedInput:number;outputLimit:number;outputMetrics?:ReviewerOutputMetrics;costAmount?:number|null;currency?:string|null}

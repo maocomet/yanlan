@@ -147,7 +147,7 @@
     }
     paintEditor(article, turn, cid) {
       const draft = this.edits.get(cid),
-        text = article.querySelector(".message-text");
+        text = article.querySelector(".message-text") || article.insertBefore(Object.assign(document.createElement("div"), {className:"message-text"}), article.querySelector(".message-attachments,.user-avatar"));
       const f = document.createElement("form");
       f.dataset.lastTurnEditor = "";
       f.className = "last-turn-editor";
@@ -171,6 +171,7 @@
       };
       actions.append(save, cancel);
       f.append(input, actions);
+      article.removeAttribute("data-attachment-only");
       text.replaceChildren(f);
       f.onsubmit = (e) => {
         e.preventDefault();

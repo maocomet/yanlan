@@ -1,0 +1,27 @@
+{
+  "checks": [
+    "existing preview account remains valid",
+    "public keyboard icon and speak",
+    "public slide cancellation creates no preview",
+    "public four icons fit 360",
+    "public four icons fit 390",
+    "public four icons fit 430",
+    "public preview playback",
+    "public voice-only message has no empty bubble",
+    "public lazy transcript plus small tone",
+    "public toggle folds and reopens",
+    "left transcript DOM and geometry 360",
+    "left transcript DOM and geometry 390",
+    "left transcript DOM and geometry 430",
+    "360px long duration and enlarged root font remain contained",
+    "public audio remains authenticated"
+  ],
+  "realPhone": false,
+  "syntheticMicrophone": true,
+  "mockASR": true,
+  "mockModel": true,
+  "paidCalls": 0,
+  "productionChanges": false,
+  "frontend_sha": "0388930573c5bf7d0b06b5d3132c17a43653012f",
+  "backend_sha": "d9e2f0818ff4570cc57f3f207a232b77cc4aa099"
+}
