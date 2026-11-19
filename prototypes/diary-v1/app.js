@@ -593,10 +593,30 @@
   function renderChatText(element, raw, streaming = false, segments, messageId) {
     if(segments?.length&&window.YanlanVoice)return window.YanlanVoice.render(element,raw,segments,streaming,renderChatText,messageId);
     if(element?._reasoningElement)element=element._reasoningElement;
+    const allowHtmlArtifact = Boolean(
+      element?.closest?.(".message.assistant") &&
+      (element.classList?.contains("message-text") || element.classList?.contains("voice-text"))
+    );
+    const resolvedMessageId = messageId || element?.closest?.("article[data-message]")?.dataset?.message || "";
+    const renderOptions = {
+      skipMath: streaming,
+      streaming,
+      messageId: resolvedMessageId,
+      allowHtmlArtifact,
+    };
     if (window.YanlanPaperStream)
-      return window.YanlanPaperStream.render(element, raw, streaming, { skipMath: streaming });
-    if (window.YanlanRichText) window.YanlanRichText.renderInto(element, raw, { skipMath: streaming });
-    else element.textContent = raw;
+      return window.YanlanPaperStream.render(element, raw, streaming, renderOptions);
+    if (window.YanlanRichText) {
+      window.YanlanRichText.renderInto(element, raw, renderOptions);
+      if (allowHtmlArtifact && window.YanlanHtmlArtifact?.enhance) {
+        window.YanlanHtmlArtifact.enhance(
+          element,
+          element,
+          window.YanlanRichText.getHtmlFences?.(element) || [],
+          renderOptions,
+        );
+      }
+    } else element.textContent = raw;
   }
   // An attachment is content; do not manufacture an empty text bubble beside it.
   function hasMessageBody(m) { return Boolean(String(m.text ?? "").trim() || m.voiceSegments?.length); }
@@ -613,8 +633,9 @@
   function fitComposer(input) {
     if (!input) return;
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 140) + "px";
-    input.style.overflowY = input.scrollHeight > 140 ? "auto" : "hidden";
+    const limit = Math.min(180, Math.max(120, Math.round(window.innerHeight * 0.26)));
+    input.style.height = Math.min(input.scrollHeight, limit) + "px";
+    input.style.overflowY = input.scrollHeight > limit ? "auto" : "hidden";
   }
   function keepThoughtVisible(shell) {
     const list = document.getElementById("messages");
@@ -1457,6 +1478,7 @@
     );
     floatingSpark.hidden = state.sparkEnabled === false;
     if (floatingSpark.hidden) sparkPlayer?.idle();
+    fitComposer(app.querySelector(".composer textarea"));
   }
   function appearance() {
     return page(

@@ -63,6 +63,14 @@
           a.replaceWith(b.cloneNode(true));
           continue;
         }
+        // Preserve mounted HTML Artifact cards across streaming/re-renders; the artifact module updates them in place.
+        if (a.hasAttribute("data-html-artifact")) {
+          if (b.matches('.code-block[data-code-lang="html"]')) {
+            continue;
+          }
+          a.replaceWith(b.cloneNode(true));
+          continue;
+        }
         for (const attr of [...a.attributes])
           if (!b.hasAttribute(attr.name)) a.removeAttribute(attr.name);
         for (const attr of [...b.attributes])
@@ -76,12 +84,25 @@
   function render(element, raw, animate = false, options = {}) {
     if (!element) return;
     const source = String(raw || "");
-    const cacheKey = (options?.skipMath ? "1:" : "0:") + source;
+    const streaming = Boolean(options?.streaming ?? animate);
+    const allowArtifact = Boolean(options?.allowHtmlArtifact);
+    const cacheKey =
+      (options?.skipMath ? "1:" : "0:") +
+      (streaming ? "s:" : "f:") +
+      (allowArtifact ? "a:" : "n:") +
+      source;
     if (sources.get(element) === cacheKey) return;
     const draft = document.createElement("div");
     if (window.YanlanRichText) window.YanlanRichText.renderInto(draft, source, options);
     else draft.textContent = source;
+    const fences = window.YanlanRichText?.getHtmlFences?.(draft) || [];
     reconcile(element, draft, animate);
+    if (allowArtifact && window.YanlanHtmlArtifact?.enhance) {
+      window.YanlanHtmlArtifact.enhance(element, draft, fences, {
+        streaming,
+        messageId: options?.messageId || "",
+      });
+    }
     sources.set(element, cacheKey);
   }
   window.YanlanPaperStream = Object.freeze({ render, reset(element) { sources.delete(element); } });

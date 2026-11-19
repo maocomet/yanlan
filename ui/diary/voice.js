@@ -11,7 +11,7 @@
   if(!root.dataset.voiceSegments){window.YanlanPaperStream?.reset?.(root);root.replaceChildren();root.dataset.voiceSegments='true';}
   const retained=new Set();let position=0;
   for(const s of segments){let group=[...root.children].find(n=>n.dataset.segment===String(s.index));if(!group){group=el('div');group.dataset.segment=String(s.index);}retained.add(group);if(root.children[position]!==group)root.insertBefore(group,root.children[position]||null);position++;
-   if(s.kind!=='voice'||s.status==='failed'){if(group.dataset.kind!=='text'){group.replaceChildren(el('div',undefined,'voice-text'));group.dataset.kind='text';}textRender(group.firstChild,s.text,streaming);continue;}
+   if(s.kind!=='voice'||s.status==='failed'){if(group.dataset.kind!=='text'){group.replaceChildren(el('div',undefined,'voice-text'));group.dataset.kind='text';}textRender(group.firstChild,s.text,streaming,undefined,message);continue;}
    const signature=JSON.stringify(s);if(group.dataset.signature===signature)continue;group.dataset.signature=signature;group.dataset.kind='voice';group.replaceChildren();
    const row=el('div',undefined,'voice-row'),pending=s.status!=='ready',button=el('button',undefined,'voice-capsule');button.type='button';button.disabled=pending;button.dataset.voiceId=s.id||'';button.setAttribute('aria-label',pending?'语音生成中':'播放语音');
    button.style.setProperty('--voice-width',Math.round(Math.min(300,132+Math.sqrt((s.duration_ms||0)/1000)*20))+'px');

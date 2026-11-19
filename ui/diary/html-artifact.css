@@ -1,0 +1,210 @@
+/* HTML Artifact V1 card: calm paper-and-ink surface matching Yanlan's notebook language. */
+.message-text .code-block.html-artifact {
+  margin: 10px 0;
+  background: var(--paper, #f5f5f2);
+  border: 1px solid var(--rule, #d9ddd6);
+  border-radius: 14px 12px 15px 11px;
+  overflow: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.html-artifact-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 4px 8px 4px 12px;
+  background: color-mix(in srgb, var(--sage, #dfe8df) 34%, var(--paper, #f5f5f2));
+  border-bottom: 1px solid var(--rule, #d9ddd6);
+  min-width: 0;
+}
+
+.html-artifact-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 120px;
+  color: var(--ink, #393d42);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.html-artifact-title svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: none;
+  stroke: var(--muted, #747971);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.html-artifact-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.html-artifact-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.html-artifact-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--rule, #d9ddd6);
+  border-radius: 10px 9px 11px 9px;
+  background: var(--paper, #f5f5f2);
+  gap: 2px;
+}
+
+.html-artifact-tab,
+.html-artifact-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #747971);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 140ms var(--ease-out, ease-out),
+    color 140ms var(--ease-out, ease-out),
+    transform 100ms var(--ease-out, ease-out);
+}
+
+.html-artifact-tab {
+  min-height: 38px;
+  padding: 6px 11px;
+}
+
+.html-artifact-tab[aria-pressed="true"] {
+  background: var(--sage, #dfe8df);
+  color: var(--ink, #393d42);
+}
+
+.html-artifact-btn {
+  color: var(--ink, #393d42);
+}
+
+.html-artifact-tab:disabled,
+.html-artifact-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.html-artifact-tab:focus-visible,
+.html-artifact-btn:focus-visible {
+  outline: 2px solid #70857b;
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .html-artifact-tab:not(:disabled):hover,
+  .html-artifact-btn:not(:disabled):hover {
+    background-color: color-mix(in srgb, var(--sage, #dfe8df) 55%, transparent);
+    color: var(--ink, #393d42);
+  }
+}
+
+.html-artifact-preview {
+  background: #ffffff;
+  width: 100%;
+  min-width: 0;
+}
+
+.html-artifact-preview[hidden],
+.html-artifact-code[hidden],
+.html-artifact-note[hidden] {
+  display: none !important;
+}
+
+.html-artifact-frame {
+  display: block;
+  width: 100%;
+  height: clamp(260px, 48dvh, 460px);
+  border: 0;
+  background: #ffffff;
+}
+
+.html-artifact-code {
+  background: #eceeea;
+  max-height: min(52dvh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.message-text .html-artifact-code pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow: visible;
+  font-size: 0.85em;
+  line-height: 1.6;
+}
+
+.message-text .html-artifact-code code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "LXGW WenKai", monospace;
+}
+
+.html-artifact-note {
+  margin: 0;
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted, #747971);
+  border-top: 1px dashed var(--rule, #d9ddd6);
+  background: var(--paper, #f5f5f2);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .html-artifact-head {
+    padding: 6px 8px;
+  }
+  .html-artifact-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .html-artifact-switch {
+    margin-right: auto;
+  }
+  .html-artifact-tab,
+  .html-artifact-btn {
+    min-height: 44px;
+    padding: 6px 9px;
+  }
+  .html-artifact-frame {
+    height: clamp(240px, 46dvh, 400px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .html-artifact-tab,
+  .html-artifact-btn {
+    transition: none;
+  }
+}
+
+html[data-reduced="true"] .html-artifact-tab,
+html[data-reduced="true"] .html-artifact-btn {
+  transition: none;
+}

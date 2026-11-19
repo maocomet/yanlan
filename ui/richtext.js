@@ -78,6 +78,21 @@
     return /^[a-z\d_+-]{1,40}$/i.test(language) ? language : '';
   }
 
+  function isClosedFence(lines, token) {
+    if (!Array.isArray(lines) || !Array.isArray(token?.map) || token.map.length < 2) return false;
+    const [start, end] = token.map;
+    if (end <= start + 1) return false;
+    const closingLine = String(lines[end - 1] ?? '').replace(/^(?:[ \t]*>[ \t]?)*[ \t]*/, '');
+    const marker = String(token.markup || '');
+    if (!marker) return false;
+    const ch = marker[0];
+    let count = 0;
+    while (count < closingLine.length && closingLine[count] === ch) count += 1;
+    return count >= marker.length && /^[ \t]*$/.test(closingLine.slice(count));
+  }
+
+  const htmlFencesByElement = new WeakMap();
+
   function createMarkdownRenderer() {
     if (typeof global.markdownit !== 'function') throw new Error('markdown-it 未加载');
     const md = global.markdownit({ html: false, linkify: true, breaks: true, typographer: false });
@@ -99,20 +114,28 @@
       return defaultLinkOpen(tokens, idx, options, env, renderer);
     };
 
-    md.renderer.rules.fence = (tokens, idx) => {
+    md.renderer.rules.fence = (tokens, idx, options, env) => {
       const token = tokens[idx];
       const language = normalizeLanguage(token.info);
       let code = md.utils.escapeHtml(token.content);
-      if (language && global.hljs?.getLanguage(language)) {
+      if (language && token.content.length <= 65536 && global.hljs?.getLanguage(language)) {
         try {
           code = global.hljs.highlight(token.content, { language, ignoreIllegals: true }).value;
         } catch {
           code = md.utils.escapeHtml(token.content);
         }
       }
+      if (language === 'html' && Array.isArray(env?.yanlanHtmlFences)) {
+        env.yanlanHtmlFences.push({
+          raw: token.content,
+          info: String(token.info || '').trim(),
+          closed: isClosedFence(env.yanlanSourceLines, token),
+        });
+      }
       const label = md.utils.escapeHtml(language || 'text');
       const languageClass = language ? ` language-${md.utils.escapeHtml(language)}` : '';
-      return `<div class="code-block"><div class="code-head"><span>${label}</span><button type="button" data-copy-code>复制</button></div><pre><code class="hljs${languageClass}">${code}</code></pre></div>`;
+      const langAttr = language ? ` data-code-lang="${md.utils.escapeHtml(language)}"` : '';
+      return `<div class="code-block"${langAttr}><div class="code-head"><span>${label}</span><button type="button" data-copy-code>复制</button></div><pre><code class="hljs${languageClass}">${code}</code></pre></div>`;
     };
     return md;
   }
@@ -132,9 +155,10 @@
     });
   }
 
-  function sanitizedMarkdown(raw) {
+  function sanitizedMarkdown(raw, env) {
     if (!global.DOMPurify?.sanitize) throw new Error('DOMPurify 未加载');
-    const parsed = getMarkdownRenderer().render(String(raw ?? ''));
+    const source = String(raw ?? '');
+    const parsed = getMarkdownRenderer().render(source, env || {});
     return global.DOMPurify.sanitize(parsed, SANITIZE_CONFIG);
   }
 
@@ -142,12 +166,18 @@
     if (!(element instanceof global.Element)) throw new TypeError('renderInto 需要 DOM Element');
     const source = String(raw ?? '');
     element.classList.remove('richtext-fallback', 'richtext-math-warning');
+    const env = {
+      yanlanSourceLines: source.split(/\r?\n/),
+      yanlanHtmlFences: [],
+    };
     let safeHtml;
     try {
-      safeHtml = sanitizedMarkdown(source);
+      safeHtml = sanitizedMarkdown(source, env);
       element.innerHTML = safeHtml;
       enforceSafeLinks(element);
+      htmlFencesByElement.set(element, env.yanlanHtmlFences);
     } catch (error) {
+      htmlFencesByElement.delete(element);
       element.textContent = source;
       element.classList.add('richtext-fallback');
       return { ok: false, stage: 'markdown', error };
@@ -168,10 +198,15 @@
     return { ok: true };
   }
 
+  function getHtmlFences(element) {
+    return htmlFencesByElement.get(element) || [];
+  }
+
   global.YanlanRichText = Object.freeze({
     isSafeUrl,
     renderInto,
     sanitizedMarkdown,
+    getHtmlFences,
     versions: Object.freeze({
       markdownIt: '14.1.0',
       markdownItTaskLists: '2.1.1',
