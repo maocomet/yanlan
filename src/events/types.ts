@@ -84,6 +84,7 @@ export interface TextDeltaPayload {
 
 export interface MessageCompletedPayload {
   segments?:import('../tts/protocol.js').VoiceSegment[];
+  sticker_segments?:import('../stickers/parser.js').MessageStickerSegment[];
   generation_id: string;
   message_id: string;
   role: 'assistant';

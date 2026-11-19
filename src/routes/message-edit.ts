@@ -16,6 +16,7 @@ import { toMessageDto } from './dto.js';
 import { loadAttachmentsByMessages } from './message.js';
 
 export interface MessageEditRouteDeps {
+  stickers?: import('../stickers/service.js').StickerService;
   conversationRepo: ConversationRepository;
   messageRepo: MessageRepository;
   revisionRepo: MessageRevisionRepository;
@@ -120,11 +121,22 @@ export function registerMessageEditRoutes(app: FastifyInstance, deps: MessageEdi
       });
 
       const attachments = await loadAttachmentsByMessages(deps, [updated!]);
+      const stickerSegments = await deps.stickers?.resolveAndPersistMessage({
+        messageId: updated!.id,
+        conversationId: id,
+        role: 'user',
+        content: updated!.content,
+      });
       // 同步 watermark：消息编辑推进会话 updated_at（否则另一设备 sync/changes 感知不到编辑）。
       await deps.conversationRepo.touch(updated!.conversationId);
       deps.syncNotifier?.bump();
       reply.code(200);
-      return { message: toMessageDto(updated!, attachments.get(mid) ?? []) };
+      return {
+        message: {
+          ...toMessageDto(updated!, attachments.get(mid) ?? []),
+          ...(stickerSegments && stickerSegments.length > 0 ? { sticker_segments: stickerSegments } : {}),
+        },
+      };
     },
   );
 }

@@ -595,7 +595,9 @@
     if(element?._reasoningElement)element=element._reasoningElement;
     const allowHtmlArtifact = Boolean(
       element?.closest?.(".message.assistant") &&
-      (element.classList?.contains("message-text") || element.classList?.contains("voice-text"))
+      (element.classList?.contains("message-text") ||
+        element.classList?.contains("voice-text") ||
+        element.classList?.contains("assistant-text-segment"))
     );
     const resolvedMessageId = messageId || element?.closest?.("article[data-message]")?.dataset?.message || "";
     const renderOptions = {
@@ -619,7 +621,7 @@
     } else element.textContent = raw;
   }
   // An attachment is content; do not manufacture an empty text bubble beside it.
-  function hasMessageBody(m) { return Boolean(String(m.text ?? "").trim() || m.voiceSegments?.length); }
+  function hasMessageBody(m) { return Boolean(String(m.text ?? "").trim() || m.voiceSegments?.length || m.stickerSegments?.length); }
   function syncMessageBody(article, m, streaming = false) {
     if (!article) return;
     let body = article.querySelector(":scope > .message-text");
@@ -627,6 +629,12 @@
     if (!body) {
       body = document.createElement("div"); body.className = "message-text";
       article.insertBefore(body, article.querySelector(":scope > .message-attachments, :scope > .user-avatar, :scope > .user-message-meta, :scope > .ink-status, :scope > .reply-footer"));
+    }
+    const hasActiveVoice = Boolean(
+      m.voiceSegments?.some((s) => s && s.kind === "voice" && s.status !== "failed")
+    );
+    if (!hasActiveVoice && window.YanlanStickers?.renderMessageBody?.(body, m, streaming, renderChatText)) {
+      return;
     }
     renderChatText(body, String(m.text ?? ""), streaming, m.voiceSegments, m.id);
   }
@@ -704,7 +712,14 @@
       .catch(() => {});
   }
   function hydrateArticle(article, m) {
-    if (!article || !m || m.role !== "assistant") return;
+    if (!article || !m) return;
+    if (m.role === "user") {
+      if (m.stickerSegments?.length && !article.querySelector("[data-last-turn-editor]")) {
+        syncMessageBody(article, m);
+      }
+      return;
+    }
+    if (m.role !== "assistant") return;
     syncMessageBody(article, m);
     const shell = article.querySelector(".thought-shell");
     if (shell) {
@@ -741,7 +756,7 @@
   }
   function hydrateChat() {
     const c = conv();
-    app.querySelectorAll(".message.assistant").forEach((article) => {
+    app.querySelectorAll(".message").forEach((article) => {
       const m = c.messages[Number(article.dataset.index)];
       if (!m) return;
       hydrateArticle(article, m);
@@ -1760,10 +1775,17 @@
     }
     if (!text.trim() && !attachment) return;
     chatFollow = true;
+    const rawUserText =
+      text.trim() + (attachment ? "\n[示例附件：" + attachment + "]" : "");
+    const demoBindings =
+      window.YanlanStickers?.consumeDraftBindings?.(c.id, rawUserText) || [];
     c.messages.push({
       role: "user",
-      text:
-        text.trim() + (attachment ? "\n[示例附件：" + attachment + "]" : ""),
+      text: rawUserText,
+      stickerSegments: window.YanlanStickers?.buildOptimisticSegments?.(
+        rawUserText,
+        demoBindings,
+      ),
     });
     attachment = "";
     state.drafts[c.id] = "";
@@ -2629,7 +2651,7 @@
             syncGenerationMarker();
             if (article) {
               const isStreaming = Boolean(m.streaming || m.pending);
-              if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
+              if ((m.role === "assistant" || m.stickerSegments?.length) && !article.querySelector("[data-last-turn-editor]"))
                 syncMessageBody(article, m, isStreaming);
               const thought = article.querySelector(".thought");
               if (thought) {
@@ -2664,7 +2686,7 @@
           syncGenerationMarker();
           if (article) {
             const isStreaming = Boolean(m.streaming || m.pending);
-            if (m.role === "assistant" && !article.querySelector("[data-last-turn-editor]"))
+            if ((m.role === "assistant" || m.stickerSegments?.length) && !article.querySelector("[data-last-turn-editor]"))
               syncMessageBody(article, m, isStreaming);
             const thought = article.querySelector(".thought");
             if (thought) {

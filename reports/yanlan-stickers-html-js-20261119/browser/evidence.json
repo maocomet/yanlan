@@ -1,0 +1,167 @@
+{
+  "checks_passed": 21,
+  "checks": [
+    "Parent PWA retains strict script-src self CSP",
+    "Sticker button is >=44x44px and positioned to the left of voice-mic",
+    "Sticker drawer opens with 4-column grid, cell 0 multi-file upload, keeping topbar and textarea visible",
+    "Multi-file uploaded stickers default to empty name (\"点击命名\") and malicious SVG script never executes",
+    "In-place naming below sticker image saves on Enter while keeping 4th sticker unnamed",
+    "Clicking named sticker inserts （）开心（） at cursor",
+    "Clicking unnamed sticker inserts （）表情（） at cursor",
+    "User message renders as 1 article with 1 avatar/timestamp and ordered [text(\"123\"), sticker(\"开心\"), text(\"456\"), sticker(unnamed)] segments",
+    "Assistant message renders bubble-free text segments, standalone bubble-free sticker row, literal unmatched token, and HTML Artifact cards",
+    "HTML Artifact V1.1 executes inline JS (click counter, calculator input, Canvas 2D, setTimeout) inside opaque null origin",
+    "Switching to 代码 hides preview pane and shows code pane",
+    "Switching back to 预览 preserves live DOM/JS state inside sandboxed iframe",
+    "HTML Artifact V1.1 blocks parent/top DOM, frameElement, window.open, cookie, localStorage, API fetch, external fetch, and timer bomb",
+    "Compact HTML Artifact header at 360 stays single-row (<=42px tall, actual 39px) with >=44px non-overlapping touch targets",
+    "Compact HTML Artifact header at 390 stays single-row (<=42px tall, actual 39px) with >=44px non-overlapping touch targets",
+    "Compact HTML Artifact header at 430 stays single-row (<=42px tall, actual 39px) with >=44px non-overlapping touch targets",
+    "Compact HTML Artifact header at 1024 stays single-row (<=42px tall, actual 39px) with >=44px non-overlapping touch targets",
+    "Compact HTML Artifact header at 390x480 stays single-row (<=42px tall, actual 39px) with >=44px non-overlapping touch targets",
+    "Deleting sticker from collection preserves historical message sticker images across page reload",
+    "Dedicated Sticker Embedding model saves in sticker_function_model_v1 with zero touch to memory_function_model_v2",
+    "Zero uncaught page errors in Chromium"
+  ],
+  "parent_csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  "security_probe": {
+    "origin": "null",
+    "frameElementIsNull": true,
+    "parentDomBlocked": true,
+    "topDomBlocked": true,
+    "parentWriteBlocked": true,
+    "openResult": null,
+    "cookieBlocked": true,
+    "storageBlocked": true,
+    "apiFetchBlocked": true,
+    "extFetchBlocked": true,
+    "timerCapEnforced": true
+  },
+  "header_metrics_by_viewport": {
+    "360": {
+      "headHeight": 39,
+      "titleFontSize": "12px",
+      "iconWidth": 13,
+      "nameEllipsis": true,
+      "btnFontSize": "11px",
+      "minBtnWidth": 44,
+      "minBtnHeight": 44,
+      "noOverlap": true,
+      "sameRow": true,
+      "noHorizontalOverflow": true
+    },
+    "390": {
+      "headHeight": 39,
+      "titleFontSize": "12px",
+      "iconWidth": 13,
+      "nameEllipsis": true,
+      "btnFontSize": "11px",
+      "minBtnWidth": 44,
+      "minBtnHeight": 44,
+      "noOverlap": true,
+      "sameRow": true,
+      "noHorizontalOverflow": true
+    },
+    "430": {
+      "headHeight": 39,
+      "titleFontSize": "12px",
+      "iconWidth": 13,
+      "nameEllipsis": true,
+      "btnFontSize": "11px",
+      "minBtnWidth": 44,
+      "minBtnHeight": 44,
+      "noOverlap": true,
+      "sameRow": true,
+      "noHorizontalOverflow": true
+    },
+    "1024": {
+      "headHeight": 39,
+      "titleFontSize": "12px",
+      "iconWidth": 13,
+      "nameEllipsis": true,
+      "btnFontSize": "11.5px",
+      "minBtnWidth": 44,
+      "minBtnHeight": 44,
+      "noOverlap": true,
+      "sameRow": true,
+      "noHorizontalOverflow": true
+    },
+    "390x480": {
+      "headHeight": 39,
+      "titleFontSize": "12px",
+      "iconWidth": 13,
+      "nameEllipsis": true,
+      "btnFontSize": "11px",
+      "minBtnWidth": 44,
+      "minBtnHeight": 44,
+      "noOverlap": true,
+      "sameRow": true,
+      "noHorizontalOverflow": true
+    }
+  },
+  "user_message_check": {
+    "articleCount": 1,
+    "avatarCount": 1,
+    "metaCount": 1,
+    "bodyBg": "rgba(0, 0, 0, 0)",
+    "kinds": [
+      {
+        "cls": "user-bubble-segment",
+        "kind": "text",
+        "text": "123",
+        "stickerId": "",
+        "bg": "rgb(227, 233, 239)",
+        "top": -853,
+        "bottom": -804.390625,
+        "imgLoaded": true
+      },
+      {
+        "cls": "message-sticker-segment",
+        "kind": "sticker",
+        "text": "",
+        "stickerId": "06GZ8GHHYRCAR4X279NEVNB8JM",
+        "bg": "rgba(0, 0, 0, 0)",
+        "top": -794.390625,
+        "bottom": -722.390625,
+        "imgLoaded": true
+      },
+      {
+        "cls": "user-bubble-segment",
+        "kind": "text",
+        "text": "456",
+        "stickerId": "",
+        "bg": "rgb(227, 233, 239)",
+        "top": -712.390625,
+        "bottom": -663.78125,
+        "imgLoaded": true
+      },
+      {
+        "cls": "message-sticker-segment",
+        "kind": "sticker",
+        "text": "",
+        "stickerId": "06GZ8GHJDMR760RYT37EF2MBSR",
+        "bg": "rgba(0, 0, 0, 0)",
+        "top": -653.78125,
+        "bottom": -557.78125,
+        "imgLoaded": true
+      }
+    ],
+    "unnamedMatchedExactId": true
+  },
+  "assistant_message_check": {
+    "segmentCount": 3,
+    "seg0Kind": "text",
+    "seg0Bg": "rgba(0, 0, 0, 0)",
+    "seg0Text": "收到你的表情啦！先给你一个笑脸：\n",
+    "seg1Kind": "sticker",
+    "seg1Bg": "rgba(0, 0, 0, 0)",
+    "seg1ImgLoaded": true,
+    "seg2Kind": "text",
+    "seg2Bg": "rgba(0, 0, 0, 0)",
+    "seg2HasUnmatchedLiteral": true,
+    "seg2ArtifactCount": 2
+  },
+  "page_errors": [],
+  "external_blocked_requests": [],
+  "paid_calls": 0
+}

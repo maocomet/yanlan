@@ -1,5 +1,6 @@
 import type {HybridRecallService,HybridPrefetch} from '../memory-retrieval/hybrid.js';
 import {VOICE_PROMPT} from '../tts/service.js';
+import {STICKER_PROMPT} from '../stickers/parser.js';
 import {hasPendingUserSend} from './pending-send.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
@@ -108,6 +109,7 @@ export interface GenerationCreateDeps {
   /** Gate 7：后端 Tool Runtime 上的只读召回；缺省未装配 = 仅冻结 disabled/unsupported 由调用方决定。 */
   memoryRecall?: {recall:(request:Parameters<MemoryRecallService['recall']>[0],client?:DbClient)=>ReturnType<MemoryRecallService['recall']>};
   voice?:{freeze:(agent:string)=>Promise<import('../tts/provider.js').VoiceConfig|undefined>};
+  stickers?:import('../stickers/service.js').StickerService;
   contextClient?:DbClient;
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
@@ -284,6 +286,15 @@ export class GenerationCreateService {
           content: input.content,
           editedAt: new Date(),
         });
+        await this.deps.stickers?.resolveAndPersistMessage(
+          {
+            messageId: old.id,
+            conversationId: input.conversationId,
+            role: 'user',
+            content: input.content,
+          },
+          client,
+        );
       }
       const nested = new GenerationCreateService({
         ...this.deps,
@@ -411,6 +422,10 @@ export class GenerationCreateService {
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
     const voice=await this.deps.voice?.freeze(conv.agentId);
+    const useStickers =
+      !input.wakeup &&
+      !input.reading &&
+      Boolean(await this.deps.stickers?.hasActiveStickers(this.deps.contextClient));
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
@@ -421,7 +436,7 @@ export class GenerationCreateService {
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       ...(runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code' ? {unsupportedAttachments:'placeholder' as const} : {}),
       model: runtimeConfig.model,
-      tokenBudget:contextBudget.inputTokens-(voice?256:0),sourceGenerationId:generationId,
+      tokenBudget:contextBudget.inputTokens-(voice?256:0)-(useStickers?96:0),sourceGenerationId:generationId,
     });
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
@@ -465,6 +480,7 @@ export class GenerationCreateService {
       promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};
     if(memoryRecall?.promptSections)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
     if(voice)assembled={...assembled,systemPrompt:assembled.systemPrompt+VOICE_PROMPT};
+    if(useStickers)assembled={...assembled,systemPrompt:assembled.systemPrompt+STICKER_PROMPT};
     const runtimeParams = (runtimeConfig.params ?? {}) as Record<string, unknown>;
     const isCcRuntime = runtimeConfig.runtimeType === 'external' && runtimeParams.adapter === 'claude-code';
     let ccPlan: FrozenCcSessionPlan | undefined;
@@ -476,7 +492,7 @@ export class GenerationCreateService {
       ccBinding = await this.deps.ccSessionBindingRepo.findByConversation(input.conversationId);
       const configHash = computeCcConfigHash({
         model: runtimeConfig.model,
-        systemPrompt: assembled.systemPrompt,
+        systemPrompt: assembled.systemPrompt.replace(STICKER_PROMPT, ''),
         // Per-run wakeup control is enforced by its executor, not a persona/tool-authority change.
         tools: identityToolDeclarations.filter(tool=>tool.name!=='wakeup_decide'),
         capabilities: runtimeConfig.capabilities,

@@ -21,6 +21,7 @@ import {VoiceService,voiceLimits} from '../tts/service.js';
 import {registerVoiceRoutes} from '../tts/routes.js';
 import {VoiceInputService} from '../voice-input/service.js';
 import {registerVoiceInputRoutes} from '../voice-input/routes.js';
+import {StickerService, registerStickerRoutes} from '../stickers/index.js';
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
 import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js';
 import {ReadingRunner} from '../reading/runner.js';
@@ -451,6 +452,8 @@ export interface BuildAppOptions {
    */
   skillFetch?: import('../skills/github.js').SkillFetch;
   memoryEmbeddingFetch?: typeof fetch;
+  stickerEmbeddingFetch?: typeof fetch;
+  stickerRng?: () => number;
   memoryReviewerRunner?:ReviewerRunner;
   /** Isolated tests only; production adapters use validated server configuration. */
   voiceInputTransport?:import('../voice-input/adapter.js').VoiceTransport;
@@ -656,8 +659,20 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false'}):undefined;
     if(providerConnectionService)registerVoiceInputRoutes(app,new VoiceInputService(opts.db,providerConnectionService,attachmentStorage,{transport:opts.voiceInputTransport}));
     if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test'&&!config.readOnlyMode)voice.start();app.addHook('onClose',()=>voice.close());}
+    const stickers = new StickerService(
+      opts.db,
+      (config.attachmentDir ?? DEFAULT_ATTACHMENT_DIR) + '/stickers',
+      opts.secretStore,
+      {
+        fetcher: opts.stickerEmbeddingFetch ?? opts.memoryEmbeddingFetch,
+        rng: opts.stickerRng,
+        syncNotifier,
+      },
+    );
+    registerStickerRoutes(app, stickers);
     registerMessageRoutes(app, {
       voice,
+      stickers,
       conversationRepo,
       messageRepo,
       revisionRepo,
@@ -668,6 +683,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       attachmentMutationTestHooks: opts.messageAttachmentMutationTestHooks,
     });
     registerMessageEditRoutes(app, {
+      stickers,
       conversationRepo,
       messageRepo,
       revisionRepo,
@@ -1070,6 +1086,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] = () => mcpDiscovery!.hydrateFromCache();
       lifecycle = new GenerationLifecycleService({
         voice,
+        stickers,
         tx,
         generationRepo,
         linkRepo,
@@ -1132,6 +1149,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const generationCreateService = new GenerationCreateService({
       hybridRecall:new HybridRecallService(memoryRetrieval,(...args)=>recallReviewer.observe(...args)),
       voice,
+      stickers,
       beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
       tx,
       conversationRepo,

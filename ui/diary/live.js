@@ -105,6 +105,7 @@
     window.YanlanReading?.clearPrivateState();
     window.YanlanVoice?.clear();
     window.YanlanVoiceInput?.clear();
+    window.YanlanStickers?.clear();
     window.YanlanHtmlArtifact?.clearPrivateState();
     sessionEpoch++;
     preferences = null;
@@ -561,6 +562,7 @@
       generationId: m.generation_id,
       attachments: m.attachments || [],
       voiceSegments:m.voice_segments,
+      stickerSegments: m.sticker_segments,
       seq: m.conversation_seq,
     };
   }
@@ -815,6 +817,7 @@
   }
   async function beforeNavigate(page, next) {
     window.YanlanVoiceInput?.leave();
+    window.YanlanStickers?.leave();
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
       if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
@@ -1746,13 +1749,15 @@
     }
     const list = uploads.get(cid) || [];
     if (!content && !list.length) return;
-    const signature = JSON.stringify([cid, content, list.map((a) => a.id)]);
+    const stickerBindings = window.YanlanStickers?.consumeDraftBindings?.(cid, content) || [];
+    const signature = JSON.stringify([cid, content, list.map((a) => a.id), stickerBindings]);
     if (!attempt || attempt.signature !== signature)
       attempts.set(cid,{
         signature,
         cid,
         content,
         attachment_ids: list.map((a) => a.id),
+        sticker_bindings: stickerBindings,
         createdAt: Date.now(),
         messageKey: crypto.randomUUID(),
         generationKey: crypto.randomUUID(),
@@ -1769,7 +1774,7 @@
     const c = state.conversations.find(c => c.id === cid);
     const optimisticId = "sending-" + current.messageKey;
     if (c && !current.message && !c.messages.some(m => m.id === optimisticId))
-      c.messages.push({ id: optimisticId, role: "user", text: content, thought: "", createdAt: new Date(current.createdAt).toISOString(), delivery: "sending", attachments: uploads.get(cid) || [] });
+      c.messages.push({ id: optimisticId, role: "user", text: content, thought: "", createdAt: new Date(current.createdAt).toISOString(), delivery: "sending", attachments: uploads.get(cid) || [], stickerSegments: window.YanlanStickers?.buildOptimisticSegments?.(content, current.sticker_bindings) });
     state.drafts[cid] = "";
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
@@ -1798,7 +1803,11 @@
           await api("/conversations/" + enc(cid) + "/messages", {
             method: "POST",
             headers: { "Idempotency-Key": current.messageKey },
-            body: { content, attachment_ids: current.attachment_ids },
+            body: {
+              content,
+              attachment_ids: current.attachment_ids,
+              ...(current.sticker_bindings?.length ? { sticker_bindings: current.sticker_bindings } : {}),
+            },
           })
         ).message;
       if (epoch !== sessionEpoch || !authenticated) return;
@@ -2083,6 +2092,7 @@
       }
       m.streaming = event !== "message.completed";
       if(data.segments)m.voiceSegments=data.segments;
+      if(data.sticker_segments)m.stickerSegments=data.sticker_segments;
       if (event === "text.delta") {
         f.texts ??= {};
         f.texts[data.message_id] =
@@ -2275,7 +2285,7 @@
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
-    if (!authenticated) {if(route.page==='chat')window.YanlanVoiceInput?.mount(document.querySelector('#app'),{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});return;}
+    if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});}return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
         document.querySelector("#app main") ||
@@ -2419,6 +2429,7 @@
             : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
           : "";
       window.YanlanVoiceInput?.mount(root,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});
+      window.YanlanStickers?.mount(root,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});
       const pending = uploads.get(route.cid) || [];
       document.querySelectorAll(".live-uploads").forEach((n) => n.remove());
       if (pending.length) {
@@ -2472,6 +2483,12 @@
     for (const m of messagesToDecorate) {
       const article = articleById.get(m.id);
       if (!article) continue;
+      if (m.role === "user" && m.stickerSegments?.length && !article.querySelector("[data-last-turn-editor]")) {
+        const body = article.querySelector(":scope > .message-text");
+        if (body) {
+          window.YanlanStickers?.renderMessageBody?.(body, m, false, (el, text) => { el.textContent = text; });
+        }
+      }
       if (m.role === "assistant" && (m.generationId || m.createdAt)) {
         if (!(f && ((f.id && f.id === m.generationId) || article.querySelector(".ink-status")))) {
           window.YanlanReplyUsage?.footer(article, m.usage, m.createdAt, !!m.generationId);
@@ -2669,7 +2686,7 @@
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,
     nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
-    nativeBack: () => { if(window.YanlanVoiceInput?.closeTop())return true;if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
+    nativeBack: () => { if(window.YanlanStickers?.closeTop())return true;if(window.YanlanVoiceInput?.closeTop())return true;if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,

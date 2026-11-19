@@ -1,16 +1,159 @@
-/* Independent HTML Artifact V1 renderer: sandboxed preview, highlighted source, exact copy & UTF-8 download. */
+/* Independent HTML Artifact V1.1 renderer: isolated interactive JS sandbox preview, compact header, highlighted source, exact copy & UTF-8 download. */
 (function initYanlanHtmlArtifact(global) {
   "use strict";
 
   const MAX_PREVIEW_BYTES = 256 * 1024;
   const MAX_MODE_ENTRIES = 200;
   const PREVIEW_CSP =
-    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'";
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
   const SAFE_DATA_IMAGE_RE =
     /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)(?:;[^,]*)?,/i;
   const HTML_TAG_RE = /<!doctype\s+html|<[a-z][a-z0-9:-]*(?:[\s/>]|$)/i;
   const FULL_DOC_RE = /<!doctype\s+html|<html[\s>]|<body[\s>]/i;
+  const ALLOWED_SCRIPT_TYPES = new Set([
+    "",
+    "text/javascript",
+    "application/javascript",
+    "text/ecmascript",
+    "application/ecmascript",
+    "module",
+  ]);
+
+  const SANDBOX_RUNTIME_GUARD = `(function initYanlanArtifactRuntimeGuard(){
+  "use strict";
+  var noopNull = function() { return null; };
+  var noopFalse = function() { return false; };
+  var noopVoid = function() {};
+  for (var i = 0, keys = ["parent", "top", "opener", "frameElement"]; i < keys.length; i++) {
+    try {
+      Object.defineProperty(window, keys[i], {
+        get: noopNull,
+        set: noopVoid,
+        configurable: false
+      });
+    } catch (_) {}
+  }
+  try {
+    Object.defineProperty(window, "open", {
+      value: noopNull,
+      writable: false,
+      configurable: false
+    });
+  } catch (_) {
+    window.open = noopNull;
+  }
+  try {
+    Object.defineProperty(window, "postMessage", {
+      value: noopVoid,
+      writable: false,
+      configurable: false
+    });
+  } catch (_) {}
+  try {
+    if (window.navigator && "sendBeacon" in window.navigator) {
+      Object.defineProperty(window.navigator, "sendBeacon", {
+        value: noopFalse,
+        writable: false,
+        configurable: false
+      });
+    }
+  } catch (_) {}
+
+  var rawSetTimeout = window.setTimeout ? window.setTimeout.bind(window) : null;
+  var rawClearTimeout = window.clearTimeout ? window.clearTimeout.bind(window) : null;
+  var rawSetInterval = window.setInterval ? window.setInterval.bind(window) : null;
+  var rawClearInterval = window.clearInterval ? window.clearInterval.bind(window) : null;
+  var rawRAF = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+  var rawCAF = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
+
+  var MAX_ACTIVE_TIMERS = 128;
+  var MAX_TOTAL_TICKS = 50000;
+  var MIN_INTERVAL_MS = 16;
+  var activeTimeouts = new Set();
+  var activeIntervals = new Set();
+  var activeRafs = new Set();
+  var totalTicks = 0;
+
+  function activeCount() {
+    return activeTimeouts.size + activeIntervals.size + activeRafs.size;
+  }
+
+  if (rawSetTimeout && rawClearTimeout) {
+    window.setTimeout = function(fn, delay) {
+      if (typeof fn !== "function") return 0;
+      if (activeCount() >= MAX_ACTIVE_TIMERS || totalTicks >= MAX_TOTAL_TICKS) return 0;
+      var args = Array.prototype.slice.call(arguments, 2);
+      var ms = Math.max(0, Number(delay) || 0);
+      var id = rawSetTimeout(function() {
+        activeTimeouts.delete(id);
+        if (totalTicks >= MAX_TOTAL_TICKS) return;
+        totalTicks += 1;
+        fn.apply(window, args);
+      }, ms);
+      activeTimeouts.add(id);
+      return id;
+    };
+    window.clearTimeout = function(id) {
+      activeTimeouts.delete(id);
+      return rawClearTimeout(id);
+    };
+  }
+
+  if (rawSetInterval && rawClearInterval) {
+    window.setInterval = function(fn, delay) {
+      if (typeof fn !== "function") return 0;
+      if (activeCount() >= MAX_ACTIVE_TIMERS || totalTicks >= MAX_TOTAL_TICKS) return 0;
+      var args = Array.prototype.slice.call(arguments, 2);
+      var ms = Math.max(MIN_INTERVAL_MS, Number(delay) || MIN_INTERVAL_MS);
+      var id = rawSetInterval(function() {
+        if (totalTicks >= MAX_TOTAL_TICKS) {
+          activeIntervals.delete(id);
+          rawClearInterval(id);
+          return;
+        }
+        totalTicks += 1;
+        fn.apply(window, args);
+      }, ms);
+      activeIntervals.add(id);
+      return id;
+    };
+    window.clearInterval = function(id) {
+      activeIntervals.delete(id);
+      return rawClearInterval(id);
+    };
+  }
+
+  if (rawRAF && rawCAF) {
+    window.requestAnimationFrame = function(fn) {
+      if (typeof fn !== "function") return 0;
+      if (activeCount() >= MAX_ACTIVE_TIMERS || totalTicks >= MAX_TOTAL_TICKS) return 0;
+      var id = rawRAF(function(ts) {
+        activeRafs.delete(id);
+        if (totalTicks >= MAX_TOTAL_TICKS) return;
+        totalTicks += 1;
+        fn(ts);
+      });
+      activeRafs.add(id);
+      return id;
+    };
+    window.cancelAnimationFrame = function(id) {
+      activeRafs.delete(id);
+      return rawCAF(id);
+    };
+  }
+
+  window.addEventListener("submit", function(e) {
+    e.preventDefault();
+  }, true);
+
+  window.addEventListener("click", function(e) {
+    var target = e.target && e.target.closest ? e.target.closest("[data-yanlan-blocked-href]") : null;
+    if (target) {
+      e.preventDefault();
+    }
+  }, true);
+})();`;
 
   const modeMemory = new Map();
   const cardState = new WeakMap();
@@ -109,11 +252,11 @@
 
     // Block legacy script-capable CSS constructs.
     text = text.replace(/\bexpression\s*\([^)]*\)/gi, () => {
-      restrictions.scripts = true;
+      restrictions.externalResources = true;
       return "none";
     });
     text = text.replace(/\b(?:behavior|-moz-binding)\s*:[^;{}]+/gi, () => {
-      restrictions.scripts = true;
+      restrictions.externalResources = true;
       return "";
     });
 
@@ -168,9 +311,24 @@
       return { ok: false, reason: "无法解析该 HTML 内容，已保持代码视图。" };
     }
 
+    // HTML Artifact V1.1: allow inline self-contained <script>, strip external <script src="...">.
     doc.querySelectorAll("script").forEach((el) => {
-      restrictions.scripts = true;
-      el.remove();
+      const src = (el.getAttribute("src") || "").trim();
+      const xlinkHref = (el.getAttribute("xlink:href") || el.getAttribute("href") || "").trim();
+      const type = (el.getAttribute("type") || "").trim().toLowerCase();
+      if (src || xlinkHref) {
+        restrictions.externalResources = true;
+        el.remove();
+        return;
+      }
+      if (!ALLOWED_SCRIPT_TYPES.has(type)) {
+        restrictions.externalResources = true;
+        el.remove();
+        return;
+      }
+      el.removeAttribute("integrity");
+      el.removeAttribute("crossorigin");
+      el.removeAttribute("referrerpolicy");
     });
 
     doc.querySelectorAll("base").forEach((el) => {
@@ -213,15 +371,11 @@
     const allElements = doc.querySelectorAll("*");
     for (const el of allElements) {
       const tag = el.tagName.toLowerCase();
+      let strippedExternalOnEl = false;
       for (const attr of [...el.attributes]) {
         const name = attr.name.toLowerCase();
         const value = (attr.value || "").trim();
 
-        if (name.startsWith("on")) {
-          restrictions.scripts = true;
-          el.removeAttribute(attr.name);
-          continue;
-        }
         if (name === "srcdoc") {
           restrictions.embeds = true;
           el.removeAttribute(attr.name);
@@ -241,6 +395,7 @@
         if (name === "srcset") {
           if (value) {
             restrictions.externalResources = true;
+            strippedExternalOnEl = true;
             el.removeAttribute(attr.name);
           }
           continue;
@@ -250,6 +405,7 @@
           const allowDataImg = (tag === "img" || tag === "source") && name === "src" && SAFE_DATA_IMAGE_RE.test(value);
           if (!allowDataImg) {
             restrictions.externalResources = true;
+            strippedExternalOnEl = true;
             el.removeAttribute(attr.name);
           }
           continue;
@@ -257,9 +413,7 @@
         if (name === "href" || name === "xlink:href") {
           if (!value) continue;
           if (value.startsWith("#")) continue;
-          if (/^(?:javascript|vbscript):/i.test(value)) {
-            restrictions.scripts = true;
-          } else {
+          if (!/^(?:javascript|vbscript):/i.test(value)) {
             restrictions.navigation = true;
           }
           el.removeAttribute(attr.name);
@@ -279,8 +433,9 @@
           el.removeAttribute(attr.name);
         }
       }
-      if (tag === "form") {
-        restrictions.forms = true;
+      if (strippedExternalOnEl) {
+        el.removeAttribute("onerror");
+        el.removeAttribute("onload");
       }
     }
 
@@ -289,6 +444,11 @@
       head = doc.createElement("head");
       doc.documentElement.prepend(head);
     }
+
+    const guardScript = doc.createElement("script");
+    guardScript.setAttribute("data-yanlan-sandbox-guard", "true");
+    guardScript.textContent = SANDBOX_RUNTIME_GUARD;
+
     const metaCsp = doc.createElement("meta");
     metaCsp.setAttribute("http-equiv", "Content-Security-Policy");
     metaCsp.setAttribute("content", PREVIEW_CSP);
@@ -296,6 +456,7 @@
     const metaCharset = doc.createElement("meta");
     metaCharset.setAttribute("charset", "utf-8");
 
+    head.prepend(guardScript);
     head.prepend(metaCsp);
     head.prepend(metaCharset);
 
@@ -313,13 +474,12 @@
   function formatRestrictionNotice(restrictions) {
     if (!restrictions) return "";
     const parts = [];
-    if (restrictions.scripts) parts.push("脚本");
     if (restrictions.externalResources) parts.push("外链资源");
-    if (restrictions.navigation) parts.push("跳转");
+    if (restrictions.navigation) parts.push("外部跳转");
     if (restrictions.embeds) parts.push("嵌套框架");
-    if (restrictions.forms) parts.push("表单提交");
+    if (restrictions.forms) parts.push("外部表单提交");
     if (!parts.length) return "";
-    return `安全预览已禁用${parts.join("、")}，代码与下载保留完整原文件`;
+    return `安全预览已拦截${parts.join("、")}，代码与下载保留完整原文件`;
   }
 
   function notify(text) {
@@ -484,6 +644,7 @@
       canPreview: false,
       srcdoc: "",
       srcdocBuiltFor: "",
+      mountedFor: "",
       restrictionNote: "",
       fallbackNote: "",
       els: {
@@ -523,26 +684,52 @@
         meta.canPreview = false;
         meta.fallbackNote = built.reason || "预览不可用，已切换为安全代码视图。";
         meta.els.previewPane.replaceChildren();
+        meta.mountedFor = "";
         return false;
       }
       meta.srcdoc = built.srcdoc;
       meta.srcdocBuiltFor = meta.raw;
       meta.restrictionNote = formatRestrictionNotice(built.restrictions);
     }
+
     let iframe = meta.els.previewPane.querySelector("iframe.html-artifact-frame");
-    if (!iframe) {
-      iframe = document.createElement("iframe");
-      iframe.className = "html-artifact-frame";
-      iframe.setAttribute("sandbox", "");
-      iframe.setAttribute("referrerpolicy", "no-referrer");
+    if (iframe && meta.mountedFor === meta.raw) {
       iframe.setAttribute("title", `HTML 作品预览：${meta.title}`);
-      meta.els.previewPane.replaceChildren(iframe);
+      return true;
+    }
+
+    iframe = document.createElement("iframe");
+    iframe.className = "html-artifact-frame";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("title", `HTML 作品预览：${meta.title}`);
+    iframe.dataset.previewDoc = meta.srcdoc;
+    const htmlToMount = meta.srcdoc;
+    meta.mountedFor = meta.raw;
+
+    const useHttpSandbox =
+      typeof global.location?.protocol === "string" &&
+      (global.location.protocol === "http:" || global.location.protocol === "https:");
+
+    if (useHttpSandbox) {
+      iframe.addEventListener(
+        "load",
+        () => {
+          try {
+            iframe.contentWindow?.postMessage(
+              { type: "yanlan-artifact-mount", html: htmlToMount },
+              "*",
+            );
+          } catch {}
+        },
+        { once: true },
+      );
+      iframe.setAttribute("src", "/html-artifact-sandbox");
     } else {
-      iframe.setAttribute("title", `HTML 作品预览：${meta.title}`);
+      iframe.setAttribute("srcdoc", htmlToMount);
     }
-    if (iframe.getAttribute("srcdoc") !== meta.srcdoc) {
-      iframe.setAttribute("srcdoc", meta.srcdoc);
-    }
+
+    meta.els.previewPane.replaceChildren(iframe);
     return true;
   }
 
@@ -638,6 +825,7 @@
         meta.els.previewPane.replaceChildren();
         meta.srcdoc = "";
         meta.srcdocBuiltFor = "";
+        meta.mountedFor = "";
         applyMode(block, meta, "code", false);
         return;
       }
@@ -649,6 +837,7 @@
         meta.els.previewPane.replaceChildren();
         meta.srcdoc = "";
         meta.srcdocBuiltFor = "";
+        meta.mountedFor = "";
         applyMode(block, meta, "code", false);
         return;
       }
@@ -660,12 +849,13 @@
         meta.els.previewPane.replaceChildren();
         meta.srcdoc = "";
         meta.srcdocBuiltFor = "";
+        meta.mountedFor = "";
         applyMode(block, meta, "code", false);
         return;
       }
 
       meta.fallbackNote = "";
-      meta.els.previewBtn.title = "查看真实 HTML/CSS 沙箱预览";
+      meta.els.previewBtn.title = "查看真实 HTML/CSS/JS 沙箱预览";
       const remembered = modeMemory.get(stateKey);
       applyMode(block, meta, remembered || "preview", false);
     });

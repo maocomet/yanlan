@@ -92,6 +92,7 @@ export interface LifecycleLogger {
 
 export interface GenerationLifecycleDeps {
   voice?:import('../tts/service.js').VoiceService;
+  stickers?:import('../stickers/service.js').StickerService;
   beforePrepare?:(generationId:string)=>Promise<void>;
   beforeExecute?:(generationId:string)=>Promise<void>;
   onCompletedInTransaction?:(client:import('../db/db.js').DbClient,generationId:string)=>Promise<void>;
@@ -154,6 +155,7 @@ export interface GenerationLifecycleDeps {
 /** sink 依赖（gen 行 + 组装好的请求 + 事务/仓储/bus）。 */
 interface SinkDeps {
   voice?:import('../tts/service.js').VoiceService;
+  stickers?:import('../stickers/service.js').StickerService;
   onCompletedInTransaction?:GenerationLifecycleDeps['onCompletedInTransaction'];
   tx: TransactionManager;
   generationRepo: GenerationRepository;
@@ -658,6 +660,21 @@ export class GenerationLifecycleSink {
         });
       }
       if(this.deps.voice){const parsed=await this.deps.voice.write(client,this.genId,payload.message_id,this.deps.gen.runtimeSnapshot as RuntimeSnapshot,payload.content,true);payload={...payload,content:parsed.content,segments:parsed.segments} as MessageCompletedPayload;await msgRepo.update(payload.message_id,{content:parsed.content});}
+      if (this.deps.stickers) {
+        const stickerSegments = await this.deps.stickers.resolveAndPersistMessage(
+          {
+            messageId: payload.message_id,
+            conversationId: this.deps.gen.conversationId,
+            generationId: this.genId,
+            role: 'assistant',
+            content: payload.content,
+          },
+          client,
+        );
+        if (stickerSegments.length > 0) {
+          payload = { ...payload, sticker_segments: stickerSegments };
+        }
+      }
       await new GenerationMessageLinkRepository(client).create({
         id: ulid(),
         generationId: this.genId,
@@ -892,6 +909,7 @@ export class GenerationLifecycleService {
     // logger，这里复用（不重复 child 创建）；直接构造调用（无 runLog）时按 gen 绑定。
     const sink = new GenerationLifecycleSink({
       voice:this.deps.voice,
+      stickers:this.deps.stickers,
       ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
       tx: this.deps.tx,
       generationRepo: this.deps.generationRepo,

@@ -1,0 +1,11 @@
+{
+  "synthetic_only": true,
+  "migrations_twice": true,
+  "rollback_and_reapply_0045": true,
+  "pg_dump_restore": true,
+  "table_hashes_match": true,
+  "table_count": 100,
+  "sticker_rows_preserved": true,
+  "memory_tables_untouched": true,
+  "no_paid_calls": true
+}
