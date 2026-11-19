@@ -63,3 +63,10 @@
 ## 本候选 CI
 
 实现候选 `0388930` 的 CI [44441488869](https://github.com/maocomet/yanlan/actions/runs/44441488869) 在 Ubuntu 测试依赖下载阶段达到原240秒安装限时而退出124；业务测试未开始，不能称为通过。日志显示正常下载ffmpeg依赖，无业务断言错误。只将CI内apt安装限时调整为600秒，单次网络重试，并将整作业限时调整为24分钟；没有调整任何业务超时、跳过测试或使用不可信媒体二进制。后续以新候选完整CI结果为准。
+
+
+最终候选 `91e97a6bcda8f84632d2e613f000259c7c1221f2` 的 [CI 44442234689](https://github.com/maocomet/yanlan/actions/runs/44442234689) **SUCCESS**：完整typecheck/lint/build、隔离迁移初始化、9文件177项专项测试、4项active/fallback（另20项按范围过滤）、5项Android策略和11条JVM断言、49项Chromium交互全部通过。后续仅文档记录提交，不改已验证产品代码。未借用旧候选绿灯。
+
+CI `npm ci` 同时报告现有14项依赖告警（1 low、13 moderate）；本轮未修改依赖/锁文件，未将其伪装为零风险，也未为本任务扩展依赖升级。Node action兼容性警告不影响本次结果。
+
+结论仍为 **NO-GO**：CI通过不等于真实Ears/纯STT可用。PR #37保持Draft；正式前端、后端、自有Worker保持预检版本，未执行生产迁移、服务切换或APK构建。
