@@ -11,7 +11,7 @@ concurrency:
 jobs:
   isolated:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg16
@@ -37,7 +37,7 @@ jobs:
           command -v kotlinc >/dev/null || packages+=(kotlin)
           if (( ${#packages[@]} )); then
             sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=20 update -qq
-            sudo timeout 240s apt-get --no-install-recommends install -y "${packages[@]}"
+            sudo timeout 600s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 --no-install-recommends install -y "${packages[@]}"
           fi
           ffprobe -version
           kotlinc -version
