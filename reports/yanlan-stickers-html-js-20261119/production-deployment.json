@@ -1,0 +1,64 @@
+{
+  "deployed_at": "2026-11-19T20:21:41.646Z",
+  "product_sha": "ea80267af6606e59f0abcf540270b263e73db5e5",
+  "backend_service": {
+    "unit": "yanlan-v03-preview.service",
+    "status": "active",
+    "previous_sha": "77e4b6c67ef47fcc80af2b5649f68b4e81e8fc05",
+    "deployed_sha": "ea80267af6606e59f0abcf540270b263e73db5e5",
+    "healthz": {
+      "status": "ok",
+      "version": "0.3.0",
+      "build": "ea80267af6606e59f0abcf540270b263e73db5e5",
+      "uptime_s": 34
+    },
+    "readyz": {
+      "status": "ok",
+      "checks": {
+        "config": {
+          "database_url": "ok",
+          "auth_token": "ok",
+          "secret_master_key": "ok"
+        },
+        "db": "ok"
+      }
+    }
+  },
+  "frontend_service": {
+    "unit": "yanlan-paper-ui-review.service",
+    "status": "active",
+    "previous_sha": "82f21dfdcfad79f688e42905797f3f0e57aea18d",
+    "deployed_sha": "ea80267af6606e59f0abcf540270b263e73db5e5"
+  },
+  "worker_service": {
+    "unit": "yanlan-v03-worker-preview.service",
+    "status": "active",
+    "note": "cascade-restarted via Requires=yanlan-v03-preview.service; code SHA unchanged (fe28e6d682874964936badb8be12955f5fdd7c4e)",
+    "process_present": true
+  },
+  "migration": {
+    "file": "drizzle/0045_stickers_v1.sql",
+    "applied_count": 46,
+    "pre_migration_backup": {
+      "scope": "targeted PostgreSQL custom-format dump",
+      "size_bytes": 558891008,
+      "sha256": "af6d49ada3456171b165ba8da908d03d1d96e0bfc05c5baf47fc92ae07bf0da7",
+      "toc_verified": true
+    }
+  },
+  "public_checks": {
+    "origin": "https://miao.maomao.im",
+    "root_status": 200,
+    "root_csp_strict_script_self": true,
+    "sandbox_status": 200,
+    "sandbox_csp": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+    "asset_statuses": {
+      "/stickers.js": 200,
+      "/stickers.css": 200,
+      "/html-artifact.js": 200,
+      "/html-artifact.css": 200
+    },
+    "unauth_stickers_status": 401,
+    "unauth_fn_model_status": 401
+  }
+}
