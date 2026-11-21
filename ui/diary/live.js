@@ -1491,7 +1491,7 @@
   }
   async function submit(f) {
     const fd = new FormData(f),
-      get = (n) => String(fd.get(n) || "").trim(),
+      get = (n) => String(fd.get(n) || "").replace(/\r\n?/g, "\n").trim(),
       p = state.partners.find((p) => p.id === ui.route().pid),
       type = f.dataset.form;
     let navigateAfter = null;
@@ -1827,6 +1827,7 @@
         const optArticle = list?.querySelector?.(`article[data-message="${optimisticId}"]`);
         if (optArticle && current.message) {
           optArticle.dataset.message = current.message.id;
+          if (typeof ui.paint === "function") ui.paint(cid, current.message.id);
           decorateChat(cid, current.message.id);
         } else if (list && current.message && typeof ui.paint === "function") {
           ui.paint(cid, current.message.id);
@@ -2483,10 +2484,16 @@
     for (const m of messagesToDecorate) {
       const article = articleById.get(m.id);
       if (!article) continue;
-      if (m.role === "user" && m.stickerSegments?.length && !article.querySelector("[data-last-turn-editor]")) {
+      if (m.role === "user" && !article.querySelector("[data-last-turn-editor]")) {
         const body = article.querySelector(":scope > .message-text");
         if (body) {
-          window.YanlanStickers?.renderMessageBody?.(body, m, false, (el, text) => { el.textContent = text; });
+          const renderedStickers = window.YanlanStickers?.renderMessageBody?.(body, m, false);
+          if (!renderedStickers) {
+            const plain = String(m.text ?? "").replace(/\r\n?/g, "\n");
+            if (body.childElementCount > 0 || body.textContent !== plain) {
+              body.textContent = plain;
+            }
+          }
         }
       }
       if (m.role === "assistant" && (m.generationId || m.createdAt)) {

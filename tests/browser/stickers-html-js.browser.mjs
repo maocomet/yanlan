@@ -359,7 +359,7 @@ try {
         const replyContent =
           turnCount === 1
             ? [
-                '收到你的表情啦！先给你一个笑脸：（）开心（）然后再附上一段可交互 HTML 作品和未匹配的字面量（）不存在的表情（）：',
+                '收到你的表情啦！先给你一个笑脸：<表情：开心>然后再附上一段可交互 HTML 作品和未匹配的字面量<表情：不存在的表情>：',
                 '',
                 '```html',
                 INTERACTIVE_JS_HTML,
@@ -369,7 +369,7 @@ try {
                 MALICIOUS_JS_HTML,
                 '```',
               ].join('\n')
-            : '第二轮回复（）猫猫叹气（）一切安好。';
+            : '第二轮回复<表情：猫猫叹气>一切安好。';
         return new Response(
           `data: ${JSON.stringify({ choices: [{ delta: { content: replyContent }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } },
@@ -530,20 +530,20 @@ try {
   await page.evaluate(() => window.YanlanStatus?.dismiss());
   await page.screenshot({ path: `${out}/sticker-drawer-390.png` });
 
-  // 5. Compose user message: type "123", click "开心" sticker, type "456", click unnamed sticker ("（）表情（）")
+  // 5. Compose user message: type "123", click "开心" sticker, type "456", click unnamed sticker ("<表情：表情>")
   const ta = page.locator('.composer textarea[name="message"]');
   await ta.fill('123');
   await page.locator('.sticker-cell:not(.sticker-add-cell)').nth(0).locator('.sticker-pick').click();
   const afterFirstClick = await ta.inputValue();
-  pass('Clicking named sticker inserts （）开心（） at cursor', afterFirstClick === '123（）开心（）');
+  pass('Clicking named sticker inserts <表情：开心> at cursor', afterFirstClick === '123<表情：开心>');
 
   await ta.focus();
   await page.keyboard.type('456');
-  // Click unnamed 4th sticker -> inserts （）表情（） bound to its exact sticker_id
+  // Click unnamed 4th sticker -> inserts <表情：表情> bound to its exact sticker_id
   const unnamedId = await page.locator('.sticker-cell:not(.sticker-add-cell)').nth(3).getAttribute('data-sticker-id');
   await page.locator('.sticker-cell:not(.sticker-add-cell)').nth(3).locator('.sticker-pick').click();
   const fullDraft = await ta.inputValue();
-  pass('Clicking unnamed sticker inserts （）表情（） at cursor', fullDraft === '123（）开心（）456（）表情（）');
+  pass('Clicking unnamed sticker inserts <表情：表情> at cursor', fullDraft === '123<表情：开心>456<表情：表情>');
 
   // Close drawer and send message
   await page.locator('.sticker-toggle').click();
@@ -630,7 +630,7 @@ try {
       ),
       seg2Kind: children[2]?.dataset.segmentKind,
       seg2Bg: children[2] ? getComputedStyle(children[2]).backgroundColor : '',
-      seg2HasUnmatchedLiteral: (children[2]?.textContent || '').includes('（）不存在的表情（）'),
+      seg2HasUnmatchedLiteral: (children[2]?.textContent || '').includes('<表情：不存在的表情>'),
       seg2ArtifactCount: children[2]?.querySelectorAll('.code-block.html-artifact').length ?? 0,
     };
   });

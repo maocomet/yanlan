@@ -83,8 +83,8 @@ function makeSticker(id: string, name: string, embeddingVector?: number[]): Matc
 }
 
 describe('Stickers V1 Parser (parseStickerTokens & buildMessageStickerSegments)', () => {
-  it('parses （）名称（） tokens in exact order and preserves unmatched tokens as literal text', () => {
-    const content = '123（）开心（）456（）猫猫叹气（）（）不存在的表情（）789';
+  it('parses <表情：名称> tokens in exact order and preserves unmatched tokens as literal text', () => {
+    const content = '123<表情：开心>456<表情：猫猫叹气><表情：不存在的表情>789';
     const tokens = parseStickerTokens(content);
     expect(tokens.map((t) => ({ name: t.trimmedName, idx: t.occurrenceIndex }))).toEqual([
       { name: '开心', idx: 0 },
@@ -114,7 +114,7 @@ describe('Stickers V1 Parser (parseStickerTokens & buildMessageStickerSegments)'
       return null;
     });
 
-    // Unmatched （）不存在的表情（） remains literal text merged with 789
+    // Unmatched <表情：不存在的表情> remains literal text merged with 789
     expect(
       segments.map((s) =>
         s.kind === 'text' ? { kind: 'text', text: s.text } : { kind: 'sticker', id: s.sticker_id },
@@ -124,32 +124,51 @@ describe('Stickers V1 Parser (parseStickerTokens & buildMessageStickerSegments)'
       { kind: 'sticker', id: 'stk_happy' },
       { kind: 'text', text: '456' },
       { kind: 'sticker', id: 'stk_sigh' },
-      { kind: 'text', text: '（）不存在的表情（）789' },
+      { kind: 'text', text: '<表情：不存在的表情>789' },
     ]);
   });
 
-  it('tracks sequential occurrenceIndex for repeated tokens', () => {
-    const tokens = parseStickerTokens('（）表情（）中间（）开心（）再来（）表情（）');
+  it('tracks sequential occurrenceIndex for repeated tokens and tolerates ASCII colon', () => {
+    const tokens = parseStickerTokens('<表情：表情>中间<表情:开心>再来<表情：表情>');
     expect(tokens.map((t) => ({ name: t.trimmedName, idx: t.occurrenceIndex }))).toEqual([
       { name: '表情', idx: 0 },
       { name: '开心', idx: 1 },
       { name: '表情', idx: 2 },
     ]);
+    // Legacy （）名称（） syntax is no longer parsed for new messages
+    expect(parseStickerTokens('123（）开心（）456')).toEqual([]);
   });
 
-  it('ignores tokens inside fenced code blocks, inline code, HTML tags/attributes, LaTeX math, and escaped \\（）', () => {
+  it('strips at most one adjacent newline at sticker boundaries while preserving internal newlines', () => {
+    const segments = buildMessageStickerSegments('123\n456\n<表情：开心>\n789\n\n000', () => ({
+      sticker_id: 'stk_happy',
+      name: '开心',
+      mime_type: 'image/png',
+      content_url: '/api/v1/stickers/stk_happy/content',
+      available: true,
+    }));
+    expect(
+      segments.map((s) => (s.kind === 'text' ? { kind: 'text', text: s.text } : { kind: 'sticker', id: s.sticker_id })),
+    ).toEqual([
+      { kind: 'text', text: '123\n456' },
+      { kind: 'sticker', id: 'stk_happy' },
+      { kind: 'text', text: '789\n\n000' },
+    ]);
+  });
+
+  it('ignores tokens inside fenced code blocks, inline code, HTML tags/attributes, LaTeX math, and escaped \\<表情：...>', () => {
     const complex = [
-      '前文\\（）转义不解析（）正常（）开心（）',
-      '行内代码 `const x = "（）开心（）";` 不解析',
-      '数学公式 $f(x) = （）开心（）$ 与 $$g(x) = （）开心（）$$ 不解析',
-      'HTML 属性 <div data-note="（）开心（）">正文（）抱抱（）</div>',
+      '前文\\<表情：转义不解析>正常<表情：开心>',
+      '行内代码 `const x = "<表情：开心>";` 不解析',
+      '数学公式 $f(x) = <表情：开心>$ 与 $$g(x) = <表情：开心>$$ 不解析',
+      'HTML 属性 <div data-note="<表情：开心>">正文<表情：抱抱></div>',
       '```html',
-      '<div>（）代码块内不解析（）</div>',
+      '<div><表情：代码块内不解析></div>',
       '```',
       '~~~js',
-      'console.log("（）波浪线代码块不解析（）");',
+      'console.log("<表情：波浪线代码块不解析>");',
       '~~~',
-      '空标记（）（）与跨行（）开\n心（）不解析',
+      '空标记<表情：>与跨行<表情：开\n心>不解析',
     ].join('\n');
 
     const tokens = parseStickerTokens(complex);
@@ -169,7 +188,7 @@ describe('Stickers V1 Parser (parseStickerTokens & buildMessageStickerSegments)'
   });
 
   it('defines concise STICKER_PROMPT without leaking full sticker gallery', () => {
-    expect(STICKER_PROMPT).toContain('（）表情名称（）');
+    expect(STICKER_PROMPT).toContain('<表情：表情名称>');
     expect(STICKER_PROMPT.length).toBeLessThan(120);
   });
 });

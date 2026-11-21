@@ -23,6 +23,20 @@
   // Per-conversation tracked token insertions: cid -> { lastText: string, entries: Array<{ id, token, innerName, start, end }> }
   const draftStates = new Map();
 
+  const STICKER_OPEN_PREFIX = "<表情：";
+  const STICKER_OPEN_ASCII_PREFIX = "<表情:";
+  const STICKER_CLOSE = ">";
+  const MAX_STICKER_NAME_CHARS = 40;
+  const MAX_STICKERS_PER_MESSAGE = 24;
+
+  function normalizeLineEndings(raw) {
+    return String(raw ?? "").replace(/\r\n?/g, "\n");
+  }
+
+  function formatStickerToken(name) {
+    return `${STICKER_OPEN_PREFIX}${name}${STICKER_CLOSE}`;
+  }
+
   function normalizeTokenKey(raw) {
     return String(raw || "")
       .normalize("NFKC")
@@ -34,14 +48,14 @@
   function getDraftState(cid, currentText = "") {
     let st = draftStates.get(cid);
     if (!st) {
-      st = { lastText: String(currentText || ""), entries: [] };
+      st = { lastText: normalizeLineEndings(currentText), entries: [] };
       draftStates.set(cid, st);
     }
     return st;
   }
 
   function reconcileDraftText(cid, newText) {
-    const text = String(newText || "");
+    const text = normalizeLineEndings(newText);
     const st = getDraftState(cid, text);
     const oldText = st.lastText;
     if (text === oldText) return;
@@ -93,37 +107,230 @@
   }
 
   function recordDraftInsertion(cid, fullTextAfterInsert, entry) {
-    const st = getDraftState(cid, fullTextAfterInsert);
+    const normalized = normalizeLineEndings(fullTextAfterInsert);
+    const st = getDraftState(cid, normalized);
     st.entries.push(entry);
-    st.lastText = String(fullTextAfterInsert || "");
+    st.lastText = normalized;
+  }
+
+  function isEscapedAt(source, index) {
+    let slashes = 0;
+    for (let i = index - 1; i >= 0 && source[i] === "\\"; i -= 1) {
+      slashes += 1;
+    }
+    return slashes % 2 === 1;
+  }
+
+  function findUnescapedMarker(source, marker, from, maxEnd = source.length) {
+    let at = from;
+    while ((at = source.indexOf(marker, at)) >= 0 && at < maxEnd) {
+      if (!isEscapedAt(source, at)) return at;
+      at += marker.length;
+    }
+    return -1;
   }
 
   function scanClientStickerTokens(content) {
-    const src = String(content || "");
-    const re = /（）([^\r\n`()（）]{1,40}?)（）/g;
-    const tokens = [];
-    let match;
-    while ((match = re.exec(src)) !== null) {
-      const start = match.index;
-      if (start > 0 && src[start - 1] === "\\") continue;
-      const inner = String(match[1] || "").trim();
-      if (!inner) continue;
-      const key = normalizeTokenKey(inner);
-      if (!key) continue;
-      tokens.push({
-        raw: match[0],
-        name: inner,
-        normalizedKey: key,
-        occurrenceIndex: tokens.length,
-        start,
-        end: start + match[0].length,
-      });
+    const source = normalizeLineEndings(content);
+    if (!source.includes(STICKER_OPEN_PREFIX) && !source.includes(STICKER_OPEN_ASCII_PREFIX)) {
+      return [];
     }
+
+    const tokens = [];
+    const len = source.length;
+    let i = 0;
+    let lineStart = true;
+    let fenceChar = "";
+    let fenceLen = 0;
+
+    while (i < len) {
+      if (lineStart) {
+        const lineEnd = source.indexOf("\n", i);
+        const line = lineEnd >= 0 ? source.slice(i, lineEnd) : source.slice(i);
+        const stripped = line.replace(/^(?:[ \t]*>[ \t]?)* {0,3}/, "");
+        const fenceMatch = /^(`{3,}|~{3,})/.exec(stripped);
+        if (fenceMatch) {
+          const marker = fenceMatch[1];
+          const ch = marker[0];
+          if (!fenceChar) {
+            fenceChar = ch;
+            fenceLen = marker.length;
+          } else if (
+            ch === fenceChar &&
+            marker.length >= fenceLen &&
+            /^[ \t\r]*$/.test(stripped.slice(marker.length))
+          ) {
+            fenceChar = "";
+            fenceLen = 0;
+          }
+          i = lineEnd >= 0 ? lineEnd + 1 : len;
+          lineStart = true;
+          continue;
+        }
+        lineStart = false;
+      }
+
+      if (fenceChar) {
+        const nextNl = source.indexOf("\n", i);
+        if (nextNl < 0) break;
+        i = nextNl + 1;
+        lineStart = true;
+        continue;
+      }
+
+      const ch = source[i];
+      if (ch === "\n") {
+        i += 1;
+        lineStart = true;
+        continue;
+      }
+
+      if (source.startsWith("<!--", i)) {
+        const closeComment = source.indexOf("-->", i + 4);
+        i = closeComment >= 0 ? closeComment + 3 : len;
+        continue;
+      }
+
+      if (ch === "<") {
+        const blockOpen = /^<(pre|code|script|style)\b[^>]*>/i.exec(source.slice(i));
+        if (blockOpen) {
+          const tagName = blockOpen[1].toLowerCase();
+          const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "i");
+          const rest = source.slice(i + blockOpen[0].length);
+          const closeMatch = closeRe.exec(rest);
+          if (closeMatch) {
+            i += blockOpen[0].length + closeMatch.index + closeMatch[0].length;
+          } else {
+            break;
+          }
+          continue;
+        }
+        const genericTag = /^<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>"']*|"[^"]*"|'[^']*')*>/i.exec(
+          source.slice(i),
+        );
+        if (genericTag) {
+          i += genericTag[0].length;
+          continue;
+        }
+      }
+
+      if (ch === "`" && !isEscapedAt(source, i)) {
+        let tickCount = 1;
+        while (source[i + tickCount] === "`") tickCount += 1;
+        const tickMarker = "`".repeat(tickCount);
+        let searchFrom = i + tickCount;
+        let foundClose = -1;
+        while (searchFrom < len) {
+          const idx = source.indexOf(tickMarker, searchFrom);
+          if (idx < 0) break;
+          const prevIsTick = source[idx - 1] === "`";
+          const nextIsTick = source[idx + tickCount] === "`";
+          if (!prevIsTick && !nextIsTick) {
+            foundClose = idx;
+            break;
+          }
+          searchFrom = idx + 1;
+        }
+        i = foundClose >= 0 ? foundClose + tickCount : i + tickCount;
+        continue;
+      }
+
+      if (!isEscapedAt(source, i)) {
+        if (source.startsWith("$$", i)) {
+          const closeMath = findUnescapedMarker(source, "$$", i + 2);
+          if (closeMath >= 0) {
+            i = closeMath + 2;
+            continue;
+          }
+        } else if (source.startsWith("\\[", i)) {
+          const closeMath = findUnescapedMarker(source, "\\]", i + 2);
+          if (closeMath >= 0) {
+            i = closeMath + 2;
+            continue;
+          }
+        } else if (source.startsWith("\\(", i)) {
+          const closeMath = findUnescapedMarker(source, "\\)", i + 2);
+          if (closeMath >= 0) {
+            i = closeMath + 2;
+            continue;
+          }
+        } else if (ch === "$") {
+          const lineEnd = source.indexOf("\n", i + 1);
+          const bound = lineEnd >= 0 ? lineEnd : len;
+          const closeMath = findUnescapedMarker(source, "$", i + 1, bound);
+          if (closeMath > i + 1) {
+            i = closeMath + 1;
+            continue;
+          }
+        }
+      }
+
+      const matchedPrefix = source.startsWith(STICKER_OPEN_PREFIX, i)
+        ? STICKER_OPEN_PREFIX
+        : source.startsWith(STICKER_OPEN_ASCII_PREFIX, i)
+          ? STICKER_OPEN_ASCII_PREFIX
+          : null;
+      if (matchedPrefix) {
+        const contentStart = i + matchedPrefix.length;
+        const lineEnd = source.indexOf("\n", contentStart);
+        const searchBound = lineEnd >= 0 ? lineEnd : len;
+        const closeAt = source.indexOf(STICKER_CLOSE, contentStart);
+
+        if (isEscapedAt(source, i)) {
+          if (closeAt >= 0 && closeAt < searchBound && closeAt - contentStart <= MAX_STICKER_NAME_CHARS) {
+            i = closeAt + STICKER_CLOSE.length;
+          } else {
+            i += matchedPrefix.length;
+          }
+          continue;
+        }
+
+        if (closeAt >= 0 && closeAt < searchBound) {
+          const rawName = source.slice(contentStart, closeAt);
+          const inner = rawName.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+          const codePoints = Array.from(inner);
+          if (
+            codePoints.length >= 1 &&
+            codePoints.length <= MAX_STICKER_NAME_CHARS &&
+            !rawName.includes("\r") &&
+            !rawName.includes("`") &&
+            !rawName.includes("<") &&
+            !rawName.includes(">")
+          ) {
+            const key = normalizeTokenKey(inner);
+            if (key && tokens.length < MAX_STICKERS_PER_MESSAGE) {
+              tokens.push({
+                raw: source.slice(i, closeAt + STICKER_CLOSE.length),
+                name: inner,
+                normalizedKey: key,
+                occurrenceIndex: tokens.length,
+                start: i,
+                end: closeAt + STICKER_CLOSE.length,
+              });
+            }
+            i = closeAt + STICKER_CLOSE.length;
+            continue;
+          }
+          if (!inner) {
+            i = closeAt + STICKER_CLOSE.length;
+            continue;
+          }
+          const nestedOpen = rawName.indexOf("<");
+          i = nestedOpen >= 0 ? contentStart + nestedOpen : closeAt + STICKER_CLOSE.length;
+          continue;
+        }
+        i += matchedPrefix.length;
+        continue;
+      }
+
+      i += 1;
+    }
+
     return tokens;
   }
 
   function consumeDraftBindings(cid, content) {
-    const text = String(content || "");
+    const text = normalizeLineEndings(content);
     reconcileDraftText(cid, text);
     const st = draftStates.get(cid);
     if (!st || !st.entries.length) {
@@ -158,7 +365,7 @@
   }
 
   function buildOptimisticSegments(content, bindings) {
-    const text = String(content || "");
+    const text = normalizeLineEndings(content);
     const tokens = scanClientStickerTokens(text);
     if (!tokens.length) return undefined;
 
@@ -167,51 +374,74 @@
       bindingMap.set(Number(b.occurrence_index), b.sticker_id);
     }
 
-    const segments = [];
-    let cursor = 0;
-    let matchedAny = false;
-
-    const pushText = (chunk) => {
-      if (!chunk) return;
-      const last = segments[segments.length - 1];
-      if (last && last.kind === "text") {
-        last.text += chunk;
-      } else {
-        segments.push({ kind: "text", text: chunk });
-      }
-    };
-
+    const matched = [];
     for (const tok of tokens) {
       const boundId = bindingMap.get(tok.occurrenceIndex);
       let sticker = boundId ? catalog.find((s) => s.id === boundId) : null;
       if (!sticker) {
         sticker = catalog.find((s) => normalizeTokenKey(s.name) === tok.normalizedKey) || null;
       }
-      if (!sticker) continue;
+      if (sticker) matched.push({ tok, sticker });
+    }
+    if (!matched.length) return undefined;
 
+    const rawPieces = [];
+    let cursor = 0;
+    for (let idx = 0; idx < matched.length; idx += 1) {
+      const { tok, sticker } = matched[idx];
       if (tok.start > cursor) {
-        pushText(text.slice(cursor, tok.start));
+        rawPieces.push({
+          kind: "text",
+          text: text.slice(cursor, tok.start),
+          afterSticker: idx > 0,
+          beforeSticker: true,
+        });
       }
-      matchedAny = true;
-      segments.push({
-        kind: "sticker",
-        sticker_id: sticker.id,
-        name: sticker.name || tok.name,
-        raw_token: tok.raw,
-        mime_type: sticker.mime_type,
-        width: sticker.width,
-        height: sticker.height,
-        content_url: sticker.content_url || `/api/v1/stickers/${encodeURIComponent(sticker.id)}/content`,
-        available: true,
-      });
+      rawPieces.push({ kind: "sticker", tok, sticker });
       cursor = tok.end;
     }
-
-    if (!matchedAny) return undefined;
     if (cursor < text.length) {
-      pushText(text.slice(cursor));
+      rawPieces.push({
+        kind: "text",
+        text: text.slice(cursor),
+        afterSticker: true,
+        beforeSticker: false,
+      });
     }
-    return segments;
+
+    // Mirror backend buildMessageStickerSegments: strip at most one adjacent newline at sticker
+    // boundaries since sticker segments render on their own standalone row, while preserving
+    // user-entered internal newlines and explicit extra blank lines.
+    const segments = [];
+    for (const piece of rawPieces) {
+      if (piece.kind === "sticker") {
+        const { tok, sticker } = piece;
+        segments.push({
+          index: segments.length,
+          kind: "sticker",
+          sticker_id: sticker.id,
+          name: sticker.name || tok.name,
+          raw_token: tok.raw,
+          mime_type: sticker.mime_type,
+          width: sticker.width,
+          height: sticker.height,
+          content_url: sticker.content_url || `/api/v1/stickers/${encodeURIComponent(sticker.id)}/content`,
+          available: true,
+        });
+      } else {
+        let segText = piece.text;
+        if (piece.afterSticker) segText = segText.replace(/^\r?\n/, "");
+        if (piece.beforeSticker) segText = segText.replace(/\r?\n$/, "");
+        if (!segText.trim()) continue;
+        segments.push({
+          index: segments.length,
+          kind: "text",
+          text: segText,
+        });
+      }
+    }
+
+    return segments.some((s) => s.kind === "sticker") ? segments : undefined;
   }
 
   async function ensureCatalog(api, force = false) {
@@ -240,7 +470,7 @@
     reconcileDraftText(c.cid, currentVal);
 
     const innerName = (sticker.name || "").trim() || "表情";
-    const token = `（）${innerName}（）`;
+    const token = formatStickerToken(innerName);
     const start =
       typeof textarea.selectionStart === "number" ? textarea.selectionStart : currentVal.length;
     const end =
@@ -320,7 +550,7 @@
       pickBtn.className = "sticker-pick";
       const displayLabel = (sticker.name || "").trim() || "未命名表情";
       pickBtn.setAttribute("aria-label", `插入表情：${displayLabel}`);
-      pickBtn.title = sticker.name ? `点击插入（）${sticker.name}（）` : "点击插入此表情（建议在下方点击命名）";
+      pickBtn.title = sticker.name ? `点击插入${formatStickerToken(sticker.name)}` : "点击插入此表情（建议在下方点击命名）";
 
       const img = document.createElement("img");
       img.className = "sticker-thumb";
@@ -388,7 +618,7 @@
       if (committed) return;
       committed = true;
       const nextName = input.value
-        .replace(/[\r\n()（）]/g, "")
+        .replace(/[\r\n<>`]/g, "")
         .trim()
         .slice(0, 32);
       if (!save || nextName === prevName) {
@@ -624,7 +854,7 @@
       figure.classList.add("is-fallback");
       const badge = document.createElement("span");
       badge.className = "message-sticker-fallback";
-      badge.textContent = seg.raw_token || `（）${seg.name || "表情"}（）`;
+      badge.textContent = seg.raw_token || formatStickerToken(seg.name || "表情");
       badge.title = "该表情原图已不可用";
       figure.replaceChildren(badge);
     };
@@ -680,13 +910,22 @@
     for (const seg of segments) {
       if (!seg) continue;
       if (seg.kind === "text") {
-        if (!String(seg.text || "").trim()) continue;
+        const segText = normalizeLineEndings(seg.text);
+        if (!segText.trim()) continue;
         const textSeg = document.createElement("div");
         textSeg.className = isUser ? "user-bubble-segment" : "assistant-text-segment";
         textSeg.dataset.segmentKind = "text";
         // Append to body BEFORE renderChatText so textSeg.closest('.message.assistant') is connected for YanlanHtmlArtifact!
         body.append(textSeg);
-        renderChatText(textSeg, seg.text, false, undefined, m.id);
+        if (isUser) {
+          // User messages always render as literal plain text with white-space: pre-wrap
+          // (never markdown-it, which appends <p>...\n and <br>\n causing doubled/trailing line breaks).
+          textSeg.textContent = segText;
+        } else if (typeof renderChatText === "function") {
+          renderChatText(textSeg, segText, false, undefined, m.id);
+        } else {
+          textSeg.textContent = segText;
+        }
       } else if (seg.kind === "sticker") {
         body.append(createStickerFigure(seg));
       }

@@ -138,7 +138,7 @@ try {
       runtimeIdentity: 'openai-compatible',
       fetchImpl: async () =>
         new Response(
-          `data: ${JSON.stringify({ choices: [{ delta: { content: '好呀（）开心（）收到啦' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content: '好呀<表情：开心>收到啦' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } },
         ),
     }),
@@ -190,7 +190,7 @@ try {
       method: 'POST',
       url: `/api/v1/conversations/${conv.id}/messages`,
       headers: { cookie, 'idempotency-key': ulid() },
-      payload: { content: '测试恢复（）开心（）正常' },
+      payload: { content: '测试恢复<表情：开心>正常' },
     });
     assert.equal(msg.statusCode, 201);
 

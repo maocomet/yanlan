@@ -1,9 +1,27 @@
-export const STICKER_MARKER = '（）';
+export const STICKER_OPEN_PREFIX = '<表情：';
+export const STICKER_OPEN_ASCII_PREFIX = '<表情:';
+export const STICKER_CLOSE = '>';
+export const STICKER_MARKER = STICKER_OPEN_PREFIX;
+export const LEGACY_STICKER_MARKER = '（）';
 export const MAX_STICKER_NAME_CHARS = 40;
 export const MAX_STICKERS_PER_MESSAGE = 24;
 
+export function formatStickerToken(name: string): string {
+  return `${STICKER_OPEN_PREFIX}${name}${STICKER_CLOSE}`;
+}
+
+export function hasStickerTokenPrefix(raw: string): boolean {
+  const source = String(raw ?? '');
+  return source.includes(STICKER_OPEN_PREFIX) || source.includes(STICKER_OPEN_ASCII_PREFIX);
+}
+
+export function hasAnyStickerHint(raw: string): boolean {
+  const source = String(raw ?? '');
+  return hasStickerTokenPrefix(source) || source.includes(LEGACY_STICKER_MARKER);
+}
+
 export const STICKER_PROMPT =
-  '\n[可选表情包格式]\n在普通聊天正文中，你可以自然地使用（）表情名称（）发送一张表情包（如：（）开心（）、（）抱抱（）），系统会按原文顺序将其渲染为独立表情行。无需调用工具，不要放入代码块，也不必每条消息都用。\n';
+  '\n[可选表情包格式]\n在普通聊天正文中，你可以自然地使用<表情：表情名称>发送一张表情包（如：<表情：开心>、<表情：抱抱>），系统会按原文顺序将其渲染为独立表情行。无需调用工具，不要放入代码块，也不必每条消息都用。\n';
 
 export interface ParsedStickerToken {
   occurrenceIndex: number;
@@ -57,13 +75,13 @@ function findUnescapedMarker(source: string, marker: string, from: number, maxEn
 }
 
 /**
- * Shared user & assistant `（）名称（）` syntax tokenizer.
+ * Shared user & assistant `<表情：名称>` syntax tokenizer (also tolerates ASCII colon `<表情:名称>`).
  * Strictly ignores fenced code blocks, inline code spans, HTML comments/tags/attributes,
- * <pre>/<code>/<script>/<style> blocks, LaTeX math spans, and backslash-escaped `\（）`.
+ * <pre>/<code>/<script>/<style> blocks, LaTeX math spans, and backslash-escaped `\<表情：...>`.
  */
 export function parseStickerTokens(raw: string): ParsedStickerToken[] {
   const source = String(raw ?? '');
-  if (!source.includes(STICKER_MARKER)) return [];
+  if (!hasStickerTokenPrefix(source)) return [];
 
   const tokens: ParsedStickerToken[] = [];
   const len = source.length;
@@ -196,18 +214,23 @@ export function parseStickerTokens(raw: string): ParsedStickerToken[] {
       }
     }
 
-    // Sticker token `（）名称（）`
-    if (source.startsWith(STICKER_MARKER, i)) {
-      const contentStart = i + STICKER_MARKER.length;
+    // Sticker token `<表情：名称>` (also tolerates ASCII colon `<表情:名称>`)
+    const matchedPrefix = source.startsWith(STICKER_OPEN_PREFIX, i)
+      ? STICKER_OPEN_PREFIX
+      : source.startsWith(STICKER_OPEN_ASCII_PREFIX, i)
+        ? STICKER_OPEN_ASCII_PREFIX
+        : null;
+    if (matchedPrefix) {
+      const contentStart = i + matchedPrefix.length;
       const lineEnd = source.indexOf('\n', contentStart);
       const searchBound = lineEnd >= 0 ? lineEnd : len;
-      const closeAt = source.indexOf(STICKER_MARKER, contentStart);
+      const closeAt = source.indexOf(STICKER_CLOSE, contentStart);
 
       if (isEscapedAt(source, i)) {
         if (closeAt >= 0 && closeAt < searchBound && closeAt - contentStart <= MAX_STICKER_NAME_CHARS) {
-          i = closeAt + STICKER_MARKER.length;
+          i = closeAt + STICKER_CLOSE.length;
         } else {
-          i += STICKER_MARKER.length;
+          i += matchedPrefix.length;
         }
         continue;
       }
@@ -221,34 +244,33 @@ export function parseStickerTokens(raw: string): ParsedStickerToken[] {
           codePoints.length <= MAX_STICKER_NAME_CHARS &&
           !rawName.includes('\r') &&
           !rawName.includes('`') &&
-          !rawName.includes('(') &&
-          !rawName.includes(')') &&
-          !rawName.includes('（') &&
-          !rawName.includes('）')
+          !rawName.includes('<') &&
+          !rawName.includes('>')
         ) {
           if (tokens.length < MAX_STICKERS_PER_MESSAGE) {
             tokens.push({
               occurrenceIndex: tokens.length,
               start: i,
-              end: closeAt + STICKER_MARKER.length,
-              rawToken: source.slice(i, closeAt + STICKER_MARKER.length),
+              end: closeAt + STICKER_CLOSE.length,
+              rawToken: source.slice(i, closeAt + STICKER_CLOSE.length),
               rawName,
               trimmedName,
             });
           }
-          i = closeAt + STICKER_MARKER.length;
+          i = closeAt + STICKER_CLOSE.length;
           continue;
         }
         if (trimmedName.length === 0) {
-          // Empty `（）（）`: consume both markers so the second `（）` does not pair with a later `（）`.
-          i = closeAt + STICKER_MARKER.length;
+          // Empty `<表情：>`: consume through `>`.
+          i = closeAt + STICKER_CLOSE.length;
           continue;
         }
-        // Overlong or invalid interior: advance to `closeAt` so a valid token starting at `closeAt` can still match.
-        i = closeAt > i ? closeAt : i + STICKER_MARKER.length;
+        // Invalid interior (e.g. nested `<` before `>`): advance past `<` so a valid token inside can still match.
+        const nestedOpen = rawName.indexOf('<');
+        i = nestedOpen >= 0 ? contentStart + nestedOpen : closeAt + STICKER_CLOSE.length;
         continue;
       }
-      i += STICKER_MARKER.length;
+      i += matchedPrefix.length;
       continue;
     }
 

@@ -25,6 +25,8 @@ import {
 import { validateAndSanitizeStickerUpload, type AllowedStickerType } from './mime.js';
 import {
   buildMessageStickerSegments,
+  hasAnyStickerHint,
+  hasStickerTokenPrefix,
   MAX_STICKER_NAME_CHARS,
   parseStickerTokens,
   type MessageStickerSegment,
@@ -193,8 +195,8 @@ export class StickerService {
       .replace(/[\u0000-\u001f\u007f]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (cleaned.includes('（）') || cleaned.includes('`')) {
-      fail('表情名称不能包含表情分隔符或代码反引号');
+    if (cleaned.includes('<') || cleaned.includes('>') || cleaned.includes('`')) {
+      fail('表情名称不能包含尖括号或代码反引号');
     }
     if (Array.from(cleaned).length > MAX_STICKER_NAME_CHARS) {
       fail(`表情名称不能超过 ${MAX_STICKER_NAME_CHARS} 个字符`);
@@ -925,7 +927,7 @@ export class StickerService {
   }
 
   /**
-   * Resolves `（）名称（）` tokens in `content` without holding any conversation/generation row lock
+   * Resolves `<表情：名称>` tokens in `content` without holding any conversation/generation row lock
    * during optional Stage 4 embedding calls, then persists the resolved segments into `message_sticker_v1`.
    */
   async resolveAndPersistMessage(
@@ -941,7 +943,7 @@ export class StickerService {
     client: DbClient = this.db,
   ): Promise<MessageStickerSegment[]> {
     const content = String(input.content ?? '');
-    if (!content.includes('（）')) return [];
+    if (!hasStickerTokenPrefix(content)) return [];
 
     const tokens = parseStickerTokens(content);
     if (tokens.length === 0) return [];
@@ -1202,7 +1204,7 @@ export class StickerService {
     client: DbClient = this.db,
   ): Promise<Map<string, MessageStickerSegment[]>> {
     const map = new Map<string, MessageStickerSegment[]>();
-    const active = messages.filter((m) => !m.deletedAt && m.content && m.content.includes('（）'));
+    const active = messages.filter((m) => !m.deletedAt && m.content && hasAnyStickerHint(m.content));
     if (active.length === 0) return map;
 
     try {

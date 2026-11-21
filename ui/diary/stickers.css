@@ -270,6 +270,7 @@
   padding: 0 !important;
   border-radius: 0 !important;
   width: 100%;
+  white-space: normal;
 }
 
 .message.user .user-bubble-segment {
@@ -293,6 +294,7 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
+  white-space: normal;
 }
 
 .message.assistant .assistant-text-segment {
@@ -301,6 +303,7 @@
   background: transparent;
   padding: 0;
   border: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 

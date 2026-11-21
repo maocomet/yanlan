@@ -1,6 +1,6 @@
 import { beforeAll, afterAll, beforeEach, describe, it, expect } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
@@ -50,7 +50,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
   let embeddingCalls: Array<{ url: string; body: Record<string, unknown> }>;
   let embeddingShouldFail = false;
   let lastChatSystemPrompt = '';
-  let nextAssistantReply = '123（）开心（）456（）不存在的表情（）789';
+  let nextAssistantReply = '123<表情：开心>456<表情：不存在的表情>789';
   let rngValues: number[] = [];
 
   beforeAll(async () => {
@@ -76,7 +76,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
     embeddingCalls = [];
     embeddingShouldFail = false;
     lastChatSystemPrompt = '';
-    nextAssistantReply = '123（）开心（）456（）不存在的表情（）789';
+    nextAssistantReply = '123<表情：开心>456<表情：不存在的表情>789';
     rngValues = [];
 
     secretStore = new InMemorySecretStore(randomBytes(32).toString('base64'));
@@ -275,7 +275,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
       url: `/api/v1/conversations/${conversationId}/messages`,
       headers: { cookie, 'idempotency-key': ulid() },
       payload: {
-        content: '前文（）表情（）后文',
+        content: '前文<表情：表情>后文',
         sticker_bindings: [
           {
             occurrence_index: 0,
@@ -307,14 +307,14 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
     expect(renameRes.json().sticker.name).toBe('开心');
     expect(renameRes.json().sticker.normalized_name).toBe('开心');
 
-    // If user clicks unnamedSticker `（）表情（）` but manually edits the tag to `（）开心（）`,
+    // If user clicks unnamedSticker `<表情：表情>` but manually edits the tag to `<表情：开心>`,
     // the old unnamedSticker binding is invalidated and it resolves to svgSticker ("开心")!
     const msgEditedTag = await app.inject({
       method: 'POST',
       url: `/api/v1/conversations/${conversationId}/messages`,
       headers: { cookie, 'idempotency-key': ulid() },
       payload: {
-        content: '123（）开心（）456',
+        content: '123<表情：开心>456',
         sticker_bindings: [
           {
             occurrence_index: 0,
@@ -368,7 +368,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
         method: 'POST',
         url: `/api/v1/conversations/${conversationId}/messages`,
         headers: { cookie, 'idempotency-key': ulid() },
-        payload: { content: '第一条（）开心（）' },
+        payload: { content: '第一条<表情：开心>' },
       })
     ).json().message;
 
@@ -377,7 +377,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
         method: 'POST',
         url: `/api/v1/conversations/${conversationId}/messages`,
         headers: { cookie, 'idempotency-key': ulid() },
-        payload: { content: '第二条（）开心（）' },
+        payload: { content: '第二条<表情：开心>' },
       })
     ).json().message;
 
@@ -503,12 +503,12 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
         kind: 'sticker',
         sticker_id: createdSticker.id,
         name: '开心',
-        raw_token: '（）开心（）',
+        raw_token: '<表情：开心>',
         mime_type: 'image/png',
         content_url: `/api/v1/stickers/${createdSticker.id}/content`,
         available: true,
       },
-      { index: 2, kind: 'text', text: '456（）不存在的表情（）789' },
+      { index: 2, kind: 'text', text: '456<表情：不存在的表情>789' },
     ]);
   });
 
@@ -577,7 +577,7 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
       method: 'POST',
       url: `/api/v1/conversations/${conversationId}/messages`,
       headers: { cookie, 'idempotency-key': ulid() },
-      payload: { content: '祝你（）旗开得胜（）！' },
+      payload: { content: '祝你<表情：旗开得胜>！' },
     });
     expect(msgVecMatch.statusCode).toBe(201);
     expect(msgVecMatch.json().message.sticker_segments).toHaveLength(3);
@@ -617,9 +617,68 @@ describe('Stickers V1 DB & Fastify Integration Tests', () => {
       method: 'POST',
       url: `/api/v1/conversations/${conversationId}/messages`,
       headers: { cookie, 'idempotency-key': ulid() },
-      payload: { content: '本地匹配依然可用（）加油打气（）以及未知词（）随便说说（）' },
+      payload: { content: '本地匹配依然可用<表情：加油打气>以及未知词<表情：随便说说>' },
     });
     expect(msgDuringOutage.statusCode).toBe(201);
     expect(msgDuringOutage.json().message.sticker_segments[1].sticker_id).toBe(cheerSticker.id);
+  });
+
+  it('ignores legacy （）名称（） on new sends while preserving already-persisted legacy message_sticker_v1 rows', async () => {
+    const happySticker = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/stickers',
+        headers: { cookie },
+        payload: {
+          data_base64: makePngBuffer(32, 32, 55).toString('base64'),
+          mime_type: 'image/png',
+          name: '开心',
+        },
+      })
+    ).json().sticker;
+
+    // New send using legacy syntax should NOT resolve to sticker segments
+    const newLegacyRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/conversations/${conversationId}/messages`,
+      headers: { cookie, 'idempotency-key': ulid() },
+      payload: { content: '旧语法（）开心（）不解析' },
+    });
+    expect(newLegacyRes.statusCode).toBe(201);
+    expect(newLegacyRes.json().message.sticker_segments).toBeUndefined();
+
+    // Pre-existing historical message already persisted in message_sticker_v1 with legacy （）开心（）
+    const legacyMsgId = newLegacyRes.json().message.id as string;
+    const contentHash = createHash('sha256').update('旧语法（）开心（）不解析').digest('hex');
+    const legacySegments = [
+      { index: 0, kind: 'text', text: '旧语法' },
+      {
+        index: 1,
+        kind: 'sticker',
+        sticker_id: happySticker.id,
+        name: '开心',
+        raw_token: '（）开心（）',
+        mime_type: 'image/png',
+        content_url: `/api/v1/stickers/${happySticker.id}/content`,
+        available: true,
+      },
+      { index: 2, kind: 'text', text: '不解析' },
+    ];
+    await t.pool.query(
+      `INSERT INTO message_sticker_v1 (message_id, content_hash, conversation_id, role, segments)
+       VALUES ($1, $2, $3, 'user', $4::jsonb)`,
+      [legacyMsgId, contentHash, conversationId, JSON.stringify(legacySegments)],
+    );
+
+    const history = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/v1/conversations/${conversationId}/messages`,
+        headers: { cookie },
+      })
+    ).json().messages;
+    const found = history.find((m: { id: string }) => m.id === legacyMsgId);
+    expect(found.sticker_segments).toHaveLength(3);
+    expect(found.sticker_segments[1].sticker_id).toBe(happySticker.id);
   });
 });

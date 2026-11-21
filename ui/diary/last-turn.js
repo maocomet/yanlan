@@ -172,6 +172,8 @@
       actions.append(save, cancel);
       f.append(input, actions);
       article.removeAttribute("data-attachment-only");
+      text.classList.remove("has-sticker-segments");
+      delete text.dataset.stickerRenderSig;
       text.replaceChildren(f);
       f.onsubmit = (e) => {
         e.preventDefault();
