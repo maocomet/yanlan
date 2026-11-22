@@ -554,6 +554,8 @@
       role: m.role,
       text: m.content || "",
       thought: m.reasoning || "",
+      sourceEvent: m.source_event || null,
+      interrupted: m.source_event?.interrupted === true,
       readingSummary:m.source_event?.kind==='reading_summary'?m.source_event:null,
       readingInvitation:m.source_event?.kind==='reading_invitation'?m.source_event:null,
       wakeup: m.source_event?.kind==='wakeup_trigger'?m.source_event:null,
@@ -818,6 +820,7 @@
   async function beforeNavigate(page, next) {
     window.YanlanVoiceInput?.leave();
     window.YanlanStickers?.leave();
+    window.YanlanCall?.leave();
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
       if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
@@ -1441,6 +1444,7 @@
       return handled(async () => {
         window.YanlanVoice?.clear();
         window.YanlanVoiceInput?.clear();
+        window.YanlanCall?.clear();
         await api("/auth/logout", { method: "POST", body: {} });
         privateClear();
         location.reload();
@@ -2286,7 +2290,7 @@
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
-    if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});}return;}
+    if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanCall?.mount(appRoot,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});}return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
         document.querySelector("#app main") ||
@@ -2443,6 +2447,8 @@
           );
         document.querySelector(".composer").prepend(node);
       }
+      window.YanlanCall?.mount(root,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});
+      window.YanlanCall?.syncComposerButton?.();
     }
   }
   function attachmentLink(a, messageId="") {
@@ -2688,12 +2694,13 @@
     accountEpoch:()=>sessionEpoch,
     notificationPreference:()=>prefs().inAppNotifications,
     flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
+    hasPendingUploads:(cid)=>Boolean((uploads.get(cid)||[]).length),
     refreshVisibleChat:async(cid)=>{if(ui.route().page==='chat'&&ui.route().cid===cid){await loadChat(cid);ui.render();}},
     nativeContext:()=>({cid:ui?.route().page==='chat'?ui.route().cid:null}),
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,
     nativeAttach:async(file)=>{if(!authenticated||ui?.route().page!=="chat")throw new Error("请先打开已连接的聊天");await uploadAttachment(file);},
-    nativeBack: () => { if(window.YanlanStickers?.closeTop())return true;if(window.YanlanVoiceInput?.closeTop())return true;if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
+    nativeBack: () => { if(window.YanlanCall?.closeTop())return true;if(window.YanlanStickers?.closeTop())return true;if(window.YanlanVoiceInput?.closeTop())return true;if(window.YanlanMemoryChecks?.closeTop())return true;if (!ui || ui.route().page === "home") return false;void ui.back();return true; },
     nativeOffline: () => { authenticated = false; },
     startupFailed,
     initialRoute,

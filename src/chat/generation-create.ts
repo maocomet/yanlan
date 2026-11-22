@@ -1,4 +1,5 @@
 import type {HybridRecallService,HybridPrefetch} from '../memory-retrieval/hybrid.js';
+import {CALL_STARTED_INSTRUCTION,CALL_ENDED_INSTRUCTION,buildCallInterruptedInstruction} from '../call/service.js';
 import {VOICE_PROMPT} from '../tts/service.js';
 import {STICKER_PROMPT} from '../stickers/parser.js';
 import {hasPendingUserSend} from './pending-send.js';
@@ -538,13 +539,57 @@ export class GenerationCreateService {
       if(shadow)runtimeSnapshot.recall_shadow={protocol:2,config_version:shadow.version};
     }
     if(voice&&!input.reading)runtimeSnapshot.voice=voice;
+    if(input.call)runtimeSnapshot.call=input.call;
+    if(!input.wakeup&&!input.reading&&client){
+      const callEvents:NonNullable<RuntimeSnapshot['call_events']>=[];
+      try{
+        if(input.call){
+          const cRow=(await client.execute<{id:string;started_event_injected_generation_id:string|null}>(sql`SELECT id,started_event_injected_generation_id FROM call_session_v1 WHERE id=${input.call.callId} AND conversation_id=${input.conversationId} FOR UPDATE`)).rows[0];
+          if(cRow&&!cRow.started_event_injected_generation_id){
+            callEvents.push({id:`call-started:${cRow.id}`,kind:'call_started',callId:cRow.id,turnId:input.call.turnId,content:CALL_STARTED_INSTRUCTION});
+            await client.execute(sql`UPDATE call_session_v1 SET started_event_injected_generation_id=${generationId},updated_at=now() WHERE id=${cRow.id}`);
+          }
+        }
+        const interruptedTurns=(await client.execute<{id:string;call_id:string;heard_text:string;unheard_text:string}>(sql`SELECT id,call_id,heard_text,unheard_text FROM call_turn_v1 WHERE conversation_id=${input.conversationId} AND interrupted=true AND interrupt_reminded_generation_id IS NULL ORDER BY turn_seq ASC,created_at ASC FOR UPDATE`)).rows;
+        for(const t of interruptedTurns){
+          callEvents.push({id:`call-interrupted:${t.id}`,kind:'call_interrupted',callId:t.call_id,turnId:t.id,content:buildCallInterruptedInstruction(String(t.heard_text??''),String(t.unheard_text??''))});
+          await client.execute(sql`UPDATE call_turn_v1 SET interrupt_reminded_generation_id=${generationId},updated_at=now() WHERE id=${t.id}`);
+        }
+        if(!input.call){
+          const endedCalls=(await client.execute<{id:string}>(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${input.conversationId} AND status='ended' AND ended_event_pending=true AND ended_event_injected_generation_id IS NULL ORDER BY ended_at ASC,started_at ASC FOR UPDATE`)).rows;
+          if(endedCalls.length>0){
+            const latestEnded=endedCalls[endedCalls.length-1]!;
+            callEvents.push({id:`call-ended:${latestEnded.id}`,kind:'call_ended',callId:latestEnded.id,content:CALL_ENDED_INSTRUCTION});
+            await client.execute(sql`UPDATE call_session_v1 SET ended_event_pending=false,ended_event_injected_generation_id=${generationId},updated_at=now() WHERE conversation_id=${input.conversationId} AND status='ended' AND ended_event_pending=true AND ended_event_injected_generation_id IS NULL`);
+          }
+        }
+      }catch{/* table may not exist in minimal unit mocks */}
+      if(callEvents.length>0){
+        runtimeSnapshot.call_events=callEvents;
+        runtimeSnapshot.call_event_prefix=callEvents.map(e=>e.content).join('\n');
+      }
+    }
     if(input.wakeup){runtimeSnapshot.wakeup={...input.wakeup,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${input.wakeup.runId}`);}
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
     runtimeSnapshot.context_policy={...(ccPlan?.clearActiveSession?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init.legacy,runtimeContextMode:ccPlan&&ccPlan.mode!=='new'?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
+    const firstTrigger=assembled.messages.find(m=>m.isTrigger)?.messageId;
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
-    runtimeSnapshot.context_messages=assembled.messages.map(m=>m.messageId===lastTrigger&&memoryRecall?.renderedReference?withMemoryReference(structuredClone(m),memoryRecall.renderedReference):structuredClone(m));
+    const callToneStr=input.call?.tone?[input.call.tone.emotion,input.call.tone.hint].filter(Boolean).join(' · '):'';
+    runtimeSnapshot.context_messages=assembled.messages.map(m=>{
+      let copy=structuredClone(m);
+      if(copy.messageId===firstTrigger&&runtimeSnapshot.call_event_prefix){
+        copy={...copy,content:`${runtimeSnapshot.call_event_prefix}\n\n${copy.content}`};
+      }
+      if(copy.messageId===lastTrigger&&callToneStr){
+        copy=withMemoryReference(copy,`\n[可选语气推断，不代表事实或诊断] ${callToneStr}`);
+      }
+      if(copy.messageId===lastTrigger&&memoryRecall?.renderedReference){
+        copy=withMemoryReference(copy,memoryRecall.renderedReference);
+      }
+      return copy;
+    });
     if(assembled.truncatedCount||assembled.contextMetadata?.compressedAttachments||memoryRecall?.contextTruncated){
       const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:toolDeclarations.filter(t=>['read_history_result','read_attachment'].includes(t.name)).map(t=>t.name)})+'. Omitted content is not present in this request; references are historical, not live results.]';
       runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);

@@ -21,6 +21,7 @@ import {VoiceService,voiceLimits} from '../tts/service.js';
 import {registerVoiceRoutes} from '../tts/routes.js';
 import {VoiceInputService} from '../voice-input/service.js';
 import {registerVoiceInputRoutes} from '../voice-input/routes.js';
+import {CallService,registerCallRoutes} from '../call/index.js';
 import {StickerService, registerStickerRoutes} from '../stickers/index.js';
 import {recordReadingSummaryDelivery} from '../reading/summaries.js';
 import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js';
@@ -215,6 +216,8 @@ export const APP_READING_RUNNER=Symbol.for('yanlan.app.readingRunner');
 export function getReadingRunner(app:FastifyInstance):ReadingRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]as ReadingRunner|undefined;}
 export const APP_ROTATION_RUNNER=Symbol.for('yanlan.app.rotationRunner');
 export function getRotationRunner(app:FastifyInstance):RotationRunner|undefined{return(app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]as RotationRunner|undefined;}
+export const APP_CALL_SERVICE=Symbol.for('yanlan.app.callService');
+export function getCallService(app:FastifyInstance):CallService|undefined{return(app as unknown as Record<symbol,unknown>)[APP_CALL_SERVICE]as CallService|undefined;}
 export const APP_RECOVER_ORPHANS = Symbol.for('yanlan.app.recoverOrphans');
 
 /** v0.2 Gate 6 §8.4：`sync.updated` 全局通知总线挂在 app 上的 key（测试 / 扩展取用）。 */
@@ -457,6 +460,7 @@ export interface BuildAppOptions {
   memoryReviewerRunner?:ReviewerRunner;
   /** Isolated tests only; production adapters use validated server configuration. */
   voiceInputTransport?:import('../voice-input/adapter.js').VoiceTransport;
+  callIdleTimeoutMs?:number;
   memoryCheckDatabases?:{reader:Database;writer:Database;close?:()=>Promise<void>};
   memoryInspectorRunner?:InspectorRunner;
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
@@ -753,6 +757,23 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     app.addHook('onClose',()=>memoryVectorWorker.close());
     const rotation=new RotationService(opts.db,skills,managedMemory);
     let rotationRunner:RotationRunner|undefined;
+    const callService:CallService=new CallService({
+      db:opts.db,
+      connections:providerConnectionService,
+      voice,
+      createGeneration:()=>generationCreateService,
+      abortGeneration:()=>abortService,
+      rotation:()=>rotation,
+      beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
+      directory:(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/call',
+      voiceInputTransport:opts.voiceInputTransport,
+      idleTimeoutMs:opts.callIdleTimeoutMs,
+      syncNotifier,
+    });
+    registerCallRoutes(app,callService);
+    (app as unknown as Record<symbol,unknown>)[APP_CALL_SERVICE]=callService;
+    if(config.nodeEnv!=='test'&&!config.readOnlyMode)callService.start();
+    app.addHook('onClose',()=>callService.close());
     let push:AndroidPushService|undefined;
     if(opts.secretStore&&!config.readOnlyMode){
       push=new AndroidPushService(opts.db,opts.secretStore,opts.androidPushSender??new FirebasePushSender(config.firebaseProjectId,config.androidPushEnabled??false),config.androidPushEnabled??false);
@@ -1086,6 +1107,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       (app as unknown as Record<symbol, unknown>)[APP_HYDRATE_MCP_TOOLS] = () => mcpDiscovery!.hydrateFromCache();
       lifecycle = new GenerationLifecycleService({
         voice,
+        call:callService,
         stickers,
         tx,
         generationRepo,
@@ -1124,6 +1146,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             return;
           }
           await ccSessionCoordinator.finish(generationId,status,errorCode);
+          await callService.onGenerationTerminated(generationId,status,errorCode).catch(()=>undefined);
           if(status==='completed'&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);
         },
         toolCallRepo,
@@ -1193,7 +1216,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         await ccSessionCoordinator.finish(id,'aborted','cancelled');
       }finally{if(timer)clearTimeout(timer);}
     }
-    const abortService =
+    const abortService: GenerationAbortService | undefined =
       lifecycle !== undefined
         ? new GenerationAbortService({
             tx,

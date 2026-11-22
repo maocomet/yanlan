@@ -26,6 +26,20 @@ export interface RuntimeSnapshot {
   recall_active?:{pending:boolean;historyRounds?:string[][]};
   recall_shadow?:{protocol:2;config_version:number};
   voice?:import('../tts/provider.js').VoiceConfig;
+  call?: {
+    callId: string;
+    turnId: string;
+    turnSeq?: number;
+    tone?: { emotion?: string; hint?: string };
+  };
+  call_events?: Array<{
+    id: string;
+    kind: 'call_started' | 'call_interrupted' | 'call_ended';
+    callId: string;
+    turnId?: string;
+    content: string;
+  }>;
+  call_event_prefix?: string;
   readingSummaryIds?:string[];
   reading?:{taskId:string;workId:string;kind:string;eventSeq?:number;sharedConversation?:boolean};
   wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
@@ -131,6 +145,13 @@ export interface GenerationCreateInput {
   reading?:{taskId:string;workId:string;kind:string;eventSeq:number;leaseToken:string;tools:RuntimeToolDeclaration[];trigger:import('../runtime/types.js').NormalizedInputMessage};
   /** Trusted internal input; never decoded from ordinary generation HTTP bodies. */
   wakeup?:import('../wakeup/trigger.js').WakeupTrigger;
+  /** Trusted internal call turn metadata; never decoded from ordinary generation HTTP bodies. */
+  call?: {
+    callId: string;
+    turnId: string;
+    turnSeq?: number;
+    tone?: { emotion?: string; hint?: string };
+  };
   /** Internal provenance for API last-turn rebuilds, never client-controlled. */
   parentGenerationId?:string;
   conversationId: string;

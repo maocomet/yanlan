@@ -648,9 +648,26 @@
       return;
     }
     if (!hasActiveVoice && window.YanlanStickers?.renderMessageBody?.(body, m, streaming, renderChatText)) {
+      syncInterruptedBadge(body, m, streaming);
       return;
     }
     renderChatText(body, String(m.text ?? ""), streaming, m.voiceSegments, m.id);
+    syncInterruptedBadge(body, m, streaming);
+  }
+  function syncInterruptedBadge(body, m, streaming) {
+    if (!body || !m || streaming) return;
+    const isInterrupted = Boolean(m.interrupted || m.sourceEvent?.interrupted);
+    let badge = body.querySelector(":scope > .call-interrupted-badge");
+    if (!isInterrupted || String(m.text ?? "").includes("（被打断）")) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "call-interrupted-badge";
+      badge.textContent = "（被打断）";
+      body.append(badge);
+    }
   }
   function fitComposer(input) {
     if (!input) return;
@@ -1853,6 +1870,7 @@
       fitComposer(e.target);
       state.drafts[conv().id] = e.target.value;
       persist();
+      window.YanlanCall?.syncComposerButton?.();
     } else if (
       e.target.type !== "checkbox" &&
       !e.target.dataset.inlineSave &&
@@ -2582,6 +2600,7 @@
           btn.dataset.action = active ? "stop" : "send";
           btn.type = active ? "button" : "submit";
           btn.textContent = active ? "×" : "↗";
+          if (!active) window.YanlanCall?.syncComposerButton?.();
         }
       },
       prependOlder(cid) {

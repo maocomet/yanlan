@@ -77,6 +77,8 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
   delete publicSnapshot.recall_active;
   delete publicSnapshot.recall_shadow;
   delete publicSnapshot.voice;
+  delete publicSnapshot.call_events;
+  delete publicSnapshot.call_event_prefix;
   delete publicSnapshot.maintenance_task_id;
   delete publicSnapshot.maintenance_part_id;
   delete publicSnapshot.context_messages;

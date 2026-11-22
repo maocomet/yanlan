@@ -65,8 +65,9 @@
   }
   actions.append(iconButton('转成文字',icons.text,()=>void process('stt')),iconButton('发送语音',icons.send,()=>void process('voice'),'primary'));
   c.composer.classList.add('voice-mode','voice-has-preview');
+  window.YanlanCall?.syncComposerButton?.(c.composer);
  }
- function textMode(c){if(!current(c))return;c.mode=false;c.composer.classList.remove('voice-mode','voice-has-preview');releasePreview(c);c.voice.replaceChildren();c.form.querySelector('textarea')?.focus();}
+ function textMode(c){if(!current(c))return;c.mode=false;c.composer.classList.remove('voice-mode','voice-has-preview');releasePreview(c);c.voice.replaceChildren();window.YanlanCall?.syncComposerButton?.(c.composer);c.form.querySelector('textarea')?.focus();}
  function showHold(c){
   if(!current(c))return;releasePreview(c);c.mode=true;c.composer.classList.remove('voice-has-preview');c.composer.classList.add('voice-mode');c.voice.replaceChildren();
   const back=iconButton('返回文字输入',icons.keyboard,()=>textMode(c),'voice-keyboard');

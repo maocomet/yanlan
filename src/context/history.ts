@@ -61,7 +61,9 @@ export class HistoryBuilder {
       const links = (await this.deps.links.listContextLinksByGeneration(g.id)).sort((a,b)=>Number(!a.isTrigger)-Number(!b.isTrigger)||a.seqInGeneration-b.seqInGeneration);
       // Gate 4a：每 Generation 的附件快照 → 按 message_id 归位 parts（ordinal 升序）。
       const partsByMessage = await this.loadPartsByMessage(g.id);
+      const firstTrigger=links.find(l=>l.isTrigger)?.messageId;
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
+      const callPrefix=(g.runtimeSnapshot as RuntimeSnapshot).call_event_prefix;
       const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;
       if(reading?.sharedConversation&&reading.kind==='finish')continue;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
@@ -73,11 +75,15 @@ export class HistoryBuilder {
         .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
+          const contentWithCallPrefix =
+            l.isTrigger && l.messageId === firstTrigger && callPrefix
+              ? `${callPrefix}\n\n${l.contentSnapshot}`
+              : l.contentSnapshot;
           const base={
             sourceContent:l.contentSnapshot,
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
-            content: l.contentSnapshot,
+            content: contentWithCallPrefix,
             ...(parts !== undefined && parts.length > 0 ? { parts } : {}),
             isTrigger: l.isTrigger,
             seqInGeneration: l.seqInGeneration,

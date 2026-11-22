@@ -71,7 +71,9 @@ export class RotationRunner{
   return this.service.db.transaction(async db=>{
    await db.execute(sql`SELECT pg_advisory_xact_lock(20261023,1)`);
    const next=(await db.execute<RotationTask>(sql`SELECT t.* FROM rotation_task_v1 t WHERE t.status IN ('queued','waiting','retry_wait','running') AND NOT t.cancel_requested AND (t.retry_at IS NULL OR t.retry_at<=now()) AND (t.lease_until IS NULL OR t.lease_until<now())
-    AND NOT EXISTS(SELECT 1 FROM rotation_task_v1 other WHERE other.conversation_id=t.conversation_id AND other.id<>t.id AND other.status='running') ORDER BY t.created_at,t.id FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];
+    AND NOT EXISTS(SELECT 1 FROM rotation_task_v1 other WHERE other.conversation_id=t.conversation_id AND other.id<>t.id AND other.status='running')
+    AND (t.mode<>'auto' OR NOT EXISTS(SELECT 1 FROM call_session_v1 cs WHERE cs.conversation_id=t.conversation_id AND (cs.status='active' OR (cs.status='ended' AND cs.rotation_deferred AND cs.post_call_text_rounds_completed<cs.post_call_text_rounds_required))))
+    ORDER BY t.created_at,t.id FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];
    if(!next)return;
    const token=ulid();
    await db.execute(sql`UPDATE rotation_task_v1 SET status='running',lease_until=now()+interval '90 seconds',lease_token=${token},updated_at=now() WHERE id=${next.id}`);return{...next,status:'running',lease_token:token};
