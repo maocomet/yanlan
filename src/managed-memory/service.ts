@@ -250,6 +250,7 @@ export class ManagedMemoryService {
     db: DbClient = this.db,
     lock = false,
     includeDeleted=false,
+    includeRevisions=true,
   ): Promise<MemoryRecord & { appends?: unknown[]; revisions?: unknown[] }> {
     const r = await db.execute(
       sql`SELECT * FROM managed_memory WHERE agent_id=${agentId} AND id=${id} AND (${includeDeleted} OR deleted_at IS NULL) ${lock && !this.readOnlyReads ? sql`FOR UPDATE` : sql``}`,
@@ -263,6 +264,7 @@ export class ManagedMemoryService {
     const appends = await db.execute(
       sql`SELECT a.id,a.content,a.created_at FROM memory_append_v03 a WHERE a.memory_id=${id} AND a.append_epoch=${row.append_epoch} AND ${legacyAppendLive} ORDER BY created_at,id`,
     );
+    if(!includeRevisions&&!OPINIONS.includes(row.section))return {...row,appends:appends.rows};
     const changes = await db.execute(sql`SELECT id,action,before_state,created_at FROM memory_mutation_v03 WHERE memory_id=${id} AND agent_id=${agentId} AND before_state->>'format'='2' AND action<>'create' AND before_state->'before'->>'content' IS DISTINCT FROM before_state->'after'->>'content' AND action NOT LIKE 'user_opinion_%' ORDER BY (before_state->'after'->>'version')::integer DESC,id DESC LIMIT 3`);
     const revisions = changes.rows.length ? changes.rows.map(r=>{
       const p=object(r.before_state),before=p.before as Record<string,unknown>|null,after=p.after as Record<string,unknown>|null;
@@ -316,7 +318,7 @@ export class ManagedMemoryService {
   }
   async toolGet(agentId:string,o:Record<string,unknown>) {
     const id=text(o.id,100);
-    const current=await this.get(agentId,id);
+    const current=await this.get(agentId,id,this.db,false,false,false);
     if(!OPINIONS.includes(current.section)&&(o.history_id||(o.view&&o.view!=='current')))
       fail('非观点记忆的修订历史仅供用户在记忆页面查看');
     if(o.history_id){
