@@ -17,12 +17,23 @@ export async function checkWorkerRoles(reader:Database,writer:Database){
  const writes=(await reader.execute(sql`SELECT 1 FROM pg_class WHERE relname IN ('memory_check_config_v2','memory_check_run_v2','memory_check_item_v2','memory_todo_v2','memory_todo_event_v2') AND (has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(current_user,oid,'INSERT,UPDATE')) LIMIT 1`)).rows;if(writes.length)throw new Error('memory_check_reader_not_readonly');
  for(const table of['memory_check_run_v2','memory_check_item_v2','memory_todo_v2','memory_todo_event_v2'])if(!(await writer.execute(sql`SELECT has_table_privilege(current_user,${table},'SELECT') AND has_table_privilege(current_user,${table},'INSERT') AND (${table==='memory_todo_event_v2'} OR has_table_privilege(current_user,${table},'UPDATE')) AS ok`)).rows[0]?.ok)throw new Error('memory_check_worker_missing_grant');
 }
+export async function expireStaleTodos(writer:Database,now:Date){
+ const active=(await writer.execute<{agent_id:string;timezone:string;oldest_day:string}>(sql`SELECT t.agent_id,COALESCE(c.timezone,'Asia/Shanghai') AS timezone,min(t.created_day)::text AS oldest_day FROM memory_todo_v2 t LEFT JOIN memory_check_config_v2 c ON c.agent_id=t.agent_id WHERE t.status IN ('pending','deferred') GROUP BY t.agent_id,c.timezone`)).rows;
+ for(const row of active){
+  const day=localDay(now,row.timezone);
+  if(row.oldest_day>=day)continue;
+  await writer.transaction(async db=>{
+   await checkLock(db,row.agent_id);
+   await db.execute(sql`UPDATE memory_todo_v2 SET status='expired',version=version+1,resolved_at=${now},defer_until=NULL WHERE agent_id=${row.agent_id} AND created_day<${day}::date AND status IN ('pending','deferred')`);
+  });
+ }
+}
 export class MemoryCheckWorker{
  private timer?:ReturnType<typeof setInterval>;private work?:Promise<void>;private controller=new AbortController();private stopped=false;
  health='configured_not_checked';
  readonly service:MemoryCheckService;
  constructor(private reader:Database,private writer:Database,private inspector:InspectorRunner,private clock=()=>new Date()){this.service=new MemoryCheckService(writer,reader,true,()=>this.health);}
- start(){this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},30000);this.timer.unref();}
+ start(){void this.tick().catch(()=>undefined);this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},30000);this.timer.unref();}
  async close(){this.stopped=true;if(this.timer)clearInterval(this.timer);this.controller.abort();await this.work;}
  async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}catch(error){if(this.health==='ready')this.health='checkup_unavailable';throw error;}finally{this.work=undefined;}}
  private async allowed(agent:string,db:DbClient=this.reader){const c=await this.service.config(agent,db);if(!c.enabled||(await new ManagedMemoryService(db,true).settings(agent)).memory!=='managed')return null;return c;}
@@ -46,6 +57,7 @@ export class MemoryCheckWorker{
  private async run(){
   try{await checkWorkerRoles(this.reader,this.writer);this.health='ready';}catch(error){this.health=error instanceof Error&&error.message==='memory_check_utf8_required'?'database_encoding_unsupported':'restricted_roles_required';throw new Error(this.health);}const now=this.clock();
   await this.writer.execute(sql`UPDATE memory_check_run_v2 SET status=CASE WHEN outbound_started_at IS NOT NULL AND semantic_result IS NULL THEN 'uncertain' WHEN attempts>=3 THEN 'failed' ELSE 'retry_wait' END,error_code=CASE WHEN outbound_started_at IS NOT NULL AND semantic_result IS NULL THEN 'execution_uncertain_no_retry' ELSE 'lease_recovered' END,retry_at=${now},lease_token=NULL WHERE status='running' AND lease_until<${now}`);
+  await expireStaleTodos(this.writer,now);
   await this.scan(now);const token=ulid();
   const run=await this.writer.transaction(async db=>{
    await db.execute(sql`SELECT pg_advisory_xact_lock(20261103,5)`);
