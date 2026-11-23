@@ -14,6 +14,8 @@ export interface RecallContextEntry {
   fragment?: FrozenMemoryItem['fragment'];
   /** Allows conservative prefix verification for legacy partial snapshots. */
   contentLength?: number;
+  /** Linked person dependency IDs delivered together with this event unit. */
+  dependencyIds?: string[];
   generationId: string;
   createdAt: string;
 }
@@ -26,7 +28,16 @@ export function deliveredRecallEntries(snapshot: MemoryRecallSnapshot | undefine
     const single = buildRecallMemoryPrompt([item]);
     const start = single.indexOf(item.personId ? '[person_id=' : '[memory_id=');
     return start >= 0 && snapshot.renderedReference!.includes(single.slice(start, single.lastIndexOf('</memory_recall>')));
-  }).map(item => ({ id: item.id, contentHash: item.contentHash, memoryVersion: item.memoryVersion, fragment: item.fragment, contentLength: Array.from(item.content).length, generationId: source.id, createdAt: source.createdAt.toISOString() }));
+  }).map(item => ({
+    id: item.id,
+    contentHash: item.contentHash,
+    memoryVersion: item.memoryVersion,
+    fragment: item.fragment,
+    contentLength: Array.from(item.content).length,
+    ...(item.dependencies?.length ? { dependencyIds: item.dependencies.map(d => d.id) } : {}),
+    generationId: source.id,
+    createdAt: source.createdAt.toISOString(),
+  }));
 }
 
 const hash = (text:string) => createHash('sha256').update(text).digest('hex');
@@ -78,10 +89,13 @@ export function fitDeduplicatedRecall(input: {
   eligible?: (entry: RecallContextEntry) => boolean;
   /** Verified entries still in a resumed native Session even when omitted from server replay. */
   nativeReferences?: RecallContextEntry[];
+  /** Authoritative per-Epoch delivered memory IDs; overrides fragment/version drift within the same Epoch. */
+  epochDeliveredIds?: ReadonlySet<string>;
   recallLimit?:number;
   recallTokenBudget?:number;
 }) {
   const { snapshot, fit } = input;
+  const epochDeliveredIds = input.epochDeliveredIds;
   const evidence = (messages:NormalizedInputMessage[]) => [...(input.nativeReferences??[]),...messages.filter(m=>!m.isTrigger).flatMap(m=>(m.recallReferences??[]).filter(e=>!input.eligible||input.eligible(e)))];
   let retained=evidence(fit().messages);
   for (;;) {
@@ -89,7 +103,27 @@ export function fitDeduplicatedRecall(input: {
       const reference=renderUntrustedMemoryReference({...snapshot,items,...(snapshot.promptSections?{promptSections:{...snapshot.promptSections,recall:buildRecallMemoryPrompt(items.filter(i=>i.policy==='RECALL'))}}:{})});
       return reference?'\n[Recall provenance '+JSON.stringify({generation_id:input.generationId,observed_at:snapshot.completedAt,versions:items.filter(i=>i.policy==='RECALL').map(i=>({id:i.id,version:i.memoryVersion,...(i.fragment?{fragment:i.fragment}:{}),...(i.truncated?{truncated:true}:{})}))})+']'+reference:undefined;
     };
-    const pool=snapshot.items.flatMap(item=>{if(item.policy!=='RECALL')return[item];const rest=remaining(item,retained);return rest?[rest]:[];});
+    const retainedDeliveredIds = new Set<string>(retained.flatMap(e => [e.id, ...(e.dependencyIds ?? [])]));
+    let skippedSameEpochCount = 0;
+    const seenPrimaryOrDepInRound = new Set<string>();
+    const pool=snapshot.items.flatMap(item=>{
+      if(item.policy!=='RECALL')return[item];
+      if(epochDeliveredIds?.has(item.id)){skippedSameEpochCount++;return[];}
+      const rest=remaining(item,retained);
+      if(!rest)return[];
+      let cleaned = rest;
+      if(rest.dependencies?.length){
+        const deps = rest.dependencies.filter(dep =>
+          !epochDeliveredIds?.has(dep.id) &&
+          !retainedDeliveredIds.has(dep.id) &&
+          !seenPrimaryOrDepInRound.has(dep.id)
+        );
+        for(const d of deps)seenPrimaryOrDepInRound.add(d.id);
+        cleaned = deps.length === rest.dependencies.length ? rest : { ...rest, dependencies: deps.length ? deps : undefined };
+      }
+      seenPrimaryOrDepInRound.add(cleaned.id);
+      return[cleaned];
+    });
     const suppressed=snapshot.items.filter(i=>i.policy==='RECALL').length-pool.filter(i=>i.policy==='RECALL').length;
     const items=input.recallLimit?selectRecall(pool,input.recallLimit,input.recallTokenBudget??4000,render):pool;
     const next: MemoryRecallSnapshot = { ...snapshot, items,
@@ -104,7 +138,7 @@ export function fitDeduplicatedRecall(input: {
     const actual=new Set(evidence(fitted.messages).map(e=>JSON.stringify(e)));
     const stillRetained=retained.filter(e=>actual.has(JSON.stringify(e)));
     if(stillRetained.length!==retained.length){retained=stillRetained;continue;}
-    return { assembled: fitted, snapshot: { ...next,
+    return { assembled: fitted, skippedSameEpochCount, snapshot: { ...next,
       ...(next.retrieval?{retrieval:{...next.retrieval,estimatedTokens:estimateTokens(fitted.memoryReference??''),injectedCount:deliveredRecallEntries({...next,renderedReference:fitted.memoryReference},{id:input.generationId,createdAt:new Date(snapshot.completedAt),status:'completed'}).length}}:{}),
       truncated:next.truncated||items.some(i=>i.truncated)||pool.filter(i=>i.policy==='RECALL').length>items.filter(i=>i.policy==='RECALL').length,contextTruncated: fitted.memoryContextTruncated,
       ...(fitted.memoryReference !== undefined ? { renderedReference: fitted.memoryReference } : {}),

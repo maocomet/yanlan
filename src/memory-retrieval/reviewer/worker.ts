@@ -28,9 +28,11 @@ export class RecallReviewerWorker{
    AND NOT EXISTS(SELECT 1 FROM memory_reviewer_run_v1 old WHERE old.generation_id=g.id) ORDER BY g.finished_at LIMIT 128 ON CONFLICT DO NOTHING`);
   const lease=ulid(),job=await db.transaction(async tx=>{
    const lock=(await tx.execute<{ok:boolean}>(sql`SELECT pg_try_advisory_xact_lock(20261114,42) ok`)).rows[0];if(!lock?.ok)return;
-   // A physical concurrency bound is not a daily fee quota. Queued work never expires.
-   if(Number((await tx.execute<{n:string}>(sql`SELECT count(*) n FROM memory_reviewer_run_v1 WHERE status='running'`)).rows[0]?.n??0)>=2)return;
-   const row=(await tx.execute<{generation_id:string;agent_id:string;config_version:number}>(sql`SELECT r.generation_id,r.agent_id,r.config_version FROM memory_reviewer_run_v1 r WHERE r.status='queued' AND (${target}='' OR r.generation_id=${target}) ORDER BY CASE WHEN r.execution_mode='active' THEN 0 ELSE 1 END,r.created_at FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;
+   // A physical concurrency bound is not a daily fee quota. Shadow runs serialize to 1 at a time while active retains slot 2.
+   const counts=(await tx.execute<{total:string;shadow:string}>(sql`SELECT count(*) total, count(*) FILTER(WHERE execution_mode='shadow') shadow FROM memory_reviewer_run_v1 WHERE status='running'`)).rows[0];
+   if(Number(counts?.total??0)>=2)return;
+   const shadowRunning=Number(counts?.shadow??0);
+   const row=(await tx.execute<{generation_id:string;agent_id:string;config_version:number}>(sql`SELECT r.generation_id,r.agent_id,r.config_version FROM memory_reviewer_run_v1 r WHERE r.status='queued' AND (${target}='' OR r.generation_id=${target}) AND (r.execution_mode='active' OR ${shadowRunning}=0) ORDER BY CASE WHEN r.execution_mode='active' THEN 0 ELSE 1 END,r.created_at FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;
    await tx.execute(sql`UPDATE memory_reviewer_run_v1 SET status='running',lease_token=${lease},owner_token=${owner},heartbeat_at=now(),lease_until=now()+interval '45 seconds' WHERE generation_id=${row.generation_id}`);return row;
   });if(!job)return;
   const execution=this.execute(job,lease);this.executions.add(execution);try{await execution;}finally{this.executions.delete(execution);}
@@ -44,8 +46,9 @@ export class RecallReviewerWorker{
   }catch(error){
    const databaseCode=(error as {cause?:{code?:unknown}})?.cause?.code;
    const code=error instanceof ReviewerError?error.code:error instanceof ChatRuntimeError?'reviewer_'+error.kind:typeof databaseCode==='string'&&/^[A-Z0-9]{5}$/.test(databaseCode)?'reviewer_database_'+databaseCode:'reviewer_unavailable';
-   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='failed',metrics=metrics||${JSON.stringify({reason:code,context_modified:false,selected_count:0,...(error instanceof ReviewerError?error.diagnostics:{})})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
    await db.execute(sql`UPDATE memory_reviewer_batch_v1 SET status='uncertain',updated_at=now() WHERE generation_id=${job.generation_id} AND status='running'`);
+   const batchSummary=(await db.execute<{completed:number;failed:number;uncertain:number}>(sql`SELECT count(*) FILTER(WHERE status='completed')::int completed, count(*) FILTER(WHERE status='failed')::int failed, count(*) FILTER(WHERE status='uncertain')::int uncertain FROM memory_reviewer_batch_v1 WHERE generation_id=${job.generation_id}`)).rows[0];
+   await db.execute(sql`UPDATE memory_reviewer_run_v1 SET status='failed',metrics=metrics||${JSON.stringify({reason:code,context_modified:false,selected_count:0,batches_completed:batchSummary?.completed??0,batches_failed:batchSummary?.failed??0,batches_uncertain:batchSummary?.uncertain??0,...(error instanceof ReviewerError?error.diagnostics:{})})}::jsonb,updated_at=now(),lease_until=NULL WHERE generation_id=${job.generation_id} AND status='running' AND lease_token=${lease}`);
   }finally{clearInterval(heartbeat);s.unbindController(job.generation_id);}
  }
  /** Active-mode Lifecycle waits outside its create transaction. Other chats and SSE remain free. */

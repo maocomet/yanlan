@@ -9,19 +9,22 @@ export function lexicalEvidence(terms:LexicalTerm[],corpus:number,queryTerms:num
  const focused=terms.filter(t=>t.df<=background);
  const anchored=focused.some(t=>t.title||t.keyword);
  const rare=focused.some(t=>t.df===1);
+ const rareBodyMaxDf=Math.max(2,Math.min(5,Math.floor(n*0.015)));
+ const rareBody=n>=4&&focused.some(t=>t.body&&t.df<=rareBodyMaxDf&&t.df<n/2);
  // Multiple individually common terms can jointly identify a specific subject.
  const expected=n*terms.reduce((p,t)=>p*Math.min(1,t.df/n),1);
  const combined=terms.length>1&&expected<=background;
  // Homogeneous topical libraries have no DF contrast; complete, anchored topic
  // queries are evidence too. This is not a licence for one common nickname.
  const completeTopic=originalMatches===queryTerms&&terms.length>0&&terms.every(t=>t.df===n)&&terms.some(t=>t.title||t.keyword);
- return{eligible:terms.length>0&&(n<=2||anchored||rare||focused.length>1||focused.length===1&&queryTerms===1||combined||completeTopic),matched:terms.length,focused:focused.length,expected_matches:expected};
+ return{eligible:terms.length>0&&(n<=2||anchored||rare||rareBody||focused.length>1||focused.length===1&&queryTerms===1||combined||completeTopic),matched:terms.length,focused:focused.length,expected_matches:expected};
 }
-export function qualifiesForReview(input:{current:ReturnType<typeof lexicalEvidence>;auxiliary:ReturnType<typeof lexicalEvidence>;currentVector:boolean;auxiliaryVector:boolean;explicitEntity:boolean;auxiliaryAllowed:boolean;noCue:boolean}){
+export function qualifiesForReview(input:{current:ReturnType<typeof lexicalEvidence>;auxiliary:ReturnType<typeof lexicalEvidence>;currentVector:boolean;calibratedVector?:boolean;auxiliaryVector:boolean;explicitEntity:boolean;auxiliaryAllowed:boolean;noCue:boolean}){
  if(input.noCue)return{eligible:false,reason:'no_retrieval_cue'};
  if(input.currentVector)return{eligible:true,reason:input.current.matched?'dual_route':'current_vector'};
  if(input.explicitEntity)return{eligible:true,reason:'explicit_entity'};
  if(input.current.eligible)return{eligible:true,reason:'current_lexical_evidence'};
+ if(input.calibratedVector)return{eligible:true,reason:input.current.matched?'dual_route':'calibrated_vector'};
  if(input.auxiliaryAllowed&&(input.auxiliaryVector||input.auxiliary.eligible))return{eligible:true,reason:'resolved_reference'};
  return{eligible:false,reason:'weak_lexical_overlap'};
 }

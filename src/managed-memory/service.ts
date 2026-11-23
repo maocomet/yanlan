@@ -5,7 +5,10 @@ import { sql } from "drizzle-orm";
 import type { DbClient } from "../db/db.js";
 import { AppError } from "../errors/AppError.js";
 import { ulid } from "../types/ulid.js";
+import { MAX_RECALL_UNITS } from "../context/recall-epoch-ledger.js";
+import { cutoffIso, resolveCutoffRecord } from "../memory-retrieval/cutoff.js";
 import type {
+  FrozenMemoryDependency,
   MemoryRecallRequest,
   MemoryRecallSnapshot,
 } from "../memory-recall/types.js";
@@ -559,7 +562,7 @@ export class ManagedMemoryService {
       completedAt: now,
       status: "disabled",
       budget: {
-        topK: 5,
+        topK: MAX_RECALL_UNITS,
         maxItemChars: 4000,
         maxTotalChars: 12000,
         maxEstimatedTokens: 3000,
@@ -572,16 +575,43 @@ export class ManagedMemoryService {
     };
     if (config.memory !== "managed") return snapshot;
     if(req.includeAlways!==false)await this.ensureFixed(req.agentId);
+    const asOfIso = cutoffIso(req.cutoff);
+    const recallCutoff = req.cutoff ? { ...req.cutoff, allowHistoricalReconstruction: req.cutoff.allowHistoricalReconstruction ?? true } : undefined;
     const recallRows = await this.db.execute(v2?sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND (id IN (SELECT id FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND read_policy='RECALL' AND (position(lower(id) in lower(${q}))>0 OR (title<>'' AND position(lower(title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY id LIMIT 20) OR id IN (SELECT jsonb_array_elements_text(${JSON.stringify(v2.vectorIds.slice(0,20))}::jsonb))))) ORDER BY id`:sql`SELECT * FROM managed_memory WHERE agent_id=${req.agentId} AND deleted_at IS NULL AND lifecycle_state='active' AND ((${req.includeAlways!==false} AND (read_policy='ALWAYS' OR (section='INTIMACY' AND keywords @> '["__yanlan_intimacy_preferences"]'::jsonb))) OR (read_policy='RECALL' AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(keywords) k WHERE position(lower(k) in lower(${q}))>0))) ORDER BY id`,
     );
-    const memories = recallRows.rows as unknown as MemoryRecord[];
+    const rawMemories = recallRows.rows as unknown as MemoryRecord[];
     const appendRows = await this.db.execute(
-      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(memories.map(m=>m.id))}::jsonb)) AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} ORDER BY a.created_at,a.id`,
+      sql`SELECT a.memory_id,a.content,a.created_at FROM memory_append_v03 a JOIN managed_memory m ON m.id=a.memory_id WHERE m.agent_id=${req.agentId} AND m.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(rawMemories.map(m=>m.id))}::jsonb)) AND m.deleted_at IS NULL AND a.append_epoch=m.append_epoch AND ${legacyAppendLive} ORDER BY a.created_at,a.id`,
     );
-    for (const memory of memories) {
+    const memories: MemoryRecord[] = [];
+    for (const memory of rawMemories) {
       if(isImportantMemory(memory))memory.read_policy="ALWAYS";
-      const suffix = appendRows.rows
-        .filter((a) => a.memory_id === memory.id)
+      const allAppends = appendRows.rows.filter((a) => a.memory_id === memory.id);
+      if (memory.read_policy === 'RECALL' && recallCutoff) {
+        const hasPostAppend = asOfIso !== null && allAppends.some((a) => new Date(String(a.created_at)).getTime() > Date.parse(asOfIso));
+        const res = await resolveCutoffRecord(this.db, req.agentId, 'managed_memory', memory.id, {
+          createdAt: memory.created_at,
+          updatedAt: memory.updated_at,
+          hasPostCutoffAppend: hasPostAppend,
+        }, recallCutoff);
+        if (res.status === 'skip') continue;
+        if (res.status === 'reconstructed' && res.managed) {
+          memory.title = res.managed.title;
+          memory.content = res.managed.content;
+          memory.keywords = res.managed.keywords;
+          memory.version = res.managed.version;
+          memory.append_epoch = res.managed.append_epoch;
+          memory.section = res.managed.section;
+          const suffix = res.managed.appends
+            .map((a) => "\n[追加 " + new Date(a.created_at).toISOString() + "] " + String(a.content))
+            .join("");
+          if (suffix) memory.content += suffix;
+          memories.push(memory);
+          continue;
+        }
+      }
+      const suffix = allAppends
+        .filter((a) => asOfIso === null || memory.read_policy === 'ALWAYS' || new Date(String(a.created_at)).getTime() <= Date.parse(asOfIso))
         .map(
           (a) =>
             "\n[追加 " +
@@ -591,8 +621,9 @@ export class ManagedMemoryService {
         )
         .join("");
       if (suffix) memory.content += suffix;
+      memories.push(memory);
     }
-    const candidates: Array<RecallPromptEntry & { policy?: string }> = memories
+    const candidates: Array<RecallPromptEntry & { policy?: string; dependencies?: FrozenMemoryDependency[] }> = memories
       .filter((m) => m.read_policy === "ALWAYS" && m.content)
       .map(m=>({...m,policy:"ALWAYS",memoryVersion:m.version}))
       .sort(
@@ -601,14 +632,26 @@ export class ManagedMemoryService {
           a.id.localeCompare(b.id),
       );
     let count = 0;
-    let recallBudget = v2?Number.MAX_SAFE_INTEGER:4000;
+    let recallBudget = v2 || req.poolForDedup ? Number.MAX_SAFE_INTEGER : 4000;
     const needle = q.toLowerCase();
-    const people = (
+    const rawPeople = (
       await this.db.execute(
-        v2?sql`SELECT p.id,p.data,p.version FROM social_person_v03 p WHERE p.agent_id=${req.agentId} AND p.deleted_at IS NULL AND (position(lower(p.id) in lower(${q}))>0 OR (coalesce(p.data->>'name','')<>'' AND position(lower(p.data->>'name') in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.data->'aliases')='array' THEN p.data->'aliases' ELSE '[]'::jsonb END) alias WHERE alias<>'' AND position(lower(alias) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM social_event_v03 e WHERE e.person_id=p.id AND e.agent_id=p.agent_id AND e.deleted_at IS NULL AND (position(lower(e.id) in lower(${q}))>0 OR (e.title<>'' AND position(lower(e.title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(e.keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)))) ORDER BY p.id LIMIT 20`:sql`SELECT id,data,version FROM social_person_v03 WHERE agent_id=${req.agentId} AND deleted_at IS NULL ORDER BY id`,
+        v2?sql`SELECT p.id,p.data,p.version,p.created_at,p.updated_at FROM social_person_v03 p WHERE p.agent_id=${req.agentId} AND p.deleted_at IS NULL AND (position(lower(p.id) in lower(${q}))>0 OR (coalesce(p.data->>'name','')<>'' AND position(lower(p.data->>'name') in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.data->'aliases')='array' THEN p.data->'aliases' ELSE '[]'::jsonb END) alias WHERE alias<>'' AND position(lower(alias) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM social_event_v03 e WHERE e.person_id=p.id AND e.agent_id=p.agent_id AND e.deleted_at IS NULL AND (position(lower(e.id) in lower(${q}))>0 OR (e.title<>'' AND position(lower(e.title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(e.keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)))) ORDER BY p.id LIMIT 20`:sql`SELECT id,data,version,created_at,updated_at FROM social_person_v03 WHERE agent_id=${req.agentId} AND deleted_at IS NULL ORDER BY id`,
       )
-    ).rows as Array<{ id: string; data: Record<string, unknown>;version:number }>;
-    const events = (
+    ).rows as Array<{ id: string; data: Record<string, unknown>; version: number; created_at: Date | string; updated_at: Date | string }>;
+    const people: Array<{ id: string; data: Record<string, unknown>; version: number }> = [];
+    for (const p of rawPeople) {
+      if (recallCutoff) {
+        const res = await resolveCutoffRecord(this.db, req.agentId, 'social_person', p.id, { createdAt: p.created_at, updatedAt: p.updated_at }, recallCutoff);
+        if (res.status === 'skip') continue;
+        if (res.status === 'reconstructed' && res.person) {
+          people.push({ id: p.id, data: res.person.data, version: res.person.version });
+          continue;
+        }
+      }
+      if ((p.data.read_policy ?? 'RECALL') === 'RECALL') people.push(p);
+    }
+    const rawEvents = (
       await this.db.execute(
         v2?sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND (position(lower(e.id) in lower(${q}))>0 OR (e.title<>'' AND position(lower(e.title) in lower(${q}))>0) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(e.keywords) k WHERE k<>'' AND position(lower(k) in lower(${q}))>0)) ORDER BY e.id LIMIT 20`:sql`SELECT e.* FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id WHERE e.agent_id=${req.agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY e.id`,
       )
@@ -618,10 +661,27 @@ export class ManagedMemoryService {
       title: string;
       content: string;
       keywords: string[];
-    occurred_at?: string | number | null;
-    version?:number;
+      occurred_at?: string | number | null;
+      version?: number;
+      created_at: Date | string;
+      updated_at: Date | string;
     }>;
-    const recalled: RecallPromptEntry[] = [];
+    const validPersonIds = new Set(people.map((p) => p.id));
+    const events: typeof rawEvents = [];
+    for (const e of rawEvents) {
+      if (!validPersonIds.has(e.person_id)) continue;
+      if (recallCutoff) {
+        const res = await resolveCutoffRecord(this.db, req.agentId, 'social_event', e.id, { createdAt: e.created_at, updatedAt: e.updated_at }, recallCutoff);
+        if (res.status === 'skip') continue;
+        if (res.status === 'reconstructed' && res.event) {
+          if (!validPersonIds.has(res.event.person_id)) continue;
+          events.push({ ...e, ...res.event });
+          continue;
+        }
+      }
+      events.push(e);
+    }
+    const recalled: Array<RecallPromptEntry & { dependencies?: FrozenMemoryDependency[] }> = [];
     for (const p of people) {
       const hits = events.filter(
         (e) =>
@@ -639,13 +699,46 @@ export class ManagedMemoryService {
         )
       )
         continue;
-      recalled.push({
-        id: p.id,title:String(p.data.name),section:"SOCIAL_PERSON",...(v2?{memoryVersion:p.version}:{}),
-        personId: p.id,matchedKeyword: String(names.find(n=>typeof n==='string'&&needle.includes(n.toLowerCase()))??hits[0]?.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?p.id:'' )),
-        content: ['人物：'+p.data.name,Array.isArray(p.data.aliases)&&p.data.aliases.length?'别名：'+p.data.aliases.join('、'):'',...Object.entries({first_impression:'第一印象',opinion:'对人物的看法',met_how:'认识方式',contact:'联系方式'}).flatMap(([key,label])=>p.data[key]?[label+'：'+p.data[key]]:[])].filter(Boolean).join('\n').slice(0,hits.length?1500:4000),
-      });
-      for (const e of hits)
-        recalled.push({ id: e.id,title:e.title,section:"SOCIAL_EVENT",...(v2?{memoryVersion:e.version}:{}),personId:p.id,eventId:e.id,matchedKeyword:e.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?e.title:undefined), content: "人物事件："+e.title + "\n" + (e.occurred_at!=null?"发生时间（Unix毫秒）："+e.occurred_at+"\n":"") + e.content });
+      const fullPersonContent = ['人物：'+p.data.name,Array.isArray(p.data.aliases)&&p.data.aliases.length?'别名：'+p.data.aliases.join('、'):'',...Object.entries({first_impression:'第一印象',opinion:'对人物的看法',met_how:'认识方式',contact:'联系方式'}).flatMap(([key,label])=>p.data[key]?[label+'：'+p.data[key]]:[])].filter(Boolean).join('\n');
+      const personContent = fullPersonContent.slice(0,hits.length?1500:4000);
+      if (hits.length > 0) {
+        const aliasList = Array.isArray(p.data.aliases) ? p.data.aliases.map(String) : [];
+        const personKeywords = [String(p.data.name ?? ''), ...aliasList];
+        const personDep: FrozenMemoryDependency = {
+          id: p.id,
+          kind: 'social_person',
+          title: String(p.data.name),
+          section: 'SOCIAL_PERSON',
+          memoryVersion: p.version ?? 1,
+          projectionHash: hash([String(p.data.name ?? ''), personKeywords.join('、'), fullPersonContent].join('\n')),
+          content: personContent,
+          contentHash: hash(personContent),
+        };
+        for (let idx = 0; idx < hits.length; idx++) {
+          const e = hits[idx]!;
+          recalled.push({
+            id: e.id,
+            title: e.title,
+            section: "SOCIAL_EVENT",
+            ...(v2 ? { memoryVersion: e.version } : {}),
+            personId: p.id,
+            eventId: e.id,
+            matchedKeyword: e.keywords.find(k => needle.includes(k.toLowerCase())) ?? (v2 ? e.title : undefined),
+            content: "人物事件：" + e.title + "\n" + (e.occurred_at != null ? "发生时间（Unix毫秒）：" + e.occurred_at + "\n" : "") + e.content,
+            ...(idx === 0 ? { dependencies: [personDep] } : {}),
+          });
+        }
+      } else {
+        recalled.push({
+          id: p.id,
+          title: String(p.data.name),
+          section: "SOCIAL_PERSON",
+          ...(v2 ? { memoryVersion: p.version } : {}),
+          personId: p.id,
+          matchedKeyword: String(names.find(n => typeof n === 'string' && needle.includes(n.toLowerCase())) ?? (v2 ? p.id : '')),
+          content: personContent,
+        });
+      }
     }
     for (const m of memories
       .filter((m) => m.read_policy === "RECALL")
@@ -654,30 +747,36 @@ export class ManagedMemoryService {
         recalled.push({ id: m.id,title:m.title,section:m.section,memoryVersion:m.version,matchedKeyword:m.keywords.find(k=>needle.includes(k.toLowerCase()))??(v2?(needle.includes(m.id.toLowerCase())?m.id:!!m.title&&needle.includes(m.title.toLowerCase())?m.title:undefined):undefined), content: m.content });
     const lexical=v2?recalled.filter(i=>i.matchedKeyword).sort((a,b)=>Number(!needle.includes(a.id.toLowerCase()))-Number(!needle.includes(b.id.toLowerCase()))||a.id.localeCompare(b.id)).slice(0,20):recalled;
     const pool=v2?[...lexical,...recalled.filter(i=>v2.vectorIds.includes(i.id)&&!lexical.some(l=>l.id===i.id))]:recalled;
+    const unitLimit = v2 || req.poolForDedup ? 40 : MAX_RECALL_UNITS;
     for (const item of pool) {
-      if (count >= (v2?40:5) || recallBudget <= 0) {
+      if (count >= unitLimit || recallBudget <= 0) {
         snapshot.truncated = true;
         break;
       }
-      const content = item.content.slice(0, recallBudget);
-      recallBudget -= content.length;
+      const maxSlice = req.poolForDedup && !v2 ? Math.min(4000, recallBudget) : recallBudget;
+      const content = item.content.slice(0, maxSlice);
+      if (!req.poolForDedup) recallBudget -= content.length;
       count++;
       candidates.push({ ...item, content, policy: "RECALL" });
     }
     const alwaysPromptItems: RecallPromptEntry[]=[];const recallPromptItems: RecallPromptEntry[]=[];
     let budget = 12000;
     for (const item of candidates) {
-      const content = (req.fullAlways&&item.policy==='ALWAYS'||v2&&item.policy==='RECALL')?item.content:item.content.slice(0, Math.min(4000, budget));
+      const content =
+        (req.fullAlways&&item.policy==='ALWAYS'||v2&&item.policy==='RECALL')
+          ? item.content
+          : item.content.slice(0, req.poolForDedup && item.policy === 'RECALL' ? 4000 : Math.min(4000, budget));
       if (!content) {
         snapshot.truncated = true;
         continue;
       }
       const truncated = content.length < item.content.length;
-      if(item.policy!=='ALWAYS'||!req.fullAlways)budget -= content.length;
+      if((item.policy!=='ALWAYS'||!req.fullAlways) && !(req.poolForDedup && item.policy === 'RECALL'))budget -= content.length;
       snapshot.truncated ||= truncated;
       (item.policy==='RECALL'?recallPromptItems:alwaysPromptItems).push({...item,content});
       snapshot.items.push({
         id: item.id,policy:item.policy==='RECALL'?'RECALL':'ALWAYS',title:item.title,section:item.section,matchedKeyword:item.matchedKeyword,personId:item.personId,eventId:item.eventId,memoryVersion:item.memoryVersion,
+        ...(item.dependencies?.length ? { dependencies: item.dependencies } : {}),
         content,
         contentHash: hash(content),
         truncated,

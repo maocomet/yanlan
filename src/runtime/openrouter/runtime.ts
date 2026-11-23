@@ -399,14 +399,14 @@ export class OpenRouterRuntime implements ChatRuntime {
         // 本地超时 / 连接中断 / 已中止：无法判定请求是否被上游接受 → 不盲重试，直接抛
         throw err;
       }
-      if (res.ok || !shouldRetryHttpStatus(res.status) || attempt >= this.retry.maxRetries) {
+      if (res.ok || !shouldRetryHttpStatus(res.status, this.retry) || attempt >= this.retry.maxRetries) {
         return res;
       }
       // 显式 429 / 5xx 且未达上限 → 退避重试（请求未被接受，不会重复扣费；幂等语义见 retry.ts）
       // Review C：429 含 Retry-After → 优先遵守（封顶 maxRetryAfterMs）；否则 exponential backoff。
       attempt += 1;
       const delay = this.retryDelayFor(res, attempt);
-      await sleep(delay);
+      await sleep(delay, controller.signal);
       if (controller.signal.aborted) {
         const e = new Error('aborted during retry backoff');
         e.name = 'AbortError';

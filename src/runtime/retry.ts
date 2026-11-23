@@ -32,6 +32,8 @@ export interface RetryPolicy {
   maxDelayMs: number;
   /** 429 Retry-After 的最大等待上限（ms），缺省 30s（防无限等待）。 */
   maxRetryAfterMs?: number;
+  /** 可选白名单：若指定，仅对 listed HTTP status 重试（如仅 429）。 */
+  retryStatuses?: number[];
 }
 
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
@@ -42,7 +44,8 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
 };
 
 /** 是否可重试的上游状态（显式 429 / 5xx：请求未被接受，重试不会重复扣费）。 */
-export function shouldRetryHttpStatus(status: number): boolean {
+export function shouldRetryHttpStatus(status: number, policy?: RetryPolicy): boolean {
+  if (policy?.retryStatuses) return policy.retryStatuses.includes(status);
   return status === 429 || status >= 500;
 }
 
@@ -78,8 +81,17 @@ export function retryAfterDelayMs(
   return Math.min(seconds * 1000, maxRetryAfterMs);
 }
 
-export function sleep(ms: number): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }

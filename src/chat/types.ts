@@ -40,6 +40,8 @@ export interface RuntimeSnapshot {
     content: string;
   }>;
   call_event_prefix?: string;
+  call_tone_suffix?: string;
+  context_budget_notice?: string;
   readingSummaryIds?:string[];
   reading?:{taskId:string;workId:string;kind:string;eventSeq?:number;sharedConversation?:boolean};
   wakeup?:import('../wakeup/trigger.js').WakeupTrigger;

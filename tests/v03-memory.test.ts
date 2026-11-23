@@ -310,7 +310,9 @@ async function write(agentId:string,action:string,raw:Record<string,unknown>) {
         keywords: ["灯塔"],
       });
       const r = await recall(a, "灯塔");
-      expect(r.items.map((x) => x.content).join(" ")).toContain("虚构人物");
+      expect(r.items.filter((x) => x.policy === "RECALL")).toHaveLength(1);
+      expect(r.items[0]?.dependencies?.[0]?.content).toContain("虚构人物");
+      expect(r.promptSections?.recall).toContain("虚构人物");
       expect(r.items.map((x) => x.content).join(" ")).toContain(
         "fictional event content",
       );
