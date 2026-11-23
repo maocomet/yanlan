@@ -127,6 +127,7 @@ const backend = http.createServer(async (req, res) => {
     path,
     method: req.method,
     key: req.headers["idempotency-key"],
+    lastEventId: req.headers["last-event-id"],
   });
   if (/^\/agents\/[^/]+\/rotation$/.test(path)) {
     const agentId=path.split('/')[2];data.autoRotation??={};const config=data.autoRotation[agentId]??{auto_enabled:false,binding_revision:1,conversation_id:null,skill_id:null};
@@ -672,6 +673,7 @@ const backend = http.createServer(async (req, res) => {
         },
         (g.userContent === "edit-while-running-fixture"
           ? 10000
+          : g.userContent === "slow-handshake-fixture" ? 5000
           : slow
             ? 1000
             : 200) *
@@ -700,13 +702,16 @@ const backend = http.createServer(async (req, res) => {
       return answer(res,200,{generation_id:g.id,status:g.status,events:events.map(e=>({seq:e.seq,type:e.type,payload:e.payload})),last_seq:events.at(-1)?.seq || after,has_more:all.length>limit});
     }
     if (m[2] === "/stream") {
+      if (g.userContent === "stalled-handshake-fixture") return;
+      if (g.userContent === "slow-handshake-fixture" && !req.headers["last-event-id"])
+        await new Promise(resolve => setTimeout(resolve, 4500));
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
       });
       let after = Number(req.headers["last-event-id"] || 0);
       const send = (e) => {
-        if (e.seq <= after) return;
+        if (res.writableEnded || res.destroyed || e.seq <= after) return;
         after = e.seq;
         const bytes = Buffer.from(
           `id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e.payload)}\n\n`,
@@ -714,8 +719,8 @@ const backend = http.createServer(async (req, res) => {
         res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
         res.write(bytes.subarray(Math.floor(bytes.length / 2)));
         if (
-          g.userContent === "paper-ui-long-stream" &&
-          e.type === "reasoning.delta" &&
+          ((g.userContent === "paper-ui-long-stream" && e.type === "reasoning.delta") ||
+           (g.userContent === "slow-handshake-fixture" && e.type === "text.delta")) &&
           !g.droppedOnce
         ) {
           g.droppedOnce = true;
@@ -861,6 +866,50 @@ async function checkBrowser() {
     await p.waitForTimeout(250);
     await p.locator(`[data-shortcut=${id}]`).click();
   };
+  if (process.argv.includes('--stream-handshake')) {
+    const history = data.messages.c1;
+    for (let i = 0; i < 160; i++) {
+      history.push({ ...history[0], id:'history-' + i, conversation_seq:history.length + 1 });
+    }
+    let historyPages = 0;
+    await p.route('**/conversations/c1/messages?**', route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.searchParams.has('cursor'), false, 'streaming must not request older pages');
+      const limit = Number(url.searchParams.get('limit') || 50);
+      if (limit > 1) historyPages++;
+      return route.fulfill({json:{messages:history.slice(-limit).reverse(), next_cursor:'fictional-older-page'}});
+    });
+    await p.reload();
+    await p.locator('#yl-splash').waitFor({state:'detached'});
+    await p.locator('.load-older-trigger').waitFor();
+    const pagesBeforeSend = historyPages;
+    const start = data.calls.length;
+    const composer = p.getByLabel('消息', {exact:true});
+    await composer.fill('slow-handshake-fixture');
+    await click('send');
+    const reply = p.locator('.message.assistant .message-text').last();
+    await p.waitForFunction(() => document.querySelector('.message.assistant:last-of-type .message-text')?.textContent.trim() === '这是');
+    const calls = data.calls.slice(start);
+    const stream = calls.find(c => c.path.endsWith('/stream'));
+    check('slow handshake paints a partial reply before completion', !!stream &&
+      [...data.generations.values()].at(-1).status === 'running');
+    check('no snapshot, history fetch or polling delays first text', historyPages === pagesBeforeSend &&
+      !calls.slice(0, calls.indexOf(stream)).some(c => /\/generations\/[^/]+$/.test(c.path)) &&
+      !calls.some(c => c.method === 'GET' && /\/(messages|events)$/.test(c.path)));
+    await p.waitForFunction(() => document.querySelector('.message.assistant:last-of-type .message-text')?.textContent.trim() === '这是真实协议');
+    check('interrupted stream resumes at its last received sequence',
+      data.calls.some(c => c.path === stream.path && Number(c.lastEventId) > 0));
+    await p.locator('.composer [data-action=more]').waitFor();
+    check('replayed and live text arrive once', (await reply.innerText()).trim() === '这是真实协议的模拟回复');
+    await composer.fill('stalled-handshake-fixture');
+    await click('send');
+    await p.locator('.composer [data-action=more]').waitFor({timeout:35000});
+    check('a silent stream recovers the same reply through event polling',
+      data.calls.some(c => c.path.endsWith('/events')) && data.generations.size === 2 &&
+      (await reply.innerText()).trim() === '这是真实协议的模拟回复');
+    check('no browser errors', errors.length === 0);
+    return;
+  }
   if (process.argv.includes('--send-confirmation')) {
     for (const runtime of ['external', 'openai-compatible']) {
       data.runtime.a1.runtime_type = runtime;

@@ -2227,12 +2227,15 @@
         return;
       }
       for (let tries = 0; tries < 4 && flows.get(f.cid) === f; tries++) {
-        if (await finish(f)) return;
+        // The stream replays persisted events, including a terminal event.
+        // A snapshot first delays the handshake by a full network round trip.
         f.controller = new AbortController();
         let received = false, lastReceived = Date.now();
         diag?.event(tries ? "sse.recovering" : "sse.connecting", { category: "sse", generationId: f.id, seq: f.lastSeq, retry: tries });
         const watchdog = setInterval(() => {
-          if (Date.now() - lastReceived > (received ? 20000 : 3500)) {
+          // The server heartbeat is 15 seconds. Allow a heartbeat interval
+          // plus transit time for the first frame as well as subsequent ones.
+          if (Date.now() - lastReceived > 20000) {
             diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
             f.polling = true;
             f.controller?.abort();
@@ -2253,6 +2256,7 @@
             throw new Error("登录已失效");
           }
           if (!r.ok) { diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, status: r.status, seq: f.lastSeq });throw new Error("回复流暂时不可用"); }
+          lastReceived = Date.now();
           const reader = r.body.getReader(),
             decoder = new TextDecoder();
           let buffer = "";
