@@ -71,16 +71,18 @@ export class HistoryBuilder {
       const recall=(g.runtimeSnapshot as RuntimeSnapshot).memory_recall;
       const reference=recall?.renderedReference;
       const recallReferences=deliveredRecallEntries(recall,g);
+      const frozenMessages=new Map(((g.runtimeSnapshot as RuntimeSnapshot).context_messages??[]).map(m=>[m.messageId,m]));
       const messages:import('./types.js').HistoryMessage[] = links
         .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
+          const frozenMsg = frozenMessages.get(l.messageId);
           const contentWithCallPrefix =
             l.isTrigger && l.messageId === firstTrigger && callPrefix
               ? `${callPrefix}\n\n${l.contentSnapshot}`
               : l.contentSnapshot;
           const base={
-            sourceContent:l.contentSnapshot,
+            sourceContent:frozenMsg?.sourceContent??l.contentSnapshot,
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
             content: contentWithCallPrefix,

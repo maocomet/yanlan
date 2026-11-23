@@ -67,7 +67,7 @@ it('matches the existing BM25 rank formula for weighted fields without changing 
 it('global model choice and a shadow toggle suffice; every candidate beyond twelve is reviewed',async()=>{
  await seed(50);await enable();const {g}=await generation();await w.tick();
  const run=(await t.pool.query('SELECT * FROM memory_reviewer_run_v1 WHERE generation_id=$1',[g.id])).rows[0];
- expect(run.status,JSON.stringify(run.metrics)).toBe('completed');expect(run.metrics).toMatchObject({candidate_count:50,sent_count:50,selected_count:50});expect(new Set(seen).size).toBe(50);expect(calls).toBeGreaterThan(1);await w.tick();expect(seen).toHaveLength(50);
+ expect(run.status,JSON.stringify(run.metrics)).toBe('completed');expect(run.metrics).toMatchObject({candidate_count:50,sent_count:50,reviewer_selected_count:50,selected_count:4,effective_recall_units:4});expect(new Set(seen).size).toBe(50);expect(calls).toBeGreaterThan(1);await w.tick();expect(seen).toHaveLength(50);
 });
 it('new messages and unrelated edits do not change the frozen source',async()=>{await seed(1);const {g}=await generation(),first=await scope(g.id);await generation('另一个新话题');await t.pool.query('UPDATE conversation SET last_message_at=now() WHERE id=$1',[cid]);const second=await scope(g.id);expect(second.sourceKey).toBe(first.sourceKey);});
 it('deleted triggers and cross-agent sources are refused',async()=>{const {g,m}=await generation();await expect(shadowSource(t.db,g.id,'foreign')).rejects.toThrow();await t.pool.query('UPDATE message SET deleted_at=now() WHERE id=$1',[m.id]);await expect(scope(g.id)).rejects.toThrow();});
@@ -75,7 +75,7 @@ it('social events use the exact person dependency and cannot expose a deleted/pr
  await enable();await t.pool.query(`INSERT INTO social_person_v03(id,agent_id,owner,data) VALUES('fictional-person',$1,'USER','{"name":"虚构小安"}')`,[a]);
  await t.pool.query(`INSERT INTO social_event_v03(id,agent_id,person_id,title,content,keywords) VALUES('fictional-event',$1,'fictional-person','虚构草莓蛋糕','一起烘焙虚构草莓蛋糕','["草莓蛋糕"]')`,[a]);
  const {g}=await generation();await w.tick();const run=(await t.pool.query('SELECT * FROM memory_reviewer_run_v1 WHERE generation_id=$1',[g.id])).rows[0];
- expect(run.status,JSON.stringify(run.metrics)).toBe('completed');expect(run.private_evidence.selected_ids).toContain('fictional-person');expect(run.private_evidence.selected_ids).toContain('fictional-event');
+ expect(run.status,JSON.stringify(run.metrics)).toBe('completed');expect(run.private_evidence.selected_ids).toEqual(['fictional-event']);expect(run.private_evidence.candidates.find((c:{id:string})=>c.id==='fictional-event')?.dependencies).toEqual(['fictional-person']);expect(run.metrics).toMatchObject({effective_recall_units:1,included_dependencies:1});
  await t.pool.query('UPDATE social_person_v03 SET deleted_at=now() WHERE id=$1',['fictional-person']);expect(await recallCandidate(t.db,a,'fictional-event')).toBeNull();expect(await recallCandidate(t.db,a,'fictional-person')).toBeNull();
 });
 it('migrations expose new derived tables and preserve canonical data on code rollback',async()=>{await seed(1);const before=(await t.pool.query('SELECT content FROM managed_memory WHERE agent_id=$1',[a])).rows;for(const table of ['memory_reviewer_batch_v1','memory_reviewer_candidate_v1','memory_recall_embedding_v3'])await t.db.execute(sql.raw('SELECT 1 FROM '+table+' LIMIT 1'));expect((await t.pool.query('SELECT content FROM managed_memory WHERE agent_id=$1',[a])).rows).toEqual(before);});

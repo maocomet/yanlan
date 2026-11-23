@@ -330,6 +330,13 @@
       "when": 1795348800000,
       "tag": "0046_voice_call_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1795435200000,
+      "tag": "0047_recall_epoch_ledger_v1",
+      "breakpoints": true
     }
   ]
 }

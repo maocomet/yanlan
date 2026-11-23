@@ -8,6 +8,7 @@ import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
 import{nativeRecallEntries}from'../context/native-recall.js';
 import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
+import{deliveredEpochRecallIds,MAX_RECALL_UNITS}from'../context/recall-epoch-ledger.js';
 import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
 import{currentEpoch,assertCurrentEpoch}from'../rotation/epoch.js';
 import{resolveContextBudget,resolveMaintenanceBudget,maintenanceToolGrowthReserve}from'../context/budget.js';
@@ -463,7 +464,7 @@ export class GenerationCreateService {
 
     const initialized=(epoch?epoch.memory_initialization:(await new ConversationRepository(client).findById(input.conversationId))?.memoryInitialization) as {generationId:string;prompt:string;items:import('../memory-recall/types.js').FrozenMemoryItem[];legacy?:boolean}|null;
     // Formal ALWAYS is live between normal generations; immutable generation snapshots are never rewritten.
-    const recallRequest={generationId,includeAlways:true,fullAlways:true,
+    const recallRequest={generationId,poolForDedup:true,includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
     let memoryRecall=this.deps.hybridRecall
@@ -516,10 +517,19 @@ export class GenerationCreateService {
     if(memoryRecall){
       const nativeContinuation=ccPlan&&ccPlan.mode!=='new';
       const nativeSession=nativeContinuation?ccPlan?.requestedSessionId:undefined;
-      const nativeReferences=nativeSession&&memoryRecall.items.some(i=>i.policy==='RECALL')
+      const hasRecallItems=memoryRecall.items.some(i=>i.policy==='RECALL');
+      const nativeReferences=nativeSession&&hasRecallItems
         ?await nativeRecallEntries(client,nativeSession,{agentId:conv.agentId,conversationId:ccPlan?.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId}):[];
+      const epochDeliveredIds=hasRecallItems
+        ?await deliveredEpochRecallIds(client,{agentId:conv.agentId,conversationId:input.conversationId,epochId:epoch?.id??null,ccSessionId:ccPlan?.mode==='resume'?ccPlan.requestedSessionId:undefined})
+        :new Set<string>();
+      if(hasRecallItems&&ccPlan?.mode==='fork'&&ccBinding?.forkedFromConversationId){
+        const parentConv=await new ConversationRepository(client).findById(ccBinding.forkedFromConversationId);
+        const forkedIds=await deliveredEpochRecallIds(client,{agentId:conv.agentId,conversationId:ccBinding.forkedFromConversationId,epochId:parentConv?.currentEpochId??null,ccSessionId:ccPlan.requestedSessionId});
+        for(const fid of forkedIds)epochDeliveredIds.add(fid);
+      }
       const base=assembled;
-      const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,nativeReferences,
+      const fitted=fitDeduplicatedRecall({snapshot:memoryRecall,generationId,nativeReferences,epochDeliveredIds,recallLimit:MAX_RECALL_UNITS,recallTokenBudget:4000,
         // Resume/fork does not replay server history. Suppress only from independently verified native evidence.
         ...(nativeContinuation?{eligible:()=>false}:{}),
         fit:reference=>this.deps.assembler.includeMemoryReference(base,reference,contextBudget.inputTokens)});
@@ -577,13 +587,15 @@ export class GenerationCreateService {
     const firstTrigger=assembled.messages.find(m=>m.isTrigger)?.messageId;
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
     const callToneStr=input.call?.tone?[input.call.tone.emotion,input.call.tone.hint].filter(Boolean).join(' · '):'';
+    const callToneSuffix=callToneStr?`\n[可选语气推断，不代表事实或诊断] ${callToneStr}`:'';
+    if(callToneSuffix)runtimeSnapshot.call_tone_suffix=callToneSuffix;
     runtimeSnapshot.context_messages=assembled.messages.map(m=>{
-      let copy=structuredClone(m);
+      let copy={...structuredClone(m),sourceContent:m.sourceContent??m.content};
       if(copy.messageId===firstTrigger&&runtimeSnapshot.call_event_prefix){
         copy={...copy,content:`${runtimeSnapshot.call_event_prefix}\n\n${copy.content}`};
       }
-      if(copy.messageId===lastTrigger&&callToneStr){
-        copy=withMemoryReference(copy,`\n[可选语气推断，不代表事实或诊断] ${callToneStr}`);
+      if(copy.messageId===lastTrigger&&callToneSuffix){
+        copy=withMemoryReference(copy,callToneSuffix);
       }
       if(copy.messageId===lastTrigger&&memoryRecall?.renderedReference){
         copy=withMemoryReference(copy,memoryRecall.renderedReference);
@@ -592,6 +604,7 @@ export class GenerationCreateService {
     });
     if(assembled.truncatedCount||assembled.contextMetadata?.compressedAttachments||memoryRecall?.contextTruncated){
       const note='\n[Context budget notice: '+JSON.stringify({omitted_history_messages:assembled.truncatedCount,attachment_references:assembled.contextMetadata?.compressedAttachments??0,recall_truncated:memoryRecall?.contextTruncated??false,archive_read_tools:toolDeclarations.filter(t=>['read_history_result','read_attachment'].includes(t.name)).map(t=>t.name)})+'. Omitted content is not present in this request; references are historical, not live results.]';
+      runtimeSnapshot.context_budget_notice=note;
       runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
     }
     if(ccPlan?.requestedSessionId)runtimeSnapshot.readingSummaryIds=await this.deps.tx.tx(client=>pendingReadingSummaries(client,input.conversationId,runtimeSnapshot.context_messages!,ccPlan.requestedSessionId));
@@ -599,7 +612,11 @@ export class GenerationCreateService {
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
     //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
-    const now = new Date();
+    let now = new Date();
+    try {
+      const dbClock=(await client.execute<{now:string}>(sql`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now`)).rows[0]?.now;
+      if(dbClock)now=new Date(dbClock);
+    } catch { /* minimal unit mocks without execute */ }
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
     const attachmentLinkRepoFactory =
       this.deps.attachmentLinkRepoFactory ?? ((client) => new GenerationAttachmentLinkRepository(client));
@@ -609,7 +626,7 @@ export class GenerationCreateService {
         if(!lockedConv || lockedConv.deletedAt!==null)throw new AppError('invalid_state',{message:'conversation unavailable'});
         for(const m of assembled.messages.filter(m=>m.isTrigger&&!m.messageId.startsWith('wakeup:')&&!m.messageId.startsWith('reading-trigger:'))) {
           const current=await new MessageRepository(client).findById(m.messageId);
-          if(!current || current.content!==m.content)throw new AppError('version_conflict',{message:'trigger edited while assembling'});
+          if(!current || current.content!==(m.sourceContent??m.content))throw new AppError('version_conflict',{message:'trigger edited while assembling'});
         }
         const genRepo = new GenerationRepository(client);
         await genRepo.create({
@@ -621,7 +638,6 @@ export class GenerationCreateService {
           systemPromptSnapshot: assembled.systemPrompt,
           status: 'pending',
           parentGenerationId: input.parentGenerationId,
-          createdAt: now,
         });
 
         if (ccPlan !== undefined) {
@@ -669,7 +685,7 @@ export class GenerationCreateService {
             seqInGeneration: seq,
             isTrigger: m.isTrigger ?? false,
             roleSnapshot: m.role,
-            contentSnapshot: m.content,
+            contentSnapshot: m.sourceContent ?? m.content,
           });
         }
 

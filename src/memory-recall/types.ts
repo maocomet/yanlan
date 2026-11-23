@@ -15,6 +15,17 @@ export interface MemoryRecallConfig extends MemoryRecallBudget {
   toolVersion: string;
 }
 
+export interface FrozenMemoryDependency {
+  id: string;
+  kind: 'social_person';
+  title?: string;
+  section: 'SOCIAL_PERSON';
+  memoryVersion: number;
+  projectionHash: string;
+  content: string;
+  contentHash: string;
+}
+
 export interface FrozenMemoryItem {
   policy?: 'ALWAYS'|'RECALL';
   title?: string;
@@ -28,6 +39,8 @@ export interface FrozenMemoryItem {
   appendEpoch?: number;
   /** Backend-only Unicode offsets into this immutable candidate, never whole-memory delivery. */
   fragment?: { sourceHash: string; start: number; end: number };
+  /** Linked person dependency bundled with a social_event so the pair counts as one user-visible unit. */
+  dependencies?: FrozenMemoryDependency[];
   id: string;
   content: string;
   contentHash: string;
@@ -68,6 +81,8 @@ export interface MemoryRecallSnapshot {
 export interface MemoryRecallRequest {
   /** Internal, metadata-only observation; never serialized into memory text. */
   generationId?: string;
+  cutoff?: { asOf: Date | string; excludeGenerationId?: string; allowHistoricalReconstruction?: boolean };
+  poolForDedup?: boolean;
   includeAlways?: boolean;
   fullAlways?: boolean;
   agentId: string;

@@ -1,4 +1,5 @@
 import {prepareActiveRecall} from '../memory-retrieval/reviewer/active.js';
+import { recordEpochRecallDeliveries } from '../context/recall-epoch-ledger.js';
 import { registerRecallCompareRoutes } from '../memory-retrieval/reviewer/compare.js';
 import { RecallReviewerService } from '../memory-retrieval/reviewer/service.js';
 import { RecallReviewerWorker } from '../memory-retrieval/reviewer/worker.js';
@@ -312,7 +313,8 @@ export function createSnapshotRuntimeRegistry(
       opts.resolveExternalTokenByRef,
     );
   });
-  if (opts.resolveOpenRouterApiKey !== undefined) registry.register('openai-compatible', config => createCompatibleRuntime(config as OpenRouterSnapshotInput, opts.resolveOpenRouterApiKey!,(config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{maxRetries:0,baseDelayMs:0,maxDelayMs:0}:undefined));
+  const reviewerRetry = { maxRetries: 2, baseDelayMs: 1000, maxDelayMs: 4000, maxRetryAfterMs: 15_000, retryStatuses: [429] };
+  if (opts.resolveOpenRouterApiKey !== undefined) registry.register('openai-compatible', config => createCompatibleRuntime(config as OpenRouterSnapshotInput, opts.resolveOpenRouterApiKey!,(config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?reviewerRetry:undefined));
   if (opts.resolveOpenRouterApiKey !== undefined) {
     registry.register('openrouter', (config) => {
       const snapshot = config as OpenRouterSnapshotInput | undefined;
@@ -324,7 +326,7 @@ export function createSnapshotRuntimeRegistry(
       return createOpenRouterRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveOpenRouterApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:reviewerRetry,connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -339,7 +341,7 @@ export function createSnapshotRuntimeRegistry(
       return createGlmRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveGlmApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:reviewerRetry,connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -354,7 +356,7 @@ export function createSnapshotRuntimeRegistry(
       return createDeepSeekRuntimeFromSnapshot(snapshot, {
         resolveApiKey: opts.resolveDeepSeekApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
-        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:{maxRetries:0,baseDelayMs:0,maxDelayMs:0},connectTimeoutMs:0}:{}),
+        ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:reviewerRetry,connectTimeoutMs:0}:{}),
       });
     });
   }
@@ -1135,7 +1137,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
           }
         },
-        onCompletedInTransaction:async(db,id)=>{await linkFinalArtifacts(db,id);await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);},
+        onCompletedInTransaction:async(db,id)=>{await linkFinalArtifacts(db,id);await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);await recordEpochRecallDeliveries(db,id);},
         beforePrepare:async(id)=>{await prepareActiveRecall(reviewerWorker,assembler,id);},
         beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{

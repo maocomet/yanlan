@@ -29,6 +29,7 @@ import type { GenerationAbortService } from '../chat/abort.js';
 import type { GenerationCreateService } from '../chat/generation-create.js';
 import type { RuntimeSnapshot } from '../chat/types.js';
 import { currentEpoch } from '../rotation/epoch.js';
+import { recordEpochRecallDeliveries } from '../context/recall-epoch-ledger.js';
 import { measureContext } from '../rotation/auto-trigger.js';
 import type { RotationService } from '../rotation/service.js';
 import {
@@ -897,7 +898,8 @@ export class CallService {
         }
       }
 
-      await genRepo.casTerminal(generationId, 'completed', new Date());
+      const settled = await genRepo.casTerminal(generationId, 'completed', new Date());
+      if (settled) await recordEpochRecallDeliveries(tx, generationId);
     });
 
     // Best-effort abort of the underlying HTTP fetch stream now that DB state is completed

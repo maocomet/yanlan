@@ -526,7 +526,7 @@
     const refresh=document.createElement('button');refresh.type='button';refresh.className='quiet';refresh.textContent='刷新';details.append(refresh);
     const recent=document.createElement('div');recent.className='memory-reviewer-recent';details.append(recent);
     root.replaceChildren(form);
-    const labels={model_unconfigured:'审核模型未配置',model_unavailable:'审核连接不可用',queued:'排队中',running:'检索中',completed:'已完成',failed:'未完成',uncertain:'执行结果待核对，未重复调用',skipped:'已跳过',selected:'审核完成',empty:'审核完成 · 零条',no_candidates:'没有相关候选',reviewer_model_unconfigured:'审核模型未配置',reviewer_model_unavailable:'审核连接不可用',embedding_model_unconfigured:'Embedding 模型未配置',reviewer_source_changed:'本轮输入或周期已变化',reviewer_output_exhausted:'上游输出已耗尽',reviewer_cancelled:'已取消',reviewer_context_limit:'审核模型窗口不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_ids:'审核返回了未提供的编号',reviewer_rate_limit:'提供商限流',reviewer_stream_interrupted:'审核连接中断',execution_uncertain_no_retry:'执行结果待核对，未重复调用'};
+    const labels={model_unconfigured:'审核模型未配置',model_unavailable:'审核连接不可用',queued:'排队中',running:'检索中',completed:'已完成',failed:'未完成',uncertain:'执行结果待核对，未重复调用',skipped:'已跳过',selected:'审核完成',empty:'审核完成 · 零条',no_candidates:'没有相关候选',reviewer_model_unconfigured:'审核模型未配置',reviewer_model_unavailable:'审核连接不可用',embedding_model_unconfigured:'Embedding 模型未配置',reviewer_source_changed:'本轮输入或周期已变化',reviewer_output_exhausted:'上游输出已耗尽',reviewer_cancelled:'已取消',reviewer_context_limit:'审核模型窗口不足',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_schema:'审核返回结构无效',reviewer_invalid_ids:'审核返回了未提供的编号',reviewer_rate_limit:'提供商限流',reviewer_stream_interrupted:'审核连接中断',reviewer_provider_failed:'审核上游异常',reviewer_provider_overloaded:'审核上游过载',reviewer_unexpected_tool:'审核触发了意外工具调用',reviewer_empty_response:'审核返回为空',reviewer_timeout:'审核超时',execution_uncertain_no_retry:'执行结果待核对，未重复调用'};
     const label=value=>labels[value]||value;
     function paint(){
       mode.value=data.formal_mode||'classic';toggle.checked=data.config.mode==='shadow';
@@ -540,8 +540,14 @@
         title.textContent=new Date(r.created_at).toLocaleString()+' · '+label(m.reason||r.status);item.append(title);
         const body=document.createElement('div');body.className='paper-fold-body';item.append(body);
         const status=document.createElement('p');status.className='fineprint';
-        status.textContent='候选 '+(m.candidate_count??'—')+' · 送审 '+(m.sent_count??'—')+' · 选中 '+(m.selected_count??'—')+(m.batch_count?' · '+(m.batches_completed??0)+'/'+m.batch_count+' 批':'');body.append(status);
+        const parts=['候选 '+(m.candidate_count??'—'),'送审 '+(m.sent_count??'—'),'初选 '+(m.reviewer_selected_count??m.selected_count??'—'),'生效 '+(m.effective_recall_units??m.selected_count??'—')];
+        if(m.included_dependencies)parts.push('关联人物 '+m.included_dependencies);
+        if(m.skipped_same_epoch)parts.push('同周期去重 '+m.skipped_same_epoch);
+        if(m.cutoff_excluded)parts.push('同轮隔离 '+m.cutoff_excluded);
+        if(m.batch_count)parts.push((m.batches_completed??0)+'/'+m.batch_count+' 批'+(m.batches_failed?'（失败 '+m.batches_failed+'）':'')+(m.batches_uncertain?'（未知 '+m.batches_uncertain+'）':''));
+        status.textContent=parts.join(' · ');body.append(status);
         if(m.vector_reason&&m.vector_reason!=='current_query'){const vector=document.createElement('p');vector.className='fineprint';vector.textContent='向量：'+label(m.vector_reason)+' · 保留关键词检索';body.append(vector);}
+        if(m.partial_source_evidence){const partial=document.createElement('p');partial.className='fineprint';partial.textContent='早期上下文存在部分缺损，已安全忽略'+(m.skipped_history_count?'（'+m.skipped_history_count+' 条）':'');body.append(partial);}
         if(r.conversation_id){
           const diagnostics=document.createElement('div');diagnostics.className='recall-diagnostics';body.append(diagnostics);
           item.addEventListener('toggle',async()=>{if(!item.open||item.dataset.loaded)return;item.dataset.loaded='true';diagnostics.textContent='读取中…';try{
