@@ -687,7 +687,7 @@ const backend = http.createServer(async (req, res) => {
     if (!g) return answer(res, 404, { error: { code: "not_found" } });
     if (!m[2])
       return answer(res, 200, {
-        generation: { generation_id: g.id, status: g.status, error: null, usage:{input_tokens:60000,output_tokens:101,cache_read_tokens:59900,accuracy:"official"} },
+        generation: { generation_id: g.id, status: g.status, trigger_messages: [{message_id:g.messageId}], error: null, usage:{input_tokens:60000,output_tokens:101,cache_read_tokens:59900,accuracy:"official"} },
       });
     if (m[2] === "/abort") {
       g.status = "aborted";
@@ -741,7 +741,7 @@ const base = "http://127.0.0.1:" + server.address().port;
 const browser = await chromium.launch({
   headless: true,
 });
-try {
+async function checkBrowser() {
   const touchAudit = process.env.YANLAN_TOUCH_AUDIT === "1";
   const p = await browser.newPage({ viewport: { width: 390, height: 844 },
     ...(touchAudit ? { hasTouch: true, isMobile: true } : {}) }),
@@ -861,6 +861,79 @@ try {
     await p.waitForTimeout(250);
     await p.locator(`[data-shortcut=${id}]`).click();
   };
+  if (process.argv.includes('--send-confirmation')) {
+    for (const runtime of ['external', 'openai-compatible']) {
+      data.runtime.a1.runtime_type = runtime;
+      await p.reload();
+      await p.locator('#yl-splash').waitFor({state:'detached'});
+      const composer = p.getByLabel('消息', {exact:true});
+      const before = data.generations.size;
+      const draft = 'second-' + runtime;
+      let posts = 0, release;
+      const hold = new Promise(resolve => { release = resolve; });
+      await p.route('**/conversations/*/generations', async route => {
+        if (++posts !== 1) return route.fallback();
+        await route.fetch();
+        await hold;
+        return route.abort();
+      });
+      await composer.fill('first-' + runtime);
+      await click('send');
+      await waitUntil(() => data.generations.size === before + 1);
+      await composer.fill(draft);
+      if (runtime === 'external') {
+        await p.waitForTimeout(30500);
+        check('slow generation still has its original request after 30 seconds',
+          posts === 1 && await p.getByLabel('停止生成', {exact:true}).isVisible());
+      }
+      await waitUntil(() => [...data.generations.values()].at(-1).status === 'completed');
+      release();
+      await p.getByRole('button',{name:'重试本轮回复'}).waitFor();
+      if (runtime === 'external') {
+        await p.waitForFunction(() => !sessionStorage.getItem('yanlan.diary.live.pending.v1'));
+      }
+      await p.getByLabel('发送消息',{exact:true}).waitFor();
+      check('next draft survives a lost receipt on ' + runtime, await composer.inputValue() === draft);
+      await click('send');
+      await waitUntil(() => data.generations.size === before + 2);
+      await p.locator('.composer [data-action=more]').waitFor();
+      check('one click sends the next draft exactly once on ' + runtime, posts === 2 &&
+        data.messages.c1.filter(m => m.content === draft).length === 1);
+      await p.unroute('**/conversations/*/generations');
+    }
+    let attempts = 0;
+    await p.route('**/conversations/*/generations', async route => {
+      if (++attempts === 1) return route.abort();
+      return route.fallback();
+    });
+    const composer = p.getByLabel('消息', {exact:true});
+    await composer.fill('saved-without-generation');
+    await click('send');
+    await p.getByRole('button', {name:'重试本轮回复'}).waitFor();
+    await p.reload();
+    await p.locator('#yl-splash').waitFor({state:'detached'});
+    await composer.fill('draft-after-reload');
+    await p.waitForTimeout(5500);
+    check('reload checks a missing reply without creating another generation', attempts === 1);
+    await p.getByRole('button', {name:'重试本轮回复'}).click();
+    await waitUntil(() => attempts === 2);
+    await p.waitForFunction(() => !sessionStorage.getItem('yanlan.diary.live.pending.v1'));
+    await p.getByLabel('发送消息',{exact:true}).waitFor();
+    check('explicit retry uses the saved message and preserves the new draft', attempts === 2 &&
+      data.messages.c1.filter(m => m.content === 'saved-without-generation').length === 1 &&
+      await composer.inputValue() === 'draft-after-reload');
+    const saved = data.messages.c1.find(m => m.content === 'saved-without-generation');
+    await p.evaluate(message => sessionStorage.setItem('yanlan.diary.live.pending.v1',
+      JSON.stringify({version:2, attempts:[{cid:'c1', message, content:message.content,
+        createdAt:Date.now(), messageKey:'fixture-legacy-message', generationKey:'fixture-legacy-generation',
+        signature:'legacy', generationRequested:false, attachment_ids:[]}]})), saved);
+    await p.reload();
+    await p.locator('#yl-splash').waitFor({state:'detached'});
+    await p.waitForFunction(() => !sessionStorage.getItem('yanlan.diary.live.pending.v1'));
+    check('legacy busy receipt clears from server evidence without a POST', attempts === 2);
+    check('no browser errors', errors.length === 0);
+    return;
+  }
   check('chat header returns to previous page and hides idle transport note',await p.locator('.topbar [data-action=back]').count()===1 && !(await p.locator('.composer-note').innerText()).includes('模型额度'));
 
   await p.route('**/conversations/*/messages',async route=>{if(route.request().method()==='POST')await new Promise(r=>setTimeout(r,450));return route.fallback();});
@@ -1426,7 +1499,7 @@ try {
   );
   await p.getByLabel("消息", { exact: true }).fill("slow-reply");
   await click("send");
-  const waitUntil = async (fn) => {
+  async function waitUntil(fn) {
     const end = Date.now() + 15000;
     while (!fn()) {
       if (Date.now() > end) throw new Error("Fixture condition timed out");
@@ -1939,6 +2012,9 @@ try {
       2,
     ),
   );
+}
+try {
+  await checkBrowser();
 } finally {
   await browser.close();
   server.closeAllConnections();

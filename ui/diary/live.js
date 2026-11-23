@@ -1035,6 +1035,31 @@
     const n = document.querySelector(".composer-note");
     if (n) n.textContent = text;
   }
+  function needsReplyCheck(current) {
+    // Older tabs marked a busy (409) generation as unrequested and restored
+    // the saved message into the composer. Their attempts include a signature.
+    return Boolean(current?.message && (current.generationRequested || current.signature));
+  }
+  function pendingReplyNote(current) {
+    const note = document.querySelector(".composer-note");
+    if (!note || !current?.message) return;
+    note.textContent = needsReplyCheck(current) ? "消息已保存，正在核对回复状态。" : "消息已保存，回复尚未开始。";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "quiet";
+    retry.textContent = current.cancelRequested ? "核对取消结果" : "重试本轮回复";
+    retry.onclick = async () => {
+      retry.disabled = true;
+      try {
+        if (attempts.get(current.cid) !== current || flows.has(current.cid)) return;
+        if (needsReplyCheck(current) && await confirmSavedReply(current)) return;
+        if (attempts.get(current.cid) === current && !flows.has(current.cid))
+          await submitAttempt(current);
+      } catch (error) { report(error); }
+      finally { retry.disabled = false; }
+    };
+    note.append(retry);
+  }
   function opened(cid) {
     if (!cid || !authenticated) return;
     const c = state.conversations.find((c) => c.id === cid);
@@ -1742,30 +1767,36 @@
     }
     const attempt=attempts.get(cid);
     if (attempt) {
-      const draft = content !== attempt.content ? content : null;
-      ui.notice("先确认上一次发送结果，不会重复新开一轮");
-      await submitAttempt(attempt);
-      if (draft !== null) {
-        state.drafts[cid] = draft;
-        ui.render();
+      if (attempt.message) {
+        const draft = state.drafts[cid];
+        if (needsReplyCheck(attempt)) await confirmSavedReply(attempt);
+        if (!authenticated || ui.route().cid !== cid || state.drafts[cid] !== draft) return;
+        if (flows.has(cid)) { ui.notice("上一条消息正在回复，草稿已保留"); return; }
+        if (attempts.get(cid) === attempt) {
+          if (!attempt.generationRequested && content === attempt.content) await submitAttempt(attempt);
+          else { pendingReplyNote(attempt); ui.notice("上一条消息已保存，请先等待回复确认或重试本轮回复"); }
+          return;
+        }
+        // A tab restored from an older client may still show the saved text.
+        if (attempts.has(cid) || (attempt.signature && content === attempt.content)) return;
+      } else {
+        ui.notice("正在核对上次消息是否已保存");
+        await submitAttempt(attempt);
+        return;
       }
-      return;
     }
     const list = uploads.get(cid) || [];
     if (!content && !list.length) return;
     const stickerBindings = window.YanlanStickers?.consumeDraftBindings?.(cid, content) || [];
-    const signature = JSON.stringify([cid, content, list.map((a) => a.id), stickerBindings]);
-    if (!attempt || attempt.signature !== signature)
-      attempts.set(cid,{
-        signature,
-        cid,
-        content,
-        attachment_ids: list.map((a) => a.id),
-        sticker_bindings: stickerBindings,
-        createdAt: Date.now(),
-        messageKey: crypto.randomUUID(),
-        generationKey: crypto.randomUUID(),
-      });
+    attempts.set(cid, {
+      cid,
+      content,
+      attachment_ids: list.map((a) => a.id),
+      sticker_bindings: stickerBindings,
+      createdAt: Date.now(),
+      messageKey: crypto.randomUUID(),
+      generationKey: crypto.randomUUID(),
+    });
     saveAttempt();
     await submitAttempt(attempts.get(cid));
   }
@@ -1779,14 +1810,15 @@
     const optimisticId = "sending-" + current.messageKey;
     if (c && !current.message && !c.messages.some(m => m.id === optimisticId))
       c.messages.push({ id: optimisticId, role: "user", text: content, thought: "", createdAt: new Date(current.createdAt).toISOString(), delivery: "sending", attachments: uploads.get(cid) || [], stickerSegments: window.YanlanStickers?.buildOptimisticSegments?.(content, current.sticker_bindings) });
-    state.drafts[cid] = "";
+    const clearComposer = !current.message && (!state.drafts[cid] || state.drafts[cid].trim() === content);
+    if (clearComposer) state.drafts[cid] = "";
     const flow = { cid, id: null, cancel: !!current.cancelRequested, lastSeq: 0, phase: "sending" };
     flows.set(cid, flow);
     if (ui.route().cid === cid) {
       const list = typeof document !== "undefined" ? document.getElementById("messages") : null;
       if (list && typeof ui.paint === "function") {
         const ta = document.querySelector('.composer textarea[name="message"]');
-        if (ta) {
+        if (ta && clearComposer) {
           ta.value = "";
           ta.style.height = "auto";
         }
@@ -1825,7 +1857,9 @@
           c.messages.push(mapped);
         }
       }
-      state.drafts[cid] = "";
+      const remaining = (uploads.get(cid) || []).filter(a => !current.attachment_ids.includes(a.id));
+      if (remaining.length) uploads.set(cid, remaining);
+      else uploads.delete(cid);
       if (ui.route().cid === cid) {
         const list = typeof document !== "undefined" ? document.getElementById("messages") : null;
         const optArticle = list?.querySelector?.(`article[data-message="${optimisticId}"]`);
@@ -1845,7 +1879,6 @@
         if (epoch !== sessionEpoch || !authenticated) return;
         if (cancelled.generation_id) {
           flow.id = cancelled.generation_id;
-          uploads.delete(cid);
           attempts.delete(cid);
           saveAttempt();
           await stopFlow(flow);
@@ -1853,7 +1886,6 @@
         }
         await loadChat(cid);
         if (epoch !== sessionEpoch || !authenticated) return;
-        uploads.delete(cid);
         flows.delete(cid);
         if (ui.route().cid === cid) {
           ui.setGeneration(null);
@@ -1866,13 +1898,15 @@
       }
       current.generationRequested = true;
       saveAttempt();
+      flow.phase = "confirming";
+      if (ui.route().cid === cid) pendingStatus("消息已保存，正在等待回复确认…");
       const r = await api("/conversations/" + enc(cid) + "/generations", {
         method: "POST",
+        signal: AbortSignal.timeout(90000),
         headers: { "Idempotency-Key": current.generationKey },
         body: { message_ids: [current.message.id] },
       });
       if (epoch !== sessionEpoch || !authenticated) return;
-      uploads.delete(cid);
       if(ui.route().cid===cid&&r.generation.runtime_snapshot?.cc?.rebuildReason)ui.notice("配置已更新：已为当前聊天重建 Claude Session，并按预算恢复可用历史；未保存的原生细节无法补造");
       flow.id = r.generation.generation_id;
       flow.phase = "running";
@@ -1910,20 +1944,17 @@
         if (e.status >= 400 && e.status < 500 && !current.message) c.messages = c.messages.filter(m => m.id !== optimisticId);
         else optimistic.delivery = "unconfirmed";
       }
-      if (e.status >= 400 && e.status < 500) {
+      if (e.status >= 400 && e.status < 500 && e.code !== "generation_in_progress") {
         current.generationRequested = false;
         saveAttempt();
       }
-      state.drafts[cid] = current.content;
+      if (!current.message && !state.drafts[cid]) state.drafts[cid] = current.content;
       if (ui.route().cid === cid) {
         ui.setGeneration(null);
         ui.render();
-        pendingStatus(
-          current.message
-            ? "消息已保存，回复尚未确认。重试相同内容会复用本次消息。"
-            : "发送未确认，草稿已保留",
-        );
-        report(e);
+        if (current.message) pendingReplyNote(current);
+        else pendingStatus("发送未确认，草稿已保留");
+        if (!current.message || !e.outcomeUnknown) report(e);
       }
     }
   }
@@ -2283,7 +2314,7 @@
       } else throw error;
     } finally {
       f.reading = false;
-      if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid)))
+      if ([...attempts.values()].some(a => needsReplyCheck(a) && (!flows.has(a.cid) || flows.get(a.cid).id)))
         setTimeout(() => void recoverConnection(), 0);
     }
   }
@@ -2432,8 +2463,9 @@
         note.textContent = f
           ? f.phase === "stopping"
             ? "正在停止…"
-            : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
+            : f.phase === "confirming" ? "消息已保存，正在等待回复确认…" : f.phase === "sending" ? "发送中…" : "正在回复，点 × 停止"
           : "";
+      if (!f) pendingReplyNote(attempts.get(route.cid));
       window.YanlanVoiceInput?.mount(root,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});
       window.YanlanStickers?.mount(root,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});
       const pending = uploads.get(route.cid) || [];
@@ -2658,14 +2690,67 @@
     }
     void recoverConnection(true);
   }
+  // A conversation can have another turn running. Only a trigger link to this
+  // saved message proves that its generation was accepted.
+  async function confirmSavedReply(current) {
+    const { cid, message } = current;
+    if (!needsReplyCheck(current)) return false;
+    const base = "/conversations/" + enc(cid);
+    const conversation = state.conversations.find(c => c.id === cid);
+    const external = state.partners.find(p => p.id === conversation?.partner)?._runtime?.runtime_type === "external";
+    let generation;
+    if (!external) {
+      const turn = await api(base + "/last-turn");
+      if (turn.message_id === message.id)
+        generation = turn.versions?.find(v => v.generation_id === turn.selected_generation_id);
+    }
+    if (!generation) {
+      const active = (await api(base + "/generation-state")).active_generation;
+      const recent = (await api(base + "/messages?order=desc&limit=10")).messages || [];
+      const reply = recent.filter(m => m.role === "assistant" && m.generation_id && m.conversation_seq > message.conversation_seq)
+        .sort((a, b) => a.conversation_seq - b.conversation_seq)[0];
+      for (const id of new Set([active?.generation_id, reply?.generation_id].filter(Boolean))) {
+        const snapshot = (await api("/generations/" + enc(id))).generation;
+        if (snapshot.trigger_messages?.some(m => m.message_id === message.id)) {
+          generation = snapshot;
+          break;
+        }
+      }
+    }
+    if (!generation || attempts.get(cid) !== current || !authenticated) return false;
+    const id = generation.generation_id;
+    const existing = flows.get(cid);
+    if (existing && existing.id !== id) return false;
+    const flow = existing || { cid, id, phase: "running", lastSeq: 0 };
+    flows.set(cid, flow);
+    if (current.signature && state.drafts[cid] === current.content) state.drafts[cid] = "";
+    attempts.delete(cid);
+    saveAttempt();
+    if (ui.route().cid === cid) ui.setGeneration(flow);
+    if (current.cancelRequested && !terminal.has(generation.status)) await stopFlow(flow);
+    else if (terminal.has(generation.status) && !existing) {
+      try { await finish(flow); }
+      catch (error) { void follow(flow).catch(report); throw error; }
+    }
+    else if (!existing) void follow(flow).catch(report);
+    return true;
+  }
+  const nextReceiptCheck = new WeakMap();
   let recovering = false;
-  async function recoverConnection(initialBoot = false) {
+  async function recoverConnection(initialBoot = false, receiptsOnly = false) {
     if (!authenticated || !ui || recovering || document.visibilityState === "hidden") return;
     recovering = true;
     try {
-      // Replay only the previously submitted request with its original idempotency keys.
-      if (!window.YanlanNative) for(const pending of attempts.values())if(pending.generationRequested&&!flows.has(pending.cid))
-        try{await submitAttempt(pending);}catch(error){report(error);}
+      for (const pending of attempts.values()) {
+        const flow = flows.get(pending.cid);
+        if (!needsReplyCheck(pending) || (flow && !flow.id)) continue;
+        const prior = nextReceiptCheck.get(pending);
+        if (receiptsOnly && prior && Date.now() < prior.at) continue;
+        const delay = Math.min(60000, (prior?.delay || 2500) * 2);
+        nextReceiptCheck.set(pending, { delay, at: Date.now() + delay });
+        await confirmSavedReply(pending).catch(() => false);
+      }
+      if (receiptsOnly) return;
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
       const cid = ui.route().cid;
       if (cid && !flows.has(cid) && (!initialBoot || window.YanlanNative)) {
@@ -2676,7 +2761,7 @@
     finally { recovering = false; }
   }
   setInterval(() => {
-    if ([...attempts.values()].some(a=>a.generationRequested&&!flows.has(a.cid))) void recoverConnection();
+    if ([...attempts.values()].some(a => needsReplyCheck(a) && (!flows.has(a.cid) || flows.get(a.cid).id))) void recoverConnection(false, true);
   }, 5000);
   // Discover server-created replies without a browser activity heartbeat or a model request.
   let checkingWakeup = false;
