@@ -340,6 +340,32 @@ export class CallService {
     }
 
     const requiredRounds = rotationDeferred ? Math.max(2, lockedCall.post_call_text_rounds_required || 2) : 0;
+    const effectiveReason = (lockedCall.end_reason ?? reason) as
+      | 'user_hangup'
+      | 'assistant_hangup'
+      | 'idle_timeout'
+      | 'conflict'
+      | 'error';
+    const startedDate =
+      lockedCall.started_at instanceof Date ? lockedCall.started_at : new Date(lockedCall.started_at);
+    const endedDate =
+      lockedCall.ended_at instanceof Date
+        ? lockedCall.ended_at
+        : lockedCall.ended_at
+          ? new Date(lockedCall.ended_at)
+          : now;
+    const durationSeconds = Math.max(
+      1,
+      Math.round((endedDate.getTime() - startedDate.getTime()) / 1000),
+    );
+    const initiatedBy =
+      (lockedCall.metadata as { initiated_by?: string } | null)?.initiated_by === 'assistant'
+        ? 'assistant'
+        : 'user';
+    const callMetaPatch = {
+      initiated_by: initiatedBy,
+      duration_seconds: durationSeconds,
+    };
 
     const updated = (
       await tx.execute<CallSessionRow>(
@@ -351,12 +377,64 @@ export class CallService {
                 deferred_epoch_key = CASE WHEN ${rotationDeferred} THEN coalesce(deferred_epoch_key, ${epochKey}) ELSE deferred_epoch_key END,
                 post_call_text_rounds_required = ${requiredRounds},
                 active_turn_id = NULL,
+                metadata = coalesce(metadata, '{}'::jsonb) || ${JSON.stringify(callMetaPatch)}::jsonb,
                 ended_at = coalesce(ended_at, ${now}),
                 updated_at = ${now}
             WHERE id = ${lockedCall.id}
             RETURNING *`,
       )
     ).rows[0]!;
+
+    const summaryEventPatch = {
+      call_id: lockedCall.id,
+      call_status: 'ended',
+      end_reason: effectiveReason,
+      duration_seconds: durationSeconds,
+      initiated_by: initiatedBy,
+      call_started_at: startedDate.toISOString(),
+      call_ended_at: endedDate.toISOString(),
+    };
+
+    const existingCallMessages = (
+      await tx.execute<{ id: string }>(
+        sql`SELECT id FROM message
+            WHERE conversation_id = ${lockedCall.conversation_id}
+              AND source_event->>'call_id' = ${lockedCall.id}
+              AND deleted_at IS NULL`,
+      )
+    ).rows;
+
+    if (existingCallMessages.length > 0) {
+      await tx.execute(
+        sql`UPDATE message
+            SET source_event = coalesce(source_event, '{}'::jsonb) || ${JSON.stringify(summaryEventPatch)}::jsonb
+            WHERE conversation_id = ${lockedCall.conversation_id}
+              AND source_event->>'call_id' = ${lockedCall.id}`,
+      );
+    } else {
+      const convRepo = new ConversationRepository(tx);
+      await convRepo.lockById(lockedCall.conversation_id);
+      const msgRepo = new MessageRepository(tx);
+      const cseq = await msgRepo.nextConversationSeq(lockedCall.conversation_id);
+      await msgRepo.create({
+        id: ulid(),
+        conversationId: lockedCall.conversation_id,
+        conversationSeq: cseq,
+        authorKind: initiatedBy === 'assistant' ? 'ai' : 'user',
+        agentId: initiatedBy === 'assistant' ? lockedCall.agent_id : null,
+        role: initiatedBy === 'assistant' ? 'assistant' : 'user',
+        contentType: 'text',
+        content: '语音通话',
+        status: 'complete',
+        sourceEvent: {
+          kind: 'call_summary',
+          ...summaryEventPatch,
+        },
+        createdAt: endedDate,
+      });
+      await convRepo.update(lockedCall.conversation_id, { lastMessageAt: endedDate });
+    }
+
     return updated;
   }
 
@@ -368,6 +446,7 @@ export class CallService {
     userId: string,
     conversationId: string,
     operationKey?: string,
+    initiatedBy: 'user' | 'assistant' = 'user',
   ): Promise<{ call: Record<string, unknown> }> {
     await this.authorize(userId);
     await this.sweepIdleCalls();
@@ -431,16 +510,17 @@ export class CallService {
 
         const id = ulid();
         const now = new Date();
+        const normalizedInitiator = initiatedBy === 'assistant' ? 'assistant' : 'user';
         const created = (
           await tx.execute<CallSessionRow>(
             sql`INSERT INTO call_session_v1 (
                   id, conversation_id, agent_id, owner_user_id, operation_key,
                   status, rotation_deferred, deferred_epoch_key, post_call_text_rounds_required,
-                  last_user_speech_at, started_at, updated_at
+                  metadata, last_user_speech_at, started_at, updated_at
                 ) VALUES (
                   ${id}, ${conversationId}, ${conv.agentId}, ${userId}, ${operationKey ?? null},
                   'active', ${pendingAutoRotation}, ${pendingAutoRotation ? epochKey : null}, ${pendingAutoRotation ? 2 : 0},
-                  ${now}, ${now}, ${now}
+                  ${JSON.stringify({ initiated_by: normalizedInitiator })}::jsonb, ${now}, ${now}, ${now}
                 )
                 RETURNING *`,
           )
@@ -1093,6 +1173,11 @@ export class CallService {
 
       const msgRepo = new MessageRepository(tx);
       const cseq = await msgRepo.nextConversationSeq(lockedCall.conversation_id);
+      const initiatedBy =
+        (lockedCall.metadata as { initiated_by?: string } | null)?.initiated_by === 'assistant'
+          ? 'assistant'
+          : 'user';
+      const callStartedIso = toIso(lockedCall.started_at);
       const userMsg = await msgRepo.create({
         id: ulid(),
         conversationId: lockedCall.conversation_id,
@@ -1107,6 +1192,8 @@ export class CallService {
           call_id: callId,
           turn_id: turnId,
           turn_seq: turnSeq,
+          initiated_by: initiatedBy,
+          ...(callStartedIso ? { call_started_at: callStartedIso } : {}),
           source: transcription.source,
           ...(transcription.tone ? { tone: transcription.tone } : {}),
         },
@@ -1905,10 +1992,22 @@ export class CallService {
   }
 
   private toCallDto(row: CallSessionRow, voiceConfig?: VoiceConfig): Record<string, unknown> {
+    const meta = (row.metadata ?? {}) as { initiated_by?: string; duration_seconds?: number };
+    const initiatedBy = meta.initiated_by === 'assistant' ? 'assistant' : 'user';
+    const startedDate = row.started_at instanceof Date ? row.started_at : new Date(row.started_at);
+    const endedDate = row.ended_at ? (row.ended_at instanceof Date ? row.ended_at : new Date(row.ended_at)) : null;
+    const durationSeconds =
+      typeof meta.duration_seconds === 'number' && Number.isFinite(meta.duration_seconds)
+        ? meta.duration_seconds
+        : endedDate && Number.isFinite(startedDate.getTime()) && Number.isFinite(endedDate.getTime())
+          ? Math.max(1, Math.round((endedDate.getTime() - startedDate.getTime()) / 1000))
+          : null;
     return {
       call_id: row.id,
       conversation_id: row.conversation_id,
       agent_id: row.agent_id,
+      initiated_by: initiatedBy,
+      duration_seconds: durationSeconds,
       status: row.status,
       end_reason: row.end_reason ?? null,
       active_turn_id: row.active_turn_id ?? null,

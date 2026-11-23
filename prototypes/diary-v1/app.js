@@ -624,10 +624,67 @@
   function userMetaHtml(m) {
     return `${m.createdAt ? `<time datetime="${esc(m.createdAt)}">${messageTime(m.createdAt)}</time>` : ""}${m.delivery === "sending" ? " · 发送中" : m.delivery === "unconfirmed" ? " · 发送结果待确认" : ""}`;
   }
+  function isCallMessage(m) {
+    return Boolean(
+      m?.sourceEvent?.call_id &&
+        (m.sourceEvent.kind === "call_turn" || m.sourceEvent.kind === "call_summary"),
+    );
+  }
   // An attachment is content; do not manufacture an empty text bubble beside it.
-  function hasMessageBody(m) { return Boolean(normalizeLineEndings(m.text).trim() || m.voiceSegments?.length || m.stickerSegments?.length); }
+  function hasMessageBody(m) {
+    return Boolean(
+      isCallMessage(m) ||
+        normalizeLineEndings(m.text).trim() ||
+        m.voiceSegments?.length ||
+        m.stickerSegments?.length,
+    );
+  }
   function syncMessageBody(article, m, streaming = false) {
     if (!article) return;
+    if (isCallMessage(m)) {
+      const callId = String(m.sourceEvent.call_id);
+      if (article.classList.contains("call-turn-continuation")) {
+        article.hidden = true;
+        article.setAttribute("aria-hidden", "true");
+        const anchor = article.parentElement?.querySelector(
+          `article.call-record-message[data-call-id="${CSS.escape(callId)}"]`,
+        );
+        if (anchor) {
+          const anchorMsg =
+            conv().messages.find((x) => x.id === anchor.dataset.message) || m;
+          const anchorBody = anchor.querySelector(":scope > .message-text");
+          if (anchorBody) {
+            window.YanlanCall?.renderCallBubble?.(
+              anchorBody,
+              anchorMsg,
+              conv().messages,
+              partner(),
+              state.profile,
+            );
+          }
+        }
+        return;
+      }
+      let body = article.querySelector(":scope > .message-text");
+      if (!body) {
+        body = document.createElement("div");
+        body.className = "message-text";
+        article.insertBefore(
+          body,
+          article.querySelector(
+            ":scope > .message-attachments, :scope > .user-avatar, :scope > .user-message-meta, :scope > .ink-status, :scope > .reply-footer",
+          ),
+        );
+      }
+      window.YanlanCall?.renderCallBubble?.(
+        body,
+        m,
+        conv().messages,
+        partner(),
+        state.profile,
+      );
+      return;
+    }
     let body = article.querySelector(":scope > .message-text");
     if (!hasMessageBody(m)) { body?.remove(); return; }
     if (!body) {
@@ -744,6 +801,10 @@
   }
   function hydrateArticle(article, m) {
     if (!article || !m) return;
+    if (isCallMessage(m)) {
+      syncMessageBody(article, m);
+      return;
+    }
     if (m.role === "user") {
       if (!article.querySelector("[data-last-turn-editor]")) {
         syncMessageBody(article, m);
@@ -805,6 +866,17 @@
       thoughtId = "thought-" + id,
       open = !window.YanlanRecallPanels?.active && expandedThoughts.has(id);
     if(m.readingInvitation){const invitation=m.readingInvitation;return `<article class="message assistant reading-invitation-message" data-message="${esc(id)}" data-index="${index}"><div class="message-head">${av(partner())}</div><div class="message-text" hidden aria-hidden="true">${esc(m.text)}</div><button type="button" class="reading-invitation-card" data-action="reading-invitation" data-book="${esc(invitation.book_id)}" data-room="${esc(invitation.room_id)}" aria-label="一起读《${esc(invitation.book_title)}》"><svg class="reading-invitation-book" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 14q12-5 24 3 12-8 24-3l-1 37q-11-4-23 2-12-6-23-2zM32 17v36M14 25q7-2 12 1M38 26q6-3 12-1M14 35q7-2 12 1"/></svg><span><small>邀你一起读</small><strong>${esc(invitation.book_title)}</strong></span><svg class="reading-invitation-corner" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v17h17M3 3l17 17"/></svg></button></article>`;}
+    if (isCallMessage(m)) {
+      const callId = String(m.sourceEvent.call_id);
+      const cMsgs = conv().messages || [];
+      const firstIdx = cMsgs.findIndex((x) => x?.sourceEvent?.call_id === callId);
+      if (firstIdx >= 0 && firstIdx !== index && cMsgs[firstIdx]?.id !== m.id) {
+        return `<article class="message call-turn-continuation" data-message="${esc(id)}" data-index="${index}" data-call-id="${esc(callId)}" hidden aria-hidden="true"></article>`;
+      }
+      const initiatedBy =
+        m.sourceEvent?.initiated_by === "assistant" ? "assistant" : "user";
+      return `<article class="message ${initiatedBy} call-record-message" data-message="${esc(id)}" data-index="${index}" data-call-id="${esc(callId)}" data-initiated-by="${esc(initiatedBy)}">${initiatedBy === "assistant" ? `<div class="message-head">${av(partner())}</div>` : ""}<div class="message-text"></div>${initiatedBy === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${userMetaHtml(m)}</small>` : ""}</article>`;
+    }
     const thinking = m.role === "assistant" && (m.thought || (m.pending && generation?.phase !== "sending"));
     const label=m.wakeup&&conv().messages.findIndex(x=>x.wakeup?.wakeup_run_id===m.wakeup.wakeup_run_id)===index?`<button class="wakeup-trigger" data-action="wake-record" data-id="${esc(m.wakeup.wakeup_run_id)}">定时唤醒：${esc(m.wakeup.name)}</button>`:'';
     return `${label}<article class="message ${m.role}" data-message="${esc(id)}" data-index="${index}" ${m.pending ? 'data-pending="true"' : ""}>${m.role === "assistant" ? `<div class="message-head">${av(partner())}${thinking ? `<button class="thought-trigger" data-action="thought" aria-expanded="${open}" aria-busy="${!!m.pending}" aria-controls="${esc(thoughtId)}">它在想…</button>` : ""}</div>${thinking ? `<div class="thought-shell" id="${esc(thoughtId)}" aria-hidden="${!open}" ${open ? 'style="height:auto;opacity:1"' : "hidden inert"}><div class="thought">${esc(m.thought || "")}</div></div>` : ""}` : ""}${hasMessageBody(m) ? `<div class="message-text">${esc(normalizeLineEndings(m.text))}</div>` : ""}${m.role === "user" ? `<span class="avatar user-avatar" aria-label="我的头像">${avatarContent(state.profile)}</span><small class="user-message-meta">${userMetaHtml(m)}</small>` : ""}${m.pending ? inkStatus() : ""}</article>`;
@@ -818,7 +890,10 @@
   function syncGenerationMarker() {
     const list = document.getElementById("messages");
     if (!list) return;
-    const active = generation?.cid === route.cid && !generation.paused;
+    const callActiveOnCid =
+      window.YanlanCall?.getActiveSession?.()?.cid === route.cid &&
+      !window.YanlanCall?.getActiveSession?.()?.ended;
+    const active = generation?.cid === route.cid && !generation.paused && !callActiveOnCid;
     for (const indicator of list.querySelectorAll(".ink-status")) {
       indicator.dataset.phase = generation?.phase || "thinking";
       const label = indicator.querySelector(".ink-status-label");
@@ -826,7 +901,7 @@
     }
     let current =
       active && (!live || generation.id) ? conv().messages.at(-1) : null;
-    if (current?.role !== "assistant") current = null;
+    if (current?.role !== "assistant" || isCallMessage(current)) current = null;
     const waiting = list.querySelector("[data-waiting]");
     if (waiting && active && !current) return;
     if (
@@ -837,7 +912,7 @@
     )
       expandedThoughts.add(current.id);
     waiting?.remove();
-    for (const article of list.querySelectorAll(".message.assistant")) {
+    for (const article of list.querySelectorAll(".message.assistant:not(.call-record-message)")) {
       const pending =
         active &&
         current &&

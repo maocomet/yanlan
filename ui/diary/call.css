@@ -163,6 +163,229 @@
   user-select: none;
 }
 
+/* Hidden continuation turn rows (grouped into the anchor Call Bubble) */
+.message.call-turn-continuation,
+.message.call-turn-continuation[hidden] {
+  display: none !important;
+}
+
+/* Voice-capsule-style Call Bubble in the chat flow (user-initiated on right, assistant-initiated on left) */
+.message.user.call-record-message > .message-text {
+  background: transparent !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  max-width: 100%;
+  width: fit-content;
+  white-space: normal;
+  justify-self: end;
+}
+
+.message.assistant.call-record-message > .message-text {
+  padding: 0;
+  background: transparent;
+  white-space: normal;
+}
+
+.call-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.message.user.call-record-message .call-bubble-wrap {
+  align-items: flex-end;
+}
+
+.message.assistant.call-record-message .call-bubble-wrap {
+  align-items: flex-start;
+}
+
+.call-bubble-row.voice-row {
+  margin: 0;
+  align-items: center;
+  max-width: 100%;
+}
+
+.call-bubble-capsule.voice-capsule {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.56em;
+  width: auto;
+  min-width: 9.8em;
+  max-width: 100%;
+  height: clamp(36px, 2.875em, 56px);
+  min-height: 36px;
+  padding: 0 1.05em;
+  border: 0;
+  border-radius: 1.44em 1.31em 1.38em 1.19em;
+  color: var(--ink, #393d42);
+  font: inherit;
+  font-size: clamp(13px, var(--chat-font, 16px), 22px);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  transition:
+    transform 120ms var(--ease-out, ease-out),
+    background-color 140ms var(--ease-out, ease-out);
+}
+
+.message.user.call-record-message .call-bubble-capsule.voice-capsule {
+  background: var(--blue, #e3e9ef);
+}
+
+.message.assistant.call-record-message .call-bubble-capsule.voice-capsule {
+  background: var(--voice-paper, #e9eef0);
+}
+
+.call-bubble-capsule.voice-capsule:active {
+  transform: scale(0.985);
+}
+
+.call-bubble-capsule.voice-capsule:focus-visible {
+  outline: 2px solid var(--ink, #655846);
+  outline-offset: 2px;
+}
+
+.call-bubble-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.25em;
+  height: 1.25em;
+  flex: 0 0 auto;
+  color: var(--ink, #393d42);
+}
+
+.call-bubble-icon svg {
+  width: 1.18em;
+  height: 1.18em;
+  display: block;
+}
+
+.call-bubble-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.42em;
+  font-size: 0.9em;
+  line-height: 1.3;
+  color: var(--ink, #393d42);
+  white-space: nowrap;
+}
+
+.call-bubble-duration {
+  font-variant-numeric: tabular-nums;
+  font-size: 1em;
+  color: var(--ink, #393d42);
+}
+
+/* Collapsible call transcript fold below the Call Bubble */
+.call-transcript-fold.voice-transcript {
+  margin: 6px 0 0;
+  padding: 0.65em 0.9em;
+  width: fit-content;
+  min-width: min(12em, 100%);
+  max-width: min(84vw, 380px);
+  border-radius: 1.05em 0.95em 1.12em 0.9em;
+  background: var(--voice-transcript-paper, #eef1f1);
+  color: var(--ink, #393d42);
+  font-size: var(--chat-font, 16px);
+  line-height: 1.68;
+  text-align: left;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.call-transcript-fold[hidden] {
+  display: none !important;
+}
+
+.call-transcript-turn {
+  margin: 0;
+  font-size: 0.92em;
+  line-height: 1.62;
+  color: var(--ink, #393d42);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.call-transcript-speaker {
+  font-weight: 600;
+  color: var(--ink, #393d42);
+}
+
+.call-transcript-empty {
+  margin: 0;
+  font-size: 0.88em;
+  color: var(--muted, #747971);
+}
+
+/* WeChat-style Floating Minimized Call Ball */
+.yanlan-call-floating-ball {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1545;
+  width: 68px;
+  height: 68px;
+  padding: 6px 4px;
+  border: 1.4px solid var(--ink, #393d42);
+  border-radius: 22px 20px 23px 19px;
+  background: color-mix(in srgb, var(--sage, #dfe8df) 65%, var(--paper, #fbf8f0));
+  color: var(--ink, #393d42);
+  box-shadow: 0 4px 14px rgba(57, 61, 66, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.yanlan-call-floating-ball[hidden] {
+  display: none !important;
+}
+
+.yanlan-call-floating-ball.dragging {
+  box-shadow: 0 7px 20px rgba(57, 61, 66, 0.22);
+}
+
+.yanlan-call-floating-ball:focus-visible {
+  outline: 2px solid var(--ink, #655846);
+  outline-offset: 2px;
+}
+
+.call-ball-icon {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  color: var(--ink, #393d42);
+}
+
+.call-ball-icon svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.call-ball-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  color: var(--ink, #393d42);
+}
+
 /* Full-screen Hand-Drawn Call Screen (matching call-screen-sketch.png) */
 .yanlan-call-screen {
   position: fixed;

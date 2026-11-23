@@ -535,6 +535,51 @@ describe('Voice Call V1 (P1-P3) isolated DB integration', () => {
       });
       expect(dupHangup.statusCode).toBe(200);
       expect(dupHangup.json().call.end_reason).toBe('idle_timeout');
+      expect(dupHangup.json().call.duration_seconds).toBeGreaterThanOrEqual(1);
+
+      // Verify 0-turn call created a call_summary message for the Call Bubble in chat,
+      // and assistant-initiated call creates an assistant-side call_summary message
+      const asstCallStart = await app.inject({
+        method: 'POST',
+        url: `/api/v1/conversations/${conv.id}/calls`,
+        headers: { cookie },
+        payload: { operation_key: 'op-assistant-call', initiated_by: 'assistant' },
+      });
+      expect(asstCallStart.statusCode).toBe(201);
+      expect(asstCallStart.json().call.initiated_by).toBe('assistant');
+      const asstCallId = asstCallStart.json().call.call_id as string;
+      const asstHangup = await app.inject({
+        method: 'POST',
+        url: `/api/v1/calls/${asstCallId}/hangup`,
+        headers: { cookie },
+        payload: { reason: 'assistant_hangup' },
+      });
+      expect(asstHangup.statusCode).toBe(200);
+
+      const allMsgsRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/conversations/${conv.id}/messages?limit=50`,
+        headers: { cookie },
+      });
+      const allMsgs = allMsgsRes.json().messages as Array<{
+        id: string;
+        role: string;
+        source_event?: Record<string, unknown>;
+      }>;
+      const call1Msgs = allMsgs.filter((m) => m.source_event?.call_id === callId);
+      expect(call1Msgs.length).toBeGreaterThanOrEqual(6);
+      expect(call1Msgs.every((m) => m.source_event?.call_status === 'ended')).toBe(true);
+      expect(call1Msgs.every((m) => m.source_event?.initiated_by === 'user')).toBe(true);
+      expect(Number(call1Msgs[0]?.source_event?.duration_seconds)).toBeGreaterThanOrEqual(1);
+
+      const idleSummaryMsg = allMsgs.find((m) => m.source_event?.call_id === idleCallId);
+      expect(idleSummaryMsg?.role).toBe('user');
+      expect(idleSummaryMsg?.source_event?.kind).toBe('call_summary');
+
+      const asstSummaryMsg = allMsgs.find((m) => m.source_event?.call_id === asstCallId);
+      expect(asstSummaryMsg?.role).toBe('assistant');
+      expect(asstSummaryMsg?.source_event?.kind).toBe('call_summary');
+      expect(asstSummaryMsg?.source_event?.initiated_by).toBe('assistant');
     } finally {
       await app.close();
     }

@@ -45,6 +45,178 @@
   let activeComposerCtx = null;
   let morePanelOpen = false;
   let activeCallSession = null;
+  const expandedCallIds = new Set();
+  const CALL_BALL_POS_KEY = "yanlan.diary.call.ball.pos.v1";
+
+  function isCallMessage(m) {
+    return Boolean(
+      m?.sourceEvent?.call_id &&
+        (m.sourceEvent.kind === "call_turn" || m.sourceEvent.kind === "call_summary"),
+    );
+  }
+
+  /**
+   * Renders the collapsible voice-capsule-like Call Bubble inside a `.call-record-message > .message-text`.
+   * - Placed next to the user avatar if initiated by user, or next to partner avatar if initiated by assistant.
+   * - Shows phone icon + call duration (mm:ss).
+   * - Default collapsed; clicking toggles the call transcript fold showing all turns of this call.
+   */
+  function renderCallBubble(body, anchorMsg, allMessages, partnerInfo, userProfile) {
+    if (!body || !anchorMsg?.sourceEvent?.call_id) return false;
+    const callId = String(anchorMsg.sourceEvent.call_id);
+    const list = Array.isArray(allMessages) && allMessages.length > 0 ? allMessages : [anchorMsg];
+    const callMsgs = list.filter((m) => String(m?.sourceEvent?.call_id || "") === callId);
+
+    // Resolve call duration in seconds
+    let durationSec = 0;
+    for (const m of callMsgs) {
+      const d = Number(m?.sourceEvent?.duration_seconds);
+      if (Number.isFinite(d) && d > 0) {
+        durationSec = Math.max(durationSec, Math.round(d));
+      }
+    }
+    if (!durationSec && activeCallSession && activeCallSession.callId === callId && !activeCallSession.ended) {
+      durationSec = Math.max(1, Math.round((Date.now() - activeCallSession.startedAtMs) / 1000));
+    }
+    if (!durationSec) {
+      let startMs = NaN;
+      let endMs = NaN;
+      for (const m of callMsgs) {
+        if (m?.sourceEvent?.call_started_at) {
+          const s = new Date(m.sourceEvent.call_started_at).getTime();
+          if (Number.isFinite(s)) startMs = Number.isFinite(startMs) ? Math.min(startMs, s) : s;
+        }
+        if (m?.sourceEvent?.call_ended_at) {
+          const e = new Date(m.sourceEvent.call_ended_at).getTime();
+          if (Number.isFinite(e)) endMs = Number.isFinite(endMs) ? Math.max(endMs, e) : e;
+        }
+        if (m?.createdAt) {
+          const t = new Date(m.createdAt).getTime();
+          if (Number.isFinite(t)) {
+            startMs = Number.isFinite(startMs) ? Math.min(startMs, t) : t;
+            endMs = Number.isFinite(endMs) ? Math.max(endMs, t) : t;
+          }
+        }
+      }
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+        durationSec = Math.max(1, Math.round((endMs - startMs) / 1000));
+      } else {
+        durationSec = 1;
+      }
+    }
+
+    const durationText = formatMmSs(durationSec * 1000);
+    const isExpanded = expandedCallIds.has(callId);
+    const userName = userProfile?.name || "猫猫";
+    const partnerName = partnerInfo?.name || "伙伴";
+
+    const turnMsgs = callMsgs.filter(
+      (m) => m?.sourceEvent?.kind === "call_turn" && String(m?.text ?? "").trim().length > 0,
+    );
+
+    let wrap = body.querySelector(":scope > .call-bubble-wrap");
+    if (!wrap || wrap.dataset.callId !== callId) {
+      body.innerHTML = "";
+      wrap = document.createElement("div");
+      wrap.className = "call-bubble-wrap";
+      wrap.dataset.callBubbleWrap = "true";
+      wrap.dataset.callId = callId;
+
+      const row = document.createElement("div");
+      row.className = "voice-row call-bubble-row";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "voice-capsule call-bubble-capsule";
+      btn.dataset.callBubbleToggle = "true";
+      btn.dataset.callId = callId;
+      btn.innerHTML =
+        `<span class="call-bubble-icon" aria-hidden="true">${CALL_ENTRY_SVG}</span>` +
+        `<span class="call-bubble-label">通话时长 <time class="voice-duration call-bubble-duration" data-call-bubble-duration></time></span>`;
+
+      const fold = document.createElement("div");
+      fold.className = "voice-transcript user-voice-transcript call-transcript-fold";
+      fold.dataset.callTranscript = "true";
+
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextOpen = !expandedCallIds.has(callId);
+        if (nextOpen) expandedCallIds.add(callId);
+        else expandedCallIds.delete(callId);
+        btn.setAttribute("aria-expanded", String(nextOpen));
+        const curDur = btn.querySelector("[data-call-bubble-duration]")?.textContent || durationText;
+        btn.setAttribute(
+          "aria-label",
+          `语音通话时长 ${curDur}，点击${nextOpen ? "收起" : "展开"}通话记录`,
+        );
+        fold.hidden = !nextOpen;
+      });
+
+      row.append(btn);
+      wrap.append(row, fold);
+      body.append(wrap);
+    }
+
+    const btn = wrap.querySelector("[data-call-bubble-toggle]");
+    const durEl = wrap.querySelector("[data-call-bubble-duration]");
+    const fold = wrap.querySelector("[data-call-transcript]");
+
+    if (durEl && durEl.textContent !== durationText) {
+      durEl.textContent = durationText;
+    }
+    if (btn) {
+      btn.setAttribute("aria-expanded", String(isExpanded));
+      btn.setAttribute(
+        "aria-label",
+        `语音通话时长 ${durationText}，点击${isExpanded ? "收起" : "展开"}通话记录`,
+      );
+    }
+    if (fold) {
+      fold.hidden = !isExpanded;
+      const turnSignature = JSON.stringify(
+        turnMsgs.map((m) => [
+          m.id,
+          m.role,
+          m.text,
+          Boolean(m.interrupted || m.sourceEvent?.interrupted),
+        ]),
+      );
+      if (fold.dataset.signature !== turnSignature) {
+        fold.dataset.signature = turnSignature;
+        fold.innerHTML = "";
+        if (turnMsgs.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "call-transcript-empty";
+          empty.textContent = "未产生语音对话";
+          fold.append(empty);
+        } else {
+          for (const tm of turnMsgs) {
+            const line = document.createElement("div");
+            line.className = `call-transcript-turn ${tm.role === "assistant" ? "assistant" : "user"}`;
+            const speaker = document.createElement("strong");
+            speaker.className = "call-transcript-speaker";
+            speaker.textContent = `${tm.role === "assistant" ? partnerName : userName}：`;
+            const textSpan = document.createElement("span");
+            textSpan.className = "call-transcript-text";
+            const cleanText = String(tm.text ?? "").replace(/\r\n?/g, "\n").trim();
+            textSpan.textContent = cleanText;
+            line.append(speaker, textSpan);
+
+            const isInterrupted = Boolean(tm.interrupted || tm.sourceEvent?.interrupted);
+            if (isInterrupted && !cleanText.includes("（被打断）")) {
+              const badge = document.createElement("span");
+              badge.className = "call-interrupted-badge";
+              badge.textContent = "（被打断）";
+              line.append(badge);
+            }
+            fold.append(line);
+          }
+        }
+      }
+    }
+    return true;
+  }
 
   function isReducedMotion() {
     return (
@@ -355,8 +527,79 @@
     };
   }
 
+  function placeCallBall(session, x, y, save = false) {
+    if (!session?.ball) return;
+    const width = 72;
+    const height = 72;
+    const pad = 10;
+    const viewport = global.visualViewport;
+    const left = viewport?.offsetLeft || 0;
+    const top = viewport?.offsetTop || 0;
+    const vw = viewport?.width || global.innerWidth || 390;
+    const vh = viewport?.height || global.innerHeight || 844;
+    const nextPos = {
+      x: Math.max(
+        left + pad,
+        Math.min(
+          Number.isFinite(x) ? x : left + vw - width - 16,
+          left + vw - width - pad,
+        ),
+      ),
+      y: Math.max(
+        top + pad + 48,
+        Math.min(
+          Number.isFinite(y) ? y : top + Math.min(200, Math.max(88, vh * 0.22)),
+          top + vh - height - pad - 72,
+        ),
+      ),
+    };
+    session.ballPos = nextPos;
+    session.ball.style.transform = `translate3d(${nextPos.x}px, ${nextPos.y}px, 0)`;
+    if (save) {
+      try {
+        localStorage.setItem(CALL_BALL_POS_KEY, JSON.stringify(nextPos));
+      } catch {}
+    }
+  }
+
+  function minimizeCall(session) {
+    if (!session || session.ended) return false;
+    session.minimized = true;
+    if (session.screen) {
+      session.screen.hidden = true;
+      session.screen.setAttribute("aria-hidden", "true");
+    }
+    if (session.ball) {
+      session.ball.hidden = false;
+      session.ball.removeAttribute("aria-hidden");
+      placeCallBall(session, session.ballPos?.x, session.ballPos?.y);
+    }
+    syncComposerButton();
+    void session.ctx?.live?.refreshVisibleChat?.(session.cid);
+    return true;
+  }
+
+  function restoreCall(session) {
+    if (!session || session.ended) return false;
+    session.minimized = false;
+    if (session.ball) {
+      session.ball.hidden = true;
+      session.ball.setAttribute("aria-hidden", "true");
+    }
+    if (session.screen) {
+      session.screen.hidden = false;
+      session.screen.removeAttribute("aria-hidden");
+    }
+    return true;
+  }
+
   async function startCallFlow(ctx) {
-    if (activeCallSession) return;
+    if (activeCallSession && !activeCallSession.ended) {
+      if (activeCallSession.minimized) {
+        restoreCall(activeCallSession);
+      }
+      return;
+    }
     const info = resolveAvatarsAndNames(ctx);
     const notify = (msg) => (ctx.notice || global.showToast || console.warn)(msg);
 
@@ -400,7 +643,12 @@
       return;
     }
 
-    // 2. Build and mount the full-screen hand-drawn Call Screen
+    // Remove any stale screen/ball artifacts before mounting
+    document
+      .querySelectorAll(".yanlan-call-screen, .yanlan-call-floating-ball")
+      .forEach((n) => n.remove());
+
+    // 2. Build and mount the full-screen hand-drawn Call Screen + WeChat-style floating minimized ball
     const screen = document.createElement("div");
     screen.className = "yanlan-call-screen";
     screen.setAttribute("role", "dialog");
@@ -409,7 +657,7 @@
 
     screen.innerHTML =
       '<header class="call-screen-topbar">' +
-      `<button type="button" class="call-back-btn" data-call-back aria-label="结束通话并返回聊天">${BACK_SVG}</button>` +
+      `<button type="button" class="call-back-btn" data-call-back aria-label="缩小通话为悬浮球并返回普通页面">${BACK_SVG}</button>` +
       '<span aria-hidden="true"></span>' +
       "</header>" +
       '<main class="call-screen-stage">' +
@@ -442,15 +690,32 @@
     if (nameEls[0]) nameEls[0].textContent = info.userName;
     if (nameEls[1]) nameEls[1].textContent = info.partnerName;
 
-    document.body.append(screen);
+    const ball = document.createElement("button");
+    ball.type = "button";
+    ball.className = "yanlan-call-floating-ball";
+    ball.dataset.callFloatingBall = "true";
+    ball.setAttribute("aria-label", `与${info.partnerName}通话中，点击返回通话界面`);
+    ball.hidden = true;
+    ball.setAttribute("aria-hidden", "true");
+    ball.innerHTML =
+      `<span class="call-ball-icon" aria-hidden="true">${CALL_ENTRY_SVG}</span>` +
+      '<output class="call-ball-timer" data-call-ball-timer>00:00</output>';
+
+    document.body.append(screen, ball);
 
     const statusEl = screen.querySelector("[data-call-status]");
     const hintEl = screen.querySelector("[data-call-hint]");
     const timerEl = screen.querySelector("[data-call-timer]");
+    const ballTimerEl = ball.querySelector("[data-call-ball-timer]");
     const flushBtn = screen.querySelector("[data-call-flush]");
     const backBtn = screen.querySelector("[data-call-back]");
     const hangupBtn = screen.querySelector("[data-call-hangup]");
     const canvas = screen.querySelector("canvas.call-waveform");
+
+    let savedBallPos = null;
+    try {
+      savedBallPos = JSON.parse(localStorage.getItem(CALL_BALL_POS_KEY));
+    } catch {}
 
     const session = {
       cid: info.cid,
@@ -458,9 +723,13 @@
       partnerName: info.partnerName,
       ctx,
       screen,
+      ball,
+      ballPos: savedBallPos,
+      minimized: false,
       statusEl,
       hintEl,
       timerEl,
+      ballTimerEl,
       flushBtn,
       canvas,
       micStream,
@@ -472,6 +741,8 @@
       startedAtMs: Date.now(),
       phase: "connecting", // connecting | listening | user_speaking | transcribing | thinking | using_tool | synthesizing | assistant_speaking | reconnecting | ended
       ended: false,
+      hangupReason: "user_hangup",
+      turnAbortController: null,
       pollTimer: null,
       clockTimer: null,
       rafId: null,
@@ -499,11 +770,60 @@
       submittingCount: 0,
     };
     activeCallSession = session;
+    placeCallBall(session, savedBallPos?.x, savedBallPos?.y);
+
+    // Floating ball drag & click to restore full-screen call
+    let ballDrag = null;
+    let suppressBallClick = false;
+    ball.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      ballDrag = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: session.ballPos?.x ?? 0,
+        origY: session.ballPos?.y ?? 0,
+        moved: false,
+      };
+      suppressBallClick = false;
+      try {
+        ball.setPointerCapture(e.pointerId);
+      } catch {}
+    });
+    ball.addEventListener("pointermove", (e) => {
+      if (!ballDrag || ballDrag.pointerId !== e.pointerId) return;
+      const dx = e.clientX - ballDrag.startX;
+      const dy = e.clientY - ballDrag.startY;
+      if (Math.hypot(dx, dy) > 5) ballDrag.moved = true;
+      if (ballDrag.moved) {
+        ball.classList.add("dragging");
+        placeCallBall(session, ballDrag.origX + dx, ballDrag.origY + dy, false);
+      }
+    });
+    const finishBallDrag = (e) => {
+      if (!ballDrag || ballDrag.pointerId !== e.pointerId) return;
+      suppressBallClick = ballDrag.moved || e.type === "pointercancel";
+      ballDrag = null;
+      ball.classList.remove("dragging");
+      placeCallBall(session, session.ballPos?.x, session.ballPos?.y, true);
+    };
+    ball.addEventListener("pointerup", finishBallDrag);
+    ball.addEventListener("pointercancel", finishBallDrag);
+    ball.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (suppressBallClick) {
+        suppressBallClick = false;
+        return;
+      }
+      restoreCall(session);
+    });
 
     const setPhase = (phase, customStatus, customHint) => {
       if (session.ended && phase !== "ended") return;
       session.phase = phase;
       screen.dataset.callPhase = phase;
+      ball.dataset.callPhase = phase;
       const defaultLabels = {
         connecting: "正在连接…",
         listening: "正在聆听…",
@@ -523,14 +843,39 @@
       flushBtn.hidden = !(phase === "user_speaking" && session.isCapturingSpeech);
     };
 
-    const endCall = async (reason = "user_hangup", endNotice) => {
+    const sendBackendHangupAndRefresh = async (callId, reason) => {
+      if (!callId || !ctx.api) return;
+      try {
+        await ctx.api(`/calls/${encodeURIComponent(callId)}/hangup`, {
+          method: "POST",
+          body: {
+            reason,
+            played_segment_index: session.playedSegmentIndex,
+            played_char_offset: session.playedCharOffset,
+            heard_text: session.heardText,
+          },
+        });
+      } catch {}
+      try {
+        await ctx.live?.refreshVisibleChat?.(session.cid);
+      } catch {}
+    };
+
+    const endCall = (reason = "user_hangup", endNotice) => {
       if (session.ended) return;
       session.ended = true;
-      setPhase("ended", "通话已结束", endNotice || "");
+      session.minimized = false;
+      session.hangupReason = reason;
 
       clearInterval(session.pollTimer);
       clearInterval(session.clockTimer);
       if (session.rafId) cancelAnimationFrame(session.rafId);
+
+      // Abort any in-flight turn audio upload immediately so hangup never waits on /turns
+      try {
+        session.turnAbortController?.abort();
+      } catch {}
+      session.turnAbortController = null;
 
       // Stop local TTS playback immediately
       stopLocalTtsPlayback(session);
@@ -546,46 +891,45 @@
         void session.audioCtx?.close().catch(() => {});
       } catch {}
 
-      const callId = session.callId;
-      if (callId && ctx.api) {
-        try {
-          await ctx.api(`/calls/${encodeURIComponent(callId)}/hangup`, {
-            method: "POST",
-            body: {
-              reason,
-              played_segment_index: session.playedSegmentIndex,
-              played_char_offset: session.playedCharOffset,
-              heard_text: session.heardText,
-            },
-          });
-        } catch {}
-      }
+      // Synchronously remove the Call Screen & Floating Ball right away so the user is back on the normal chat page immediately!
+      try {
+        screen.remove();
+      } catch {}
+      try {
+        ball.remove();
+      } catch {}
+      document
+        .querySelectorAll(".yanlan-call-screen, .yanlan-call-floating-ball")
+        .forEach((n) => n.remove());
 
       if (activeCallSession === session) {
         activeCallSession = null;
       }
-
-      // Refresh visible chat messages so all call turns appear in the diary stream
-      try {
-        await ctx.live?.refreshVisibleChat?.(session.cid);
-      } catch {}
-
-      setTimeout(() => {
-        screen.remove();
-        syncComposerButton();
-      }, 220);
+      syncComposerButton();
 
       if (endNotice) {
         notify(endNotice);
       }
+
+      // Settle backend hangup and chat history refresh asynchronously in the background
+      const callId = session.callId;
+      if (callId) {
+        void sendBackendHangupAndRefresh(callId, reason);
+      }
     };
 
-    backBtn.addEventListener("click", () => {
-      void endCall("user_hangup", "通话已结束");
+    // Top-left back button minimizes the call into a floating ball and returns to normal page (like WeChat voice call)
+    backBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      minimizeCall(session);
     });
 
-    hangupBtn.addEventListener("click", () => {
-      void endCall("user_hangup");
+    // Bottom red button hangs up the call and returns to normal chat immediately
+    hangupBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      endCall("user_hangup");
     });
 
     flushBtn.addEventListener("click", () => {
@@ -594,11 +938,14 @@
       }
     });
 
-    // 3. Start timer & waveform renderer
-    session.clockTimer = setInterval(() => {
+    // 3. Start timer (updates both full screen and floating ball) & waveform renderer
+    const updateClock = () => {
       if (session.ended) return;
-      timerEl.textContent = formatMmSs(Date.now() - session.startedAtMs);
-    }, 500);
+      const formatted = formatMmSs(Date.now() - session.startedAtMs);
+      timerEl.textContent = formatted;
+      if (ballTimerEl) ballTimerEl.textContent = formatted;
+    };
+    session.clockTimer = setInterval(updateClock, 500);
 
     setupAudioAndVad(session);
     startWaveformLoop(session);
@@ -614,15 +961,22 @@
     try {
       const res = await ctx.api(`/conversations/${encodeURIComponent(info.cid)}/calls`, {
         method: "POST",
-        body: { operation_key: crypto.randomUUID() },
+        body: { operation_key: crypto.randomUUID(), initiated_by: "user" },
       });
-      if (session.ended) return;
       const call = res?.call;
+      if (session.ended) {
+        // User clicked hangup while POST /calls was still in-flight: hang up the newly created session immediately
+        if (call?.call_id) {
+          void sendBackendHangupAndRefresh(call.call_id, session.hangupReason || "user_hangup");
+        }
+        return;
+      }
       session.callId = call?.call_id;
       if (call?.started_at) {
         const parsedStart = new Date(call.started_at).getTime();
         if (Number.isFinite(parsedStart)) session.startedAtMs = parsedStart;
       }
+      updateClock();
       setPhase(
         "listening",
         "正在聆听…",
@@ -632,7 +986,7 @@
         void pollCallState(session, setPhase, endCall);
       }, 360);
     } catch (err) {
-      await endCall("error", err?.message || "无法建立语音通话");
+      endCall("error", err?.message || "无法建立语音通话");
     }
   }
 
@@ -852,12 +1206,15 @@
             : "webm";
     form.append("file", audioBlob, `call-turn.${ext}`);
 
+    const turnAbort = new AbortController();
+    session.turnAbortController = turnAbort;
+    const timeoutId = setTimeout(() => turnAbort.abort(), 75000);
     try {
       const res = await session.ctx.api(`/calls/${encodeURIComponent(session.callId)}/turns`, {
         method: "POST",
         headers: { "Idempotency-Key": idemKey },
         body: form,
-        signal: AbortSignal.timeout(75000),
+        signal: turnAbort.signal,
       });
       if (session.ended) return res;
 
@@ -885,6 +1242,10 @@
       }
       return null;
     } finally {
+      clearTimeout(timeoutId);
+      if (session.turnAbortController === turnAbort) {
+        session.turnAbortController = null;
+      }
       session.submittingCount = Math.max(0, session.submittingCount - 1);
     }
   }
@@ -1208,8 +1569,8 @@
   }
 
   function closeTop() {
-    if (activeCallSession && !activeCallSession.ended) {
-      activeCallSession.screen?.querySelector("[data-call-hangup]")?.click();
+    if (activeCallSession && !activeCallSession.ended && !activeCallSession.minimized) {
+      minimizeCall(activeCallSession);
       return true;
     }
     if (morePanelOpen) {
@@ -1246,6 +1607,11 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (activeCallSession && !activeCallSession.ended && !activeCallSession.minimized) {
+        e.preventDefault();
+        minimizeCall(activeCallSession);
+        return;
+      }
       if (morePanelOpen) {
         e.preventDefault();
         setMorePanelOpen(false);
@@ -1261,6 +1627,10 @@
     syncComposerButton,
     hasComposerSendableContent,
     encodeMonoWav16k,
+    isCallMessage,
+    renderCallBubble,
+    minimizeCall: () => (activeCallSession ? minimizeCall(activeCallSession) : false),
+    restoreCall: () => (activeCallSession ? restoreCall(activeCallSession) : false),
     getActiveSession: () => activeCallSession,
     setAutoVad: (enabled) => {
       if (activeCallSession) activeCallSession.autoVadEnabled = Boolean(enabled);

@@ -2413,6 +2413,7 @@
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
 
     if(route.page==='chat')window.YanlanRecallPanels?.configure({api,notice:ui.notice,isCurrent:cid=>ui.route().page==='chat'&&ui.route().cid===cid,animate:ui.animatePanel,scope:article=>{
+      if(article.classList.contains('call-record-message')||article.classList.contains('call-turn-continuation'))return null;
       const current=ui.route();if(current.page!=='chat')return null;
       const c=state.conversations.find(c=>c.id===current.cid);if(!c)return null;
       const m=c.messages.find(m=>m.id===article.dataset.message),f=flows.get(c.id);
@@ -2490,6 +2491,45 @@
     for (const m of messagesToDecorate) {
       const article = articleById.get(m.id);
       if (!article) continue;
+      if (window.YanlanCall?.isCallMessage?.(m)) {
+        const partnerObj = state.partners.find((p) => p.id === c.partner);
+        if (article.classList.contains("call-turn-continuation")) {
+          article.hidden = true;
+          article.setAttribute("aria-hidden", "true");
+          const callId = String(m.sourceEvent?.call_id || "");
+          const anchor =
+            callId &&
+            root.querySelector(
+              `article.call-record-message[data-call-id="${CSS.escape(callId)}"]`,
+            );
+          if (anchor) {
+            const anchorMsg =
+              (c.messages || []).find((x) => x.id === anchor.dataset.message) || m;
+            const anchorBody = anchor.querySelector(":scope > .message-text");
+            if (anchorBody) {
+              window.YanlanCall.renderCallBubble(
+                anchorBody,
+                anchorMsg,
+                c.messages || [],
+                partnerObj,
+                state.profile,
+              );
+            }
+          }
+        } else {
+          const body = article.querySelector(":scope > .message-text");
+          if (body) {
+            window.YanlanCall.renderCallBubble(
+              body,
+              m,
+              c.messages || [],
+              partnerObj,
+              state.profile,
+            );
+          }
+        }
+        continue;
+      }
       if (m.role === "user" && !article.querySelector("[data-last-turn-editor]")) {
         const body = article.querySelector(":scope > .message-text");
         if (body) {

@@ -352,24 +352,176 @@ try {
   });
   pass('p3-barge-in-turn2-submitted', turn2Outcome?.turn?.transcript_text === '我插一句话，换个话题！');
 
-  // 6. Click bottom Hangup button -> returns to chat view and displays all call messages + （被打断） badge
-  await page.click('.call-hangup-btn');
-  await page.waitForFunction(() => !document.querySelector('.yanlan-call-screen'), { timeout: 10000 });
-
-  await page.waitForSelector('article.message.user', { timeout: 10000 });
-  const chatMessages = await page.evaluate(() => {
-    return [...document.querySelectorAll('article.message')].map((a) => ({
-      role: a.classList.contains('user') ? 'user' : 'assistant',
-      text: a.querySelector('.message-text')?.textContent?.trim() || '',
-      hasInterruptedBadge: Boolean(a.querySelector('.call-interrupted-badge')),
-    }));
+  // 6. Click Top-Left Back Button (.call-back-btn) -> Minimizes Call into WeChat-style Floating Ball with Timer & Returns to Normal Chat Page
+  await page.click('.call-back-btn');
+  const minimizedState = await page.evaluate(() => {
+    const screen = document.querySelector('.yanlan-call-screen');
+    const ball = document.querySelector('.yanlan-call-floating-ball');
+    const ballTimer = ball?.querySelector('[data-call-ball-timer]')?.textContent?.trim() || '';
+    const chatVisible = Boolean(document.querySelector('#messages') && document.querySelector('.composer'));
+    return {
+      screenHidden: Boolean(screen && screen.hidden),
+      ballVisible: Boolean(ball && !ball.hidden && ball.getBoundingClientRect().width >= 60),
+      ballTimerValid: /^\d{2}:\d{2}$/.test(ballTimer),
+      chatVisible,
+    };
   });
   pass(
-    'p3-call-turns-persisted-in-shared-chat-with-interrupted-badge',
-    chatMessages.some((m) => m.role === 'user' && m.text.includes('喂，小岚听得到吗？')) &&
-      chatMessages.some((m) => m.role === 'assistant' && m.hasInterruptedBadge) &&
-      chatMessages.some((m) => m.role === 'user' && m.text.includes('我插一句话，换个话题！')),
-    JSON.stringify(chatMessages),
+    'p3-back-button-minimizes-call-into-floating-ball-with-timer',
+    minimizedState.screenHidden &&
+      minimizedState.ballVisible &&
+      minimizedState.ballTimerValid &&
+      minimizedState.chatVisible,
+    JSON.stringify(minimizedState),
+  );
+  await page.screenshot({ path: `${out}/p3-call-minimized-floating-ball.png` });
+
+  // Clicking the Floating Ball restores the full-screen Call Screen
+  await page.click('.yanlan-call-floating-ball');
+  const restoredState = await page.evaluate(() => {
+    const screen = document.querySelector('.yanlan-call-screen');
+    const ball = document.querySelector('.yanlan-call-floating-ball');
+    return {
+      screenVisible: Boolean(screen && !screen.hidden),
+      ballHidden: Boolean(ball && ball.hidden),
+    };
+  });
+  pass(
+    'p3-clicking-floating-ball-restores-call-screen',
+    restoredState.screenVisible && restoredState.ballHidden,
+    JSON.stringify(restoredState),
+  );
+
+  // 7. Click bottom Hangup button -> IMMEDIATELY returns to normal chat view and removes call screen & ball
+  await page.click('.call-hangup-btn');
+  const immediateHangupCheck = await page.evaluate(() => ({
+    screenCount: document.querySelectorAll('.yanlan-call-screen').length,
+    ballCount: document.querySelectorAll('.yanlan-call-floating-ball').length,
+    chatVisible: Boolean(document.querySelector('#messages') && document.querySelector('.composer')),
+  }));
+  pass(
+    'p3-hangup-immediately-returns-to-normal-chat',
+    immediateHangupCheck.screenCount === 0 &&
+      immediateHangupCheck.ballCount === 0 &&
+      immediateHangupCheck.chatVisible,
+    JSON.stringify(immediateHangupCheck),
+  );
+
+  // Wait for background hangup & chat refresh to settle the collapsible Call Bubble
+  await page.waitForSelector('article.message.user.call-record-message [data-call-bubble-toggle]', {
+    timeout: 10000,
+  });
+
+  // Verify User-Initiated Call Bubble is next to user avatar, styled like voice capsule, shows phone icon + duration, and is collapsed by default
+  const collapsedBubbleCheck = await page.evaluate(() => {
+    const recordArticles = [...document.querySelectorAll('article.call-record-message')];
+    const continuationArticles = [...document.querySelectorAll('article.call-turn-continuation')];
+    const art = recordArticles[0];
+    if (!art) return null;
+    const toggle = art.querySelector('[data-call-bubble-toggle]');
+    const fold = art.querySelector('[data-call-transcript]');
+    const userAvatar = art.querySelector('.user-avatar');
+    const toggleRect = toggle?.getBoundingClientRect();
+    const avatarRect = userAvatar?.getBoundingClientRect();
+    return {
+      recordCount: recordArticles.length,
+      allContinuationsHidden: continuationArticles.every((a) => a.hidden && getComputedStyle(a).display === 'none'),
+      isUserSide: art.classList.contains('user'),
+      hasPhoneIcon: Boolean(toggle?.querySelector('.call-bubble-icon svg')),
+      durationText: toggle?.querySelector('[data-call-bubble-duration]')?.textContent?.trim() || '',
+      ariaExpanded: toggle?.getAttribute('aria-expanded'),
+      foldHidden: Boolean(fold && fold.hidden),
+      toggleRect: toggleRect ? { left: Math.round(toggleRect.left), right: Math.round(toggleRect.right), top: Math.round(toggleRect.top) } : null,
+      avatarRect: avatarRect ? { left: Math.round(avatarRect.left), right: Math.round(avatarRect.right), top: Math.round(avatarRect.top) } : null,
+      nextToUserAvatar: Boolean(
+        toggleRect &&
+          avatarRect &&
+          toggleRect.right <= avatarRect.left + 6 &&
+          avatarRect.left - toggleRect.right <= 24,
+      ),
+    };
+  });
+  pass(
+    'p3-user-call-bubble-next-to-user-avatar-and-collapsed-by-default',
+    collapsedBubbleCheck &&
+      collapsedBubbleCheck.recordCount === 1 &&
+      collapsedBubbleCheck.allContinuationsHidden &&
+      collapsedBubbleCheck.isUserSide &&
+      collapsedBubbleCheck.hasPhoneIcon &&
+      /^\d{2}:\d{2}$/.test(collapsedBubbleCheck.durationText) &&
+      collapsedBubbleCheck.ariaExpanded === 'false' &&
+      collapsedBubbleCheck.foldHidden &&
+      collapsedBubbleCheck.nextToUserAvatar,
+    JSON.stringify(collapsedBubbleCheck),
+  );
+  await page.screenshot({ path: `${out}/p3-chat-call-bubble-collapsed.png` });
+
+  // Clicking the Call Bubble expands the call transcript fold showing all dialogue turns + （被打断） badge
+  await page.click('article.message.user.call-record-message [data-call-bubble-toggle]');
+  const expandedBubbleCheck = await page.evaluate(() => {
+    const art = document.querySelector('article.message.user.call-record-message');
+    const toggle = art?.querySelector('[data-call-bubble-toggle]');
+    const fold = art?.querySelector('[data-call-transcript]');
+    const turns = [...(fold?.querySelectorAll('.call-transcript-turn') || [])].map((n) => ({
+      text: n.textContent?.trim() || '',
+      hasInterruptedBadge: Boolean(n.querySelector('.call-interrupted-badge')),
+    }));
+    return {
+      ariaExpanded: toggle?.getAttribute('aria-expanded'),
+      foldVisible: Boolean(fold && !fold.hidden),
+      turns,
+    };
+  });
+  pass(
+    'p3-clicking-call-bubble-expands-transcript-with-interrupted-badge',
+    expandedBubbleCheck.ariaExpanded === 'true' &&
+      expandedBubbleCheck.foldVisible &&
+      expandedBubbleCheck.turns.some((t) => t.text.includes('喂，小岚听得到吗？')) &&
+      expandedBubbleCheck.turns.some((t) => t.hasInterruptedBadge) &&
+      expandedBubbleCheck.turns.some((t) => t.text.includes('我插一句话，换个话题！')),
+    JSON.stringify(expandedBubbleCheck),
+  );
+  await page.screenshot({ path: `${out}/p3-chat-call-bubble-expanded.png` });
+
+  // Clicking the Call Bubble again folds it back
+  await page.click('article.message.user.call-record-message [data-call-bubble-toggle]');
+  const refolded = await page.evaluate(() => {
+    const fold = document.querySelector('article.message.user.call-record-message [data-call-transcript]');
+    return Boolean(fold && fold.hidden);
+  });
+  pass('p3-clicking-call-bubble-again-collapses-transcript', refolded);
+
+  // 8. Verify Assistant-Initiated Call renders Call Bubble on the Assistant side next to partner avatar
+  const asstBubbleCheck = await page.evaluate(async () => {
+    const cid = document.getElementById('messages')?.dataset?.cid;
+    const created = await window.YanlanDiaryLive.api(`/conversations/${encodeURIComponent(cid)}/calls`, {
+      method: 'POST',
+      body: { operation_key: 'browser-asst-call-1', initiated_by: 'assistant' },
+    });
+    const asstCallId = created.call.call_id;
+    await window.YanlanDiaryLive.api(`/calls/${encodeURIComponent(asstCallId)}/hangup`, {
+      method: 'POST',
+      body: { reason: 'assistant_hangup' },
+    });
+    await window.YanlanDiaryLive.refreshVisibleChat(cid);
+    const asstArt = document.querySelector(
+      `article.message.assistant.call-record-message[data-call-id="${asstCallId}"]`,
+    );
+    const toggle = asstArt?.querySelector('[data-call-bubble-toggle]');
+    const fold = asstArt?.querySelector('[data-call-transcript]');
+    const partnerAv = asstArt?.querySelector('.message-head .avatar');
+    return {
+      existsOnAssistantSide: Boolean(asstArt && partnerAv),
+      collapsedByDefault: Boolean(toggle?.getAttribute('aria-expanded') === 'false' && fold?.hidden),
+      durationText: toggle?.querySelector('[data-call-bubble-duration]')?.textContent?.trim() || '',
+    };
+  });
+  pass(
+    'p3-assistant-initiated-call-bubble-renders-on-assistant-side',
+    asstBubbleCheck.existsOnAssistantSide &&
+      asstBubbleCheck.collapsedByDefault &&
+      /^\d{2}:\d{2}$/.test(asstBubbleCheck.durationText),
+    JSON.stringify(asstBubbleCheck),
   );
 
   await page.screenshot({ path: `${out}/p3-chat-after-call-hangup.png` });

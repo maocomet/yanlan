@@ -24,6 +24,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
           additionalProperties: false,
           properties: {
             operation_key: { type: 'string', minLength: 1, maxLength: 160 },
+            initiated_by: { enum: ['user', 'assistant'] },
           },
         },
       },
@@ -31,13 +32,21 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
     async (req, reply) => {
       const userId = await auth(req, reply);
       const { conversationId } = req.params as { conversationId: string };
-      const body = (req.body ?? {}) as { operation_key?: string };
+      const body = (req.body ?? {}) as {
+        operation_key?: string;
+        initiated_by?: 'user' | 'assistant';
+      };
       const headerKey =
         typeof req.headers['idempotency-key'] === 'string'
           ? req.headers['idempotency-key'].trim()
           : undefined;
       const opKey = body.operation_key ?? headerKey;
-      const result = await service.startCall(userId, conversationId, opKey);
+      const result = await service.startCall(
+        userId,
+        conversationId,
+        opKey,
+        body.initiated_by ?? 'user',
+      );
       reply.code(201);
       return result;
     },
