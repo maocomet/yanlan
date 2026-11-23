@@ -791,6 +791,23 @@ body:has(.memory-scene,.memory-lake,.memory-todo-stars) #floatingSpark{visibilit
 @media(prefers-reduced-motion:reduce){.memory-todo-card{animation:none!important}}
 .memory-check-settings .fineprint,[data-memory-todos] .fineprint{font-family:inherit}
 
+.memory-check-schedule{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.25rem 1rem;margin-block-end:1rem}
+.memory-check-next{margin:0;font-size:1.05rem}
+.memory-sample-row{display:grid!important;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:1rem;padding-block:.65rem}
+.memory-sample-row strong,.memory-sample-row small{display:block}
+.memory-sample-row strong{font-weight:500}
+.memory-sample-row small{color:var(--muted);margin-block-start:.2rem;line-height:1.5}
+.memory-sample-count{display:flex;align-items:center;gap:.4rem}
+.memory-sample-count input[type=number]{inline-size:3.5rem;text-align:center}
+.memory-todo-card h2{overflow-wrap:anywhere}
+.memory-check-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem 2rem;margin:0 0 1.5rem;padding:1rem 0;border-block-end:1px solid var(--line)}
+.memory-check-summary dt{font-size:.8rem;color:var(--muted)}
+.memory-check-summary dd{margin:.25rem 0 0;color:var(--ink);overflow-wrap:anywhere}
+.memory-check-form .recall-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:1rem}
+.memory-check-form .memory-actions{display:flex;flex-wrap:wrap;gap:.5rem}
+.memory-check-form .memory-actions button,.memory-run-fold>summary{min-height:44px}
+.memory-todo-reference p{margin-block:.25rem;overflow-wrap:anywhere}
+.memory-todo-card .memory-todo-reference button{display:block;margin-inline-start:auto;text-decoration:underline;text-underline-offset:.25em}
 /* Runtime Sky graph; deliberately isolated from Stars, Sea, Lake and todo scenes. */
 .memory-scene[data-zone="sky"]{color:var(--ink)}
 .memory-scene[data-zone="sky"] .sky-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;font-size:12px;color:var(--muted)}

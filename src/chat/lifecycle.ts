@@ -92,6 +92,7 @@ export interface LifecycleLogger {
 
 export interface GenerationLifecycleDeps {
   voice?:import('../tts/service.js').VoiceService;
+  call?:import('../call/service.js').CallService;
   stickers?:import('../stickers/service.js').StickerService;
   beforePrepare?:(generationId:string)=>Promise<void>;
   beforeExecute?:(generationId:string)=>Promise<void>;
@@ -155,6 +156,7 @@ export interface GenerationLifecycleDeps {
 /** sink 依赖（gen 行 + 组装好的请求 + 事务/仓储/bus）。 */
 interface SinkDeps {
   voice?:import('../tts/service.js').VoiceService;
+  call?:import('../call/service.js').CallService;
   stickers?:import('../stickers/service.js').StickerService;
   onCompletedInTransaction?:GenerationLifecycleDeps['onCompletedInTransaction'];
   tx: TransactionManager;
@@ -458,8 +460,10 @@ export class GenerationLifecycleSink {
     const event=await this.deps.tx.tx(async client=>{
       const gen=await new GenerationRepository(client).lockById(this.genId);
       if(!gen||!ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus))return null;
-      if(this.deps.voice){if(!(await client.execute(sql`SELECT id FROM message WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming'`)).rows.length)return null;const parsed=await this.deps.voice.write(client,this.genId,payload.message_id,this.deps.gen.runtimeSnapshot as RuntimeSnapshot,payload.delta);payload={...payload,delta:parsed.delta,content:parsed.content,segments:parsed.segments} as TextDeltaPayload;}
-      const updated=await client.execute(sql`UPDATE message SET content=CASE WHEN ${this.deps.voice!==undefined} THEN ${(payload as TextDeltaPayload&{content?:string}).content??''} ELSE content||${payload.delta} END WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming' RETURNING id`);
+      const snap=this.deps.gen.runtimeSnapshot as RuntimeSnapshot;
+      const voiceOrCall=snap.call&&this.deps.call?this.deps.call:this.deps.voice;
+      if(voiceOrCall){if(!(await client.execute(sql`SELECT id FROM message WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming'`)).rows.length)return null;const parsed=await voiceOrCall.write(client,this.genId,payload.message_id,snap,payload.delta);payload={...payload,delta:parsed.delta,content:parsed.content,segments:parsed.segments} as TextDeltaPayload;}
+      const updated=await client.execute(sql`UPDATE message SET content=CASE WHEN ${voiceOrCall!==undefined} THEN ${(payload as TextDeltaPayload&{content?:string}).content??''} ELSE content||${payload.delta} END WHERE id=${payload.message_id} AND conversation_id=${this.deps.gen.conversationId} AND status='streaming' RETURNING id`);
       if(updated.rowCount!==1)return null;
       return new GenerationEventRepository(client).appendNext(this.genId,'text.delta',payload);
     });
@@ -482,6 +486,7 @@ export class GenerationLifecycleSink {
    */
   private async handleToolStarted(p: ToolStartedPayload): Promise<void> {
     p={...p,arguments:artifactAuditArguments(p.tool_name,p.arguments)};
+    if((this.deps.gen.runtimeSnapshot as RuntimeSnapshot).call)await this.deps.call?.onToolEvent(this.genId,p.tool_name).catch(()=>undefined);
     if (this.deps.toolCallRepo === undefined) {
       await this.persistAndPublish('tool.started', p);
       return;
@@ -554,6 +559,7 @@ export class GenerationLifecycleSink {
    * - 幂等命中（replayToolCallIds 记录）→ no-op（行已 completed，不重复终态）。
    */
   private async handleToolCompleted(p: ToolCompletedPayload): Promise<void> {
+    if((this.deps.gen.runtimeSnapshot as RuntimeSnapshot).call)await this.deps.call?.onToolEvent(this.genId,null).catch(()=>undefined);
     if (this.deps.toolCallRepo === undefined) {
       await this.persistAndPublish('tool.completed', p);
       return;
@@ -659,7 +665,9 @@ export class GenerationLifecycleSink {
           createdAt: new Date(),
         });
       }
-      if(this.deps.voice){const parsed=await this.deps.voice.write(client,this.genId,payload.message_id,this.deps.gen.runtimeSnapshot as RuntimeSnapshot,payload.content,true);payload={...payload,content:parsed.content,segments:parsed.segments} as MessageCompletedPayload;await msgRepo.update(payload.message_id,{content:parsed.content});}
+      const snap=this.deps.gen.runtimeSnapshot as RuntimeSnapshot;
+      const voiceOrCall=snap.call&&this.deps.call?this.deps.call:this.deps.voice;
+      if(voiceOrCall){const parsed=await voiceOrCall.write(client,this.genId,payload.message_id,snap,payload.content,true);payload={...payload,content:parsed.content,segments:parsed.segments} as MessageCompletedPayload;await msgRepo.update(payload.message_id,{content:parsed.content});}
       if (this.deps.stickers) {
         const stickerSegments = await this.deps.stickers.resolveAndPersistMessage(
           {
@@ -909,6 +917,7 @@ export class GenerationLifecycleService {
     // logger，这里复用（不重复 child 创建）；直接构造调用（无 runLog）时按 gen 绑定。
     const sink = new GenerationLifecycleSink({
       voice:this.deps.voice,
+      call:this.deps.call,
       stickers:this.deps.stickers,
       ...(this.deps.onCompletedInTransaction?{onCompletedInTransaction:this.deps.onCompletedInTransaction}:{}),
       tx: this.deps.tx,

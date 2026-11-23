@@ -939,3 +939,17 @@ export const artifactChunkV1=pgTable('artifact_chunk_v1',{
 export const memoryReviewerConfigV1=pgTable('memory_reviewer_config_v1',{agentId:text('agent_id').primaryKey().references(()=>aiActor.id,{onDelete:'cascade'}),version:integer('version').notNull().default(1),mode:text('mode').notNull().default('off'),consent:boolean('consent').notNull().default(false),fingerprint:text('fingerprint'),dailyRequests:integer('daily_requests').notNull().default(20),dailyTokens:integer('daily_tokens').notNull().default(40000),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});
 export const memoryReviewerRunV1=pgTable('memory_reviewer_run_v1',{generationId:text('generation_id').primaryKey().references(()=>generation.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),configVersion:integer('config_version').notNull(),fingerprint:text('fingerprint'),status:text('status').notNull().default('queued'),leaseToken:text('lease_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),outboundStartedAt:timestamp('outbound_started_at',{withTimezone:true}),metrics:jsonb('metrics').notNull().default(sql`'{}'`),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});
 export const memoryReviewerUsageV1=pgTable('memory_reviewer_usage_v1',{agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),day:date('day').notNull(),requests:integer('requests').notNull().default(0),reservedTokens:integer('reserved_tokens').notNull().default(0),reservedOutput:integer('reserved_output').notNull().default(0),knownInputTokens:bigint('known_input_tokens',{mode:'number'}).notNull().default(0),knownOutputTokens:bigint('known_output_tokens',{mode:'number'}).notNull().default(0)},t=>[primaryKey({columns:[t.agentId,t.day]})]);
+export const memoryRecallEpochDeliveryV1=pgTable('memory_recall_epoch_delivery_v1',{
+  agentId:text('agent_id').notNull().references(()=>aiActor.id,{onDelete:'cascade'}),
+  conversationId:text('conversation_id').notNull().references(()=>conversation.id,{onDelete:'cascade'}),
+  epochKey:text('epoch_key').notNull(),
+  memoryKind:text('memory_kind').notNull(),
+  memoryId:text('memory_id').notNull(),
+  generationId:text('generation_id').notNull().references(()=>generation.id,{onDelete:'cascade'}),
+  deliveredAt:timestamp('delivered_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[
+  primaryKey({columns:[t.agentId,t.conversationId,t.epochKey,t.memoryKind,t.memoryId]}),
+  index('memory_recall_epoch_delivery_lookup_v1').on(t.agentId,t.conversationId,t.epochKey),
+  index('memory_recall_epoch_delivery_gen_v1').on(t.generationId),
+  check('memory_recall_epoch_delivery_v1_memory_kind_check',sql`${t.memoryKind} IN ('managed_memory','social_person','social_event')`),
+]);

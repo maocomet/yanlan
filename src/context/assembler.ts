@@ -117,6 +117,7 @@ export class ContextAssembler {
         msgs.push({
           messageId: h.messageId,
           role: h.role,
+          ...(h.sourceContent !== undefined ? { sourceContent: h.sourceContent } : {}),
           ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
           ...(h.recallReferences?{recallReferences:h.recallReferences}:{}),
           content: h.content,
@@ -132,6 +133,7 @@ export class ContextAssembler {
       return {
         messageId: t.id,
         role: 'user',
+        sourceContent: interrupted.get(t.id)?.sourceContent ?? t.content,
         content:interrupted.get(t.id)?.content??t.content,
         ...(interrupted.get(t.id)?.historyAfter?{historyAfter:interrupted.get(t.id)!.historyAfter}:{}),
         ...(parts !== undefined && parts.length > 0 ? { parts } : {}),

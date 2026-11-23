@@ -39,9 +39,12 @@ export function registerLastTurnRoutes(
     if (!runtime || runtime.runtimeType === 'external')
       return { supported: false, hidden_message_ids: [] };
     const last = await deps.db.execute(
-      sql`SELECT id,content FROM message WHERE conversation_id=${id} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`,
+      sql`SELECT id,content,source_event FROM message WHERE conversation_id=${id} AND author_kind='user' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`,
     );
-    if (!last.rows[0])
+    const lastKind = String(
+      (last.rows[0]?.source_event as { kind?: string } | null)?.kind ?? '',
+    );
+    if (!last.rows[0] || lastKind === 'call_turn' || lastKind === 'call_summary')
       return {
         supported: true,
         message_id: null,

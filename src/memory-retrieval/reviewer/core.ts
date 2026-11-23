@@ -8,18 +8,25 @@ import type { RuntimeRegistry } from '../../runtime/registry.js';
 import { ulid } from '../../types/ulid.js';
 import type { GenerationCompletedPayload } from '../../events/types.js';
 export interface ReviewerOutputMetrics {reasoning_tokens:number|null;visible_output_tokens:number|null;body_characters:number;visible_output_estimate:number;visible_output_budget:number;output_budget_source:string;reasoning_headroom:number}
-export interface ReviewerFailureMetrics extends Partial<ReviewerOutputMetrics> {source_reason?:string;finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
+export interface ReviewerFailureMetrics extends Partial<ReviewerOutputMetrics> {source_reason?:string;invalid_id_count?:number;finish_reason:string|null;input_tokens:number|null;output_tokens:number|null;estimated_input:number;output_limit:number;reviewer_duration_ms:number;actual_cost:number|null;currency:string|null}
 export class ReviewerError extends Error { constructor(readonly code:string,readonly diagnostics?:Partial<ReviewerFailureMetrics>){super(code);} }
 export interface ReviewCandidate {id:string;kind:string;title:string;excerpt:string;version:number;appendEpoch:number;contentHash:string;occurredAt?:string;keywords?:string[];excerptMode?:string;truncated?:boolean}
 export interface ReviewInput {agentId:string;querySourceKey:string;currentUserText:string;auxiliary?:string;candidates:ReviewCandidate[];fingerprint:string;policyVersion:string}
 export interface ReviewResult {selected_ids:string[];status:'selected'|'empty';durationMs:number;inputTokens:number|null;outputTokens:number|null;finishReason:string|null;estimatedInput:number;outputLimit:number;outputMetrics?:ReviewerOutputMetrics;costAmount?:number|null;currency?:string|null}
 export type ReviewerRunner=(input:ReviewInput,signal:AbortSignal,beforeSend:(estimated:number,output:number)=>Promise<void>)=>Promise<ReviewResult>;
 export function parseReview(text:string,ids:string[]):string[]{
- let value:unknown;try{value=JSON.parse(text);}catch{throw new ReviewerError('reviewer_invalid_json');}
+ let payload=text.trim();
+ const fence=payload.match(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n?```\s*$/i);
+ if(fence&&!fence[1]!.trimStart().startsWith('```'))payload=fence[1]!.trim();
+ let value:unknown;try{value=JSON.parse(payload);}catch{throw new ReviewerError('reviewer_invalid_json');}
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'selected_ids'))throw new ReviewerError('reviewer_invalid_schema');
  const selected=(value as {selected_ids:unknown}).selected_ids;
- if(!Array.isArray(selected)||selected.some(id=>typeof id!=='string'||!ids.includes(id))||new Set(selected).size!==selected.length)throw new ReviewerError('reviewer_invalid_ids');
- return selected;
+ if(!Array.isArray(selected)||selected.some(id=>typeof id!=='string'))throw new ReviewerError('reviewer_invalid_ids');
+ const allowed=new Set(ids);
+ const invalid=selected.filter(id=>!allowed.has(id));
+ if(invalid.length)throw new ReviewerError('reviewer_invalid_ids',{invalid_id_count:invalid.length});
+ const seen=new Set<string>();
+ return selected.filter(id=>seen.has(id)?false:(seen.add(id),true));
 }
 export function reviewerPrompt(input:ReviewInput){
  if(input.policyVersion!==REVIEWER_POLICY_VERSION||!input.currentUserText.trim()||Array.from(input.currentUserText).length>2000||!input.candidates.length||new Set(input.candidates.map(c=>c.id)).size!==input.candidates.length||input.candidates.some(c=>Array.from(c.title).length>64||Array.from(c.excerpt).length>400))throw new ReviewerError('reviewer_input_limit');

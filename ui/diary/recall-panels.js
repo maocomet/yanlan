@@ -58,7 +58,7 @@
       parts.thought.setAttribute('aria-expanded',String(mode==='thought'));parts.recall.setAttribute('aria-expanded',String(mode==='recall'));
     }
   }
-  const shadowLabels={reviewer_budget_consent_required:'输出预算待重新授权',reviewer_output_exhausted:'审核总输出额度不足（可能包含思考）',reviewer_output_limit:'审核正文过长',expired:'影子记录已过期',not_ready:'该轮尚未完成',queued:'排队中',running:'审核中',selected:'审核完成',empty:'审核完成 · 未选中',no_candidates:'没有候选',rules_only_no_consent:'未授权审核 · 仅规则对照',reviewer_daily_limit:'达到每日上限',embedding_not_authorized:'向量未授权',reviewer_model_unavailable:'审核模型不可用',configuration_changed:'配置已变化',reviewer_source_changed:'该轮来源已变更或失效',execution_uncertain_no_retry:'执行状态未知',queue_expired_no_retry:'排队已过期'};
+  const shadowLabels={reviewer_budget_consent_required:'输出预算待重新授权',reviewer_output_exhausted:'审核总输出额度不足（可能包含思考）',reviewer_output_limit:'审核正文过长',expired:'影子记录已过期',not_ready:'该轮尚未完成',queued:'排队中',running:'审核中',selected:'审核完成',empty:'审核完成 · 未选中',no_candidates:'没有候选',rules_only_no_consent:'未授权审核 · 仅规则对照',reviewer_daily_limit:'达到每日上限',embedding_not_authorized:'向量未授权',reviewer_model_unavailable:'审核模型不可用',configuration_changed:'配置已变化',reviewer_source_changed:'该轮来源已变更或失效',reviewer_rate_limit:'提供商限流',reviewer_invalid_json:'审核返回格式无效',reviewer_invalid_schema:'审核返回结构无效',reviewer_invalid_ids:'审核返回了未提供的编号',reviewer_stream_interrupted:'审核连接中断',reviewer_provider_failed:'审核上游异常',reviewer_provider_overloaded:'审核上游过载',reviewer_context_limit:'审核模型窗口不足',execution_uncertain_no_retry:'执行状态未知',queue_expired_no_retry:'排队已过期'};
   function memoryContent(root,view,s){
     root.replaceChildren();
     const memory=view.memory;
@@ -67,7 +67,9 @@
       const line=element(item.viewable?'button':'div');line.className='recall-item';
       if(item.viewable){line.type='button';line.onclick=()=>void detail(item,side,s);}
       line.append(element('span',item.title||labels[item.section]||'历史记忆'));
-      const label=labels[item.section];if(label&&label!==item.title)line.append(element('small',label));parent.append(line);
+      const label=labels[item.section];if(label&&label!==item.title)line.append(element('small',label));
+      if(item.dependencies?.length)line.append(element('small','关联人物：'+item.dependencies.map(d=>d.title||d.id).join('、')));
+      parent.append(line);
     }
     const always=memory.items.filter(i=>i.policy==='ALWAYS');
     if(always.length){const fixed=element('details');fixed.className='paper-fold recall-fixed';fixed.append(element('summary','本会话初始化 / 固定资料'));for(const item of always)row(fixed,item,'actual');root.append(fixed);}
@@ -82,6 +84,7 @@
     const test=view.shadow,reason=test.reason||test.status;
     shadow.append(element('p',shadowLabels[reason]||({failed:'审核失败',skipped:'已跳过',uncertain:'执行状态未知',completed:'测试已完成'}[test.status])||'本轮测试不可用'));
     if(test.vector_status&&!['complete','available'].includes(test.vector_status))shadow.append(element('small','向量证据不完整'));
+    if(test.partial_source_evidence)shadow.append(element('small','部分早期上下文已安全忽略'));
     for(const item of test.selected)row(shadow,item,'shadow');
   }
   async function detail(item,side,s){
@@ -91,7 +94,13 @@
       const result=await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare/'+side+'/'+encodeURIComponent(item.id),{signal:controller.signal});
       if(ticket!==epoch||!host||host.isCurrent&&!host.isCurrent(s.cid))return;
       const mask=element('section');mask.className='recall-detail-mask';const card=element('article');card.className='memory-card recall-detail-card';card.tabIndex=-1;card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');card.setAttribute('aria-label','记忆详情');
-      card.append(element('h3',result.memory.title||labels[result.memory.section]||'记忆'),element('p',result.memory.content||''));mask.append(card);document.body.append(mask);const previous=document.activeElement;
+      card.append(element('h3',result.memory.title||labels[result.memory.section]||'记忆'),element('p',result.memory.content||''));
+      if(Array.isArray(result.dependencies)&&result.dependencies.length){
+        const rel=element('div');rel.className='recall-dependencies';
+        for(const dep of result.dependencies)rel.append(element('h4','关联人物：'+(dep.title||dep.id)),element('p',dep.content||''));
+        card.append(rel);
+      }
+      mask.append(card);document.body.append(mask);const previous=document.activeElement;
       const close=()=>{mask.remove();previous?.focus?.({preventScroll:true});};mask.onclick=e=>{if(e.target===mask)close();};mask.onkeydown=e=>{if(e.key==='Escape')close();if(e.key==='Tab'){e.preventDefault();card.focus();}};card.focus();
     }catch(error){if(ticket===epoch&&!controller.signal.aborted)host.notice?.(error.message||'记忆已变更 / 不可查看');}
     finally{pending.delete(controller);}

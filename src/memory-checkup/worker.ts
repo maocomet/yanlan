@@ -17,12 +17,23 @@ export async function checkWorkerRoles(reader:Database,writer:Database){
  const writes=(await reader.execute(sql`SELECT 1 FROM pg_class WHERE relname IN ('memory_check_config_v2','memory_check_run_v2','memory_check_item_v2','memory_todo_v2','memory_todo_event_v2') AND (has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(current_user,oid,'INSERT,UPDATE')) LIMIT 1`)).rows;if(writes.length)throw new Error('memory_check_reader_not_readonly');
  for(const table of['memory_check_run_v2','memory_check_item_v2','memory_todo_v2','memory_todo_event_v2'])if(!(await writer.execute(sql`SELECT has_table_privilege(current_user,${table},'SELECT') AND has_table_privilege(current_user,${table},'INSERT') AND (${table==='memory_todo_event_v2'} OR has_table_privilege(current_user,${table},'UPDATE')) AS ok`)).rows[0]?.ok)throw new Error('memory_check_worker_missing_grant');
 }
+export async function expireStaleTodos(writer:Database,now:Date){
+ const active=(await writer.execute<{agent_id:string;timezone:string;oldest_day:string}>(sql`SELECT t.agent_id,COALESCE(c.timezone,'Asia/Shanghai') AS timezone,min(t.created_day)::text AS oldest_day FROM memory_todo_v2 t LEFT JOIN memory_check_config_v2 c ON c.agent_id=t.agent_id WHERE t.status IN ('pending','deferred') GROUP BY t.agent_id,c.timezone`)).rows;
+ for(const row of active){
+  const day=localDay(now,row.timezone);
+  if(row.oldest_day>=day)continue;
+  await writer.transaction(async db=>{
+   await checkLock(db,row.agent_id);
+   await db.execute(sql`UPDATE memory_todo_v2 SET status='expired',version=version+1,resolved_at=${now},defer_until=NULL WHERE agent_id=${row.agent_id} AND created_day<${day}::date AND status IN ('pending','deferred')`);
+  });
+ }
+}
 export class MemoryCheckWorker{
  private timer?:ReturnType<typeof setInterval>;private work?:Promise<void>;private controller=new AbortController();private stopped=false;
  health='configured_not_checked';
  readonly service:MemoryCheckService;
  constructor(private reader:Database,private writer:Database,private inspector:InspectorRunner,private clock=()=>new Date()){this.service=new MemoryCheckService(writer,reader,true,()=>this.health);}
- start(){this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},30000);this.timer.unref();}
+ start(){void this.tick().catch(()=>undefined);this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},30000);this.timer.unref();}
  async close(){this.stopped=true;if(this.timer)clearInterval(this.timer);this.controller.abort();await this.work;}
  async tick(){if(this.stopped||this.work)return;this.work=this.run();try{await this.work;}catch(error){if(this.health==='ready')this.health='checkup_unavailable';throw error;}finally{this.work=undefined;}}
  private async allowed(agent:string,db:DbClient=this.reader){const c=await this.service.config(agent,db);if(!c.enabled||(await new ManagedMemoryService(db,true).settings(agent)).memory!=='managed')return null;return c;}
@@ -31,10 +42,12 @@ export class MemoryCheckWorker{
   for(const c of due){
    const day=localDay(now,c.timezone);
    // A bounded READ ONLY snapshot; no network and no source row lock.
-   const selected=await this.reader.transaction(async tx=>{await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);await tx.execute(sql`SET LOCAL statement_timeout='5s'`);return selectCandidates(tx,c.agent_id,c,day);});
+   const selected=await this.reader.transaction(async tx=>{await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);await tx.execute(sql`SET LOCAL statement_timeout='5s'`);return selectCandidates(tx,c.agent_id,c,day,now);});
    const retrieval=new MemoryRetrievalService(this.reader),model=await retrieval.resolved('inspector'),consent=await retrieval.config(c.agent_id);
    await this.writer.transaction(async db=>{await checkLock(db,c.agent_id);const live=await this.service.config(c.agent_id,db);if(!live.enabled||live.version!==c.version)return;
     await db.execute(sql`UPDATE memory_check_run_v2 SET status='partial',error_code='coverage_deferred_to_next_day',finished_at=${now},lease_token=NULL WHERE agent_id=${c.agent_id} AND target_day<${day}::date AND status IN ('queued','paused','retry_wait')`);
+    await db.execute(sql`UPDATE memory_todo_v2 SET status='expired',version=version+1,resolved_at=${now},defer_until=NULL
+     WHERE agent_id=${c.agent_id} AND created_day<${day}::date AND status IN ('pending','deferred')`);
     const snapshot={config:c,model_fingerprint:model?.fingerprint,consent_version:consent.version};
     await db.execute(sql`INSERT INTO memory_check_run_v2(id,agent_id,target_day,timezone,config_version,snapshot,candidates,metrics,created_at) VALUES(${ulid()},${c.agent_id},${day},${c.timezone},${c.version},${JSON.stringify(snapshot)}::jsonb,${JSON.stringify(selected.items)}::jsonb,${JSON.stringify({...selected.metrics,missed_days:localDay(new Date(c.next_due_at!),c.timezone)!==day,estimation:'heuristic-not-tokenizer'})}::jsonb,${now}) ON CONFLICT(agent_id,target_day) DO NOTHING`);
     await db.execute(sql`UPDATE memory_check_config_v2 SET next_due_at=${nextMidnight(now,c.timezone)} WHERE agent_id=${c.agent_id} AND version=${c.version}`);
@@ -44,6 +57,7 @@ export class MemoryCheckWorker{
  private async run(){
   try{await checkWorkerRoles(this.reader,this.writer);this.health='ready';}catch(error){this.health=error instanceof Error&&error.message==='memory_check_utf8_required'?'database_encoding_unsupported':'restricted_roles_required';throw new Error(this.health);}const now=this.clock();
   await this.writer.execute(sql`UPDATE memory_check_run_v2 SET status=CASE WHEN outbound_started_at IS NOT NULL AND semantic_result IS NULL THEN 'uncertain' WHEN attempts>=3 THEN 'failed' ELSE 'retry_wait' END,error_code=CASE WHEN outbound_started_at IS NOT NULL AND semantic_result IS NULL THEN 'execution_uncertain_no_retry' ELSE 'lease_recovered' END,retry_at=${now},lease_token=NULL WHERE status='running' AND lease_until<${now}`);
+  await expireStaleTodos(this.writer,now);
   await this.scan(now);const token=ulid();
   const run=await this.writer.transaction(async db=>{
    await db.execute(sql`SELECT pg_advisory_xact_lock(20261103,5)`);
@@ -74,7 +88,7 @@ export class MemoryCheckWorker{
          if(!active||active.version!==run.config_version||rm?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
          const fresh=await sources(this.reader,run.agent_id,current.map(m=>m.id));if(current.some(m=>!fresh.some(f=>f.id===m.id&&f.version===m.version&&f.content_hash===m.content_hash)))throw new NoSend('source_changed');
          const busy=(await this.reader.execute(sql`SELECT 1 FROM generation WHERE agent_id=${run.agent_id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length;if(busy)throw new NoSend('foreground_chat_priority');
-         const valid=await this.writer.execute(sql`UPDATE memory_check_run_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)},outbound_started_at=${this.clock()} WHERE id=${run.id} AND status='running' AND lease_token=${token} AND lease_until>${this.clock()} AND outbound_started_at IS NULL AND requests<${run.snapshot.config.request_limit} AND reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)}<=${run.snapshot.config.token_limit} RETURNING id`);if(!valid.rows.length)throw new NoSend('quota_or_lease_changed');
+         const valid=await this.writer.execute(sql`UPDATE memory_check_run_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)},outbound_started_at=${this.clock()} WHERE id=${run.id} AND status='running' AND lease_token=${token} AND lease_until>${this.clock()} AND outbound_started_at IS NULL AND requests<${run.snapshot.config.request_limit} RETURNING id`);if(!valid.rows.length)throw new NoSend('quota_or_lease_changed');
         });
         if(this.controller.signal.aborted)throw new Error('inspector_cancelled');
         if(['length','max_tokens','content_filter','error'].includes(result.finish_reason??''))throw new Error('inspector_incomplete');

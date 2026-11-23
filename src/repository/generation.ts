@@ -28,8 +28,7 @@ function normalizeLimit(limit?: number): number {
  * 本层不捕获——4.6 只做数据访问）。
  */
 export class GenerationRepository extends BaseRepository {
-  async create(input: GenerationNew): Promise<GenerationRow> {
-    const ts = new Date();
+  async create(input: Omit<GenerationNew, 'createdAt'> & { createdAt?: Date }): Promise<GenerationRow> {
     const [row] = await this.db
       .insert(generation)
       .values({
@@ -44,7 +43,7 @@ export class GenerationRepository extends BaseRepository {
         errorCode: input.errorCode,
         startedAt: input.startedAt,
         finishedAt: input.finishedAt,
-        createdAt: input.createdAt ?? ts,
+        createdAt: (input.createdAt ?? sql`clock_timestamp()`) as unknown as Date,
       })
       .returning();
     return row!;

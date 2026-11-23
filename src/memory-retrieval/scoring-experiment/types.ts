@@ -30,6 +30,10 @@ export interface Scope {
   retainedMessages: NormalizedInputMessage[];
   /** Only the session coordinator's verified current Session/Epoch evidence. */
   nativeReferences: RecallContextEntry[];
+  /** Authoritative per-Epoch delivered memory IDs (including bundled dependencies). */
+  epochDeliveredIds?: string[];
+  /** Same-Generation cutoff so post-cutoff writes/edits cannot leak into this generation. */
+  cutoff?: { asOf?: string; excludeGenerationId?: string };
 }
 export interface QuerySource {
   role: 'user' | 'assistant' | 'system' | 'tool';

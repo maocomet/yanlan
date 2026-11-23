@@ -156,6 +156,8 @@ export function messageTextContent(m: NormalizedInputMessage): string {
 export interface NormalizedInputMessage {
   /** Private provenance for already-rendered recall; wire adapters do not transmit this metadata. */
   recallReferences?: import('../context/recall-dedup.js').RecallContextEntry[];
+  /** Private authored prose prior to system prefixes, recall references, or notices; never transmitted on wire. */
+  sourceContent?: string;
   /** Frozen chronological output/tool frames belonging to this historical user turn. */
   historyAfter?: NormalizedToolContextMessage[];
   /** 本地 canonical message_id（Backend 所有；透传至 wire `message_id`）。 */

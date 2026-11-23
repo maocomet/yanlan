@@ -10,7 +10,7 @@ import {ulid} from '../types/ulid.js';
 
 export const DEFAULT_MESSAGE_INTERVAL=130;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.floor(budget.inputTokens*.8));}
-export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';observed_at:string}
+export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';rotation_deferred?:boolean;post_call_text_rounds_completed?:number;post_call_text_rounds_required?:number;observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -56,10 +56,52 @@ export async function observeCompleted(service:RotationService,generationId:stri
   const epoch=await currentEpoch(db,conv.id);if((epoch?.id??'initial')!==observation.epoch_key)return;
   // No background fork while normal output/session capture is still active.
   if((await db.execute(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length)return;
+  const snap=g.runtimeSnapshot as RuntimeSnapshot;
+  const wake=snap.wakeup;
+  let activeCallId:string|undefined;
+  let deferredCall:{id:string;post_call_text_rounds_required:number;post_call_text_rounds_completed:number;post_call_generation_ids:string[];deferred_epoch_key:string|null}|undefined;
+  try{
+    activeCallId=(await db.execute<{id:string}>(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${conv.id} AND status='active' LIMIT 1 FOR UPDATE`)).rows[0]?.id;
+    if(!activeCallId){
+      deferredCall=(await db.execute<{id:string;post_call_text_rounds_required:number;post_call_text_rounds_completed:number;post_call_generation_ids:string[];deferred_epoch_key:string|null}>(sql`SELECT id,post_call_text_rounds_required,post_call_text_rounds_completed,post_call_generation_ids,deferred_epoch_key FROM call_session_v1 WHERE conversation_id=${conv.id} AND status='ended' AND rotation_deferred=true ORDER BY ended_at DESC,id DESC LIMIT 1 FOR UPDATE`)).rows[0];
+    }
+  }catch{/* call_session_v1 optional in legacy mocks */}
+  if(activeCallId){
+    if(!observation.blocked_reason&&saved.auto_enabled&&observation.trigger_reason){
+      await db.execute(sql`UPDATE call_session_v1 SET rotation_deferred=true,deferred_epoch_key=${observation.epoch_key},post_call_text_rounds_required=2,updated_at=now() WHERE id=${activeCallId}`);
+      observation.rotation_deferred=true;
+      observation.post_call_text_rounds_required=2;
+      observation.post_call_text_rounds_completed=0;
+    }
+    await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
+    return;
+  }
+  if(deferredCall){
+    if(deferredCall.deferred_epoch_key&&deferredCall.deferred_epoch_key!==observation.epoch_key){
+      await db.execute(sql`UPDATE call_session_v1 SET rotation_deferred=false,updated_at=now() WHERE id=${deferredCall.id}`);
+    }else{
+      const isNormalTextRound=!wake&&!reading&&!snap.call;
+      const seenGens=Array.isArray(deferredCall.post_call_generation_ids)?[...deferredCall.post_call_generation_ids]:[];
+      let completedRounds=Number(deferredCall.post_call_text_rounds_completed??0);
+      const requiredRounds=Math.max(2,Number(deferredCall.post_call_text_rounds_required||2));
+      if(isNormalTextRound&&!seenGens.includes(g.id)){
+        seenGens.push(g.id);
+        completedRounds+=1;
+        await db.execute(sql`UPDATE call_session_v1 SET post_call_generation_ids=${JSON.stringify(seenGens)}::jsonb,post_call_text_rounds_completed=${completedRounds},updated_at=now() WHERE id=${deferredCall.id}`);
+      }
+      if(completedRounds<requiredRounds){
+        observation.rotation_deferred=true;
+        observation.post_call_text_rounds_required=requiredRounds;
+        observation.post_call_text_rounds_completed=completedRounds;
+        await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
+        return;
+      }
+      await db.execute(sql`UPDATE call_session_v1 SET rotation_deferred=false,updated_at=now() WHERE id=${deferredCall.id}`);
+    }
+  }
   await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
   if(observation.blocked_reason||!saved.auto_enabled||!observation.trigger_reason)return;
   const upper=observation.latest_user_seq;
-  const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
   if(upper<=Number(epoch?.boundary_user_seq??0)&&!wake&&!reading)return;
   let valid;try{valid=await service.validate(g.agentId!,saved,db);}catch{observation.blocked_reason='configuration_unavailable';await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);return;}
   const title=(await conversationTitles(db,(await new UserAccountRepository(db).getPrimary())?.id,[conv]))[0]!.title||'新的一页';
