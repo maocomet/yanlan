@@ -5,8 +5,8 @@
 
 .composer-pet {
   position: absolute;
-  bottom: 100%;
-  left: clamp(54px, 15.5%, 116px);
+  bottom: calc(100% - 0.5px);
+  left: calc(clamp(54px, 15.5%, 116px) - 1px);
   transform: translateX(-50%);
   width: 48px;
   height: 44px;
@@ -69,8 +69,8 @@ body:has(.voice-recording-mask) .composer-pet {
 
 /* Clawd static SVG (66x52, zero transparent pad -> -1px rests feet flush on 1px form border). */
 .composer-pet[data-pet-character="clawd"][data-pet-phase="idle"] .composer-pet-img {
-  width: 44px;
-  height: 35px;
+  width: 40px;
+  height: 32px;
   margin-bottom: -1px;
 }
 

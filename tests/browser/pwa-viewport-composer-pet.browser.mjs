@@ -205,6 +205,7 @@ try {
       naturalWidth: img.naturalWidth,
       naturalHeight: img.naturalHeight,
       imgBottom: ir.bottom,
+      width: ir.width, height: ir.height,
       formTop: fr.top,
       petCenterXRatio: (pr.left + pr.width / 2 - fr.left) / fr.width,
       petWidth: pr.width,
@@ -574,6 +575,7 @@ try {
       naturalWidth: img.naturalWidth,
       naturalHeight: img.naturalHeight,
       imgBottom: ir.bottom,
+      width: ir.width, height: ir.height,
       formTop: fr.top,
       sparkHidden,
     };
@@ -584,7 +586,7 @@ try {
     clawdIdle.char === "clawd" &&
       clawdIdle.phase === "idle" &&
       clawdIdle.src.startsWith("/pets/clawd/clawd.svg?rev=") &&
-      clawdIdle.naturalWidth > 0 &&
+      clawdIdle.naturalWidth > 0 && clawdIdle.width === 40 && clawdIdle.height === 32 &&
       Math.abs(clawdIdle.imgBottom - clawdIdle.formTop) <= 4 &&
       clawdIdle.sparkHidden === true,
     JSON.stringify(clawdIdle),
@@ -604,6 +606,21 @@ try {
   await page.waitForTimeout(450);
   await page.screenshot({ path: `${out}/07-chat-clawd-action-390.png` });
 
+  const petButton = page.locator("[data-composer-pet]");
+  const anchor = () => petButton.evaluate(el => {
+    const form = el.offsetParent;
+    const css = getComputedStyle(el);
+    return {x: parseFloat(css.left), expectedX: Math.max(54, Math.min(116, form.clientWidth * .155)) - 1,
+      y: parseFloat(css.bottom), expectedY: form.clientHeight - .5, transform: css.transform};
+  });
+  const normalAnchor = await anchor();
+  await petButton.hover();
+  await page.mouse.down();
+  const pressedAnchor = await anchor();
+  await page.mouse.up();
+  pass("Normal and pressed pet use the adjusted form anchor",
+    Math.abs(normalAnchor.x - normalAnchor.expectedX) < .1 && Math.abs(normalAnchor.y - normalAnchor.expectedY) < .1 &&
+    normalAnchor.transform === pressedAnchor.transform && normalAnchor.x === pressedAnchor.x && normalAnchor.y === pressedAnchor.y);
   // Multi-width overflow checks (360 / 390 / 430 / 1024)
   for (const w of [360, 390, 430, 1024]) {
     await page.setViewportSize({ width: w, height: 800 });
