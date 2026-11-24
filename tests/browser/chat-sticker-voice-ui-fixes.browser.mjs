@@ -332,6 +332,29 @@ try {
   await page.locator('.message.assistant .voice-capsule').first().waitFor();
 
   // =========================================================================
+  // A touch swipe scrolls chat history, then stops at its boundary.
+  await page.setViewportSize({width:390,height:390});
+  const messages = page.locator('.conversation .messages');
+  await messages.evaluate(node => { node.scrollTop = 0; });
+  const bounds = await messages.boundingBox();
+  const touch = await context.newCDPSession(page);
+  async function swipeHistory() {
+    const x = Math.round(bounds.x + bounds.width / 2);
+    const y = Math.round(bounds.y + bounds.height * .8);
+    await touch.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x,y}]});
+    for(let step=1;step<=6;step++){
+      await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-step*12}]});
+    }
+    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
+  await swipeHistory();
+  await page.waitForFunction(()=>document.querySelector('.conversation .messages').scrollTop>0);
+  await messages.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await swipeHistory();
+  pass('Mobile chat scrolls internally without moving the document at the boundary',
+    await page.evaluate(()=>window.scrollY===0 && document.scrollingElement.scrollHeight===innerHeight));
+  await touch.detach();
+  await page.setViewportSize({width:390,height:844});
   // CHECK 1: User voice bubble alignment with avatar + transcript & tone font sizes + scaling
   // =========================================================================
   await page.locator('.user-voice .voice-transcript-button').click();
