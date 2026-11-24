@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Codex + Clawd · 小宠物 Demo</title>
+<link rel="stylesheet" href="pets.css">
+</head>
+<body>
+<main>
+  <h1>Codex + Clawd</h1>
+  <p class="sub">点一下小家伙会跳一下 · 下面按钮可以换动作 · 播完自动回待机</p>
+
+  <div class="stage">
+    <section class="pet-card">
+      <h2>Codex · 蓝色</h2>
+      <img data-pet="codex" src="assets/codex/idle.gif" alt="Codex">
+      <div class="buttons">
+        <button data-play="codex:waving">挥手</button>
+        <button data-play="codex:jumping">跳一下</button>
+        <button data-play="codex:running-right">往右跑</button>
+        <button data-play="codex:running-left">往左跑</button>
+        <button data-play="codex:waiting">等一等</button>
+        <button data-play="codex:review">检查</button>
+        <button data-play="codex:failed">失败了</button>
+        <button data-play="codex:idle">待机</button>
+      </div>
+    </section>
+
+    <section class="pet-card">
+      <h2>Clawd · 橙色</h2>
+      <img class="clawd" data-pet="clawd" src="assets/clawd/clawd.svg" alt="Clawd">
+      <div class="buttons">
+        <button data-play="clawd:waving">挥手</button>
+        <button data-play="clawd:jumping-happy">开心地跳</button>
+        <button data-play="clawd:dancing">跳舞</button>
+        <button data-play="clawd:lurking">探头</button>
+        <button data-play="clawd:racing-car">开赛车</button>
+        <button data-play="clawd:idle">待机</button>
+      </div>
+    </section>
+  </div>
+
+  <p class="note">
+    集成方法：把 demo/ 里的 assets/、pets.js、pets.css 拷进你的项目，<br>
+    在页面里放 &lt;img data-pet="codex"&gt; / &lt;img data-pet="clawd"&gt;，<br>
+    再加 &lt;script src="pets.js"&gt;&lt;/script&gt; 就行。<br>
+    PWA 放 public/，Capacitor 放 www/，都不用改代码、不用装插件。<br>
+    私人用，别公开传播、别商用，这两个形象是 OpenAI / Anthropic 的。
+  </p>
+</main>
+<script src="pets.js"></script>
+</body>
+</html>
