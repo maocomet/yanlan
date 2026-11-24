@@ -28,6 +28,7 @@
     drafts: {},
     profile: { name: "猫猫" },
     reduced: false,
+    composerPet: "codex",
   };
   const localCatalog = [];
   let localLoadTicket = 0;
@@ -106,6 +107,7 @@
     window.YanlanVoice?.clear();
     window.YanlanVoiceInput?.clear();
     window.YanlanStickers?.clear();
+    window.YanlanComposerPet?.leave?.();
     window.YanlanHtmlArtifact?.clearPrivateState();
     sessionEpoch++;
     preferences = null;
@@ -134,6 +136,7 @@
       state[key].length = 0;
     state.drafts = {};
     state.profile = { name: "猫猫" };
+    state.composerPet = "codex";
     document.querySelectorAll("dialog[open]").forEach((d) => d.close());
   }
   async function request(path, options = {}, retry = true, observationTrace) {
@@ -309,6 +312,7 @@
   }
   async function loginScreen() {
     document.body.dataset.auth = "login";
+    delete document.documentElement.dataset.page;
     const root = document.getElementById("app");
     return new Promise((resolve) => {
       root.innerHTML =
@@ -403,6 +407,7 @@
     };
     state.reduced = !!prefs().reduced;
     state.sparkEnabled = prefs().sparkEnabled !== false;
+    state.composerPet = prefs().composerPet === "clawd" ? "clawd" : "codex";
     state.fontSize =
       Number.isInteger(prefs().fontSize) &&
       prefs().fontSize >= 1 &&
@@ -821,6 +826,9 @@
     window.YanlanVoiceInput?.leave();
     window.YanlanStickers?.leave();
     window.YanlanCall?.leave();
+    if (page !== "chat" || next?.cid !== ui?.route?.()?.cid) {
+      window.YanlanComposerPet?.leave?.();
+    }
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
       if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
@@ -934,6 +942,7 @@
           preferences=delta.preferences;
           state.profile.name=prefs().profile?.name || "猫猫";
           state.reduced=!!prefs().reduced;state.sparkEnabled=prefs().sparkEnabled!==false;
+          state.composerPet=prefs().composerPet==="clawd"?"clawd":"codex";
           state.fontSize=Number.isInteger(prefs().fontSize)?Math.min(100,Math.max(1,prefs().fontSize)):16;
         }
         if (delta.user_avatar) state.profile.avatar=delta.user_avatar.avatar_asset_id;
@@ -1265,6 +1274,46 @@
       report(error);
     } finally {
       input.disabled = false;
+    }
+  }
+  let petSaveTicket = 0;
+  async function composerPetChanged(value, control) {
+    const next = value === "clawd" ? "clawd" : "codex";
+    const old = state.composerPet === "clawd" ? "clawd" : "codex";
+    const form =
+      control?.closest?.("form") ||
+      (typeof document !== "undefined"
+        ? document.querySelector('form[data-form="appearance"]')
+        : null);
+    const status = form?.querySelector?.(".inline-status");
+    const group = form?.querySelector?.("[data-composer-pet-control]");
+    const syncButtons = (pet) => {
+      group?.querySelectorAll?.('[role="radio"]').forEach((btn) => {
+        const checked = btn.dataset.pet === pet;
+        btn.setAttribute("aria-checked", String(checked));
+        btn.tabIndex = checked ? 0 : -1;
+      });
+    };
+    if (next === old) {
+      syncButtons(next);
+      return;
+    }
+    const ticket = ++petSaveTicket;
+    state.composerPet = next;
+    syncButtons(next);
+    ui.applyAppearance();
+    if (status) status.textContent = "保存中…";
+    try {
+      await savePreferences({ composerPet: next });
+      if (ticket === petSaveTicket && status) status.textContent = "已保存";
+    } catch (error) {
+      if (ticket === petSaveTicket) {
+        state.composerPet = old;
+        syncButtons(old);
+        ui.applyAppearance();
+        if (status) status.textContent = "未保存";
+      }
+      report(error);
     }
   }
 
@@ -2325,7 +2374,7 @@
   async function rendered(route) {
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
-    if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanCall?.mount(appRoot,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});}return;}
+    if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanCall?.mount(appRoot,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanComposerPet?.mount?.(appRoot,{cid:route.cid,character:state.composerPet});}return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
         document.querySelector("#app main") ||
@@ -2486,6 +2535,7 @@
       }
       window.YanlanCall?.mount(root,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});
       window.YanlanCall?.syncComposerButton?.();
+      window.YanlanComposerPet?.mount?.(root,{cid:route.cid,character:state.composerPet});
     }
   }
   function attachmentLink(a, messageId="") {
@@ -2843,6 +2893,7 @@
     opened,
     nameInput,
     fontChanged,
+    composerPetChanged,
     switchChanged,
     action,
     submit,

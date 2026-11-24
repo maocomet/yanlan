@@ -45,7 +45,7 @@
   border: 1px solid var(--rule, #cdc4b7);
   border-radius: 18px 16px 20px 15px;
   background: var(--paper, #fbf8f0);
-  max-height: min(36dvh, 256px);
+  max-height: min(calc(var(--app-vh, 100dvh) * 0.36), 256px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

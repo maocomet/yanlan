@@ -229,6 +229,7 @@
   }
   // Additive prototype-only state; never changes formal API/DB schemas or old demo records.
   state.profile ??= { name: "猫猫", avatar: "cat" };
+  state.composerPet = state.composerPet === "clawd" ? "clawd" : "codex";
   state.avatars ??= [
     { id: "cat", label: "小猫", glyph: "猫" },
     { id: "moon", label: "月亮", glyph: "☾" },
@@ -448,44 +449,75 @@
   const sparkKey = live
     ? "yanlan.diary.live.spark.v1"
     : "yanlan.diary.prototype.spark.v1";
-  let sparkPosition,
+  let sparkAnchor = null,
+    sparkPosition = { x: 0, y: 0 },
     sparkDrag = null,
     suppressSparkClick = false;
   try {
-    sparkPosition = JSON.parse(localStorage.getItem(sparkKey));
+    const storedSpark = JSON.parse(localStorage.getItem(sparkKey));
+    if (
+      storedSpark &&
+      Number.isFinite(storedSpark.x) &&
+      Number.isFinite(storedSpark.y)
+    ) {
+      sparkAnchor = { x: storedSpark.x, y: storedSpark.y };
+    }
   } catch {}
+  function getSparkViewport() {
+    const vp = window.YanlanViewport?.getState?.();
+    if (vp) {
+      return {
+        left: vp.offsetLeft || 0,
+        top: vp.offsetTop || 0,
+        w: vp.width || innerWidth,
+        h: vp.height || innerHeight,
+      };
+    }
+    const viewport = window.visualViewport;
+    return {
+      left: viewport?.offsetLeft || 0,
+      top: viewport?.offsetTop || 0,
+      w: viewport?.width || innerWidth,
+      h: viewport?.height || innerHeight,
+    };
+  }
   function placeSpark(x, y, save = false) {
     const size = 48,
       pad = 8;
-    const viewport = window.visualViewport;
-    const left = viewport?.offsetLeft || 0,
-      top = viewport?.offsetTop || 0,
-      w = viewport?.width || innerWidth,
-      h = viewport?.height || innerHeight;
+    const { left, top, w, h } = getSparkViewport();
+    const minX = left + pad;
+    const maxX = Math.max(minX, left + w - size - pad);
+    const minY = top + pad;
+    const maxY = Math.max(minY, top + h - size - pad);
     sparkPosition = {
       x: Math.max(
-        left + pad,
-        Math.min(
-          Number.isFinite(x) ? x : left + w - size - 18,
-          left + w - size - pad,
-        ),
+        minX,
+        Math.min(Number.isFinite(x) ? x : left + w - size - 18, maxX),
       ),
       y: Math.max(
-        top + pad,
-        Math.min(
-          Number.isFinite(y) ? y : top + Math.min(300, h - size - 130),
-          top + h - size - pad,
-        ),
+        minY,
+        Math.min(Number.isFinite(y) ? y : top + Math.min(300, h - size - 130), maxY),
       ),
     };
     floatingSpark.style.transform = `translate3d(${sparkPosition.x}px,${sparkPosition.y}px,0)`;
     if (save) {
+      sparkAnchor = {
+        x: sparkPosition.x - left,
+        y: sparkPosition.y - top,
+      };
       try {
-        localStorage.setItem(sparkKey, JSON.stringify(sparkPosition));
+        localStorage.setItem(sparkKey, JSON.stringify(sparkAnchor));
       } catch {}
     }
   }
-  placeSpark(sparkPosition?.x, sparkPosition?.y);
+  {
+    const { left, top } = getSparkViewport();
+    placeSpark(
+      sparkAnchor ? left + sparkAnchor.x : undefined,
+      sparkAnchor ? top + sparkAnchor.y : undefined,
+      false,
+    );
+  }
   floatingSpark.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     sparkDrag = {
@@ -506,16 +538,17 @@
     if (Math.hypot(dx, dy) > 5) sparkDrag.moved = true;
     if (sparkDrag.moved) {
       floatingSpark.classList.add("dragging");
-      placeSpark(sparkDrag.left + dx, sparkDrag.top + dy);
+      placeSpark(sparkDrag.left + dx, sparkDrag.top + dy, false);
     }
   });
   const endSparkDrag = (e) => {
     if (!sparkDrag || sparkDrag.pointer !== e.pointerId) return;
     suppressSparkClick = sparkDrag.moved || e.type === "pointercancel";
+    const moved = sparkDrag.moved;
     sparkDrag = null;
     floatingSpark.classList.remove("dragging");
     // Pointer capture releases automatically after pointerup/cancel, as in the existing pet.
-    placeSpark(sparkPosition.x, sparkPosition.y, true);
+    placeSpark(sparkPosition.x, sparkPosition.y, moved);
   };
   floatingSpark.addEventListener("pointerup", endSparkDrag);
   floatingSpark.addEventListener("pointercancel", endSparkDrag);
@@ -544,10 +577,23 @@
       );
     }
   });
-  const resizeSpark = () => placeSpark(sparkPosition.x, sparkPosition.y, true);
-  window.addEventListener("resize", resizeSpark);
-  window.visualViewport?.addEventListener("resize", resizeSpark);
-  window.visualViewport?.addEventListener("scroll", resizeSpark);
+  const resizeSpark = () => {
+    if (sparkDrag) return;
+    const { left, top } = getSparkViewport();
+    placeSpark(
+      sparkAnchor ? left + sparkAnchor.x : undefined,
+      sparkAnchor ? top + sparkAnchor.y : undefined,
+      false,
+    );
+    fitComposer(app.querySelector(".composer textarea"));
+  };
+  if (window.YanlanViewport?.onChange) {
+    window.YanlanViewport.onChange(resizeSpark);
+  } else {
+    window.addEventListener("resize", resizeSpark);
+    window.visualViewport?.addEventListener?.("resize", resizeSpark);
+    window.visualViewport?.addEventListener?.("scroll", resizeSpark);
+  }
   sheet.addEventListener("close", () => {
     if (!sheet.open) document.body.append(floatingSpark);
   });
@@ -734,7 +780,12 @@
   function fitComposer(input) {
     if (!input) return;
     input.style.height = "auto";
-    const limit = Math.min(180, Math.max(120, Math.round(window.innerHeight * 0.26)));
+    const vh =
+      window.YanlanViewport?.getState?.().height ||
+      window.visualViewport?.height ||
+      window.innerHeight ||
+      844;
+    const limit = Math.min(180, Math.max(88, Math.round(vh * 0.26)));
     input.style.height = Math.min(input.scrollHeight, limit) + "px";
     input.style.overflowY = input.scrollHeight > limit ? "auto" : "hidden";
   }
@@ -1102,9 +1153,11 @@
       settleTimer;
     const width = () => track.clientWidth / 3;
     const sync = () => {
+      const w = width();
+      if (!track.isConnected || !Number.isFinite(w) || w <= 0) return;
       const next = Math.max(
         0,
-        Math.min(buttons.length - 1, Math.round(track.scrollLeft / width())),
+        Math.min(buttons.length - 1, Math.round(track.scrollLeft / w)),
       );
       selected = next;
       buttons.forEach((button, i) => {
@@ -1602,15 +1655,40 @@
       "--thought-font",
       size * 0.78 + "px",
     );
+    state.composerPet = state.composerPet === "clawd" ? "clawd" : "codex";
+    window.YanlanComposerPet?.setCharacter?.(state.composerPet);
     floatingSpark.hidden = state.sparkEnabled === false;
     if (floatingSpark.hidden) sparkPlayer?.idle();
     fitComposer(app.querySelector(".composer textarea"));
   }
+  function syncComposerPetButtons(group, pet) {
+    group?.querySelectorAll?.('[role="radio"]').forEach((btn) => {
+      const checked = btn.dataset.pet === pet;
+      btn.setAttribute("aria-checked", String(checked));
+      btn.tabIndex = checked ? 0 : -1;
+    });
+  }
+  function selectComposerPet(pet, button) {
+    const next = pet === "clawd" ? "clawd" : "codex";
+    if (live?.composerPetChanged) {
+      void live.composerPetChanged(next, button);
+      return;
+    }
+    const form = button?.closest?.("form");
+    const group = form?.querySelector?.("[data-composer-pet-control]");
+    const status = form?.querySelector?.(".inline-status");
+    state.composerPet = next;
+    syncComposerPetButtons(group, next);
+    applyAppearance();
+    const ok = persist();
+    if (status) status.textContent = ok ? "已保存" : "未保存";
+  }
   function appearance() {
+    const pet = state.composerPet === "clawd" ? "clawd" : "codex";
     return page(
       "外观",
       "",
-      `<form class="form appearance-form" data-form="appearance"><label class="switch">Spark<input type="checkbox" name="sparkEnabled" ${state.sparkEnabled !== false ? "checked" : ""}></label><label class="appearance-row">字体大小<span class="sketch-field"><input type="number" name="fontSize" data-inline-save="font-size" min="1" max="100" step="1" value="${state.fontSize || 16}" aria-label="聊天字体大小"></span></label><span class="inline-status" role="status"></span></form>`,
+      `<form class="form appearance-form" data-form="appearance"><label class="switch">Spark<input type="checkbox" name="sparkEnabled" ${state.sparkEnabled !== false ? "checked" : ""}></label><label class="appearance-row">字体大小<span class="sketch-field"><input type="number" name="fontSize" data-inline-save="font-size" min="1" max="100" step="1" value="${state.fontSize || 16}" aria-label="聊天字体大小"></span></label><div class="appearance-pet-row"><span id="composer-pet-label">小宠物</span><div class="pet-segmented" role="radiogroup" aria-labelledby="composer-pet-label" data-composer-pet-control><button type="button" role="radio" data-action="choose-composer-pet" data-pet="codex" aria-checked="${pet === "codex"}" tabindex="${pet === "codex" ? "0" : "-1"}">Codex</button><button type="button" role="radio" data-action="choose-composer-pet" data-pet="clawd" aria-checked="${pet === "clawd"}" tabindex="${pet === "clawd" ? "0" : "-1"}">Clawd</button></div></div><span class="inline-status" role="status"></span></form>`,
     );
   }
   function account() {
@@ -1795,9 +1873,24 @@
       "partner-skills": () => page("Skill", "", '<div data-skills-root role="region" aria-label="伙伴 Skill 授权">连接后读取授权。</div>'),
       diagnostics: () => header("诊断与反馈") + (window.YanlanDiagnostics?.page() || '<main class="page"><p>诊断模块尚未加载。</p></main>'),
     };
+    if (window.YanlanViewport?.setPage) {
+      window.YanlanViewport.setPage(route.page || "chat");
+    } else {
+      document.documentElement.dataset.page = route.page || "chat";
+    }
     app.innerHTML = (views[route.page] || chat)();
     document.documentElement.dataset.reduced = String(state.reduced);
     applyAppearance();
+    if (!live) {
+      if (route.page === "chat") {
+        window.YanlanComposerPet?.mount?.(app, {
+          cid: route.cid,
+          character: state.composerPet,
+        });
+      } else {
+        window.YanlanComposerPet?.leave?.();
+      }
+    }
     setupCarousel();
     setupPartnerMode();
     window.YanlanPencilSwitch?.enhance(app);
@@ -2100,6 +2193,25 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.dataset.editMemory)
       memoryCard(e.target.dataset.editMemory, true);
+    const radio = e.target.closest?.('[data-composer-pet-control] [role="radio"]');
+    if (radio) {
+      const group = radio.closest("[data-composer-pet-control]");
+      const options = [...group.querySelectorAll('[role="radio"]')];
+      const idx = options.indexOf(radio);
+      if (idx >= 0 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        const nextIdx =
+          e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? options.length - 1
+              : (idx + (["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : 1) + options.length) %
+                options.length;
+        const nextBtn = options[nextIdx];
+        nextBtn?.focus();
+        selectComposerPet(nextBtn?.dataset.pet, nextBtn);
+      }
+    }
   });
   // Modal touch navigation must not depend on a compatibility click after pet dragging.
   // Only a stationary touch on the same navigation/close button activates; scrolling cancels it.
@@ -2173,6 +2285,7 @@
     const a = b.dataset.action,
       id = b.dataset.id;
     if (["send", "spark"].includes(a)) return;
+    if (a === "choose-composer-pet") return selectComposerPet(b.dataset.pet, b);
     if (live && live.action(a, id, b)) return;
     if (a === "reading-settings") return go("reading-settings");
     if(a==='reading-invitation')return go('reading-reader',{bid:b.dataset.book,rid:b.dataset.room,showDiscussion:true});

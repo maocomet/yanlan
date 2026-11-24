@@ -27,6 +27,24 @@ const vendor = new Set([
   "vendor/katex/contrib/auto-render.min.js",
 ]);
 
+const petAssets = new Set([
+  "/pets/codex/idle-static.png",
+  "/pets/codex/waving.gif",
+  "/pets/codex/jumping.gif",
+  "/pets/codex/running.gif",
+  "/pets/codex/running-left.gif",
+  "/pets/codex/running-right.gif",
+  "/pets/codex/failed.gif",
+  "/pets/codex/waiting.gif",
+  "/pets/codex/review.gif",
+  "/pets/clawd/clawd.svg",
+  "/pets/clawd/Clawd-Waving.gif",
+  "/pets/clawd/Clawd-Jumping.gif",
+  "/pets/clawd/Clawd-JumpingHappy.gif",
+  "/pets/clawd/Clawd-Dancing.gif",
+  "/pets/clawd/Clawd-Lurking.gif",
+  "/pets/clawd/Clawd-RacingCar.gif",
+]);
 const csp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 const artifactSandboxCsp =
@@ -224,11 +242,11 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         .replace('</head>', '<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/pwa/icon-192.png"><script src="/pwa/install.js" defer></script></head>')
         .replace(
           '<link rel="stylesheet" href="style.css" />',
-          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/voice.css"><link rel="stylesheet" href="/voice-input.css"><link rel="stylesheet" href="/stickers.css"><link rel="stylesheet" href="/call.css"><link rel="stylesheet" href="/html-artifact.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><script src="/splash.js" defer></script>',
+          '<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/live.css"><link rel="stylesheet" href="/voice.css"><link rel="stylesheet" href="/voice-input.css"><link rel="stylesheet" href="/stickers.css"><link rel="stylesheet" href="/call.css"><link rel="stylesheet" href="/html-artifact.css"><link rel="stylesheet" href="/diagnostics.css"><link rel="stylesheet" href="/splash.css"><link rel="stylesheet" href="/skills.css"><link rel="stylesheet" href="/reading.css"><link rel="stylesheet" href="/rotation.css"><link rel="stylesheet" href="/wakeup.css"><link rel="stylesheet" href="/settings.css"><link rel="stylesheet" href="/composer-pet.css"><script src="/splash.js" defer></script>',
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/stickers.js"></script><script src="/call.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/viewport.js"></script><script src="/composer-pet.js"></script><script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/stickers.js"></script><script src="/call.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
         .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
@@ -253,6 +271,9 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
     else if (
       [
         "/live.js",
+        "/viewport.js",
+        "/composer-pet.js",
+        "/composer-pet.css",
         "/skills.js",
         "/voice.js",
         "/voice-input.js",
@@ -302,6 +323,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       ].includes(name)
     )
       file = path.join(demo, name.slice(1));
+    else if (petAssets.has(name))
+      file = path.join(root, name.slice(1));
     else if (name === "/spark-pet.js")
       file = path.join(repo, "ui/spark-demo/dist-pet/spark-pet.js");
     else if (name === "/memory.js")
@@ -349,6 +372,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
           ".css": "text/css; charset=utf-8",
           ".svg": "image/svg+xml",
           ".png": "image/png",
+          ".gif": "image/gif",
+          ".webp": "image/webp",
           ".webmanifest": "application/manifest+json",
           ".woff2": "font/woff2",
           ".woff": "font/woff",
