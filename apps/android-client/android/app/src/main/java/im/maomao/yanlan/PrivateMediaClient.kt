@@ -31,7 +31,7 @@ class PrivateMediaClient(bridge: Bridge, private val plugin: YanlanNativePlugin)
                 plugin.network.client.newCall(Request.Builder().url(NetworkPolicy.ORIGIN+p).build()).execute().use{r->
                     require(r.isSuccessful)
                     val type=r.header("Content-Type")?.substringBefore(';')?:"application/octet-stream"
-                    require(type in setOf("image/png","image/jpeg","image/webp","image/gif","audio/webm","audio/ogg","audio/mp4","audio/wav","audio/mpeg"))
+                    require((type=="image/svg+xml" && p.startsWith("/api/v1/stickers/")) || type in setOf("image/png","image/jpeg","image/webp","image/gif","audio/webm","audio/ogg","audio/mp4","audio/wav","audio/mpeg"))
                     val b=r.body!!.byteStream().use{YanlanNativePlugin.readLimited(it,20*1024*1024)}
                     val quota=128L*1024*1024
                     val files=dir.listFiles().orEmpty().sortedBy{it.lastModified()};var size=files.sumOf{it.length()}
@@ -39,10 +39,11 @@ class PrivateMediaClient(bridge: Bridge, private val plugin: YanlanNativePlugin)
                     cached.writeBytes(plugin.vault.encrypt(p,b));plugin.vault.put("media.mime:$key",type);b
                 }
             }
+            val mediaHeaders=mapOf("Cache-Control" to "no-store","X-Content-Type-Options" to "nosniff","Content-Security-Policy" to "sandbox; default-src 'none'; style-src 'unsafe-inline'")
             val range=MediaByteRange.parse(req.requestHeaders["Range"]?:req.requestHeaders["range"],bytes.size)
             if(range==null)return WebResourceResponse("text/plain","utf-8",416,"Range Not Satisfiable",mapOf("Content-Range" to "bytes */${bytes.size}","Cache-Control" to "no-store"),ByteArrayInputStream(ByteArray(0)))
-            if(range.partial)return WebResourceResponse(plugin.vault.get("media.mime:$key")?:"application/octet-stream",null,206,"Partial Content",mapOf("Content-Range" to "bytes ${range.start}-${range.end}/${bytes.size}","Accept-Ranges" to "bytes","Cache-Control" to "no-store","Content-Length" to (range.end-range.start+1).toString()),ByteArrayInputStream(bytes,range.start,range.end-range.start+1))
-            WebResourceResponse(plugin.vault.get("media.mime:$key")?:"application/octet-stream",null,200,"OK",mapOf("Cache-Control" to "no-store","X-Content-Type-Options" to "nosniff"),ByteArrayInputStream(bytes))
+            if(range.partial)return WebResourceResponse(plugin.vault.get("media.mime:$key")?:"application/octet-stream",null,206,"Partial Content",mediaHeaders + mapOf("Content-Range" to "bytes ${range.start}-${range.end}/${bytes.size}","Accept-Ranges" to "bytes","Cache-Control" to "no-store","Content-Length" to (range.end-range.start+1).toString()),ByteArrayInputStream(bytes,range.start,range.end-range.start+1))
+            WebResourceResponse(plugin.vault.get("media.mime:$key")?:"application/octet-stream",null,200,"OK",mediaHeaders,ByteArrayInputStream(bytes))
         }catch(_:Exception){denied()}
     }
     private fun denied()=WebResourceResponse("text/plain","utf-8",403,"Forbidden",mapOf("Cache-Control" to "no-store"),ByteArrayInputStream(ByteArray(0)))
