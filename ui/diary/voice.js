@@ -5,14 +5,17 @@
  function clear(){stop();opened.clear();cache.clear();for(const p of polls.values())clearTimeout(p);polls.clear();}
  function paintPlaying(){for(const b of document.querySelectorAll('[data-voice-id]')){const playing=b.dataset.voiceId===active&&audio&&!audio.paused;b.classList.toggle('playing',!!playing);b.setAttribute('aria-label',playing?'暂停语音':'播放语音');b.querySelector('[data-play]')?.setAttribute('d',playing?'M10 8v16M21 8v16':'M11 7l14 9-14 9z');}}
  function poll(message){if(polls.has(message)||!api)return;polls.set(message,setTimeout(async()=>{polls.delete(message);if(!document.querySelector(`[data-message="${CSS.escape(message)}"]`))return;try{const d=await api('/messages/'+encodeURIComponent(message)+'/voice');cache.set(message,d.segments);if(cache.size>150)cache.delete(cache.keys().next().value);const current=ui?.state.conversations.find(c=>c.id===ui.route().cid)?.messages.find(m=>m.id===message);if(current){current.voiceSegments=current.voiceSegments?.map(s=>s.id?d.segments.find(v=>v.id===s.id)??s:s)??d.segments;ui.paint(ui.route().cid);}if(d.segments.some(s=>s.kind==='voice'&&['pending','processing'].includes(s.status)))poll(message);}catch{/* Offline: keep source text and retry only while this message is visible. */poll(message);}},1500));}
- function render(root,raw,segments,streaming,textRender,message){
+ function render(root,raw,segments,streaming,textRender,message,stickers){
   if(!root)return;if(!segments?.length||window.YanlanNative||!segments.some(s=>s.kind==='voice'&&s.status!=='failed')){if(root.dataset.voiceSegments){window.YanlanPaperStream?.reset?.(root);root.replaceChildren();delete root.dataset.voiceSegments;}textRender(root,raw,streaming);return;}
   const latest=cache.get(message);if(latest)segments=segments.map(s=>s.id?latest.find(v=>v.id===s.id)??s:s);
-  if(!root.dataset.voiceSegments){window.YanlanPaperStream?.reset?.(root);root.replaceChildren();root.dataset.voiceSegments='true';}
+  if(!root.dataset.voiceSegments||root.classList.contains('has-sticker-segments')){root.classList.remove('has-sticker-segments');delete root.dataset.stickerRenderSig;window.YanlanPaperStream?.reset?.(root);root.replaceChildren();root.dataset.voiceSegments='true';}
   const retained=new Set();let position=0;
   for(const s of segments){let group=[...root.children].find(n=>n.dataset.segment===String(s.index));if(!group){group=el('div');group.dataset.segment=String(s.index);}retained.add(group);if(root.children[position]!==group)root.insertBefore(group,root.children[position]||null);position++;
-   if(s.kind!=='voice'||s.status==='failed'){if(group.dataset.kind!=='text'){group.replaceChildren(el('div',undefined,'voice-text'));group.dataset.kind='text';}textRender(group.firstChild,s.text,streaming,undefined,message);continue;}
-   const signature=JSON.stringify(s);if(group.dataset.signature===signature)continue;group.dataset.signature=signature;group.dataset.kind='voice';group.replaceChildren();
+   if(s.kind!=='voice'||s.status==='failed'){if(group.dataset.kind!=='text'){group.replaceChildren(el('div',undefined,'voice-text'));group.dataset.kind='text';}const rendered=window.YanlanStickers?.renderMessageBody(group.firstChild,{id:message,role:'assistant',text:s.text,stickerSegments:stickers?.get(s.index)},streaming,textRender);
+    if(!rendered)textRender(group.firstChild,s.text,streaming,undefined,message);
+    continue;}
+   const transcriptStickers=stickers?.get(s.index);
+   const signature=JSON.stringify([s,transcriptStickers]);if(group.dataset.signature===signature)continue;group.dataset.signature=signature;group.dataset.kind='voice';group.replaceChildren();
    const row=el('div',undefined,'voice-row'),pending=s.status!=='ready',button=el('button',undefined,'voice-capsule');button.type='button';button.disabled=pending;button.dataset.voiceId=s.id||'';button.setAttribute('aria-label',pending?'语音生成中':'播放语音');
    const basePx=Math.round(Math.min(300,132+Math.sqrt((s.duration_ms||0)/1000)*20));
    button.style.setProperty('--voice-width',(basePx/16).toFixed(3)+'em');
@@ -21,6 +24,7 @@
    button.onclick=()=>{if(!s.content_url||!/^\/api\/v1\/voice-media\/[a-f0-9]{64}$/.test(s.content_url))return;if(active===s.id&&audio){if(audio.paused)audio.play().catch(()=>stop());else audio.pause();paintPlaying();return;}stop();audio=new Audio(s.content_url);audio.preload='none';active=s.id;audio.onplay=audio.onpause=paintPlaying;audio.onended=()=>{active=null;paintPlaying();};audio.onerror=()=>{stop();ui?.notice('这段语音暂时无法播放，可以查看文字');};audio.play().catch(()=>stop());};
    const toggle=el('button',undefined,'voice-transcript-button');toggle.type='button';toggle.setAttribute('aria-label','查看文字');toggle.setAttribute('aria-expanded',String(opened.has(s.id)));toggle.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5q7-1 14 0v12l-5 3v-3H5zM8 9h8M8 12h6"/></svg>';
    const transcript=el('div',s.text,'voice-transcript');transcript.hidden=!opened.has(s.id);transcript.id='voice-text-'+s.id;toggle.setAttribute('aria-controls',transcript.id);toggle.onclick=()=>{const open=!opened.has(s.id);if(open)opened.add(s.id);else opened.delete(s.id);transcript.hidden=!open;toggle.setAttribute('aria-expanded',String(open));};row.append(button,toggle);group.append(row,transcript);
+   if(transcriptStickers)window.YanlanStickers.renderMessageBody(transcript,{id:message,role:'assistant',text:s.text,stickerSegments:transcriptStickers},false);
   }
   for(const child of [...root.children])if(!retained.has(child))child.remove();
   paintPlaying();if(segments.some(s=>s.kind==='voice'&&['pending','processing'].includes(s.status)))poll(message);

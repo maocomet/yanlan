@@ -194,7 +194,7 @@ try {
       baseUrl: 'https://fixture.example/v1',
       fetchImpl: async () =>
         new Response(
-          `data: ${JSON.stringify({ choices: [{ delta: { content: '收到啦<表情：开心>' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content: '收到啦<表情：开心>[voice]虚构语音[/voice]再见<表情：开心>' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } },
         ),
     }),
@@ -514,6 +514,22 @@ try {
     JSON.stringify({ optimisticPlain123, formalPlain123 }),
   );
 
+  const mixedReply = page.locator('article.message.assistant').filter({hasText:'收到啦'}).last();
+  async function checkMixedReply(label) {
+    await mixedReply.locator('.message-sticker-image').nth(1).waitFor();
+    const media = await mixedReply.locator('.message-sticker-image,.voice-capsule').evaluateAll(nodes => nodes.map(n => n.tagName));
+    pass(label, JSON.stringify(media) === JSON.stringify(['IMG','BUTTON','IMG']));
+  }
+  await checkMixedReply('Live model reply renders both stickers around the pending voice capsule');
+  const capsule = mixedReply.locator('.voice-capsule');
+  assert.equal(await capsule.isDisabled(), true);
+  await voice.tick();
+  await page.waitForFunction(() => {
+    const reply = [...document.querySelectorAll('article.message.assistant')].filter(n => n.textContent.includes('收到啦')).at(-1);
+    return reply?.querySelector('.voice-capsule:enabled');
+  });
+  await checkMixedReply('Voice polling preserves both images after audio becomes playable');
+
   // Reload page and confirm persistence & identical rendering after hydration
   await page.reload();
   await page.locator('article.message.user .user-bubble-segment').first().waitFor();
@@ -545,6 +561,8 @@ try {
       !afterReload.seg1HasP,
     JSON.stringify(afterReload),
   );
+
+  await checkMixedReply('Reloaded model reply keeps both stickers around its voice capsule');
 
   // Responsive viewport checks: 360 / 390 / 430 / 1024px
   for (const width of [360, 390, 430, 1024]) {

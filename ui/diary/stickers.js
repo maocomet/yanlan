@@ -874,6 +874,47 @@
     return figure;
   }
 
+  // Both segment lists describe the same finalized message. Use the persisted
+  // matches, including their surrounding text, so literal examples stay literal.
+  function stickersByVoiceSegment(message, voices) {
+    const pieces = message.stickerSegments;
+    const raw = message.text;
+    if (!pieces?.some(piece => piece.kind === "sticker") ||
+        voices.map(voice => voice.text).join("") !== raw) return null;
+
+    const matches = [];
+    let cursor = 0;
+    for (const piece of pieces) {
+      const value = piece.kind === "sticker" ? piece.raw_token : piece.text;
+      if (!value) continue;
+      const start = raw.indexOf(value, cursor);
+      // The server omits only whitespace between its sticker segments.
+      if (start < 0 || raw.slice(cursor, start).trim()) return null;
+      cursor = start + value.length;
+      if (piece.kind === "sticker") matches.push({ start, end: cursor, piece });
+    }
+
+    const groups = new Map();
+    let offset = 0;
+    for (const voice of voices) {
+      const end = offset + voice.text.length;
+      const parts = [];
+      let from = offset;
+      for (const match of matches) {
+        if (match.start < offset || match.end > end) continue;
+        if (from < match.start) parts.push({ kind: "text", text: raw.slice(from, match.start) });
+        parts.push(match.piece);
+        from = match.end;
+      }
+      if (parts.length) {
+        if (from < end) parts.push({ kind: "text", text: raw.slice(from, end) });
+        groups.set(voice.index, parts);
+      }
+      offset = end;
+    }
+    return groups;
+  }
+
   function renderMessageBody(body, m, streaming, renderChatText) {
     if (!body || !m) return false;
     const segments = Array.isArray(m.stickerSegments) ? m.stickerSegments : null;
@@ -975,6 +1016,7 @@
     consumeDraftBindings,
     buildOptimisticSegments,
     renderMessageBody,
+    stickersByVoiceSegment,
     ensureCatalog,
   });
 })(window);

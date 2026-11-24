@@ -704,11 +704,16 @@
       }
       return;
     }
-    if (!hasActiveVoice && window.YanlanStickers?.renderMessageBody?.(body, m, streaming, renderChatText)) {
+    if ((!hasActiveVoice || window.YanlanNative) && window.YanlanStickers?.renderMessageBody?.(body, m, streaming, renderChatText)) {
       syncInterruptedBadge(body, m, streaming);
       return;
     }
-    renderChatText(body, String(m.text ?? ""), streaming, m.voiceSegments, m.id);
+    if (hasActiveVoice && !streaming && !window.YanlanNative && window.YanlanVoice && m.stickerSegments?.length) {
+      const stickers = window.YanlanStickers?.stickersByVoiceSegment?.(m, m.voiceSegments);
+      window.YanlanVoice.render(body, m.text, m.voiceSegments, false, renderChatText, m.id, stickers);
+    } else {
+      renderChatText(body, String(m.text ?? ""), streaming, m.voiceSegments, m.id);
+    }
     syncInterruptedBadge(body, m, streaming);
   }
   function syncInterruptedBadge(body, m, streaming) {
