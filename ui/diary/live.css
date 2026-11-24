@@ -1,15 +1,62 @@
 /* Only the connected entry loads this sheet. Keep the approved diary rendering. */
 /* Keep touch gestures at the page boundary without locking long settings pages. */
 html { overscroll-behavior-y: none; }
+html[data-page="chat"],
+html[data-page="chat"] body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior-y: none;
+}
+@media (max-width: 1100px) {
+  html[data-page="chat"] {
+    background: var(--paper);
+  }
+}
 #sparkHelp { position: fixed; inset: 0 auto auto 0; }
 .chat-layout .messages { overscroll-behavior-y: contain; }
-#app { min-height: 100dvh; }
-.boot-page { min-height: 100dvh; display: grid; place-content: center; gap: 14px; text-align: center; padding: 24px; color: var(--muted); font-size: 12px; }
+#app { min-height: var(--app-vh, 100dvh); }
+.boot-page { min-height: var(--app-vh, 100dvh); display: grid; place-content: center; gap: 14px; text-align: center; padding: 24px; color: var(--muted); font-size: 12px; }
 .boot-page p { margin: 0; max-width: 30em; }
 .boot-page a { color: var(--ink); text-underline-offset: 5px; }
-.chat-layout { min-height: calc(100dvh - 50px); }
-.conversation { height: calc(100dvh - 50px); }
-.partners-page { min-height: calc(100dvh - 56px); }
+.chat-layout { min-height: calc(var(--app-vh, 100dvh) - 50px); }
+.conversation { height: calc(var(--app-vh, 100dvh) - 50px); }
+.partners-page { min-height: calc(var(--app-vh, 100dvh) - 56px); }
+html[data-page="chat"] body[data-connected="true"] #app {
+  position: fixed;
+  top: var(--app-vtop, 0px);
+  left: 0;
+  right: 0;
+  max-width: 1100px;
+  margin: 0 auto;
+  height: var(--app-vh, 100dvh);
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+html[data-page="chat"] .topbar.chat-header {
+  flex: 0 0 50px;
+}
+html[data-page="chat"] .chat-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  grid-template-rows: minmax(0, 1fr);
+}
+@media (max-width: 650px) {
+  html[data-page="chat"] .chat-layout {
+    display: flex;
+    flex-direction: column;
+  }
+}
+html[data-page="chat"] .conversation {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+html[data-page="chat"][data-keyboard-open="true"] .composer.voice-composer {
+  padding-bottom: 8px;
+}
 .pwa-info { text-align: center; padding: 28px 16px; }
 .pwa-info img { border-radius: 22%; }
 .pwa-info [data-pwa-install] { padding: 12px 22px; background: #e1e9de; border: 0; border-radius: 46% 42% 45% 40% / 18% 22% 20% 24%; }
@@ -184,7 +231,7 @@ body[data-mode="live"] .composer-note {
 .message-head .thought-trigger:focus-visible,.message-head .recall-trigger:focus-visible{outline:1px dashed currentColor;outline-offset:3px}
 
 /* Unified paper notices live above the reading/input area, including the keyboard viewport. */
-#notice,.navigation-status{top:calc(env(safe-area-inset-top,0px) + 12.5vh);top:calc(env(safe-area-inset-top,0px) + 12.5dvh);bottom:auto!important;left:50%;transform:translateX(-50%);max-width:min(88vw,440px);white-space:normal;z-index:1400;line-height:1.5}
+#notice,.navigation-status{top:calc(var(--app-vtop,0px) + env(safe-area-inset-top,0px) + var(--app-vh,100dvh) * 0.125);bottom:auto!important;left:50%;transform:translateX(-50%);max-width:min(88vw,440px);white-space:normal;z-index:1400;line-height:1.5}
 #notice button{font:inherit;border:0;background:transparent;color:inherit;text-decoration:underline;margin-left:8px}
 .cloud-status{display:block;width:28px;height:28px;padding:2px;margin:0 0 7px;border:0;background:none;color:var(--muted)}
 .cloud-status svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
