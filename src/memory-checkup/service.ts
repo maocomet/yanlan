@@ -17,7 +17,9 @@ function dayScope(scope:TodoDayScope,now?:Date){
  return scope===true?sql`created_day=${todaySql(now)}`:sql`true`;
 }
 function effectiveStatusSql(scope:TodoDayScope,now?:Date){
- return scope==='active_today'?sql`CASE WHEN status IN ('pending','deferred') AND created_day<${todaySql(now)} THEN 'expired' ELSE status END`:sql`status`;
+ if(!scope)return sql`status`;
+ const activeStatus=sql`CASE WHEN status='deferred' THEN 'pending' ELSE status END`;
+ return scope==='active_today'?sql`CASE WHEN status IN ('pending','deferred') AND created_day<${todaySql(now)} THEN 'expired' ELSE ${activeStatus} END`:activeStatus;
 }
 export interface Todo extends Record<string,unknown>{id:string;agent_id:string;version:number;status:string;issue_key:string;kinds:string[];memory_refs:Ref[];evidence:Record<string,unknown>;created_at:Date;resolution:Record<string,unknown>|null;fingerprint:string}
 export class MemoryCheckService{
@@ -38,7 +40,7 @@ export class MemoryCheckService{
   const rows=(await this.db.execute<Todo>(sql`SELECT id,kinds,effective_status AS status,version,memory_refs,checked_at,created_at FROM (SELECT id,kinds,version,memory_refs,checked_at,created_at,${effectiveStatusSql(scope,now)} AS effective_status FROM memory_todo_v2 WHERE agent_id=${agent} AND ${dayScope(scope,now)} AND (${raw.kind===undefined} OR kinds ? ${String(raw.kind??'')}) AND (${raw.before===undefined} OR id<${String(raw.before??'')})) t WHERE (${raw.status===undefined} OR effective_status=${String(raw.status??'')}) ORDER BY id DESC LIMIT ${limit+1}`)).rows;
   return{items:rows.slice(0,limit).map(x=>({id:x.id,kinds:x.kinds,status:x.status,version:x.version,titles:x.memory_refs.map(r=>r.title),checked_at:x.checked_at,created_at:x.created_at})),next_cursor:rows.length>limit?rows[limit-1]!.id:null,...await this.stats(agent,this.db,scope)};
  }
- async todo(agent:string,id:string,db:DbClient=this.db,scope:TodoDayScope=false):Promise<Todo>{const now=this.clock?.();const row=(await db.execute<Todo&{effective_status:string}>(sql`SELECT *,${effectiveStatusSql(scope,now)} AS effective_status FROM memory_todo_v2 WHERE agent_id=${agent} AND id=${id} AND ${dayScope(scope,now)}`)).rows[0];if(!row)throw new AppError('not_found',{message:'待办不存在'});const{effective_status,...rest}=row;return{...rest,status:effective_status,...(effective_status==='expired'&&rest.status!=='expired'?{defer_until:null}:{})};}
+ async todo(agent:string,id:string,db:DbClient=this.db,scope:TodoDayScope=false):Promise<Todo>{const now=this.clock?.();const row=(await db.execute<Todo&{effective_status:string}>(sql`SELECT *,${effectiveStatusSql(scope,now)} AS effective_status FROM memory_todo_v2 WHERE agent_id=${agent} AND id=${id} AND ${dayScope(scope,now)}`)).rows[0];if(!row)throw new AppError('not_found',{message:'待办不存在'});const{effective_status,...rest}=row;return{...rest,status:effective_status,...(effective_status!==rest.status?{defer_until:null}:{})};}
  /** Same safe DTO for UI and tools. Historical bodies remain in protected history, never in stale todo details. */
  async get(agent:string,id:string,scope:TodoDayScope=false){return this.reader.transaction(async db=>{
   await db.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
@@ -119,7 +121,7 @@ export class MemoryCheckService{
    return {status};
   });
  }
- async resolve(agent:string,raw:unknown,actor:string,scope:TodoDayScope=false){const x=object(raw),id=String(x.id??''),key=String(x.operation_key??''),reason=String(x.reason??'').trim();if(typeof x.id!=='string'||typeof x.operation_key!=='string'||typeof x.reason!=='string'||!Number.isSafeInteger(x.expected_version)||Object.keys(x).some(k=>!['id','expected_version','outcome','memory_versions','reason','defer_until','operation_key'].includes(k))||!id||id.length>100||!key||key.length>100||!reason||reason.length>2000||!['handled','kept','deferred','expired'].includes(String(x.outcome))||!Array.isArray(x.memory_versions)||x.memory_versions.length>4)bad('待办处理参数不完整');
+ async resolve(agent:string,raw:unknown,actor:string,scope:TodoDayScope=false){const x=object(raw),id=String(x.id??''),key=String(x.operation_key??''),reason=String(x.reason??'').trim();if(typeof x.id!=='string'||typeof x.operation_key!=='string'||typeof x.reason!=='string'||!Number.isSafeInteger(x.expected_version)||Object.keys(x).some(k=>!['id','expected_version','outcome','memory_versions','reason','operation_key'].includes(k))||!id||id.length>100||!key||key.length>100||!reason||reason.length>2000||!['handled','kept','expired'].includes(String(x.outcome))||!Array.isArray(x.memory_versions)||x.memory_versions.length>4)bad('待办处理参数不完整');
   const versions=(x.memory_versions as unknown[]).map(v=>{const r=object(v);if(Object.keys(r).some(k=>!['id','version'].includes(k))||typeof r.id!=='string'||!Number.isInteger(r.version))bad('请提供真实的记忆版本');return{id:r.id,version:Number(r.version)};});
   return this.db.transaction(async db=>{await checkLock(db,agent);await new MemoryRetrievalService(this.db).assertAgent(agent,db);const t=await this.todo(agent,id,db,scope);const hash=digest(x),prior=(await db.execute(sql`SELECT request_hash,after_state FROM memory_todo_event_v2 WHERE agent_id=${agent} AND event_key=${'resolve:'+key}`)).rows[0];if(prior){if(prior.request_hash!==hash)bad('操作标识已用于另一请求');return prior.after_state;}
    if(t.version!==x.expected_version)conflict();if(!['pending','deferred'].includes(t.status))bad('待办已处理，请重新查看');
@@ -127,14 +129,13 @@ export class MemoryCheckService{
    const current=await sources(db,agent,t.memory_refs.map(r=>r.id),true);if(versions.length!==t.memory_refs.length||new Set(versions.map(v=>v.id)).size!==versions.length||versions.some(v=>!current.some(m=>m.id===v.id&&m.version===v.version)))conflict();
    const changed=t.memory_refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash&&!m.deleted_at&&m.lifecycle_state==='active'));
    if(x.outcome==='kept'&&changed)bad('关联记忆已变化，请重新体检或将旧待办标为过期');
-   if(x.outcome==='expired'&&!changed)bad('当前依据仍有效，可选择保留原样或暂缓；不能无依据标为过期');
+   if(x.outcome==='expired'&&!changed)bad('当前依据仍有效，可选择保留原样；不能无依据标为过期');
    if(x.outcome==='handled'){
     if(current.some(m=>m.deleted_at||m.lifecycle_state!=='active'))bad('关联记忆已删除或被取代，请将旧待办标为过期');
     const audit=(await db.execute(sql`SELECT 1 FROM memory_mutation_v03 h WHERE h.agent_id=${agent} AND h.memory_id IN(SELECT jsonb_array_elements_text(${JSON.stringify(t.memory_refs.map(r=>r.id))}::jsonb)) AND h.created_at>=${t.created_at} AND h.action IN ('update','append','clear','delete','change_opinion','restore','supersede') AND h.before_state->>'format'='2' AND (h.before_state->'before'->'content' IS DISTINCT FROM h.before_state->'after'->'content' OR h.before_state->'before'->'lifecycle_state' IS DISTINCT FROM h.before_state->'after'->'lifecycle_state' OR h.before_state->'before'->'deleted_at' IS DISTINCT FROM h.before_state->'after'->'deleted_at' OR (SELECT jsonb_agg(a->>'content') FROM jsonb_array_elements(COALESCE(h.before_state->'before'->'appends','[]'::jsonb))a) IS DISTINCT FROM (SELECT jsonb_agg(a->>'content') FROM jsonb_array_elements(COALESCE(h.before_state->'after'->'appends','[]'::jsonb))a)) AND EXISTS(SELECT 1 FROM managed_memory m WHERE m.id=h.memory_id AND m.agent_id=h.agent_id AND (h.before_state->'after'->>'version')::integer=m.version) LIMIT 1`)).rows.length;
     if(!changed||!audit)bad('尚无对应的真实记忆变更；无需修改时请选择保留原样');
    }
-   let until:Date|null=null;if(x.outcome==='deferred'){until=new Date(String(x.defer_until??''));if(!Number.isFinite(until.getTime())||until.getTime()<=Date.now()||until.getTime()>Date.now()+366*86400000)bad('请填写未来一年内的暂缓时间');}else if(x.defer_until!==undefined)bad('只有暂缓可设置时间');
-   const result={id,status:String(x.outcome),version:t.version+1};await db.execute(sql`UPDATE memory_todo_v2 SET status=${String(x.outcome)},version=version+1,defer_until=${until},resolution=${JSON.stringify({reason,memory_versions:versions,actor})}::jsonb,resolved_at=${x.outcome==='deferred'?null:new Date()} WHERE id=${id} AND agent_id=${agent} AND version=${t.version}`);await this.event(db,agent,id,'resolve:'+key,actor,'resolved',t,result,hash);return result;
+   const result={id,status:String(x.outcome),version:t.version+1};await db.execute(sql`UPDATE memory_todo_v2 SET status=${String(x.outcome)},version=version+1,defer_until=NULL,resolution=${JSON.stringify({reason,memory_versions:versions,actor})}::jsonb,resolved_at=now() WHERE id=${id} AND agent_id=${agent} AND version=${t.version}`);await this.event(db,agent,id,'resolve:'+key,actor,'resolved',t,result,hash);return result;
   });
  }
 }

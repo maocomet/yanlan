@@ -1,7 +1,7 @@
 import {Temporal} from '@js-temporal/polyfill';
 import {AppError} from '../errors/AppError.js';
 export const KINDS=['stale_review','too_long','possible_conflict','possible_duplicate','mixed_events'] as const;
-export const STATES=['pending','deferred','handled','kept','expired'] as const;
+export const STATES=['pending','handled','kept','expired'] as const;
 export type Kind=typeof KINDS[number];
 export interface CheckConfig extends Record<string,unknown>{agent_id:string;version:number;enabled:boolean;timezone:string;old_quota:number;long_quota:number;pair_quota:number;daily_cap:number;active_cap:number;request_limit:number;token_limit:number;output_limit:number;next_due_at:Date|null}
 export const DEFAULTS={version:0,enabled:false,timezone:'Asia/Shanghai',old_quota:5,long_quota:5,pair_quota:2,daily_cap:10,active_cap:10,request_limit:1,token_limit:12000,output_limit:2000,next_due_at:null};

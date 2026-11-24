@@ -160,9 +160,7 @@ it('keeps frontend HTTP routes and model tools synchronized across pre-today sta
 
     const toolAll = await invoke('list_memory_todos', {});
     const toolPending = await invoke('list_memory_todos', {status: 'pending'});
-    const toolDeferred = await invoke('list_memory_todos', {status: 'deferred'});
     expect((toolPending.items as unknown[]).length).toBe(0);
-    expect((toolDeferred.items as unknown[]).length).toBe(0);
     expect((toolAll.items as Array<{id: string}>).map((x) => x.id)).toEqual([todayKeptId]);
 
     const httpPending = await app.inject({
@@ -186,7 +184,7 @@ it('keeps frontend HTTP routes and model tools synchronized across pre-today sta
       headers: {cookie},
     });
     expect(httpPending.json().items).toEqual([]);
-    expect(httpDeferred.json().items).toEqual([]);
+    expect(httpDeferred.statusCode).toBe(400);
     expect((httpKept.json().items as Array<{id: string}>).map((x) => x.id)).toEqual([todayKeptId]);
     const expiredItems = httpExpired.json().items as Array<{id: string; status: string}>;
     expect(expiredItems.map((x) => x.id).sort()).toEqual([stalePendingId, staleDeferredId].sort());
@@ -235,12 +233,13 @@ it('keeps frontend HTTP routes and model tools synchronized across pre-today sta
     });
     expect(redactedDetail.body).not.toContain(withdrawnSecret);
 
-    // When today actually gets a pending todo, frontend and model both see exactly that 1 todo.
+    // Both entry points present an existing same-day deferred row as pending.
     const todayPendingId = await seedTodo({
       agentId: agent,
       memoryId: mTodayPending,
       day: todayDay,
-      status: 'pending',
+      status: 'deferred',
+      deferUntil: new Date(Date.now() + 86_400_000),
     });
     const checksAfter = await app.inject({
       method: 'GET',
@@ -253,12 +252,21 @@ it('keeps frontend HTTP routes and model tools synchronized across pre-today sta
       headers: {cookie},
     });
     const toolPendingAfter = await invoke('list_memory_todos', {status: 'pending'});
+    const sky = await app.inject({method: 'GET', url: `/api/v1/agents/${agent}/memory-todos/today`, headers: {cookie}});
+    expect(sky.statusCode).toBe(200);
+    expect(sky.json().items.map((item: {id: string}) => item.id).sort()).toEqual([todayPendingId, todayKeptId].sort());
     expect(
       (checksAfter.json() as {counts: Array<{status: string; count: number}>}).counts.find((c) => c.status === 'pending')
         ?.count,
     ).toBe(1);
     expect((httpPendingAfter.json().items as Array<{id: string}>).map((x) => x.id)).toEqual([todayPendingId]);
     expect((toolPendingAfter.items as Array<{id: string}>).map((x) => x.id)).toEqual([todayPendingId]);
+    const args = {id: todayPendingId, expected_version: 1, memory_versions: [{id: mTodayPending, version: 1}],
+      operation_key: ulid(), reason: '虚构兼容测试'};
+    await expect(invoke('resolve_memory_todo', {...args, outcome: 'deferred'})).rejects.toThrow();
+    const detail = await invoke('get_memory_todo', {id: todayPendingId});
+    expect(detail.todo).toMatchObject({status: 'pending', defer_until: null});
+    expect(await invoke('resolve_memory_todo', {...args, outcome: 'kept'})).toMatchObject({status: 'kept'});
   } finally {
     await app.close();
     await rm(dir, {recursive: true, force: true});
