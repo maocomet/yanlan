@@ -55,11 +55,10 @@ jobs:
           test "$NEXT_VERSION_CODE" -gt "$LAST_VERSION_CODE"
           umask 077
           trap 'rm -f "$YANLAN_TEST_KEYSTORE" "$GITHUB_WORKSPACE/apps/android-client/android/app/src/preview/google-services.json"' EXIT
-          if [ -n "$FIREBASE_CONFIG_B64" ]; then
+          test -n "$FIREBASE_CONFIG_B64"
             mkdir -p apps/android-client/android/app/src/preview
             printf '%s' "$FIREBASE_CONFIG_B64" | base64 --decode > apps/android-client/android/app/src/preview/google-services.json
             python3 apps/android-client/scripts/validate-firebase.py apps/android-client/android/app/src/preview/google-services.json
-          fi
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$YANLAN_TEST_KEYSTORE"
           cd apps/android-client/android
           ./gradlew :app:testDevelopmentDebugUnitTest :app:lintPreviewRelease :app:assemblePreviewRelease -PyanlanVersionCode="$NEXT_VERSION_CODE" --no-daemon --max-workers=2
@@ -71,6 +70,8 @@ jobs:
           assert r['certificate_sha256'].lower().replace(':','')==os.environ['YANLAN_TEST_CERT_SHA256'].lower().replace(':','')
           assert r['application_id']=='im.maomao.yanlan.preview'
           assert r['version_code']==int(os.environ['NEXT_VERSION_CODE'])
+          assert r['commit']==os.environ['GITHUB_SHA']
+          assert r['version_name']=='0.4.0-preview.'+os.environ['NEXT_VERSION_CODE']
           r['firebase_client_configured']=bool(os.environ.get('FIREBASE_CONFIG_B64'))
           with open('android-preview-report.json','w') as f: json.dump(r,f,ensure_ascii=False,indent=2)
           PY

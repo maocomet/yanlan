@@ -530,7 +530,7 @@
 
   function downloadRawHtml(raw, filename, btn) {
     if (global.YanlanNative) {
-      notify("Android 应用暂不支持直接保存 HTML 文件，请点「复制」保存源码或在浏览器 PWA 中下载。");
+      void global.YanlanNative.saveHtml(raw, filename).catch(() => notify("未保存 HTML 文件，可再次点下载。"));
       return;
     }
     try {

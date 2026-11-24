@@ -1,3 +1,8 @@
+function encodeBytes(bytes){
+ let binary='';
+ for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ return btoa(binary);
+}
 import { registerPlugin } from '@capacitor/core';
 import {notifications} from './notifications.js';
 import { apiPath, cacheable } from './policy.js';
@@ -49,7 +54,17 @@ if (window.Capacitor?.isNativePlatform()) {
     } catch(e){if(!closed){closed=true;controller.close();}cleanup();throw e;}
    }
    let r;
-   if(options.body instanceof FormData){const file=options.body.get('file');if(!file||file.size>20*1024*1024)throw new Error('附件超过20MB限制');const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));const staged=await plugin.importFile({name:file.name,mime:file.type,base64:btoa(binary),uploadKey:headers['idempotency-key']||null});r=await plugin.upload({id,path,headers,fileId:staged.nativeFileId});}
+   if(options.body instanceof FormData){
+    const file=options.body.get('file');
+    if(method!=='POST'||!(file instanceof Blob)||file.size>20*1024*1024)throw new Error('无法上传文件或附件超过20MB限制');
+    const fields={};
+    for(const [name,value] of options.body)if(name!=='file'){
+     if(typeof value!=='string'||!['interrupt','vad_ms'].includes(name))throw new Error('不支持的上传字段');
+     fields[name]=value;
+    }
+    const staged=await plugin.importFile({name:file.name,mime:file.type,base64:encodeBytes(new Uint8Array(await file.arrayBuffer())),uploadKey:headers['idempotency-key']||null});
+    r=await plugin.upload({id,path,headers,fields,fileId:staged.nativeFileId});
+   }
    else r=await plugin.request({id,path,method,headers,body:options.body||null});
    if(aborted)throw new DOMException('请求已取消','AbortError');
    if(r.cached){window.YanlanStatus?.set('offline');online=false;window.YanlanDiaryLive?.nativeOffline();message('离线资料 · 云端状态尚未核对',{label:'重新连接',run:()=>window.YanlanDiaryLive?.nativeReconnect()});}
@@ -59,6 +74,10 @@ if (window.Capacitor?.isNativePlatform()) {
  window.YanlanNative={
   plugin,
   serviceOrigin:null,
+  async saveHtml(raw,name){
+   const staged=await plugin.importFile({name,mime:'text/html',base64:encodeBytes(new TextEncoder().encode(raw))});
+   await plugin.saveFile({fileId:staged.nativeFileId});
+  },
   exportDiagnostics(report){return plugin.exportDiagnostics({report});},
   async restore(){try{await plugin.unlock();ready=true;window.YanlanStatus?.dismiss();delete document.body.dataset.nativeLocked;try{window.YanlanNative.serviceOrigin=(await plugin.diagnosticContext()).origin;}catch{/* Older test bridges cannot attest the endpoint. */}await window.YanlanDiagnostics?.useStorage({load:async()=> (await plugin.read({key:'diagnostics.events'})).value,save:value=>plugin.write({key:'diagnostics.events',value})});const data=await get('ui.snapshot');if(data?.last){const c=data.conversations?.find(c=>c.id===data.last);if(c)c.messages=(await get('chat:'+data.last))||c.messages||[];}const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:resumeUnlock});return null;}},
   status(value){if(!ready){online=false;message('请先设置系统锁屏并解锁本地资料',{label:'解锁',run:resumeUnlock});return;}online=value;synced=false;if(value)void plugin.consumeSharedFiles().then(({files=[]})=>{const fresh=files.filter(f=>!seenShared.has(f.nativeFileId));fresh.forEach(f=>seenShared.add(f.nativeFileId));if(fresh.length)message('已接收 '+fresh.length+' 个文件 · 尚未上传',{label:'本机文件',run:showFiles});}).catch(()=>undefined);window.YanlanStatus?.set(value?'checking':'offline');},

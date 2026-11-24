@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url)),
   repo = path.resolve(root, "../.."),
   demo = path.join(repo, "prototypes/diary-v1");
-const vendor = new Set([
+export const vendor = new Set([
   "richtext.js",
   "paper-stream.js",
   "reply-usage.js",
@@ -27,7 +27,7 @@ const vendor = new Set([
   "vendor/katex/contrib/auto-render.min.js",
 ]);
 
-const petAssets = new Set([
+export const petAssets = new Set([
   "/pets/codex/idle-static.png",
   "/pets/codex/waving.gif",
   "/pets/codex/jumping.gif",
@@ -54,7 +54,7 @@ const artifactSandboxPermissionsPolicy =
 const artifactSandboxHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"><title>HTML Artifact Sandbox</title></head><body style="margin:0;background:#fff"><script>
 (function(){
   "use strict";
-  if (window.parent === window) {
+  if (window.parent === window || "androidBridge" in window) {
     document.body.textContent = "Isolated sandbox frame only.";
     return;
   }

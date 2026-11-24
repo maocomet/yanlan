@@ -127,11 +127,19 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("nativeFileId",id))
     }
     @PluginMethod fun upload(call: PluginCall)=task(call){
-        vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=call.getString("path");require(path in setOf("/api/v1/attachments","/api/v1/avatar-assets","/api/v1/skills/import/upload"))
+        vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=call.getString("path")?:error("path");val turn=Regex("/api/v1/calls/[A-Za-z0-9_-]{1,100}/turns").matches(path);require(turn || path in setOf("/api/v1/attachments","/api/v1/avatar-assets","/api/v1/skills/import/upload","/api/v1/stickers"))
         val fileId=call.getString("fileId")?:error("fileId");require(UUID.fromString(fileId).toString()==fileId)
         val metadata=JSONObject(vault.get("file:$fileId")?:error("file metadata"))
         val bytes=vault.decrypt("file:$fileId",File(context.filesDir,"pending-files/$fileId").readBytes())
-        val body=MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file",metadata.getString("name"),bytes.toRequestBody(metadata.getString("mime").toMediaTypeOrNull())).build()
+        val builder=MultipartBody.Builder().setType(MultipartBody.FORM)
+        val fields=call.getObject("fields")
+        fields?.keys()?.forEach { field ->
+            require(turn && field in setOf("vad_ms","interrupt"))
+            val value=fields.getString(field)?:error("field")
+            require(value.length<=8192)
+            builder.addFormDataPart(field,value)
+        }
+        val body=builder.addFormDataPart("file",metadata.getString("name"),bytes.toRequestBody(metadata.getString("mime").toMediaTypeOrNull())).build()
         val key=metadata.getString("uploadKey")
         vault.put("transfer:$fileId",JSONObject().put("fileId",fileId).put("path",path).put("key",key).put("status","outcome_unknown").toString())
         val progressBody=object: RequestBody(){

@@ -14,9 +14,14 @@ import java.security.MessageDigest
 class PrivateMediaClient(bridge: Bridge, private val plugin: YanlanNativePlugin): BridgeWebViewClient(bridge) {
     override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest): WebResourceResponse? {
         val uri=req.url
+        if(uri.scheme=="https" && uri.host=="localhost" && uri.path in setOf("/html-artifact-sandbox","/html-artifact-sandbox.html")){
+            if(req.isForMainFrame || req.method!="GET" || view==null)return denied()
+            val policy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
+            return WebResourceResponse("text/html","utf-8",200,"OK",mapOf("Content-Security-Policy" to policy,"Cache-Control" to "no-store"),view.context.assets.open("public/html-artifact-sandbox.html"))
+        }
         if(uri.scheme!="https" || uri.host!="localhost" || !uri.path.orEmpty().startsWith("/api/v1/"))return super.shouldInterceptRequest(view,req)
         val p=uri.path.orEmpty()
-        if(req.method!="GET" || !Regex("/api/v1/(avatar-assets|attachments)/[A-Za-z0-9_-]+/(content|thumbnail)").matches(p))return denied()
+        if(req.isForMainFrame || req.method!="GET" || !Regex("/api/v1/(?:(?:avatar-assets|attachments)/[A-Za-z0-9_-]+/(?:content|thumbnail)|stickers/[A-Za-z0-9_-]+/content|voice-media/[A-Za-z0-9_-]{1,100}|calls/[A-Za-z0-9_-]+/turns/[A-Za-z0-9_-]+/segments/[A-Za-z0-9_-]+/audio)").matches(p))return denied()
         return try {
             plugin.vault.requireUnlocked();require(plugin.vault.get("auth.loggedout")!="true")
             val key=MessageDigest.getInstance("SHA-256").digest(p.toByteArray()).joinToString(""){"%02x".format(it)}
