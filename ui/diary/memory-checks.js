@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   let privateEpoch=0;
-  const labels={mixed_events:'多事情混杂',stale_review:'旧记忆复查',too_long:'过长',possible_conflict:'疑似矛盾',possible_duplicate:'可能重复'},states={pending:'待处理',deferred:'暂缓',handled:'已完成',kept:'保留原样',expired:'已过期'};
+  const labels={mixed_events:'多事情混杂',stale_review:'旧记忆复查',too_long:'过长',possible_conflict:'疑似矛盾',possible_duplicate:'可能重复'},states={pending:'待处理',handled:'已完成',kept:'保留原样',expired:'已过期'};
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},button=(text,fn,cls)=>{const b=el('button',text,cls);b.type='button';b.onclick=fn;return b;};
   const base=id=>'/agents/'+encodeURIComponent(id),date=v=>v?new Date(v).toLocaleString():'—';
   async function settings(root,id,host){
@@ -68,9 +68,8 @@
       const feedback=el('p',undefined,'fineprint');feedback.setAttribute('role','status');paper.append(feedback);
       if(['pending','deferred'].includes(t.status)){
         const reason=el('textarea');reason.rows=2;reason.maxLength=2000;reason.setAttribute('aria-label','待办处理理由');reason.placeholder='理由';paper.append(reason);
-        const until=el('input');until.type='text';until.placeholder='2026-11-10T12:00:00+08:00';until.setAttribute('aria-label','暂缓到');const fold=window.YanlanSettings.fold(paper,'暂缓到');fold.append(until);
         const actions=el('div',undefined,'memory-todo-actions');paper.append(actions);let busy=false;const operationKey=crypto.randomUUID();
-        for(const[outcome,title]of[['kept','保留原样'],['deferred','暂缓'],['handled','已完成'],['expired','标记过期']]){if(outcome==='kept'&&detail.needs_revalidation||outcome==='handled'&&(detail.current_memories.length!==t.memory_refs.length||detail.current_memories.some(m=>m.deleted||m.lifecycle_state!=='active')))continue;actions.append(button(title,async()=>{if(busy)return;if(!reason.value.trim()){feedback.textContent='请填写处理理由';reason.focus();return;}busy=true;const controls=[...paper.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{await host.api(base(hostId)+'/memory-todos/'+encodeURIComponent(id)+'/resolve',{method:'POST',body:{expected_version:t.version,outcome,reason:reason.value.trim(),operation_key:operationKey,memory_versions:detail.current_memories.map(m=>({id:m.id,version:m.version})),...(outcome==='deferred'?{defer_until:until.value.trim()}:{})}});close();await load();(root.querySelector('.memory-todo-star')||more).focus();}catch(e){feedback.textContent=e.message;}finally{busy=false;controls.forEach(b=>b.disabled=false);}}));}
+        for(const[outcome,title]of[['kept','保留原样'],['handled','已完成'],['expired','标记过期']]){if(outcome==='kept'&&detail.needs_revalidation||outcome==='handled'&&(detail.current_memories.length!==t.memory_refs.length||detail.current_memories.some(m=>m.deleted||m.lifecycle_state!=='active')))continue;actions.append(button(title,async()=>{if(busy)return;if(!reason.value.trim()){feedback.textContent='请填写处理理由';reason.focus();return;}busy=true;const controls=[...paper.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{await host.api(base(hostId)+'/memory-todos/'+encodeURIComponent(id)+'/resolve',{method:'POST',body:{expected_version:t.version,outcome,reason:reason.value.trim(),operation_key:operationKey,memory_versions:detail.current_memories.map(m=>({id:m.id,version:m.version}))}});close();await load();(root.querySelector('.memory-todo-star')||more).focus();}catch(e){feedback.textContent=e.message;}finally{busy=false;controls.forEach(b=>b.disabled=false);}}));}
       }
       paper.append(button('返回待办',close));paper.focus();
     }
