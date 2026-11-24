@@ -252,6 +252,9 @@ it('keeps frontend HTTP routes and model tools synchronized across pre-today sta
       headers: {cookie},
     });
     const toolPendingAfter = await invoke('list_memory_todos', {status: 'pending'});
+    const sky = await app.inject({method: 'GET', url: `/api/v1/agents/${agent}/memory-todos/today`, headers: {cookie}});
+    expect(sky.statusCode).toBe(200);
+    expect(sky.json().items.map((item: {id: string}) => item.id).sort()).toEqual([todayPendingId, todayKeptId].sort());
     expect(
       (checksAfter.json() as {counts: Array<{status: string; count: number}>}).counts.find((c) => c.status === 'pending')
         ?.count,

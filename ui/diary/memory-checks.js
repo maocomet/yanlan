@@ -45,18 +45,22 @@
       const workerLabel={ready:'就绪',checkup_unavailable:'等待恢复',database_encoding_unsupported:'数据库编码不兼容',configured_not_checked:'等待权限验证',restricted_roles_required:'权限不足'}[data.worker_state]||'未配置';
       const when=data.config.next_due_at?new Intl.DateTimeFormat('zh-CN',{timeZone:data.config.timezone,month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(data.config.next_due_at)):null;
       next.textContent=data.config.enabled?(when?'下次整理　'+when:'等待排程'):'每日整理已关闭';
-      queue.textContent='查看待办（'+active+'）';
+      queue.textContent='查看今日星图（待处理 '+active+'）';
       const facts=[['整理员模型',data.inspector?.model||'未配置'],['执行器',workerLabel]];
       for(const [title,value] of facts){const row=el('div');row.append(el('dt',title),el('dd',value));summary.append(row);}
       history.replaceChildren();if(!data.runs.length)history.append(el('p','还没有体检记录。','fineprint'));for(const r of data.runs){const item=el('details',undefined,'paper-fold memory-run-fold'),s=el('summary',r.target_day+' · '+({completed:'已完成',partial:'部分检查',paused:'积压满额，已暂停',running:'检查中',queued:'等待检查',failed:'失败',uncertain:'请求结果未知，不自动重试',cancelled:'已取消',retry_wait:'等待恢复',skipped:'已跳过'}[r.status]||r.status)),foldBody=el('div',undefined,'paper-fold-body');foldBody.append(el('p',(r.error_code?r.error_code+' · ':'')+'推进 '+r.cursor+'/'+r.candidate_count+' · 请求 '+r.requests,'fineprint'));item.append(s,foldBody);history.append(item);}}
     let busy=false;form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;save.disabled=true;const body={version:data.config.version,enabled:toggle.checked,timezone:input.value.trim(),pair_quota:data.config.pair_quota,token_limit:data.config.token_limit,output_limit:data.config.output_limit};for(const[name]of fields)body[name]=Number(form.elements[name].value);try{data=await host.api(base(id)+'/memory-checks',{method:'PUT',body});if(root.isConnected&&screenEpoch===privateEpoch){paint();status.textContent='已保存';}}catch(error){status.textContent=error.message;if(error.status===409)status.textContent+='，请重新打开设置核对最新版本。';}finally{busy=false;save.disabled=false;}};paint();
   }
   async function todos(root,id,host){
-    const screenEpoch=privateEpoch;let kind='',state='pending',cursor=null,ticket=0,observer;
-    const filters=el('div',undefined,'memory-todo-filters');root.replaceChildren(filters);
-    const type=window.YanlanSettings.choice(filters,'类型',[['','全部'],...Object.entries(labels)],kind),status=window.YanlanSettings.choice(filters,'状态',Object.entries(states),state);
-    const notice=el('p',undefined,'fineprint');notice.setAttribute('role','status');const canvas=el('div',undefined,'memory-todo-stars');canvas.setAttribute('aria-label','记忆待办星空');
-    const list=el('details',undefined,'memory-todo-list');list.append(el('summary','列表查看'));const more=button('更早的待办',()=>void load(cursor));root.append(notice,canvas,list,more);
+    const screenEpoch=privateEpoch;
+    let ticket=0, listRequest=0, items=[];
+    const notice=el('p',undefined,'fineprint');
+    notice.setAttribute('role','status');
+    const canvas=el('div',undefined,'memory-todo-stars');
+    canvas.setAttribute('role','group');
+    canvas.setAttribute('aria-label','今日记忆待办星图');
+    root.replaceChildren(notice,canvas);
+    const mounted=()=>canvas.isConnected&&screenEpoch===privateEpoch;
     async function open(id,opener){
       const request=++ticket;notice.textContent='读取中…';let detail;try{detail=await host.api(base(hostId)+'/memory-todos/'+encodeURIComponent(id));}catch(e){notice.textContent=e.message;return;}if(!root.isConnected||request!==ticket||screenEpoch!==privateEpoch)return;notice.textContent='';
       const mask=el('section',undefined,'memory-todo-mask'),paper=el('article',undefined,'memory-card memory-todo-card');mask.setAttribute('role','dialog');mask.setAttribute('aria-modal','true');mask.setAttribute('aria-label','记忆待办详情');paper.tabIndex=-1;mask.append(paper);root.append(mask);
@@ -69,17 +73,58 @@
       if(['pending','deferred'].includes(t.status)){
         const reason=el('textarea');reason.rows=2;reason.maxLength=2000;reason.setAttribute('aria-label','待办处理理由');reason.placeholder='理由';paper.append(reason);
         const actions=el('div',undefined,'memory-todo-actions');paper.append(actions);let busy=false;const operationKey=crypto.randomUUID();
-        for(const[outcome,title]of[['kept','保留原样'],['handled','已完成'],['expired','标记过期']]){if(outcome==='kept'&&detail.needs_revalidation||outcome==='handled'&&(detail.current_memories.length!==t.memory_refs.length||detail.current_memories.some(m=>m.deleted||m.lifecycle_state!=='active')))continue;actions.append(button(title,async()=>{if(busy)return;if(!reason.value.trim()){feedback.textContent='请填写处理理由';reason.focus();return;}busy=true;const controls=[...paper.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{await host.api(base(hostId)+'/memory-todos/'+encodeURIComponent(id)+'/resolve',{method:'POST',body:{expected_version:t.version,outcome,reason:reason.value.trim(),operation_key:operationKey,memory_versions:detail.current_memories.map(m=>({id:m.id,version:m.version}))}});close();await load();(root.querySelector('.memory-todo-star')||more).focus();}catch(e){feedback.textContent=e.message;}finally{busy=false;controls.forEach(b=>b.disabled=false);}}));}
+        for(const[outcome,title]of[['kept','保留原样'],['handled','已完成'],['expired','标记过期']]){if(outcome==='kept'&&detail.needs_revalidation||outcome==='handled'&&(detail.current_memories.length!==t.memory_refs.length||detail.current_memories.some(m=>m.deleted||m.lifecycle_state!=='active')))continue;actions.append(button(title,async()=>{if(busy)return;if(!reason.value.trim()){feedback.textContent='请填写处理理由';reason.focus();return;}busy=true;const controls=[...paper.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);try{await host.api(base(hostId)+'/memory-todos/'+encodeURIComponent(id)+'/resolve',{method:'POST',body:{expected_version:t.version,outcome,reason:reason.value.trim(),operation_key:operationKey,memory_versions:detail.current_memories.map(m=>({id:m.id,version:m.version}))}});close();await load();canvas.querySelector('[data-todo-id="'+id+'"]')?.focus();}catch(e){feedback.textContent=e.message;}finally{busy=false;controls.forEach(b=>b.disabled=false);}}));}
       }
       paper.append(button('返回待办',close));paper.focus();
     }
     const hostId=id;
-    async function load(before=null){ticket++;const request=ticket;notice.textContent='读取中…';more.disabled=true;try{const q=new URLSearchParams({limit:'10',status:state});if(kind)q.set('kind',kind);if(before)q.set('before',before);const data=await host.api(base(id)+'/memory-todos?'+q);if(!root.isConnected||request!==ticket||screenEpoch!==privateEpoch)return;canvas.replaceChildren();list.querySelectorAll('button').forEach(b=>b.remove());const positions=window.YanlanMemoryLayout.scatter(id+':todos:v1',data.items.map(t=>t.id),canvas.clientWidth||350,380);
-      for(const t of data.items){const p=positions.get(t.id),b=button(t.kinds.includes('possible_conflict')?'✧✧':'✦',()=>void open(t.id,b));b.className='memory-todo-star';b.dataset.todoId=t.id;b.style.left=p.x+'%';b.style.top=p.y+'%';b.setAttribute('aria-label',t.kinds.map(k=>labels[k]).join('、')+'：'+t.titles.join('、'));b.setAttribute('aria-haspopup','dialog');canvas.append(b);const entry=button(t.titles.join(' · ')+' · '+states[t.status],()=>void open(t.id,entry));list.append(entry);}
-      observer?.disconnect();observer=new ResizeObserver(()=>{if(!root.isConnected){observer.disconnect();return;}const ps=window.YanlanMemoryLayout.scatter(id+':todos:v1',data.items.map(t=>t.id),canvas.clientWidth||350,380);canvas.querySelectorAll('[data-todo-id]').forEach(n=>{const p=ps.get(n.dataset.todoId);n.style.left=p.x+'%';n.style.top=p.y+'%';});});observer.observe(canvas);
-      cursor=data.next_cursor;more.hidden=!cursor;notice.textContent=data.items.length?'':'这里还没有这类待办。';
-    }catch(e){notice.textContent=e.message;}finally{if(root.isConnected)more.disabled=false;}}
-    type.onchange=()=>{kind=type.value;void load();};status.onchange=()=>{state=status.value;void load();};await load();
+    function positionStars(){
+      const points=window.YanlanMemoryLayout.scatter(id+':todos:v1',items.map(t=>t.id),canvas.clientWidth||350,canvas.clientHeight||380);
+      for(const star of canvas.children){
+        const point=points.get(star.dataset.todoId);
+        star.style.left=point.x+'%';
+        star.style.top=point.y+'%';
+      }
+    }
+    async function load(){
+      const request=++listRequest;
+      try{
+        const data=await host.api(base(id)+'/memory-todos/today');
+        if(!mounted()||request!==listRequest)return;
+        items=data.items;
+        const existing=new Map([...canvas.children].map(star=>[star.dataset.todoId,star]));
+        for(const t of items){
+          let star=existing.get(t.id);
+          if(!star){
+            star=button('',()=>void open(t.id,star),'memory-todo-star');
+            star.dataset.todoId=t.id;
+            star.setAttribute('aria-haspopup','dialog');
+            canvas.append(star);
+          }
+          existing.delete(t.id);
+          const done=['handled','kept','expired'].includes(t.status);
+          star.dataset.status=t.status;
+          star.classList.toggle('is-done',done);
+          star.textContent=done?'★':'☆';
+          star.setAttribute('aria-label',[states[t.status],...t.titles].join(' · '));
+        }
+        for(const star of existing.values())star.remove();
+        positionStars();
+        notice.textContent=items.length?'':'今天还没有记忆待办。';
+      }catch(error){if(mounted()&&request===listRequest)notice.textContent=error.message;}
+    }
+    const observer=new ResizeObserver(positionStars);
+    observer.observe(canvas);
+    function refresh(){
+      if(!mounted()){
+        observer.disconnect();
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange',refresh);
+      }else if(!document.hidden&&!root.querySelector('.memory-todo-mask'))void load();
+    }
+    const timer=setInterval(refresh,15000);
+    document.addEventListener('visibilitychange',refresh);
+    await load();
   }
   window.YanlanMemoryChecks={settings,todos,closeTop(){const mask=document.querySelector('.memory-todo-mask');if(!mask)return false;mask.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;},clearPrivateState(){privateEpoch++;document.querySelectorAll('.memory-todo-mask').forEach(m=>m.remove());}};
 })();

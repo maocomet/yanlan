@@ -7,6 +7,7 @@ export function registerMemoryCheckRoutes(app:FastifyInstance,s:MemoryCheckServi
  app.get(base+'/memory-checks',async(req,reply)=>{const p=await auth(req,reply);return s.view(p.agentId);});
  app.put(base+'/memory-checks',async(req,reply)=>{const p=await auth(req,reply);return s.save(p.agentId,req.body);});
  app.get(base+'/memory-todos',async(req,reply)=>{const p=await auth(req,reply);return s.list(p.agentId,req.query as Record<string,unknown>,'active_today');});
+ app.get(base+'/memory-todos/today',async(req,reply)=>{const p=await auth(req,reply);return s.list(p.agentId,{limit:20},true);});
  app.get(base+'/memory-todos/:id',async(req,reply)=>{const p=await auth(req,reply);return s.get(p.agentId,p.id!,'active_today');});
  app.post(base+'/memory-todos/:id/resolve',async(req,reply)=>{const p=await auth(req,reply);return s.resolve(p.agentId,{...(req.body as object),id:p.id},'user:'+p.user,'active_today');});
 }
