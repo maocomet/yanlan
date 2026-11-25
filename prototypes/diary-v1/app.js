@@ -328,6 +328,8 @@
     );
   }
   let navigationEpoch = 0;
+  let pendingDestination = null;
+  let backPending = false;
   let navigationStatus = null;
   async function prepareNavigation(destination, ticket) {
     if(window.YanlanStatus){const release=window.YanlanStatus.opening();try{await live.beforeNavigate(destination.page,destination);}finally{release();}return;}
@@ -360,16 +362,21 @@
       )
     )
       return;
-    const ticket = ++navigationEpoch,
-      destination = { ...route, page: pageName, ...opts };
+    const destination = { ...route, page: pageName, ...opts };
+    const key = JSON.stringify(destination);
+    if (key === pendingDestination) return;
+    pendingDestination = key;
+    const ticket = ++navigationEpoch;
     if (live) {
       try {
         await prepareNavigation(destination, ticket);
       } catch (error) {
         if (ticket === navigationEpoch) notice(error.message);
         return;
+      } finally {
+        if (ticket === navigationEpoch) pendingDestination = null;
       }
-    }
+    } else pendingDestination = null;
     if (ticket !== navigationEpoch) return;
     dirty = false;
     scrolls.set(JSON.stringify(route), window.scrollY);
@@ -390,10 +397,15 @@
       return;
     dirty = false;
     if (stack.length) {
+      if (backPending) return;
+      backPending = true;
       history.back();
-    } else go("chat", { cid: state.last });
+    } else if (route.page === "chat") go("sessions", {}, true);
+    else go("home", {}, true);
   }
   window.addEventListener("popstate", async (e) => {
+    backPending = false;
+    pendingDestination = null;
     if(window.YanlanReading?.back()){history.pushState(route,"","#"+route.page);return;}
     if (sheet.open) sheet.close();
     dirty = false;
@@ -419,7 +431,7 @@
     render();
     window.scrollTo(0, scrolls.get(JSON.stringify(route)) || 0);
   });
-  history.replaceState(route, "", "#chat");
+  history.replaceState(route, "", "#" + route.page);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Tab") document.documentElement.classList.add("keyboard");
   });
@@ -1055,7 +1067,7 @@
     const c = conv();
     route.pid = c.partner;
     state.last = c.id;
-    persist();
+    if (!live) persist();
     const olderBanner = c._hasOlder
       ? `<div class="load-older-banner"><button type="button" class="load-older-trigger quiet" data-action="load-older" ${c._loadingOlder ? "disabled" : ""}>${c._loadingOlder ? "正在翻到更早…" : "查看更早的消息"}</button></div>`
       : "";
@@ -2806,6 +2818,49 @@
           btn.textContent = active ? "×" : "↗";
           if (!active) window.YanlanCall?.syncComposerButton?.();
         }
+      },
+      reconcileChat(cid, previous) {
+        const list = document.getElementById("messages");
+        if (route.page !== "chat" || route.cid !== cid || list?.dataset.cid !== cid) return;
+        const c = conv(), existing = new Map();
+        for (const article of list.querySelectorAll("article[data-message]:not([data-waiting])"))
+          existing.set(article.dataset.message, article);
+        const prior = new Map(previous.map(m => [m.id, m]));
+        const keep = new Set(c.messages.map(m => m.id));
+        const follow = chatFollow, top = list.scrollTop;
+        const remove = article => {
+          if (article.previousElementSibling?.matches(".wakeup-trigger")) article.previousElementSibling.remove();
+          article.querySelector(".thought")?._thoughtObserver?.disconnect();
+          article.remove();
+        };
+        for (const [id, article] of existing) if (!keep.has(id)) remove(article);
+        let after = list.querySelector("[data-waiting], [data-artifact-recovery]");
+        for (let i = c.messages.length - 1; i >= 0; i--) {
+          const m = c.messages[i];
+          let article = existing.get(m.id);
+          if (!article || JSON.stringify(prior.get(m.id)) !== JSON.stringify(m) ||
+              ((m.wakeup || isCallMessage(m)) && Number(article.dataset.index) !== i)) {
+            if (article) remove(article);
+            if (after) after.insertAdjacentHTML("beforebegin", message(m,i));
+            else list.insertAdjacentHTML("beforeend", message(m,i));
+            article = after ? after.previousElementSibling : list.lastElementChild;
+            hydrateArticle(article,m);
+            live.decorateChat(cid,m.id);
+            window.YanlanRecallPanels?.refreshArticles([article]);
+          }
+          article.dataset.index = String(i);
+          const label = article.previousElementSibling?.matches(".wakeup-trigger") ? article.previousElementSibling : null;
+          if (article.nextElementSibling !== after) {
+            if (label) list.insertBefore(label,after);
+            list.insertBefore(article,after);
+          }
+          after = label || article;
+        }
+        const banner = list.querySelector(".load-older-banner");
+        if (!c._hasOlder) banner?.remove();
+        else if (!banner) list.insertAdjacentHTML("afterbegin", '<div class="load-older-banner"><button type="button" class="load-older-trigger quiet" data-action="load-older">查看更早的消息</button></div>');
+        syncGenerationMarker();
+        list.scrollTop = follow ? list.scrollHeight : top;
       },
       prependOlder(cid) {
         if (route.page !== "chat" || route.cid !== cid) return;

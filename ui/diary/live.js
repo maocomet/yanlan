@@ -110,6 +110,7 @@
     window.YanlanComposerPet?.leave?.();
     window.YanlanHtmlArtifact?.clearPrivateState();
     sessionEpoch++;
+    listCheckedAt = 0;
     preferences = null;
     remembered = "";
     sessionStorage.removeItem("yanlan.diary.live.drafts.v1");
@@ -606,14 +607,59 @@
       .filter((c) => c.partner !== id)
       .concat(mapped);
   }
-  async function loadChat(cid) {
+  let listRefresh = null, listCheckedAt = 0;
+  function refreshSessions() {
+    const epoch = sessionEpoch;
+    if (!authenticated || listRefresh?.epoch === epoch || Date.now()-listCheckedAt < 15000) return;
+    const job = {epoch}; listRefresh = job;
+    const visible = () => epoch === sessionEpoch && authenticated && ui.route().page === "sessions";
+    const priorPreferences = preferences;
+    void (async () => {
+      const [agents,pref] = await Promise.all([all("/agents","agents"),api("/me/preferences")]);
+      if (!visible()) return;
+      const active = agents.filter(a => a.status === "active");
+      const pages = await pMap(active, a => all("/conversations?agent_id="+enc(a.id),"conversations"), 2);
+      if (!visible()) return;
+      const before = sessionListSignature();
+      if (preferences === priorPreferences) preferences = pref.preferences;
+      const partners = new Map(state.partners.map(p=>[p.id,p]));
+      state.partners = active.map(a => Object.assign(partners.get(a.id) || {
+        emoji:a.name.slice(0,1),model:"尚未配置",about:"",tools:{},servers:{}
+      }, {id:a.id,name:a.name,_agent:a}));
+      const previous = new Map(state.conversations.map(c=>[c.id,c]));
+      state.conversations = pages.flat().filter(c=>!c.deleted_at).map(row=>{
+        const old = previous.get(row.id);
+        return Object.assign(old || {},mapConversation(row,old));
+      });
+      listCheckedAt = Date.now();
+      if (before !== sessionListSignature()) {
+        const top=window.scrollY; ui.render(); window.scrollTo(0,top);
+      }
+    })().catch(error=>{if(visible())report(error);}).finally(()=>{if(listRefresh===job)listRefresh=null;});
+  }
+  function sessionListSignature() {
+    return JSON.stringify([state.partners.map(p=>[p.id,p.name]),state.conversations.map(c=>[c.id,c.partner,c.title,c.archived])]);
+  }
+  const artifactLoads = new WeakMap();
+  async function loadChat(cid, {navigation = false} = {}) {
     const epoch = sessionEpoch;
     const c = state.conversations.find((c) => c.id === cid);
     if (!c) return;
     const partner = state.partners.find((p) => p.id === c.partner);
     const needTurn = partner?._runtime?.runtime_type !== "external";
 
-    const [page, turnRes, recoveryRes,artifactRes] = await Promise.all([
+    const token = {};
+    artifactLoads.set(c,token);
+    const files = api("/conversations/"+enc(cid)+"/artifacts").then(result=>{
+      if(epoch !== sessionEpoch || !authenticated || artifactLoads.get(c)!==token) return;
+      c.artifactRecovery=(result.artifacts||[]).filter(a=>!a.message_id);
+      c.artifactNextCursor=result.next_cursor||null;
+      if(navigation && ui?.route().page==="chat" && ui.route().cid===cid) {
+        const root=document.querySelector("#app .conversation");
+        if(root) decorateRecovery(root,cid);
+      }
+    }).catch(()=>{});
+    const [page, turnRes, recoveryRes] = await Promise.all([
       api("/conversations/" + enc(cid) + "/messages?limit=50"),
       needTurn
         ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
@@ -622,16 +668,17 @@
           })
         : Promise.resolve({ supported: false, hidden_message_ids: [] }),
       api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
-      api("/conversations/"+enc(cid)+"/artifacts").catch(()=>({artifacts:[]})),
+      navigation ? undefined : files,
     ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
 
+    if (navigation && artifactLoads.get(c) !== token) return;
     const turn = turnRes || { supported: false, hidden_message_ids: [] };
     turns.set(cid, turn);
     const hidden = new Set(turn.hidden_message_ids || []);
 
-    c.artifactRecovery=(artifactRes.artifacts||[]).filter(a=>!a.message_id);c.artifactNextCursor=artifactRes.next_cursor||null;
+
     let currentPage = page;
     let raw = (currentPage.messages || [])
       .filter((m) => !m.deleted_at && !hidden.has(m.id))
@@ -644,6 +691,7 @@
       );
       if (epoch !== sessionEpoch || !authenticated)
         throw new Error("旧会话读取已取消");
+      if (navigation && artifactLoads.get(c) !== token) return;
       raw = (currentPage.messages || [])
         .filter((m) => !m.deleted_at && !hidden.has(m.id))
         .sort((a, b) => a.conversation_seq - b.conversation_seq)
@@ -829,12 +877,27 @@
     if (page !== "chat" || next?.cid !== ui?.route?.()?.cid) {
       window.YanlanComposerPet?.leave?.();
     }
+    if (page === "sessions") return;
+    if (page === "chat" && authenticated) {
+      const partner = state.partners.find(p=>p.id===state.conversations.find(c=>c.id===next.cid)?.partner);
+      if (partner && !partner._profile) await loadPartner(partner.id);
+    }
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
       if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
-      if (authenticated) setTimeout(() => void loadChat(next.cid).then(() => {
-        if (ui?.route().cid === next.cid) ui.render();
-      }).catch(report), 0);
+      if (authenticated && conversation) setTimeout(async () => {
+        if (ui?.route().page !== "chat" || ui.route().cid !== next.cid) return;
+        const list = document.querySelector("#messages");
+        const previous = conversation.messages.slice();
+        try {
+          await loadChat(next.cid,{navigation:true});
+          if (!list?.isConnected || ui.route().page !== "chat" || ui.route().cid !== next.cid) return;
+          ui.reconcileChat(next.cid,previous);
+          lastTurnUI?.bind(list,turns.get(next.cid),next.cid);
+          window.YanlanNewMessages?.rendered(ui.route());
+          window.YanlanNative.persist(state);
+        } catch(error) {if(list?.isConnected)report(error);}
+      },0);
       return;
     }
     if (window.YanlanNative && !authenticated) return;
@@ -861,7 +924,7 @@
       const servers = await api("/mcp-servers");
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
       setServers(servers);
-    } else if (["partners", "sessions"].includes(page)) {
+    } else if (page === "partners") {
       await loadResources();
     }
     if (page === "local-tools" && next.pid) {
@@ -898,7 +961,7 @@
     }
     if (page === "history") await loadConversations(next.pid);
     if (page === "chat") {
-      await loadChat(next.cid);
+      await loadChat(next.cid,{navigation:true});
     }
   }
   async function nativeReconnect(interactive = true) {
@@ -2392,6 +2455,7 @@
     }
   }
   async function rendered(route) {
+    if(route.page==="sessions")refreshSessions();
     window.YanlanNative?.onRendered?.(route);
     window.YanlanNewMessages?.rendered(route);
     if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanCall?.mount(appRoot,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanComposerPet?.mount?.(appRoot,{cid:route.cid,character:state.composerPet});}return;}
@@ -2681,10 +2745,14 @@
       if (recovery?.nextElementSibling) recovery.parentElement.append(recovery);
       return;
     }
+    decorateRecovery(root,cid);
+    lastTurnUI?.bind(root, turns.get(cid), cid);
+  }
+  function decorateRecovery(root,cid) {
     root.querySelector('[data-artifact-recovery]')?.remove();
     const recoveryFiles=state.conversations.find(c=>c.id===cid)?.artifactRecovery||[];
     if(recoveryFiles.length){const section=document.createElement('section');section.dataset.artifactRecovery='';section.className='message-attachments';section.setAttribute('aria-label','已生成的文件');for(const item of [...recoveryFiles].reverse()){const link=attachmentLink(item.attachment);if(link)section.append(link);}const conversation=state.conversations.find(c=>c.id===cid);if(conversation?.artifactNextCursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早的文件';more.onclick=async()=>{more.disabled=true;try{const page=await api('/conversations/'+enc(cid)+'/artifacts?before='+enc(conversation.artifactNextCursor));if(ui.route().cid!==cid)return;conversation.artifactRecovery.push(...(page.artifacts||[]).filter(a=>!conversation.artifactRecovery.some(old=>old.attachment.id===a.attachment.id)));conversation.artifactNextCursor=page.next_cursor||null;decorateChat(cid);}catch(e){more.textContent=e.message;more.disabled=false;}};section.append(more);}(root.querySelector('#messages')||root).append(section);}
-    lastTurnUI?.bind(root, turns.get(cid), cid);
+
   }
   // The existing memory editor keeps its data rules; only add the diary home shortcut.
   const memoryObserver = new MutationObserver(() => {

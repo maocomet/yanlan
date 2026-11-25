@@ -3,10 +3,24 @@
  const host=()=>window.YanlanDiaryLive;
  function active(){return !document.hidden&&host()?.isAuthenticated()&&(!window.YanlanNative||window.YanlanNative.isReady());}
  function reset(){ack.clear();noticed.clear();observer?.disconnect();available=true;}
- async function seen(cid,seq){if(!active()||!available||!Number.isSafeInteger(seq)||seq<=(ack.get(cid)||0))return;try{const epoch=host().accountEpoch();const r=await host().api('/android-push/read/'+encodeURIComponent(cid),{method:'PUT',body:{seq}});if(epoch!==host().accountEpoch())return;ack.set(cid,Number(r.read_seq));window.YanlanNative?.markRead?.(cid,Number(r.read_seq));}catch(e){if(e.status===404)available=false;}}
+ async function seen(cid,seq){if(!active()||!available||!Number.isSafeInteger(seq)||seq<=(ack.get(cid)||0))return;try{const epoch=host().accountEpoch();const r=await host().api('/android-push/read/'+encodeURIComponent(cid),{method:'PUT',body:{seq}});if(epoch!==host().accountEpoch())return;ack.set(cid,Math.max(ack.get(cid)||0,Number(r.read_seq)));window.YanlanNative?.markRead?.(cid,Number(r.read_seq));}catch(e){if(e.status===404)available=false;}}
  function rendered(r){route=r;observer?.disconnect();if(!active()||r.page!=='chat'||host().flowRunning(r.cid))return;
   const messages=host().state.conversations.find(c=>c.id===r.cid)?.messages||[];
-  observer=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting&&e.intersectionRatio===1){const cid=r.cid,seq=Number(e.target.dataset.readSeq);setTimeout(()=>{if(active()&&route.cid===cid&&e.target.isConnected){const rect=e.target.getBoundingClientRect();if(rect.top>=0&&rect.bottom<=innerHeight)void seen(cid,seq);}},500);}},{threshold:1});
+  const currentObserver=new IntersectionObserver(entries=>{
+   const visible=entries.filter(e=>e.isIntersecting&&e.intersectionRatio===1);
+   if(!visible.length)return;
+   setTimeout(()=>{
+    if(observer!==currentObserver||route.page!=='chat'||route.cid!==r.cid||!active())return;
+    let seq=0;
+    for(const {target} of visible){
+     if(!target.isConnected)continue;
+     const rect=target.getBoundingClientRect();
+     if(rect.top>=0&&rect.bottom<=innerHeight)seq=Math.max(seq,Number(target.dataset.readSeq));
+    }
+    if(seq)void seen(r.cid,seq);
+   },500);
+  },{threshold:1});
+  observer=currentObserver;
   for(const m of messages){if(m.role!=='assistant'||!Number.isSafeInteger(m.seq)||m.pending)continue;const article=document.querySelector('[data-message="'+CSS.escape(m.id)+'"]');if(!article)continue;let marker=article.querySelector('.read-marker');if(!marker){marker=document.createElement('span');marker.className='read-marker';marker.setAttribute('aria-hidden','true');article.append(marker);}marker.dataset.readSeq=String(m.seq);observer.observe(marker);}
  }
  function shouldRemind(cid,seq){if(!Number.isSafeInteger(seq))return true;if(seq<=(ack.get(cid)||0)||seq<=(noticed.get(cid)||0))return false;noticed.set(cid,seq);return true;}
