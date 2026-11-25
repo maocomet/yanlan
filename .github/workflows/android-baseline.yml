@@ -7,6 +7,10 @@ on:
     branches: [dev]
   workflow_dispatch:
     inputs:
+      upgrade_to:
+        description: Optional fixed Preview versionCode for an N-1 to N emulator install check
+        required: false
+        type: string
       call_emulator:
         description: Exercise the native call service on a screen-off Android emulator
         type: boolean
@@ -54,6 +58,9 @@ jobs:
       - name: Validate call service on Android 35
         if: inputs.call_emulator
         working-directory: apps/android-client/android
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPGRADE_TO: ${{ inputs.upgrade_to }}
         run: |
           set -euo pipefail
           sudo chmod 666 /dev/kvm
@@ -75,6 +82,28 @@ jobs:
           timeout 60 adb wait-for-device
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
           ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.CallLifecycleTest --no-daemon --max-workers=2
+          if [[ -n "$UPGRADE_TO" ]]; then
+            [[ "$UPGRADE_TO" =~ ^[1-9][0-9]*$ ]]
+            pkg=im.maomao.yanlan.preview
+            for version in "$((UPGRADE_TO-1))" "$UPGRADE_TO"; do
+              title="檐岚 Preview $version"
+              asset=$(gh api "repos/$GITHUB_REPOSITORY/releases" | jq -er --arg name "$title" '.[]|select(.draft and .name==$name)|.assets[]|select(.name=="app-preview-release.apk")|.id')
+              gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$RUNNER_TEMP/signed.apk"
+              adb install -r "$RUNNER_TEMP/signed.apk"
+              adb shell dumpsys package "$pkg" | grep -F "versionCode=$version " >/dev/null
+              if [[ "$version" != "$UPGRADE_TO" ]]; then
+                adb shell pm grant "$pkg" android.permission.RECORD_AUDIO
+                adb shell am start -W -n "$pkg/im.maomao.yanlan.MainActivity"
+                adb shell mkdir -p "/sdcard/Android/data/$pkg/files"
+                adb shell "echo preview-upgrade-fixture > /sdcard/Android/data/$pkg/files/upgrade-fixture"
+                before_uid=$(adb shell pm list packages -U "$pkg")
+              fi
+            done
+            test "$(adb shell pm list packages -U "$pkg")" = "$before_uid"
+            test "$(adb shell cat "/sdcard/Android/data/$pkg/files/upgrade-fixture" | tr -d '\r')" = preview-upgrade-fixture
+            adb shell dumpsys package "$pkg" | grep -F 'android.permission.RECORD_AUDIO: granted=true' >/dev/null
+            echo "Signed Preview upgrade preserved UID, app-scoped fixture file, and microphone grant."
+          fi
       - name: Validate distinct Debug identity
         run: python3 -c "import json; r=json.load(open('android-build-report.json')); assert r['application_id']=='im.maomao.yanlan.debug'; assert r['channel']=='ordinary-debug-NOT-stable-preview'"
       - name: Report artifact delivery separately from build
