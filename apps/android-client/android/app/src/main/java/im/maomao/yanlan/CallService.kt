@@ -249,7 +249,7 @@ class CallService : Service() {
             val p=player ?: return@runCatching offset
             if(!playing || current==null || p.duration<=0) offset else {
                 val end=current.getInt("speakable_end")
-                val begin=(end-current.optString("text").length).coerceAtLeast(offset)
+                val begin=current.optInt("speakable_start",end-current.optString("text").length).coerceAtLeast(offset)
                 (begin+(end-begin)*p.currentPosition.toDouble()/p.duration).toInt().coerceIn(offset,maxOf(end,offset))
             }
         }.getOrDefault(offset)

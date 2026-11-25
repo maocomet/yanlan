@@ -382,12 +382,6 @@
       callBtn,
     };
     activeComposerCtx = ctx;
-    if(global.YanlanNative?.audioCall && !activeCallSession && host.live?.isAuthenticated()) {
-      void global.YanlanNative.audioCall.state().then(state=>{
-        if(state.callId && activeComposerCtx===ctx && !activeCallSession)
-          return startCallFlow({...ctx,cid:state.cid,pid:undefined},state);
-      }).catch(()=>{});
-    }
     morePanelOpen = false;
     form.dataset.callMounted = "true";
 
@@ -1658,6 +1652,13 @@
   });
 
   global.YanlanCall = Object.freeze({
+    async reconnectNative(){
+      const native=global.YanlanNative?.audioCall, live=global.YanlanDiaryLive;
+      if(!native || !live?.isAuthenticated() || openingCall || activeCallSession) return;
+      const current=await native.state();
+      if(current.callId && !current.locked && !activeCallSession)
+        await startCallFlow({cid:current.cid,live,api:live.api,notice:msg=>global.YanlanStatus?.notice(msg)},current);
+    },
     mount,
     leave,
     clear,
