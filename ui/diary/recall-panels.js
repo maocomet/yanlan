@@ -43,7 +43,12 @@
   }
   function refresh(){
     if(!host)return;
-    for(const article of document.querySelectorAll('.message.assistant:not(.reading-invitation-message)')){
+    refreshArticles(document.querySelectorAll('.message.assistant:not(.reading-invitation-message)'));
+  }
+  function refreshArticles(articles){
+    if(!host)return;
+    for(const article of articles){
+      if(!article?.matches('.message.assistant:not(.reading-invitation-message)'))continue;
       const s=scope(article);if(!s)continue;
       const k=key(s),waitingKey=[s.cid,'waiting','waiting-'+s.cid].join(':');
       if(s.gid&&!modes.has(k)&&modes.has(waitingKey)){modes.set(k,modes.get(waitingKey));modes.delete(waitingKey);}
@@ -139,7 +144,7 @@
     if(mode==='recall')void load(article,s,setup(article,s));
   },true);
   window.YanlanRecallPanels={
-    get active(){return !!host;},configure(value){host=value;refresh();},refresh,
+    get active(){return !!host;},configure(value){host=value;refresh();},refresh,refreshArticles,
     clearPrivateState(){epoch++;document.querySelectorAll('.recall-detail-mask').forEach(n=>n.remove());document.querySelectorAll('article').forEach(n=>clearTimeout(n._recallTimer));for(const c of pending)c.abort();pending.clear();modes.clear();cache.clear();for(const el of document.querySelectorAll('.recall-content'))el.replaceChildren();host=null;},
   };
 })();

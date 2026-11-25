@@ -94,7 +94,7 @@ try {
     agentId: actor.id,
     title: "Android PWA 视口与小宠物测试",
   });
-  for (let i = 1; i <= 14; i++) {
+  for (let i = 1; i <= 50; i++) {
     await new MessageRepository(db).create({
       id: ulid(),
       agentId: actor.id,
@@ -276,6 +276,23 @@ try {
   );
   await ta.fill("");
 
+  const list = page.locator("#messages");
+  const distanceFromBottom = () => list.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await ta.focus();
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.waitForFunction(() => document.documentElement.dataset.keyboardOpen === "true");
+  pass("Latest message stays in view when keyboard opens on a long chat", Math.abs(await distanceFromBottom()) <= 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.documentElement.dataset.keyboardOpen === "false");
+  await list.evaluate(el => { el.scrollTop = 300; });
+  await page.waitForTimeout(60);
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.waitForFunction(() => document.documentElement.dataset.keyboardOpen === "true");
+  pass("Keyboard preserves the reading position in older messages", Math.abs(await list.evaluate(el=>el.scrollTop) - 300) <= 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.documentElement.dataset.keyboardOpen === "false");
+
   // 3. Soft keyboard stress cycles (3x resizes-content + 3x resizes-visual with offsetTop)
   await page.evaluate(() => {
     const list = document.getElementById("messages");
@@ -349,6 +366,8 @@ try {
     if (i === 0) await page.screenshot({ path: `${out}/04-keyboard-closed-recovery-390.png` });
   }
 
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await page.waitForTimeout(60);
   // 3 cycles of resizes-visual (innerHeight stays 844 while visualViewport shrinks + pans offsetTop)
   await page.evaluate(() => {
     window.__realVisualViewportDesc = Object.getOwnPropertyDescriptor(window, "visualViewport") || null;
@@ -389,7 +408,7 @@ try {
         Math.abs(vvOpen.composerBottom - 595) <= 2 &&
         vvOpen.sparkTop >= 95 &&
         vvOpen.sparkBottom <= 595 &&
-        vvOpen.kbOpen === "true",
+        vvOpen.kbOpen === "true" && Math.abs(await distanceFromBottom()) <= 2,
       JSON.stringify(vvOpen),
     );
 
@@ -471,8 +490,15 @@ try {
   await page.locator("[data-composer-pet]").click();
   await page.waitForFunction(() => document.querySelector("[data-composer-pet]")?.dataset.petPhase === "action");
   const genBeforeStream = await page.evaluate(() => window.YanlanComposerPet.getActiveState()?.generation);
+  await page.evaluate(() => {
+    const oldReply = document.querySelector("#messages article.assistant");
+    window.oldPanelChanges = 0;
+    new MutationObserver(records => { window.oldPanelChanges += records.length; })
+      .observe(oldReply, { subtree: true, attributes: true, attributeFilter: ["aria-busy","aria-expanded","hidden"] });
+  });
   await page.locator(".composer button.send").click();
   await page.waitForFunction(() => document.body.innerText.includes("慢慢来"));
+  pass("Sending and streaming leave historical reply panels untouched", await page.evaluate(() => window.oldPanelChanges === 0));
   const duringStream = await page.evaluate(() => ({
     sameDomNode: document.querySelector("[data-composer-pet]") === window.__petBtnRef,
     gen: window.YanlanComposerPet.getActiveState()?.generation,

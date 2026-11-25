@@ -635,6 +635,14 @@
   });
   const expandedThoughts = new Set();
   let chatFollow = true;
+  let lastViewportHeight = window.YanlanViewport?.getState()?.height;
+  window.YanlanViewport?.onChange(({ height, zoomed }, reason) => {
+    const resized = height !== lastViewportHeight;
+    lastViewportHeight = height;
+    if (!resized || zoomed || reason === "route" || route.page !== "chat" || !chatFollow) return;
+    const list = document.getElementById("messages");
+    if (list) list.scrollTop = list.scrollHeight;
+  });
   const thoughtObservers = [];
   function renderChatText(element, raw, streaming = false, segments, messageId) {
     if(segments?.length&&window.YanlanVoice)return window.YanlanVoice.render(element,raw,segments,streaming,renderChatText,messageId);
@@ -950,7 +958,9 @@
       window.YanlanCall?.getActiveSession?.()?.cid === route.cid &&
       !window.YanlanCall?.getActiveSession?.()?.ended;
     const active = generation?.cid === route.cid && !generation.paused && !callActiveOnCid;
+    const marked = new Set();
     for (const indicator of list.querySelectorAll(".ink-status")) {
+      marked.add(indicator.closest("article"));
       indicator.dataset.phase = generation?.phase || "thinking";
       const label = indicator.querySelector(".ink-status-label");
       if (label && label.textContent !== generationLabel()) label.textContent = generationLabel();
@@ -968,12 +978,12 @@
     )
       expandedThoughts.add(current.id);
     waiting?.remove();
-    for (const article of list.querySelectorAll(".message.assistant:not(.call-record-message)")) {
-      const pending =
-        active &&
-        current &&
-        article.dataset.message ===
-          (current.id || `${conv().id}-${conv().messages.length - 1}`);
+    const currentId = current && (current.id || `${conv().id}-${conv().messages.length - 1}`);
+    const currentArticle = currentId && list.querySelector(`article[data-message="${CSS.escape(currentId)}"]`);
+    if (currentArticle) marked.add(currentArticle);
+    for (const article of marked) {
+      if (!article?.isConnected || article === waiting) continue;
+      const pending = article === currentArticle;
       if (pending) {
         if (!article.querySelector(".thought-trigger")) {
           const id = "thought-" + article.dataset.message;
@@ -2890,7 +2900,7 @@
                 if (follow && thought.dataset.panel !== "recall") thought.scrollTop = thought.scrollHeight;
               }
             }
-            window.YanlanRecallPanels?.refresh();
+            window.YanlanRecallPanels?.refreshArticles([article, list.querySelector("[data-waiting]")]);
             if (chatFollow) list.scrollTop = list.scrollHeight;
             return;
           }
@@ -2913,7 +2923,6 @@
                 .querySelector(".message-text")
                 ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
           }
-          syncGenerationMarker();
           if (article) {
             const isStreaming = Boolean(m.streaming || m.pending);
             if (!article.querySelector("[data-last-turn-editor]"))
@@ -2930,6 +2939,7 @@
             }
           }
         });
+        syncGenerationMarker();
         live?.decorateChat?.(cid);
         window.YanlanRecallPanels?.refresh();
         if (chatFollow) list.scrollTop = list.scrollHeight;

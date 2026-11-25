@@ -2571,9 +2571,10 @@
       }
     }
     const f = flows.get(cid);
-    const messagesToDecorate = targetMessageId
-      ? (c.messages || []).filter((m) => m.id === targetMessageId)
-      : c.messages || [];
+    const messages = c.messages || [];
+    const target = targetMessageId && (messages.at(-1)?.id === targetMessageId
+      ? messages.at(-1) : messages.find(m => m.id === targetMessageId));
+    const messagesToDecorate = targetMessageId ? (target ? [target] : []) : messages;
     for (const m of messagesToDecorate) {
       const article = articleById.get(m.id);
       if (!article) continue;
@@ -2655,10 +2656,15 @@
           article.insertBefore(files, article.querySelector(".user-message-meta,.reply-footer") || null);
       }
     }
+    if (targetMessageId) {
+      const recovery = root.querySelector('[data-artifact-recovery]');
+      if (recovery?.nextElementSibling) recovery.parentElement.append(recovery);
+      return;
+    }
     root.querySelector('[data-artifact-recovery]')?.remove();
     const recoveryFiles=state.conversations.find(c=>c.id===cid)?.artifactRecovery||[];
     if(recoveryFiles.length){const section=document.createElement('section');section.dataset.artifactRecovery='';section.className='message-attachments';section.setAttribute('aria-label','已生成的文件');for(const item of [...recoveryFiles].reverse()){const link=attachmentLink(item.attachment);if(link)section.append(link);}const conversation=state.conversations.find(c=>c.id===cid);if(conversation?.artifactNextCursor){const more=document.createElement('button');more.type='button';more.className='quiet';more.textContent='更早的文件';more.onclick=async()=>{more.disabled=true;try{const page=await api('/conversations/'+enc(cid)+'/artifacts?before='+enc(conversation.artifactNextCursor));if(ui.route().cid!==cid)return;conversation.artifactRecovery.push(...(page.artifacts||[]).filter(a=>!conversation.artifactRecovery.some(old=>old.attachment.id===a.attachment.id)));conversation.artifactNextCursor=page.next_cursor||null;decorateChat(cid);}catch(e){more.textContent=e.message;more.disabled=false;}};section.append(more);}(root.querySelector('#messages')||root).append(section);}
-    if (!targetMessageId) lastTurnUI?.bind(root, turns.get(cid), cid);
+    lastTurnUI?.bind(root, turns.get(cid), cid);
   }
   // The existing memory editor keeps its data rules; only add the diary home shortcut.
   const memoryObserver = new MutationObserver(() => {
