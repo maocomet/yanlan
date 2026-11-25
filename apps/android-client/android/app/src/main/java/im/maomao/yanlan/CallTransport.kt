@@ -9,9 +9,9 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** In-memory authority restricted to one call; never unlocks the vault in the background. */
-internal class CallTransport(val id: String, val conversation: String, private val cookie: String, val began: Long) {
-    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).callTimeout(85,TimeUnit.SECONDS).readTimeout(80,TimeUnit.SECONDS).build()
+internal class CallTransport(val id: String, val conversation: String, private val cookie: String, val began: Long,
+                             private val http: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).callTimeout(85,TimeUnit.SECONDS).readTimeout(80,TimeUnit.SECONDS).build()) {
     private val base = "/api/v1/calls/$id"
     private val main = Handler(android.os.Looper.getMainLooper())
     init { require(valid(id) && valid(conversation) && cookie.isNotBlank()) }

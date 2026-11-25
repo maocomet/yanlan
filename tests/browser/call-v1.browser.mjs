@@ -525,6 +525,32 @@ try {
   );
 
   await page.screenshot({ path: `${out}/p3-chat-after-call-hangup.png` });
+  // The Android observer must not acquire a second mic or submit turns while the service owns audio.
+  await page.evaluate(()=>{
+    window.p4Fixture={starts:0,ends:0,mics:0,state:{}};
+    navigator.mediaDevices.getUserMedia=async()=>{window.p4Fixture.mics++;throw Error('duplicate microphone');};
+    const f=window.p4Fixture;
+    window.YanlanNative={audioCall:{
+      permission:async()=>{},
+      start:async state=>{f.starts++; f.state={...state,phase:'listening'};},
+      state:async()=>f.state,
+      end:async()=>{f.ends++;f.state={};}
+    }};
+  });
+  await page.click('.composer button.send');
+  await page.click('#yanlan-composer-more-panel [data-call-start]');
+  await page.waitForFunction(()=>window.p4Fixture.starts===1);
+  await page.click('.call-back-btn');
+  await page.evaluate(()=>{window.p4Fixture.state.restore=true;window.p4Fixture.state.phase="assistant_speaking";});
+  await page.waitForSelector('.yanlan-call-screen[data-call-phase=assistant_speaking]:visible');
+  const fixtureCall=await page.evaluate(()=>window.p4Fixture.state.callId);
+  await page.click('.call-hangup-btn');
+  await page.waitForFunction(()=>window.p4Fixture.ends===1);
+  pass('p4-native-owner-returns-to-same-call-without-WebView-mic',await page.evaluate(()=>window.p4Fixture.starts===1 && window.p4Fixture.mics===0));
+  await page.evaluate(async id=>{
+    delete window.YanlanNative;
+    await window.YanlanDiaryLive.api('/calls/'+id+'/hangup',{method:'POST',body:{reason:'user_hangup'}});
+  },fixtureCall);
   pass('zero-page-errors', pageErrors.length === 0, pageErrors.join('; '));
 
   console.log(JSON.stringify({ ok: true, checks: checks.length, screenshots: out }));

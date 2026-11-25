@@ -53,6 +53,24 @@ class YanlanNativePlugin: Plugin() {
     @com.getcapacitor.annotation.PermissionCallback private fun callMicResult(call: PluginCall) {
         if(getPermissionState("callMic") == PermissionState.GRANTED) call.resolve() else call.reject("麦克风未授权")
     }
+    // Reconcile an interrupted process only after the owner unlocks. Never resume the microphone.
+    private val callMarkerLock=Any()
+    @PluginMethod fun reconcileAudioCall(call:PluginCall)=task(call) {
+        synchronized(callMarkerLock) {
+            val id=vault.get("call.pendingEnd").orEmpty()
+            if(CallTransport.valid(id) && CallService.session?.id!=id && CallService.startingId!=id) {
+                val path="/api/v1/calls/"+id
+                val res=network.request(UUID.randomUUID().toString(),path,"GET",JSONObject(),null)
+                val status=res.optInt("status")
+                if(!res.optBoolean("cached") && (status==404 || status==200)) {
+                    val active=status==200 && JSONObject(res.getString("body")).getJSONObject("call").optString("status")=="active"
+                    if(!active || network.request(UUID.randomUUID().toString(),path+"/hangup","POST",JSONObject(),JSONObject().put("reason","error").toString()).optInt("status") in 200..299)
+                        vault.put("call.pendingEnd","")
+                }
+            }
+        }
+        call.resolve()
+    }
     @PluginMethod fun startAudioCall(call: PluginCall) = task(call) {
         vault.requireUnlocked()
         val id=call.getString("callId") ?: error("missing call")
@@ -61,6 +79,7 @@ class YanlanNativePlugin: Plugin() {
             .addPathSegments("api/v1/calls").addPathSegment(id).build()
         val cookie=network.client.cookieJar.loadForRequest(url).single { it.name=="yanlan_session" }
         val session=CallTransport(id,cid,cookie.name+"="+cookie.value,call.getLong("startedAt") ?: System.currentTimeMillis())
+        synchronized(callMarkerLock) { vault.put("call.pendingEnd",id); CallService.startingId=id }
         activity.runOnUiThread {
             try {
                 check(PushVisibility.foreground && getPermissionState("callMic")==PermissionState.GRANTED)
@@ -72,7 +91,7 @@ class YanlanNativePlugin: Plugin() {
                     catch(e:Exception) { CallService.session=null; throw e }
                 }
                 call.resolve()
-            } catch(_:Exception) { call.reject("请在解锁后的前台打开通话并允许麦克风") }
+            } catch(_:Exception) { call.reject("请在解锁后的前台打开通话并允许麦克风") } finally { CallService.startingId=null }
         }
     }
     @PluginMethod fun audioCallState(call:PluginCall) {

@@ -11,7 +11,8 @@ import java.util.UUID
 
 class CallService : Service() {
     companion object {
-        internal var session: CallTransport? = null
+        @Volatile internal var startingId: String? = null
+        @Volatile internal var session: CallTransport? = null
         internal var instance: CallService? = null
         private const val CHANNEL = "yanlan-active-call"
         private const val NOTIFICATION = 703
@@ -71,11 +72,13 @@ class CallService : Service() {
     private var oldMode = AudioManager.MODE_NORMAL
     private var oldSpeaker = false
     private var ownsAudio = false
+    private var wake: PowerManager.WakeLock? = null
     private val devices = object: AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = route()
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = route()
     }
     override fun onBind(intent: Intent?) = null
+    @android.annotation.SuppressLint("WakelockTimeout") // Released on every exit; call duration is controlled by the server and the user.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val current = session
         if (current == null) { stopSelf(); return START_NOT_STICKY }
@@ -90,6 +93,7 @@ class CallService : Service() {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"进行中的语音通话",NotificationManager.IMPORTANCE_LOW))
             startForeground(NOTIFICATION,notification())
+            wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Yanlan:voice-call").also { it.acquire() }
             audio = getSystemService(AudioManager::class.java)
             oldMode = audio.mode
             oldSpeaker = audio.isSpeakerphoneOn
@@ -270,6 +274,7 @@ class CallService : Service() {
             if(Build.VERSION.SDK_INT>=31) audio.clearCommunicationDevice() else { audio.stopBluetoothSco(); audio.isSpeakerphoneOn=oldSpeaker }
             audio.mode=oldMode; audio.abandonAudioFocusRequest(focus)
         }
+        wake?.let { if(it.isHeld) it.release() }; wake=null
         main.removeCallbacksAndMessages(null)
         if(instance===this) { instance=null; session=null; returnRequested=false }
         super.onDestroy()
