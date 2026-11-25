@@ -10,11 +10,11 @@ import { runMigrations } from './migrate.js';
  * 9.1 · Migration 空库 / 旧库升级验证脚本（第九关顺序书 §13 ② 决策）。
  *
  * 功能（零 schema / migration 变更）：
- *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0040）
+ *  ① 空库全量执行：CREATE `chat_backend_test_verify_<suffix>` → `runMigrations`（drizzle 全量 0000~0047）
  *     → 断言 86 表（含智能记忆阶段5五张新增表）+ 关键索引 + CHECK 约束 → **再执行一次确认幂等**
  *     （重复执行不报重复对象错误）→ 清理临时库。
  *  ② Gate 7 升级：CREATE `chat_backend_test_upgrade0010_<suffix>` → 临时迁移目录只含 0000~0010
- *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0040 → 断言 Gate 7/7.5/8
+ *     → 写入一条无敏感 settings 哨兵 → `runMigrations(drizzle 全量)` 应用 0011~0047 → 断言 Gate 7/7.5/8
  *     两表、索引、CHECK、哨兵数据保留与二次 migrate 幂等 → 清理临时库。
  *  ③ v0.1 升级：从 release 内置、逐文件校验的权威 v0.1 fixture 读取 0000~0003 journal/SQL
  *     → 构造核心 FK/非空哨兵图 → 用当前标准入口升级 0004~0013 → 验证 schema、数据保留与幂等。
@@ -35,6 +35,11 @@ import { runMigrations } from './migrate.js';
 // ── 断言基准（原有 56 表清单加三张通知表；索引 / CHECK 为关键抽查） ──────────
 const TABLE_COUNT = 86;
 const KEY_TABLES = [
+  'artifact_grant_v1','artifact_draft_v1','artifact_chunk_v1',
+  'memory_reviewer_config_v1','memory_reviewer_run_v1','memory_reviewer_usage_v1','memory_recall_legacy_settings_v1',
+  'memory_reviewer_batch_v1','memory_reviewer_candidate_v1','memory_recall_embedding_v3',
+  'sticker_asset_v1','sticker_function_model_v1','message_sticker_v1',
+  'call_session_v1','call_turn_v1','memory_recall_epoch_delivery_v1',
   'memory_check_config_v2','memory_check_run_v2','memory_check_item_v2','memory_todo_v2','memory_todo_event_v2',
   'memory_relation_v2',
   'memory_function_model_v2','memory_retrieval_config_v2','memory_embedding_index_v2','memory_embedding_job_v2','memory_embedding_usage_v2','memory_shadow_run_v2',
@@ -259,7 +264,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 41) throw new Error(`migration journal 应有 41 项（0000~0040），实际 ${entries.length}`);
+  if (entries.length !== 48) throw new Error(`migration journal 应有 48 项（0000~0047），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -267,8 +272,8 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[40]?.tag.startsWith('0040_')) throw new Error('migration journal 最后一项必须是 0040');
-  console.log('[journal] 0000~0040 连续，SQL 文件均存在');
+  if (!entries[47]?.tag.startsWith('0047_')) throw new Error('migration journal 最后一项必须是 0047');
+  console.log('[journal] 0000~0047 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
@@ -340,7 +345,7 @@ async function listCheckConstraints(databaseUrl: string): Promise<Set<string>> {
   return new Set(rows.map((r) => `${r.table_name as string}.${r.name as string}`));
 }
 
-/** 断言当前 86 表 + 关键索引 + 关键 CHECK；多余业务表也视为失败（防漂移）。 */
+/** 断言当前业务表 + 关键索引 + 关键 CHECK；多余业务表也视为失败（防漂移）。 */
 async function assertFullSchema(databaseUrl: string, label: string): Promise<void> {
   const tables = await listPublicTables(databaseUrl);
   const missing = KEY_TABLES.filter((t) => !tables.has(t));
@@ -430,7 +435,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
     );
 
     await runMigrations(url, DRIZZLE_DIR);
-    console.log('[upgrade0010] 0011~0040 应用完成');
+    console.log('[upgrade0010] 0011~0047 应用完成');
     await assertFullSchema(url, 'upgrade0010');
 
     const rows = await query(url, `SELECT value FROM settings WHERE key = 'gate7-migration-sentinel'`);
@@ -440,7 +445,7 @@ async function verify0010Upgrade(databaseUrl: string, upgradeDb: string): Promis
 
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade0010-recheck');
-    console.log('[upgrade0010] 0010 → 0040、数据保留与二次 migrate 幂等通过');
+    console.log('[upgrade0010] 0010 → 0047、数据保留与二次 migrate 幂等通过');
   } finally {
     rmSync(through0010Dir, { recursive: true, force: true });
   }
@@ -489,7 +494,7 @@ async function verifyV01Upgrade(databaseUrl: string, upgradeDb: string): Promise
     }
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade-v01-recheck');
-    console.log('[upgrade-v01] v0.1 (0000~0003) → 0040, sentinel preservation and idempotency passed');
+    console.log('[upgrade-v01] v0.1 (0000~0003) → 0047, sentinel preservation and idempotency passed');
   } finally {
     rmSync(v01Dir, { recursive: true, force: true });
   }
@@ -523,7 +528,7 @@ async function verify0012Upgrade(databaseUrl: string, upgradeDb: string): Promis
     }
     await runMigrations(url, DRIZZLE_DIR);
     await assertFullSchema(url, 'upgrade0012-recheck');
-    console.log('[upgrade0012] 0012 → 0040、owner 回填、数据保留与二次 migrate 幂等通过');
+    console.log('[upgrade0012] 0012 → 0047、owner 回填、数据保留与二次 migrate 幂等通过');
   } finally {
     rmSync(through0012Dir, { recursive: true, force: true });
   }
@@ -616,7 +621,7 @@ export async function verifyExternallyManagedDatabases(
   console.log(`[targets] empty=${verifyDb} upgrade0010=${upgradeDb} upgrade_v01=${v01UpgradeDb} upgrade0012=${upgrade0012Db} environment=test externally_managed=true`);
   const verifyUrl = dbUrl(databaseUrl, verifyDb);
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
-  console.log('[verify] 空库全量 migrate（0000~0040）完成');
+  console.log('[verify] 空库全量 migrate（0000~0047）完成');
   await ops.assertFullSchema(verifyUrl, 'verify');
   await ops.runMigrations(verifyUrl, DRIZZLE_DIR);
   console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
@@ -657,7 +662,7 @@ export async function main(): Promise<void> {
 
   if (externallyManaged) {
     await verifyExternallyManagedDatabases(databaseUrl, verifyDb, upgradeDb, v01UpgradeDb, upgrade0012Db);
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0040 + 空库/幂等 + 0010→0040 + v0.1→0040 + 0012→0040');
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0047 + 空库/幂等 + 0010→0047 + v0.1→0047 + 0012→0047');
     return;
   }
 
@@ -688,7 +693,7 @@ export async function main(): Promise<void> {
     const verifyUrl = dbUrl(databaseUrl, verifyDb);
 
     await runMigrations(verifyUrl, DRIZZLE_DIR);
-    console.log('[verify] 空库全量 migrate（0000~0040）完成');
+    console.log('[verify] 空库全量 migrate（0000~0047）完成');
     await assertFullSchema(verifyUrl, 'verify');
 
     // 幂等重跑：再次执行不得报重复对象错误
@@ -696,7 +701,7 @@ export async function main(): Promise<void> {
     console.log('[verify] 二次 migrate 幂等通过（无重复对象错误）');
     await assertFullSchema(verifyUrl, 'verify-recheck');
 
-    // ── ② 0010 → 0040 升级 ──────────────────────────────────────────────────────────────
+    // ── ② 0010 → 0047 升级 ──────────────────────────────────────────────────────────────
     console.log(`[upgrade0010] 使用临时测试库 ${upgradeDb}`);
     await createDatabase(databaseUrl, upgradeDb);
     upgradeCreated = true;
@@ -712,7 +717,7 @@ export async function main(): Promise<void> {
     upgrade0012Created = true;
     await verify0012Upgrade(databaseUrl, upgrade0012Db);
 
-    console.log('\n[verify-migrations] 全部通过：journal 0000~0040 + 空库/幂等 + 0010→0040 + v0.1→0040 + 0012→0040');
+    console.log('\n[verify-migrations] 全部通过：journal 0000~0047 + 空库/幂等 + 0010→0047 + v0.1→0047 + 0012→0047');
   } finally {
     if (verifyCreated) {
       console.log(`[verify] 清理临时库 ${verifyDb}`);

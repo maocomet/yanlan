@@ -530,7 +530,7 @@ try {
     window.p4Fixture={starts:0,ends:0,mics:0,state:{}};
     navigator.mediaDevices.getUserMedia=async()=>{window.p4Fixture.mics++;throw Error('duplicate microphone');};
     const f=window.p4Fixture;
-    window.YanlanNative={audioCall:{
+    window.YanlanNative={isReady:()=>false,persist:()=>{},onRendered:()=>{},audioCall:{
       permission:async()=>{},
       start:async state=>{f.starts++; f.state={...state,phase:'listening'};},
       state:async()=>f.state,

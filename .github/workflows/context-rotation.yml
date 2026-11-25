@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:0.8.2-pg16
         env:
           POSTGRES_USER: fixture
           POSTGRES_PASSWORD: fixture-only
