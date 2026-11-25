@@ -3,7 +3,6 @@ package im.maomao.yanlan
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.SystemClock
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import okhttp3.*
@@ -40,12 +39,13 @@ class CallLifecycleTest {
                 .body("""{"call":{"status":"active"}}""".toResponseBody("application/json".toMediaType())).build()
         }.build()
         shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard")
-        val scenario=ActivityScenario.launch(MainActivity::class.java)
+        val launch = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrument.startActivitySync(launch)
         val manager=app.getSystemService(NotificationManager::class.java)
         try {
-            scenario.onActivity { a ->
+            instrument.runOnMainSync {
                 CallService.session=CallTransport("fixture","chat","fixture=local",System.currentTimeMillis(),http)
-                a.startForegroundService(Intent(a,CallService::class.java))
+                activity.startForegroundService(Intent(activity,CallService::class.java))
             }
             waitFor("native service polls") { polls.get()>=2 }
             val notice=manager.activeNotifications.single { it.id==703 }.notification
@@ -59,7 +59,9 @@ class CallLifecycleTest {
             waitFor("one server hangup") { ends.get()==1 }
             waitFor("microphone service and notification released") { CallService.session==null && manager.activeNotifications.none { it.id==703 } }
         } finally {
-            app.stopService(Intent(app,CallService::class.java));scenario.close()
+            shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard")
+            app.stopService(Intent(app,CallService::class.java))
+            instrument.runOnMainSync { activity.finishAndRemoveTask() }
         }
     }
 }

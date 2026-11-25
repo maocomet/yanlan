@@ -66,7 +66,7 @@ jobs:
           echo no | avdmanager create avd --device pixel_2 --name calltest -k 'system-images;android-35;default;x86_64'
           "$ANDROID_HOME/emulator/emulator" -avd calltest -no-window -no-snapshot -no-boot-anim -noaudio -camera-back none -gpu swiftshader_indirect > "$RUNNER_TEMP/avd.log" 2>&1 &
           emulator_pid=$!
-          trap 'tail -80 "$RUNNER_TEMP/avd.log"; adb emu kill || true' EXIT
+          trap 'adb logcat -d -s AndroidRuntime:E TestRunner:I | tail -55; tail -20 "$RUNNER_TEMP/avd.log"; adb emu kill || true' EXIT
           for attempt in {1..90}; do
             kill -0 "$emulator_pid"
             if adb devices | grep -q '^emulator-'; then break; fi
