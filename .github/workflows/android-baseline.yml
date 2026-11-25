@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   debug-candidate:
     runs-on: ubuntu-latest
@@ -86,10 +87,15 @@ jobs:
             [[ "$UPGRADE_TO" =~ ^[1-9][0-9]*$ ]]
             pkg=im.maomao.yanlan.preview
             for version in "$((UPGRADE_TO-1))" "$UPGRADE_TO"; do
-              title="檐岚 Preview $version"
-              asset=$(gh api "repos/$GITHUB_REPOSITORY/releases" | jq -er --arg name "$title" '.[]|select(.draft and .name==$name)|.assets[]|select(.name=="app-preview-release.apk")|.id')
-              gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$RUNNER_TEMP/signed.apk"
-              adb install -r "$RUNNER_TEMP/signed.apk"
+              prefix="yanlan-fixed-preview-$version-"
+              record=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -er --arg prefix "$prefix" 'first(.artifacts[]|select(.expired==false and (.name|startswith($prefix))))|[.workflow_run.id,.name]|@tsv')
+              read -r run artifact <<< "$record"
+              folder="$RUNNER_TEMP/preview-$version"
+              gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$folder"
+              apk=$(find "$folder" -name app-preview-release.apk -print -quit)
+              report=$(find "$folder" -name android-preview-report.json -print -quit)
+              echo "$(jq -er .sha256 "$report")  $apk" | sha256sum -c -
+              adb install -r "$apk"
               adb shell dumpsys package "$pkg" | grep -F "versionCode=$version " >/dev/null
               if [[ "$version" != "$UPGRADE_TO" ]]; then
                 adb shell pm grant "$pkg" android.permission.RECORD_AUDIO
