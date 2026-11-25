@@ -422,12 +422,14 @@ export class GenerationCreateService {
     const toolDeclarations=(input.reading?.tools??identityToolDeclarations).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
-    const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend);
+    const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend, modelMetadata);
     const voice=await this.deps.voice?.freeze(conv.agentId);
     const useStickers =
+      !input.call &&
       !input.wakeup &&
       !input.reading &&
       Boolean(await this.deps.stickers?.hasActiveStickers(this.deps.contextClient));
+    const assembleStart = performance.now();
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
@@ -440,6 +442,7 @@ export class GenerationCreateService {
       model: runtimeConfig.model,
       tokenBudget:contextBudget.inputTokens-(voice?256:0)-(useStickers?96:0),sourceGenerationId:generationId,
     });
+    const contextAssembleMs = Math.round(performance.now() - assembleStart);
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
     // 非空显式 message_ids 过滤后为空同样落到这里。
@@ -467,9 +470,11 @@ export class GenerationCreateService {
     const recallRequest={generationId,poolForDedup:true,includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
+    const recallStart = performance.now();
     let memoryRecall=this.deps.hybridRecall
       ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
       :await this.deps.memoryRecall?.recall(recallRequest,client);
+    const memoryRecallMs = Math.round(performance.now() - recallStart);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
     const first=!initialized||initialized.prompt!==alwaysPrompt;
     const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
@@ -751,6 +756,10 @@ export class GenerationCreateService {
         messageCount: assembled.messages.length,
         assembledBy: 'ContextAssembler',
       },
+      timings: {
+        context_assemble_ms: contextAssembleMs,
+        memory_recall_ms: memoryRecallMs,
+      },
     };
   }
 
@@ -763,11 +772,15 @@ export class GenerationCreateService {
   private async resolveAttachmentCapabilities(
     runtimeConfig: RuntimeConfigRow,
     backend: RuntimeBackendSnapshot,
+    preloadedModelMetadata?: Awaited<ReturnType<ProviderModelRepository['findByConnectionAndModel']>>,
   ): Promise<AttachmentCapabilities> {
     const provider = backend.kind === 'provider' ? backend.connection.provider : null;
     let inputModalities: unknown[] | null = null;
     if (backend.kind === 'provider' && this.deps.providerModelRepo !== undefined) {
-      const pm = await this.deps.providerModelRepo.findByConnectionAndModel(backend.connection.id, runtimeConfig.model);
+      const pm =
+        preloadedModelMetadata !== undefined
+          ? preloadedModelMetadata
+          : await this.deps.providerModelRepo.findByConnectionAndModel(backend.connection.id, runtimeConfig.model);
       // provider_model.input_modalities 为 jsonb（drizzle 类型 unknown）；非数组（未声明）→ null（按不支持）。
       inputModalities = Array.isArray(pm?.inputModalities) ? (pm?.inputModalities as unknown[]) : null;
       // Older compatible discoveries discarded modalities while retaining the raw

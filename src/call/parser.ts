@@ -17,6 +17,8 @@ export interface CallTtsSegment {
   status: 'pending' | 'processing' | 'ready' | 'failed';
   duration_ms?: number;
   content_url?: string;
+  stream_ready?: boolean;
+  stream_url?: string;
   error_code?: string;
 }
 
@@ -250,16 +252,24 @@ export function cleanSpeakableText(input: string, final = true): string {
   text = text.replace(/<表情[：:][^>\r\n]{1,40}>/g, '');
   text = text.replace(/（）[^（）\r\n]{1,40}（）/g, '');
   if (!final) {
-    // Hold back incomplete trailing full-width/half-width bracket or asterisk action at end of stream
-    const openMatch = /(?:（[^）\r\n]{0,28}|\([A-Za-z\u4e00-\u9fa5][^)\r\n]{0,28}|\*[^*\r\n]{1,20})$/.exec(text);
+    // Hold back incomplete trailing full-width/half-width bracket, 【...】 stage tag, or asterisk action at end of stream
+    const openMatch = /(?:（[^）\r\n]{0,28}|【[^】\r\n]{0,28}|\([A-Za-z\u4e00-\u9fa5][^)\r\n]{0,28}|\*[^*\r\n]{1,20})$/.exec(text);
     if (openMatch && !/[0-9+\-*/=]/.test(openMatch[0])) {
       text = text.slice(0, openMatch.index);
     }
   }
 
-  // 4. Filter stage action brackets （...） and (...) while preserving math/explanations
+  // 4. Filter stage/binaural action brackets （...）, 【...】 and (...) while preserving math/explanations
   text = text.replace(/（([^）\r\n]{1,40})）/g, (full, inner: string) => {
     return isStageActionContent(inner) ? '' : full;
+  });
+
+  text = text.replace(/【([^】\r\n]{1,40})】/g, (full, inner: string) => {
+    const trimmed = inner.trim();
+    if (isStageActionContent(trimmed) || /^(?:左耳|右耳|贴近|靠近|凑近|耳边|轻声|低声|柔声)$/.test(trimmed)) {
+      return '';
+    }
+    return full;
   });
 
   text = text.replace(/(^|[^0-9a-zA-Z_+\-*/=])\(([^)\r\n]{1,40})\)/g, (full, prefix: string, inner: string) => {
@@ -305,9 +315,9 @@ export function extractSpeakableSegments(
     if (cursor >= totalLen) break;
 
     const isFirst = segCount === 0;
-    const minStrongChars = 4;
-    const minClauseChars = isFirst ? 10 : 28;
-    const maxSegmentChars = isFirst ? 36 : 110;
+    const minStrongChars = isFirst ? 2 : 4;
+    const minClauseChars = isFirst ? 8 : 28;
+    const maxSegmentChars = isFirst ? 28 : 110;
 
     let splitAt = -1;
     let charCount = 0;

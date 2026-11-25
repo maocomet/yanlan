@@ -2904,7 +2904,7 @@
       if (receiptsOnly) return;
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
       const cid = ui.route().cid;
-      if (cid && !flows.has(cid) && (!initialBoot || window.YanlanNative)) {
+      if (cid && !flows.has(cid) && !window.YanlanCall?.isCallActive?.() && (!initialBoot || window.YanlanNative)) {
         await loadChat(cid);
         ui.render();
       }
@@ -2918,7 +2918,7 @@
   let checkingWakeup = false;
   setInterval(async () => {
     const cid = ui?.route().page === "chat" ? ui.route().cid : null;
-    if (!authenticated || !cid || document.hidden || checkingWakeup || flows.has(cid) || attempts.has(cid)) return;
+    if (!authenticated || !cid || document.hidden || checkingWakeup || flows.has(cid) || attempts.has(cid) || window.YanlanCall?.isCallActive?.()) return;
     checkingWakeup = true;
     try {
       const epoch = sessionEpoch, c = state.conversations.find(c => c.id === cid);

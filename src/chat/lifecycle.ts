@@ -832,7 +832,16 @@ export class GenerationLifecycleService {
 
   private async execute(generationId: string, runLog?: Partial<LifecycleLogger>): Promise<void> {
     let gen = await this.deps.generationRepo.findById(generationId);
-    if(gen&&(gen.runtimeSnapshot as RuntimeSnapshot).recall_active?.pending){await this.deps.beforePrepare?.(generationId);gen=await this.deps.generationRepo.findById(generationId);}
+    if(gen&&(gen.runtimeSnapshot as RuntimeSnapshot).recall_active?.pending){
+      const recallStart = performance.now();
+      await this.deps.beforePrepare?.(generationId);
+      const activeRecallMs = Math.round(performance.now() - recallStart);
+      const callSnap = (gen.runtimeSnapshot as RuntimeSnapshot).call;
+      if (callSnap?.turnId) {
+        await this.deps.call?.recordTurnTimings(callSnap.turnId, { active_recall_ms: activeRecallMs }).catch(() => undefined);
+      }
+      gen=await this.deps.generationRepo.findById(generationId);
+    }
     if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return; // 已终态 / 不存在
 
     const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;

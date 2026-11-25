@@ -189,4 +189,8 @@ export interface GenerationCreateResult {
     messageCount: number;
     assembledBy: 'ContextAssembler';
   };
+  timings?: {
+    context_assemble_ms?: number;
+    memory_recall_ms?: number;
+  };
 }

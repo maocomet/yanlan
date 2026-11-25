@@ -126,6 +126,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
     let mimeType: string | undefined;
     let idempotencyKey = headerKey ?? '';
     let vadMs: number | undefined;
+    let vadTailMs: number | undefined;
     let interrupt:
       | {
           turn_id?: string;
@@ -163,6 +164,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
           const val = String(part.value ?? '').trim();
           if (part.fieldname === 'idempotency_key' && val) idempotencyKey = val;
           else if (part.fieldname === 'vad_ms' && val) vadMs = Number(val);
+          else if (part.fieldname === 'vad_tail_ms' && val) vadTailMs = Number(val);
           else if (part.fieldname === 'interrupt' && val) {
             try {
               interrupt = JSON.parse(val);
@@ -178,6 +180,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
         mime_type?: string;
         idempotency_key?: string;
         vad_ms?: number;
+        vad_tail_ms?: number;
         interrupt?: {
           turn_id?: string;
           played_segment_index?: number;
@@ -193,6 +196,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       }
       mimeType = body.mime_type;
       vadMs = body.vad_ms;
+      vadTailMs = body.vad_tail_ms;
       interrupt = body.interrupt;
     }
 
@@ -214,6 +218,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       mimeType,
       idempotencyKey,
       vadMs,
+      vadTailMs,
       interrupt,
     });
     reply.code(result.ignored ? 200 : 201);
@@ -233,6 +238,8 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
             heard_text: { type: 'string', maxLength: 262144 },
             completed: { type: 'boolean' },
             first_play_ms: { type: 'number', minimum: 0, maximum: 600000 },
+            client_first_audio_byte_ms: { type: 'number', minimum: 0, maximum: 600000 },
+            client_decode_ms: { type: 'number', minimum: 0, maximum: 600000 },
           },
         },
       },
@@ -246,10 +253,137 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
         heard_text?: string;
         completed?: boolean;
         first_play_ms?: number;
+        client_first_audio_byte_ms?: number;
+        client_decode_ms?: number;
       };
       return service.reportProgress(userId, callId, turnId, body);
     },
   );
+
+  app.get('/api/v1/calls/:callId/events', async (req, reply) => {
+    const userId = await auth(req, reply);
+    const { callId } = req.params as { callId: string };
+    const query = (req.query ?? {}) as { last_event_id?: string };
+    const rawCursor =
+      typeof req.headers['last-event-id'] === 'string'
+        ? req.headers['last-event-id']
+        : query.last_event_id;
+    const parsedCursor = rawCursor !== undefined && /^\d+$/.test(rawCursor.trim()) ? Number(rawCursor.trim()) : undefined;
+
+    const subscription = await service.prepareEventSubscription(userId, callId, parsedCursor);
+    const socket = reply.raw;
+    reply.hijack();
+    socket.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    let closed = false;
+    const writeFrame = (frame: { id?: number; event: string; data: unknown }) => {
+      if (closed || socket.destroyed || socket.writableEnded) return;
+      const idLine = frame.id !== undefined ? `id: ${frame.id}\n` : '';
+      socket.write(`${idLine}event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`);
+    };
+
+    for (const initial of subscription.initialFrames) {
+      writeFrame(initial);
+    }
+
+    if (subscription.terminal) {
+      closed = true;
+      socket.end();
+      return reply;
+    }
+
+    const pingTimer = setInterval(() => {
+      writeFrame({ event: 'ping', data: { t: Date.now() } });
+    }, 20_000);
+    pingTimer.unref();
+
+    const unsubscribe = subscription.subscribe((frame) => {
+      writeFrame(frame);
+      if (frame.event === 'call.ended') {
+        cleanup(true);
+      }
+    });
+
+    const cleanup = (gracefulEnd = false) => {
+      if (closed) return;
+      closed = true;
+      clearInterval(pingTimer);
+      unregisterCloser();
+      unsubscribe();
+      if (!socket.destroyed && !socket.writableEnded) {
+        if (gracefulEnd) socket.end();
+        else socket.destroy();
+      }
+    };
+    const unregisterCloser = service.registerStreamCloser(() => cleanup(false));
+
+    socket.on('close', () => cleanup(false));
+    socket.on('error', () => cleanup(false));
+    return reply;
+  });
+
+  app.get('/api/v1/calls/:callId/turns/:turnId/segments/:segmentId/stream', async (req, reply) => {
+    const userId = await auth(req, reply);
+    const { callId, turnId, segmentId } = req.params as {
+      callId: string;
+      turnId: string;
+      segmentId: string;
+    };
+    const source = await service.getSegmentAudioStream(userId, callId, turnId, segmentId);
+    if (source.type === 'file') {
+      return reply
+        .header('content-type', 'audio/mpeg')
+        .header('content-length', String(source.buffer.length))
+        .header('x-content-type-options', 'nosniff')
+        .send(source.buffer);
+    }
+
+    const socket = reply.raw;
+    reply.hijack();
+    socket.writeHead(200, {
+      'Content-Type': 'audio/mpeg',
+      'Cache-Control': 'private, no-store, no-transform',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Accel-Buffering': 'no',
+    });
+
+    let closed = false;
+    let unsubscribe: (() => void) | undefined;
+    const cleanup = (gracefulEnd = false) => {
+      if (closed) return;
+      closed = true;
+      unregisterCloser();
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (!socket.destroyed && !socket.writableEnded) {
+        if (gracefulEnd) socket.end();
+        else socket.destroy();
+      }
+    };
+    const unregisterCloser = service.registerStreamCloser(() => cleanup(false));
+
+    socket.on('close', () => cleanup(false));
+    socket.on('error', () => cleanup(false));
+
+    unsubscribe = source.stream.subscribe((evt) => {
+      if (closed) return;
+      if (evt.chunk && evt.chunk.length > 0) {
+        socket.write(evt.chunk);
+      }
+      if (evt.done) {
+        cleanup(true);
+      } else if (evt.error) {
+        cleanup(false);
+      }
+    });
+
+    return reply;
+  });
 
   app.get('/api/v1/calls/:callId/turns/:turnId/segments/:segmentId/audio', async (req, reply) => {
     const userId = await auth(req, reply);

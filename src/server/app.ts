@@ -462,6 +462,7 @@ export interface BuildAppOptions {
   memoryReviewerRunner?:ReviewerRunner;
   /** Isolated tests only; production adapters use validated server configuration. */
   voiceInputTransport?:import('../voice-input/adapter.js').VoiceTransport;
+  voiceFetch?:typeof fetch;
   callIdleTimeoutMs?:number;
   memoryCheckDatabases?:{reader:Database;writer:Database;close?:()=>Promise<void>};
   memoryInspectorRunner?:InspectorRunner;
@@ -611,10 +612,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     // `fileSize = maxFileBytes + 1`：让 AttachmentStorage.writeTempFromStream 的字节计数先抛 413
     // 并清理临时文件（busboy 不会在刚好 maxFileBytes 处静默截断）；当前仅有单文件附件上传 API，
     // 路由在 DB 写入前读取一次额外 part 并拒绝；files=2 仅允许观测到首个违规文件，不能无限解析。
+    // 附件路由在 beforePersist 显式拒绝额外字段/第二文件；通话 /turns 可带多表单字段 (files<=2, fields<=10 -> parts<=12)。
     app.register(multipart, {
       throwFileSizeLimit: false,
       limits: {
-        parts: 2,
+        parts: 12,
         files: 2,
         fields: 10,
         fieldSize: 64 * 1024,
@@ -662,7 +664,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       tx,
       ccSessionBindingRepo,
     });
-    const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false'}):undefined;
+    const voice=providerConnectionService?new VoiceService(opts.db,providerConnectionService,(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/voice',()=>syncNotifier.bump(),{limits:voiceLimits(),enabled:process.env.YANLAN_TTS_ENABLED!=='false',...(opts.voiceFetch?{fetchImpl:opts.voiceFetch}:{}) }):undefined;
     if(providerConnectionService)registerVoiceInputRoutes(app,new VoiceInputService(opts.db,providerConnectionService,attachmentStorage,{transport:opts.voiceInputTransport}));
     if(voice){registerVoiceRoutes(app,voice);if(config.nodeEnv!=='test'&&!config.readOnlyMode)voice.start();app.addHook('onClose',()=>voice.close());}
     const stickers = new StickerService(

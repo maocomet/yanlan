@@ -1,4 +1,4 @@
-import {readFile} from 'node:fs/promises';
+import {readFile,stat} from 'node:fs/promises';
 import {normalizePublicBaseUrl,publicProviderFetch} from '../network/public-fetch.js';
 export const MAX_VOICE_BYTES=8*1024*1024;
 export interface VoiceInputResult {text:string;tone?:{emotion?:string;hint?:string};source:'ears'|'stt';tone_status:'available'|'not_requested'|'unavailable'}
@@ -43,17 +43,34 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
  if(!text)throw new VoiceInputError('stt_empty_result');
  return{text,source:'stt',tone_status:mode==='voice'?'unavailable':'not_requested'};
 }
+const TOKEN_CACHE_TTL_MS = 30_000;
+const tokenCache = new Map<string, { token: string; mtimeMs: number; expiresAt: number }>();
+
+async function readCachedToken(file: string, errorCode: string): Promise<string> {
+ const now = Date.now();
+ let fileStat;
+ try { fileStat = await stat(file); } catch { throw new VoiceInputError(errorCode); }
+ const cached = tokenCache.get(file);
+ if (cached && cached.mtimeMs === fileStat.mtimeMs && now < cached.expiresAt) {
+  return cached.token;
+ }
+ let token: string;
+ try { token = (await readFile(file, 'utf8')).trim(); } catch { throw new VoiceInputError(errorCode); }
+ if (!token || token.length > 4096 || /[\r\n]/.test(token)) throw new VoiceInputError(errorCode);
+ tokenCache.set(file, { token, mtimeMs: fileStat.mtimeMs, expiresAt: now + TOKEN_CACHE_TTL_MS });
+ return token;
+}
+
 export async function earsFromEnvironment():Promise<VoiceTransport['ears']>{
  const url=process.env.YANLAN_EARS_URL,file=process.env.YANLAN_EARS_TOKEN_FILE;if(!url||!file)return;
- normalizePublicBaseUrl(url);let token:string;try{token=(await readFile(file,'utf8')).trim();}catch{throw new VoiceInputError('ears_configuration_invalid');}if(!token||token.length>4096||/[\r\n]/.test(token))throw new VoiceInputError('ears_configuration_invalid');const protocol=process.env.YANLAN_EARS_PROTOCOL??'upstream';if(!['upstream','authenticated-adapter'].includes(protocol))throw new VoiceInputError('ears_configuration_invalid');return{url,token,ownerLabel:process.env.YANLAN_EARS_OWNER_LABEL,protocol:protocol as 'upstream'|'authenticated-adapter'};
+ normalizePublicBaseUrl(url);const token=await readCachedToken(file,'ears_configuration_invalid');const protocol=process.env.YANLAN_EARS_PROTOCOL??'upstream';if(!['upstream','authenticated-adapter'].includes(protocol))throw new VoiceInputError('ears_configuration_invalid');return{url,token,ownerLabel:process.env.YANLAN_EARS_OWNER_LABEL,protocol:protocol as 'upstream'|'authenticated-adapter'};
 }
 
 /** Server-only independent STT fallback; never enables tone, speaker analysis or a chat model. */
 export async function sttFromEnvironment():Promise<VoiceTransport['stt']>{
  const url=process.env.YANLAN_STT_URL,file=process.env.YANLAN_STT_TOKEN_FILE;if(!url&&!file)return;
  if(!url||!file)throw new VoiceInputError('stt_configuration_invalid');
- normalizePublicBaseUrl(url);let key:string;try{key=(await readFile(file,'utf8')).trim();}catch{throw new VoiceInputError('stt_configuration_invalid');}
- if(!key||key.length>4096||/[\r\n]/.test(key))throw new VoiceInputError('stt_configuration_invalid');
+ normalizePublicBaseUrl(url);const key=await readCachedToken(file,'stt_configuration_invalid');
  return{baseUrl:url,key,model:'',protocol:'authenticated-adapter'};
 }
 /** GET-only probes: no multipart, audio, cloud ASR or baseline mutations. */

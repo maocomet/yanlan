@@ -85,4 +85,14 @@ describe('Voice Call V1 parser & speakable text cleaning', () => {
     expect(split.unheardText).toBe('第二句话正在播放中！第三句话还没有来得及播放。');
     expect(split.playedSegmentIndex).toBe(0);
   });
+
+  it('strips 【...】 stage/binaural tags and emits short first utterances immediately', () => {
+    const cleaned = cleanSpeakableText('【右耳】在呢，【轻声】早安呀！我想在靠近你一点。', true);
+    expect(cleaned).toBe('在呢，早安呀！我想在靠近你一点。');
+
+    const segs = extractSpeakableSegments('在呢。今天过得开心吗？', 0, 0, false);
+    expect(segs.length).toBe(2);
+    expect(segs[0]!.text).toBe('在呢。');
+    expect(segs[1]!.text).toBe('今天过得开心吗？');
+  });
 });

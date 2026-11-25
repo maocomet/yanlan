@@ -32,7 +32,7 @@ class YanlanNativePlugin: Plugin() {
     lateinit var push:PushController
     lateinit var files: NativeFiles
     lateinit var network: NativeNetwork
-    override fun load() { vault=LocalVault(context);network=NativeNetwork(vault);files=NativeFiles(context,vault,network);push=PushController(context,network);PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))} }
+    override fun load() { vault=LocalVault(context);network=NativeNetwork(vault);files=NativeFiles(context,vault,network);push=PushController(context,network);PushVisibility.onEvent={id->notifyListeners("push",JSObject().put("eventId",id))};CallService.onStateChanged={state->notifyListeners("callState",JSObject(state.toString()))} }
     private fun task(call: PluginCall, executor: java.util.concurrent.ExecutorService = pool, fn: ()->Unit) { executor.execute {try {fn()}catch(e:Exception){if(e.message=="LOCAL_LOCKED"){(activity as MainActivity).setContentUnlocked(false);notifyListeners("locked",JSObject());call.reject("本地资料已锁定","LOCAL_LOCKED")}else call.reject("原生操作未完成；资料保留，请检查解锁、网络或文件限制", "NATIVE_OPERATION_FAILED")}} }
     @PluginMethod fun unlock(call: PluginCall) {
         val manager=context.getSystemService(KeyguardManager::class.java)
@@ -209,7 +209,7 @@ class YanlanNativePlugin: Plugin() {
         val builder=MultipartBody.Builder().setType(MultipartBody.FORM)
         val fields=call.getObject("fields")
         fields?.keys()?.forEach { field ->
-            require(turn && field in setOf("vad_ms","interrupt"))
+            require(turn && field in setOf("vad_ms","vad_tail_ms","interrupt"))
             val value=fields.getString(field)?:error("field")
             require(value.length<=8192)
             builder.addFormDataPart(field,value)

@@ -751,6 +751,10 @@
       ended: false,
       hangupReason: "user_hangup",
       turnAbortController: null,
+      eventsAbortController: null,
+      streamAbortController: null,
+      nativeStateListener: null,
+      lastEventId: null,
       pollTimer: null,
       clockTimer: null,
       rafId: null,
@@ -762,19 +766,23 @@
       speechStartedAtMs: 0,
       lastVoiceFrameAtMs: 0,
       bargeInSpeechFrames: 0,
+      noiseFloorRms: 0.004,
       currentLevel: 0,
       // Turn & TTS playback state
       activeTurnId: null,
       activeTurnStatus: null,
+      activeTurnData: null,
       assistantHangupPending: false,
       queuedSegmentIds: new Set(),
       playQueue: [],
       playingAudio: null,
       playingSegment: null,
+      playingObjectUrl: null,
       playedSegmentIndex: -1,
       playedCharOffset: 0,
       heardText: "",
       turnFirstPlayReported: new Set(),
+      turnStartPerfMs: new Map(),
       submittingCount: 0,
     };
     activeCallSession = session;
@@ -835,12 +843,13 @@
       const defaultLabels = {
         connecting: "正在连接…",
         listening: "正在聆听…",
-        user_speaking: "正在聆听…",
+        user_speaking: "正在讲话…",
         transcribing: "正在转写…",
         thinking: "正在思考…",
         using_tool: "正在使用工具…",
-        synthesizing: "正在生成语音…",
+        synthesizing: "正在等待首声…",
         assistant_speaking: `${session.partnerName} 正在说话…`,
+        paused: "系统音频暂时被占用",
         reconnecting: "正在重连…",
         ended: "通话已结束",
       };
@@ -876,10 +885,19 @@
       session.hangupReason = reason;
 
       clearInterval(session.pollTimer);
+      clearTimeout(session.pollTimer);
       clearInterval(session.clockTimer);
       if (session.rafId) cancelAnimationFrame(session.rafId);
 
-      // Abort any in-flight turn audio upload immediately so hangup never waits on /turns
+      // Abort any in-flight SSE event stream or turn audio upload immediately so hangup never waits
+      try {
+        session.eventsAbortController?.abort();
+      } catch {}
+      session.eventsAbortController = null;
+      try {
+        void session.nativeStateListener?.remove?.();
+      } catch {}
+      session.nativeStateListener = null;
       try {
         session.turnAbortController?.abort();
       } catch {}
@@ -999,24 +1017,31 @@
         call?.tts_configured === false ? "伙伴尚未配置语音合成（TTS），将以文字回复" : "",
       );
       if(native) {
+        const applyNativeState = (state) => {
+          if(!state || state.locked || session.ended) return;
+          if(state.callId && state.callId !== session.callId){ endCall("native_ended"); return; }
+          if(typeof state.level === "number") session.currentLevel = state.level;
+          if(state.phase) setPhase(state.phase, state.phase==="paused" ? "系统音频暂时被占用" : undefined);
+          if(state.restore) restoreCall(session);
+        };
+        if (typeof native.onState === "function") {
+          Promise.resolve(native.onState(applyNativeState)).then((handle) => {
+            if (session.ended) void handle?.remove?.();
+            else session.nativeStateListener = handle;
+          }).catch(() => {});
+        }
         let checking=false;
         session.pollTimer=setInterval(async()=>{
           if(checking || document.hidden || session.ended)return;
           checking=true;
           try {
             const state=await native.state();
-            if(state.locked || session.ended)return;
-            if(state.callId!==session.callId){endCall("native_ended");return;}
-            session.currentLevel=state.level||0;
-            setPhase(state.phase||"connecting",state.phase==="paused"?"系统音频暂时被占用":undefined);
-            if(state.restore)restoreCall(session);
+            applyNativeState(state);
           } catch { setPhase("reconnecting"); } finally { checking=false; }
-        },350);
+        }, 2500);
         return;
       }
-      session.pollTimer = setInterval(() => {
-        void pollCallState(session, setPhase, endCall);
-      }, 360);
+      startCallEventStream(session, setPhase, endCall);
     } catch (err) {
       endCall("error", err?.message || "无法建立语音通话");
     }
@@ -1024,6 +1049,10 @@
 
   function stopLocalTtsPlayback(session) {
     session.playQueue.length = 0;
+    try {
+      session.streamAbortController?.abort();
+    } catch {}
+    session.streamAbortController = null;
     if (session.playingAudio) {
       try {
         session.playingAudio.pause();
@@ -1032,7 +1061,14 @@
       } catch {}
       session.playingAudio = null;
     }
+    if (session.playingObjectUrl) {
+      try {
+        URL.revokeObjectURL(session.playingObjectUrl);
+      } catch {}
+      session.playingObjectUrl = null;
+    }
     session.playingSegment = null;
+    session.ttsAnalyser = null;
   }
 
   function setupAudioAndVad(session) {
@@ -1051,7 +1087,7 @@
       source.connect(analyser);
       session.micAnalyser = analyser;
 
-      // Use ScriptProcessorNode to maintain a 300ms pre-roll and capture clean PCM for WAV encoding
+      // Use ScriptProcessorNode to maintain a 320ms pre-roll and capture clean PCM for WAV encoding
       const bufferSize = 2048;
       const processor = audioCtx.createScriptProcessor(bufferSize, 1, 1);
       const silentGain = audioCtx.createGain();
@@ -1064,8 +1100,8 @@
       const sampleRate = audioCtx.sampleRate || 48000;
       const maxPreRollChunks = Math.max(2, Math.ceil((sampleRate * 0.32) / bufferSize));
       const maxSpeechDurationMs = 45000;
-      const silenceEndHoldMs = 760;
-      const minSpeechDurationMs = 260;
+      const silenceEndHoldMs = 580;
+      const minSpeechDurationMs = 220;
 
       processor.onaudioprocess = (event) => {
         if (session.ended || !session.callId) return;
@@ -1084,9 +1120,16 @@
 
         const now = performance.now();
         const aiSpeaking = Boolean(session.playingAudio && !session.playingAudio.paused);
-        // Echo-resistant threshold when AI is speaking vs quiet listening threshold
-        const onsetThreshold = aiSpeaking ? 0.048 : 0.018;
-        const sustainThreshold = aiSpeaking ? 0.032 : 0.012;
+        if (!session.isCapturingSpeech && !aiSpeaking && rms < 0.03) {
+          session.noiseFloorRms = session.noiseFloorRms * 0.96 + rms * 0.04;
+        }
+        // Echo-resistant threshold when AI is speaking vs quiet listening threshold with gentle noise-floor adaptation
+        const onsetThreshold = aiSpeaking
+          ? Math.max(0.048, session.noiseFloorRms * 3.5)
+          : Math.min(0.045, Math.max(0.018, session.noiseFloorRms * 2.2));
+        const sustainThreshold = aiSpeaking
+          ? Math.max(0.032, session.noiseFloorRms * 2.5)
+          : Math.min(0.030, Math.max(0.012, session.noiseFloorRms * 1.6));
 
         if (!session.isCapturingSpeech) {
           session.preRollChunks.push(copy);
@@ -1155,16 +1198,38 @@
 
     session.phase = "user_speaking";
     session.screen.dataset.callPhase = "user_speaking";
-    session.statusEl.textContent = "正在聆听…";
+    session.statusEl.textContent = "正在讲话…";
     session.flushBtn.hidden = false;
+  }
+
+  function snapshotPlayedProgress(session) {
+    let segIdx = session.playedSegmentIndex;
+    let charOff = session.playedCharOffset;
+    let heard = session.heardText || "";
+    const audio = session.playingAudio;
+    const item = session.playingSegment;
+    if (audio && item && Number.isFinite(audio.duration) && audio.duration > 0 && Number.isFinite(audio.currentTime) && audio.currentTime > 0) {
+      const ratio = Math.max(0, Math.min(1, audio.currentTime / audio.duration));
+      const end = Number(item.speakableEnd || 0);
+      const start = Number.isFinite(item.speakableStart) ? item.speakableStart : Math.max(0, end - (item.text?.length || 0));
+      if (end > start) {
+        const partial = Math.max(charOff, Math.min(end, Math.floor(start + (end - start) * ratio)));
+        if (partial > charOff) {
+          charOff = partial;
+          if (item.speakableText) heard = item.speakableText.slice(0, partial).trim();
+        }
+      }
+    }
+    return { playedSegmentIndex: segIdx, playedCharOffset: charOff, heardText: heard };
   }
 
   async function triggerBargeInInterrupt(session) {
     if (!session.callId) return;
     const interruptedTurnId = session.activeTurnId;
-    const playedSegIdx = session.playedSegmentIndex;
-    const playedChars = session.playedCharOffset;
-    const heard = session.heardText;
+    const snap = snapshotPlayedProgress(session);
+    session.playedSegmentIndex = snap.playedSegmentIndex;
+    session.playedCharOffset = snap.playedCharOffset;
+    session.heardText = snap.heardText;
 
     // 1. Immediately halt local TTS audio and clear playback queue!
     stopLocalTtsPlayback(session);
@@ -1177,9 +1242,9 @@
           method: "POST",
           body: {
             ...(interruptedTurnId ? { turn_id: interruptedTurnId } : {}),
-            played_segment_index: playedSegIdx,
-            played_char_offset: playedChars,
-            heard_text: heard,
+            played_segment_index: snap.playedSegmentIndex,
+            played_char_offset: snap.playedCharOffset,
+            heard_text: snap.heardText,
           },
         });
       } catch {}
@@ -1193,14 +1258,16 @@
 
     const chunks = session.speechChunks;
     session.speechChunks = [];
-    const vadMs = Math.max(0, Math.round(performance.now() - session.speechStartedAtMs));
+    const nowPerf = performance.now();
+    const vadMs = Math.max(0, Math.round(nowPerf - session.speechStartedAtMs));
+    const vadTailMs = Math.max(0, Math.round(nowPerf - session.lastVoiceFrameAtMs));
     if (!chunks.length) return;
 
     const sampleRate = session.audioCtx?.sampleRate || 48000;
     const wavBlob = encodeMonoWav16k(chunks, sampleRate, 0.48);
     if (!wavBlob) return;
 
-    void submitCapturedTurnBlob(session, wavBlob, { vadMs });
+    void submitCapturedTurnBlob(session, wavBlob, { vadMs, vadTailMs });
   }
 
   async function submitCapturedTurnBlob(session, audioBlob, opts = {}) {
@@ -1209,11 +1276,12 @@
     // If AI was speaking or generating when this utterance was submitted, stop local playback & record barge-in info
     let interruptPayload = opts.interrupt;
     if (!interruptPayload && (session.playingAudio || ["assistant_speaking", "synthesizing"].includes(session.phase))) {
+      const snap = snapshotPlayedProgress(session);
       interruptPayload = {
         turn_id: session.activeTurnId || undefined,
-        played_segment_index: session.playedSegmentIndex,
-        played_char_offset: session.playedCharOffset,
-        heard_text: session.heardText,
+        played_segment_index: snap.playedSegmentIndex,
+        played_char_offset: snap.playedCharOffset,
+        heard_text: snap.heardText,
       };
       stopLocalTtsPlayback(session);
     }
@@ -1224,9 +1292,11 @@
     session.statusEl.textContent = "正在转写…";
     session.hintEl.textContent = "";
 
+    const submitPerfMs = performance.now();
     const idemKey = opts.idempotencyKey || crypto.randomUUID();
     const form = new FormData();
     if (opts.vadMs !== undefined) form.append("vad_ms", String(opts.vadMs));
+    if (opts.vadTailMs !== undefined) form.append("vad_tail_ms", String(opts.vadTailMs));
     if (interruptPayload) form.append("interrupt", JSON.stringify(interruptPayload));
     const ext =
       audioBlob.type.includes("wav")
@@ -1261,6 +1331,7 @@
 
       const turn = res?.turn;
       if (turn?.turn_id) {
+        session.turnStartPerfMs.set(turn.turn_id, submitPerfMs);
         activateTurnOnClient(session, turn);
       }
       void session.ctx.live?.refreshVisibleChat?.(session.cid);
@@ -1287,13 +1358,42 @@
     if (session.activeTurnId !== turn.turn_id) {
       stopLocalTtsPlayback(session);
       session.activeTurnId = turn.turn_id;
+      session.activeTurnData = {
+        ...turn,
+        tts_segments: Array.isArray(turn.tts_segments) ? turn.tts_segments.map((s) => ({ ...s })) : [],
+      };
+      if (!session.turnStartPerfMs.has(turn.turn_id)) {
+        session.turnStartPerfMs.set(turn.turn_id, performance.now());
+      }
       session.queuedSegmentIds.clear();
       session.playedSegmentIndex = Number(turn.played_segment_index ?? -1);
       session.playedCharOffset = Number(turn.played_char_offset ?? 0);
       session.heardText = String(turn.heard_text || "");
       session.assistantHangupPending = false;
+    } else if (session.activeTurnData) {
+      const mergedSegs = mergeSegments(session.activeTurnData.tts_segments, turn.tts_segments);
+      session.activeTurnData = {
+        ...session.activeTurnData,
+        ...turn,
+        tts_segments: mergedSegs,
+      };
+    } else {
+      session.activeTurnData = { ...turn };
     }
-    syncTurnSegmentsAndPhase(session, turn);
+    syncTurnSegmentsAndPhase(session, session.activeTurnData);
+  }
+
+  function mergeSegments(existingList, incomingList) {
+    const map = new Map();
+    for (const s of Array.isArray(existingList) ? existingList : []) {
+      if (s?.segment_id) map.set(s.segment_id, { ...s });
+    }
+    for (const s of Array.isArray(incomingList) ? incomingList : []) {
+      if (!s?.segment_id) continue;
+      const prev = map.get(s.segment_id);
+      map.set(s.segment_id, prev ? { ...prev, ...s } : { ...s });
+    }
+    return [...map.values()].sort((a, b) => Number(a.index ?? 0) - Number(b.index ?? 0));
   }
 
   function syncTurnSegmentsAndPhase(session, turn) {
@@ -1305,23 +1405,35 @@
 
     const segments = Array.isArray(turn.tts_segments) ? turn.tts_segments : [];
     for (const seg of segments) {
-      if (
-        seg &&
-        seg.status === "ready" &&
-        seg.content_url &&
-        !session.queuedSegmentIds.has(seg.segment_id) &&
-        !turn.interrupted
-      ) {
+      if (!seg || !seg.segment_id || turn.interrupted || seg.status === "failed") continue;
+      const streamable = Boolean(seg.stream_ready && seg.stream_url);
+      const ready = Boolean(seg.status === "ready" && seg.content_url);
+      if (!streamable && !ready) continue;
+
+      if (!session.queuedSegmentIds.has(seg.segment_id)) {
         session.queuedSegmentIds.add(seg.segment_id);
         session.playQueue.push({
           turnId: turn.turn_id,
           segmentId: seg.segment_id,
           index: seg.index,
           text: seg.text,
+          speakableStart: seg.speakable_start,
           speakableEnd: seg.speakable_end,
-          contentUrl: seg.content_url,
+          contentUrl: seg.content_url || null,
+          streamUrl: seg.stream_url || null,
           speakableText: turn.speakable_text || "",
         });
+      } else {
+        const queuedItem = session.playQueue.find((q) => q.segmentId === seg.segment_id);
+        if (queuedItem) {
+          if (seg.content_url) queuedItem.contentUrl = seg.content_url;
+          if (seg.stream_url) queuedItem.streamUrl = seg.stream_url;
+          if (turn.speakable_text) queuedItem.speakableText = turn.speakable_text;
+        }
+        if (session.playingSegment?.segmentId === seg.segment_id) {
+          if (seg.content_url) session.playingSegment.contentUrl = seg.content_url;
+          if (turn.speakable_text) session.playingSegment.speakableText = turn.speakable_text;
+        }
       }
     }
 
@@ -1358,13 +1470,13 @@
       const hasPendingTts = segments.some((s) => s.status === "pending" || s.status === "processing");
       session.phase = hasPendingTts ? "synthesizing" : "thinking";
       session.screen.dataset.callPhase = session.phase;
-      session.statusEl.textContent = hasPendingTts ? "正在生成语音…" : "正在思考…";
+      session.statusEl.textContent = hasPendingTts ? "正在等待首声…" : "正在思考…";
     } else if (turn.status === "speaking") {
       const hasPendingTts = segments.some((s) => s.status === "pending" || s.status === "processing");
-      if (hasPendingTts) {
+      if (hasPendingTts || session.playingAudio || session.playQueue.length > 0) {
         session.phase = "synthesizing";
         session.screen.dataset.callPhase = "synthesizing";
-        session.statusEl.textContent = "正在生成语音…";
+        session.statusEl.textContent = "正在等待首声…";
       } else {
         session.phase = "listening";
         session.screen.dataset.callPhase = "listening";
@@ -1385,10 +1497,25 @@
       return;
     }
 
-    const audio = new Audio(item.contentUrl);
+    const canUseMse = Boolean(
+      item.streamUrl &&
+        typeof global.MediaSource !== "undefined" &&
+        typeof global.MediaSource.isTypeSupported === "function" &&
+        global.MediaSource.isTypeSupported("audio/mpeg"),
+    );
+
+    const turnStartPerf = session.turnStartPerfMs.get(item.turnId) ?? performance.now();
+    let firstBytePerf = null;
+    let playbackStarted = false;
+    let settled = false;
+
+    const audio = new Audio();
     audio.preload = "auto";
     session.playingAudio = audio;
     session.playingSegment = item;
+
+    const streamAbort = new AbortController();
+    session.streamAbortController = streamAbort;
 
     // Connect TTS audio element to Web Audio analyser for real waveform visualization
     if (session.audioCtx) {
@@ -1406,17 +1533,48 @@
       }
     }
 
-    if (!session.isCapturingSpeech) {
-      session.phase = "assistant_speaking";
-      session.screen.dataset.callPhase = "assistant_speaking";
-      session.statusEl.textContent = `${session.partnerName} 正在说话…`;
-    }
+    const markPlaying = () => {
+      playbackStarted = true;
+      if (!session.isCapturingSpeech) {
+        session.phase = "assistant_speaking";
+        session.screen.dataset.callPhase = "assistant_speaking";
+        session.statusEl.textContent = `${session.partnerName} 正在说话…`;
+      }
+      if (!session.turnFirstPlayReported.has(item.turnId)) {
+        session.turnFirstPlayReported.add(item.turnId);
+        const nowPerf = performance.now();
+        const firstPlayMs = Math.max(0, Math.round(nowPerf - turnStartPerf));
+        const clientFirstByteMs = firstBytePerf !== null ? Math.max(0, Math.round(firstBytePerf - turnStartPerf)) : undefined;
+        const clientDecodeMs = firstBytePerf !== null ? Math.max(0, Math.round(nowPerf - firstBytePerf)) : undefined;
+        void reportTurnProgress(session, item.turnId, {
+          played_segment_index: Math.max(-1, session.playedSegmentIndex),
+          played_char_offset: session.playedCharOffset,
+          heard_text: session.heardText,
+          first_play_ms: firstPlayMs,
+          ...(clientFirstByteMs !== undefined ? { client_first_audio_byte_ms: clientFirstByteMs } : {}),
+          ...(clientDecodeMs !== undefined ? { client_decode_ms: clientDecodeMs } : {}),
+        });
+      }
+    };
+
+    audio.addEventListener("playing", markPlaying, { once: true });
 
     const onSegmentFinished = () => {
-      if (session.playingAudio !== audio) return;
+      if (settled || session.playingAudio !== audio) return;
+      settled = true;
+      try {
+        streamAbort.abort();
+      } catch {}
+      if (session.streamAbortController === streamAbort) session.streamAbortController = null;
       session.playingAudio = null;
       session.playingSegment = null;
       session.ttsAnalyser = null;
+      if (session.playingObjectUrl) {
+        try {
+          URL.revokeObjectURL(session.playingObjectUrl);
+        } catch {}
+        session.playingObjectUrl = null;
+      }
 
       session.playedSegmentIndex = Math.max(session.playedSegmentIndex, item.index);
       session.playedCharOffset = Math.max(session.playedCharOffset, item.speakableEnd || 0);
@@ -1429,7 +1587,7 @@
       const firstPlayPayload = {};
       if (!session.turnFirstPlayReported.has(item.turnId)) {
         session.turnFirstPlayReported.add(item.turnId);
-        firstPlayPayload.first_play_ms = Math.max(0, Date.now() - session.startedAtMs);
+        firstPlayPayload.first_play_ms = Math.max(0, Math.round(performance.now() - turnStartPerf));
       }
 
       void reportTurnProgress(session, item.turnId, {
@@ -1441,6 +1599,8 @@
 
       if (session.playQueue.length > 0) {
         void playNextSegment(session);
+      } else if (session.activeTurnData) {
+        syncTurnSegmentsAndPhase(session, session.activeTurnData);
       } else {
         void pollCallState(
           session,
@@ -1454,9 +1614,118 @@
       }
     };
 
-    audio.addEventListener("ended", onSegmentFinished, { once: true });
-    audio.addEventListener("error", onSegmentFinished, { once: true });
+    const fallbackToStaticUrl = () => {
+      if (settled || session.playingAudio !== audio || playbackStarted) return false;
+      const fallbackSrc = item.contentUrl || item.streamUrl;
+      if (!fallbackSrc || audio.dataset.fallbackUsed === "true") return false;
+      audio.dataset.fallbackUsed = "true";
+      if (session.playingObjectUrl) {
+        try {
+          URL.revokeObjectURL(session.playingObjectUrl);
+        } catch {}
+        session.playingObjectUrl = null;
+      }
+      audio.src = fallbackSrc;
+      void audio.play().catch(() => {
+        const fallbackMs = Math.min(1800, Math.max(180, item.text.length * 45));
+        setTimeout(onSegmentFinished, fallbackMs);
+      });
+      return true;
+    };
 
+    audio.addEventListener("ended", onSegmentFinished, { once: true });
+    audio.addEventListener(
+      "error",
+      () => {
+        if (!fallbackToStaticUrl()) onSegmentFinished();
+      },
+      { once: true },
+    );
+
+    if (canUseMse) {
+      const ms = new global.MediaSource();
+      const objUrl = URL.createObjectURL(ms);
+      session.playingObjectUrl = objUrl;
+      audio.src = objUrl;
+
+      ms.addEventListener(
+        "sourceopen",
+        async () => {
+          if (settled || session.playingAudio !== audio || streamAbort.signal.aborted) return;
+          let sourceBuffer;
+          try {
+            sourceBuffer = ms.addSourceBuffer("audio/mpeg");
+          } catch {
+            fallbackToStaticUrl();
+            return;
+          }
+
+          const pendingChunks = [];
+          let streamEnded = false;
+          let playTriggered = false;
+
+          const pump = () => {
+            if (settled || session.playingAudio !== audio || streamAbort.signal.aborted) return;
+            if (sourceBuffer.updating) return;
+            if (pendingChunks.length > 0) {
+              const next = pendingChunks.shift();
+              try {
+                sourceBuffer.appendBuffer(next);
+                if (!playTriggered) {
+                  playTriggered = true;
+                  void audio.play().catch(() => {
+                    const fallbackMs = Math.min(1800, Math.max(180, item.text.length * 45));
+                    setTimeout(onSegmentFinished, fallbackMs);
+                  });
+                }
+              } catch {
+                if (!fallbackToStaticUrl()) onSegmentFinished();
+              }
+              return;
+            }
+            if (streamEnded && ms.readyState === "open") {
+              try {
+                ms.endOfStream();
+              } catch {}
+            }
+          };
+
+          sourceBuffer.addEventListener("updateend", pump);
+
+          try {
+            const resp = await fetch(item.streamUrl, { signal: streamAbort.signal, credentials: "same-origin" });
+            if (!resp.ok || !resp.body) {
+              if (!fallbackToStaticUrl()) onSegmentFinished();
+              return;
+            }
+            const reader = resp.body.getReader();
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (settled || streamAbort.signal.aborted) {
+                await reader.cancel().catch(() => {});
+                return;
+              }
+              if (value && value.byteLength > 0) {
+                if (firstBytePerf === null) firstBytePerf = performance.now();
+                pendingChunks.push(value);
+                pump();
+              }
+            }
+            streamEnded = true;
+            pump();
+          } catch {
+            if (!streamAbort.signal.aborted && !fallbackToStaticUrl()) {
+              onSegmentFinished();
+            }
+          }
+        },
+        { once: true },
+      );
+      return;
+    }
+
+    audio.src = item.streamUrl || item.contentUrl;
     try {
       await audio.play();
     } catch {
@@ -1489,6 +1758,177 @@
         session.ctx.notice?.(msg);
       }
     } catch {}
+  }
+
+  function startCallEventStream(session, setPhase, endCall) {
+    if (session.ended || !session.callId) return;
+    let backoffMs = 500;
+
+    const startPollingFallback = () => {
+      if (session.ended) return;
+      const schedule = () => {
+        if (session.ended) return;
+        const fast =
+          session.submittingCount > 0 ||
+          ["transcribing", "thinking", "using_tool", "synthesizing", "assistant_speaking"].includes(session.phase);
+        session.pollTimer = setTimeout(async () => {
+          await pollCallState(session, setPhase, endCall);
+          schedule();
+        }, fast ? 450 : 1500);
+      };
+      void pollCallState(session, setPhase, endCall).then(schedule);
+    };
+
+    const handleSseEvent = (eventType, data) => {
+      if (session.ended || !data || typeof data !== "object") return;
+      if (session.phase === "reconnecting") {
+        setPhase("listening", "正在聆听…", "");
+      }
+      if (eventType === "call.snapshot") {
+        if (data.call?.status === "ended") {
+          const reason = data.call.end_reason || "user_hangup";
+          const msg =
+            reason === "assistant_hangup"
+              ? `${session.partnerName}已挂断通话`
+              : reason === "idle_timeout"
+                ? "10 分钟未说话，通话已自动挂断"
+                : "";
+          void endCall(reason, msg);
+          return;
+        }
+        if (data.active_turn) activateTurnOnClient(session, data.active_turn);
+        return;
+      }
+      if (eventType === "call.ended") {
+        const reason = data.reason || data.call?.end_reason || "user_hangup";
+        const msg =
+          reason === "assistant_hangup"
+            ? `${session.partnerName}已挂断通话`
+            : reason === "idle_timeout"
+              ? "10 分钟未说话，通话已自动挂断"
+              : "";
+        void endCall(reason, msg);
+        return;
+      }
+      if (eventType === "turn.started" && data.turn) {
+        activateTurnOnClient(session, data.turn);
+        return;
+      }
+      if (eventType === "turn.updated") {
+        if (session.activeTurnData && session.activeTurnData.turn_id === data.turn_id) {
+          session.activeTurnData = {
+            ...session.activeTurnData,
+            ...(data.status !== undefined ? { status: data.status } : {}),
+            ...(data.speakable_text !== undefined ? { speakable_text: data.speakable_text } : {}),
+            ...(data.assistant_hangup_requested !== undefined
+              ? { assistant_hangup_requested: data.assistant_hangup_requested }
+              : {}),
+            ...(data.using_tool !== undefined ? { using_tool: data.using_tool } : {}),
+          };
+          syncTurnSegmentsAndPhase(session, session.activeTurnData);
+        }
+        return;
+      }
+      if (
+        (eventType === "segment.created" || eventType === "segment.audio_started" || eventType === "segment.ready") &&
+        data.segment
+      ) {
+        if (session.activeTurnData && session.activeTurnData.turn_id === data.turn_id) {
+          session.activeTurnData.tts_segments = mergeSegments(session.activeTurnData.tts_segments, [data.segment]);
+          syncTurnSegmentsAndPhase(session, session.activeTurnData);
+        } else if (data.turn_id) {
+          void pollCallState(session, setPhase, endCall);
+        }
+        return;
+      }
+      if (eventType === "segment.failed") {
+        if (session.activeTurnData && session.activeTurnData.turn_id === data.turn_id) {
+          session.activeTurnData.tts_segments = mergeSegments(session.activeTurnData.tts_segments, [
+            { segment_id: data.segment_id, index: data.index, status: "failed", error_code: data.error_code },
+          ]);
+          syncTurnSegmentsAndPhase(session, session.activeTurnData);
+        }
+        return;
+      }
+      if (eventType === "turn.interrupted" || eventType === "turn.completed" || eventType === "turn.failed") {
+        if (data.turn) {
+          activateTurnOnClient(session, data.turn);
+        } else if (session.activeTurnData && session.activeTurnData.turn_id === data.turn_id) {
+          session.activeTurnData.status =
+            eventType === "turn.interrupted" ? "interrupted" : eventType === "turn.failed" ? "failed" : "completed";
+          if (eventType === "turn.interrupted") session.activeTurnData.interrupted = true;
+          syncTurnSegmentsAndPhase(session, session.activeTurnData);
+        }
+      }
+    };
+
+    const connect = async () => {
+      if (session.ended) return;
+      const ctrl = new AbortController();
+      session.eventsAbortController = ctrl;
+      try {
+        const headers = { Accept: "text/event-stream" };
+        if (session.lastEventId !== null) headers["Last-Event-ID"] = String(session.lastEventId);
+        const resp = await fetch(`/api/v1/calls/${encodeURIComponent(session.callId)}/events`, {
+          headers,
+          credentials: "same-origin",
+          signal: ctrl.signal,
+        });
+        if (session.ended) return;
+        const ct = resp.headers.get("content-type") || "";
+        if (resp.status === 404 || !resp.ok || !ct.includes("text/event-stream") || !resp.body) {
+          if (resp.status === 404 || (resp.ok && !ct.includes("text/event-stream"))) {
+            startPollingFallback();
+            return;
+          }
+          throw new Error(`events_http_${resp.status}`);
+        }
+
+        backoffMs = 500;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done || session.ended) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          let splitIdx;
+          while ((splitIdx = buffer.indexOf("\n\n")) >= 0) {
+            const rawFrame = buffer.slice(0, splitIdx);
+            buffer = buffer.slice(splitIdx + 2);
+            if (!rawFrame.trim()) continue;
+            let evType = "message";
+            let evId = null;
+            const dataLines = [];
+            for (const line of rawFrame.split("\n")) {
+              if (line.startsWith(":")) continue;
+              if (line.startsWith("event:")) evType = line.slice(6).trim();
+              else if (line.startsWith("id:")) evId = line.slice(3).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+            }
+            if (evId && /^\d+$/.test(evId)) session.lastEventId = Number(evId);
+            if (dataLines.length > 0 && evType !== "ping") {
+              try {
+                handleSseEvent(evType, JSON.parse(dataLines.join("\n")));
+              } catch {}
+            }
+          }
+        }
+        if (!session.ended && !ctrl.signal.aborted) {
+          throw new Error("events_stream_closed");
+        }
+      } catch {
+        if (session.ended || ctrl.signal.aborted) return;
+        if (session.phase !== "reconnecting") {
+          setPhase("reconnecting", "正在重连…");
+        }
+        const wait = backoffMs;
+        backoffMs = Math.min(4000, backoffMs * 2);
+        session.pollTimer = setTimeout(() => void connect(), wait);
+      }
+    };
+
+    void connect();
   }
 
   async function pollCallState(session, setPhase, endCall) {
@@ -1670,6 +2110,7 @@
     renderCallBubble,
     minimizeCall: () => (activeCallSession ? minimizeCall(activeCallSession) : false),
     restoreCall: () => (activeCallSession ? restoreCall(activeCallSession) : false),
+    isCallActive: () => Boolean(activeCallSession && !activeCallSession.ended),
     getActiveSession: () => activeCallSession,
     setAutoVad: (enabled) => {
       if (activeCallSession) activeCallSession.autoVadEnabled = Boolean(enabled);

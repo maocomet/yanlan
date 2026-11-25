@@ -23,7 +23,7 @@ import {
   type VoiceTransport,
 } from '../voice-input/adapter.js';
 import { probeRecordedAudio } from '../voice-input/probe.js';
-import { synthesize, type VoiceConfig } from '../tts/provider.js';
+import { synthesizeStream, type VoiceConfig } from '../tts/provider.js';
 import type { VoiceService } from '../tts/service.js';
 import type { GenerationAbortService } from '../chat/abort.js';
 import type { GenerationCreateService } from '../chat/generation-create.js';
@@ -162,6 +162,182 @@ function detectAudioMimeFromBytes(bytes: Buffer, fallbackMime?: string): string 
   return undefined;
 }
 
+/**
+ * Fast-path pure-JS RIFF PCM WAV validator.
+ * Avoids writing temp files and spawning `ffprobe` for verified 16-bit PCM WAV uploads
+ * from PWA/Android while keeping `ffprobe` for all non-WAV or malformed payloads.
+ */
+export function validatePcmWavBuffer(bytes: Buffer): { mime: 'audio/wav'; seconds: number } | undefined {
+  if (bytes.length < 44 || bytes.length > MAX_VOICE_BYTES) return undefined;
+  if (bytes.subarray(0, 4).toString('ascii') !== 'RIFF' || bytes.subarray(8, 12).toString('ascii') !== 'WAVE') {
+    return undefined;
+  }
+  const riffSize = bytes.readUInt32LE(4);
+  if (riffSize + 8 > bytes.length || riffSize < 36) return undefined;
+
+  let offset = 12;
+  let fmtValid = false;
+  let byteRate = 0;
+  let dataSize = 0;
+  let hasData = false;
+  const riffEnd = Math.min(bytes.length, riffSize + 8);
+
+  while (offset + 8 <= riffEnd) {
+    const chunkId = bytes.subarray(offset, offset + 4).toString('ascii');
+    const chunkSize = bytes.readUInt32LE(offset + 4);
+    const payloadStart = offset + 8;
+    const payloadEnd = payloadStart + chunkSize;
+    if (payloadEnd > bytes.length) return undefined;
+
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16) return undefined;
+      const audioFormat = bytes.readUInt16LE(payloadStart);
+      const channels = bytes.readUInt16LE(payloadStart + 2);
+      const sampleRate = bytes.readUInt32LE(payloadStart + 4);
+      byteRate = bytes.readUInt32LE(payloadStart + 8);
+      const blockAlign = bytes.readUInt16LE(payloadStart + 12);
+      const bitsPerSample = bytes.readUInt16LE(payloadStart + 14);
+      if (
+        audioFormat !== 1 ||
+        channels < 1 ||
+        channels > 2 ||
+        sampleRate < 8000 ||
+        sampleRate > 48000 ||
+        bitsPerSample !== 16 ||
+        blockAlign !== channels * 2 ||
+        byteRate !== sampleRate * blockAlign
+      ) {
+        return undefined;
+      }
+      fmtValid = true;
+    } else if (chunkId === 'data') {
+      dataSize = chunkSize;
+      hasData = true;
+    }
+
+    offset = payloadEnd + (chunkSize & 1);
+  }
+
+  if (!fmtValid || !hasData || dataSize === 0 || byteRate <= 0) return undefined;
+  const seconds = dataSize / byteRate;
+  if (!Number.isFinite(seconds) || seconds < 0.35 || seconds > 60) return undefined;
+  return { mime: 'audio/wav', seconds };
+}
+
+export type SegmentStreamEvent = { chunk?: Buffer; done?: boolean; error?: string };
+
+export class LiveSegmentStream {
+  private readonly chunks: Buffer[] = [];
+  private totalBytes = 0;
+  private completed = false;
+  private aborted = false;
+  private errorCode?: string;
+  private readonly subscribers = new Set<(event: SegmentStreamEvent) => void>();
+  private cleanupTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(
+    readonly callId: string,
+    readonly turnId: string,
+    readonly segmentId: string,
+    private readonly onDispose: (segmentId: string) => void,
+  ) {}
+
+  get isFinished(): boolean {
+    return this.completed || this.aborted;
+  }
+
+  push(chunk: Buffer): void {
+    if (this.isFinished || chunk.length === 0) return;
+    this.totalBytes += chunk.length;
+    if (this.totalBytes > 8 * 1024 * 1024) {
+      this.fail('tts_audio_too_large');
+      return;
+    }
+    this.chunks.push(chunk);
+    for (const sub of this.subscribers) {
+      sub({ chunk });
+    }
+  }
+
+  complete(): void {
+    if (this.isFinished) return;
+    this.completed = true;
+    for (const sub of this.subscribers) {
+      sub({ done: true });
+    }
+    this.subscribers.clear();
+    this.scheduleDispose(300_000);
+  }
+
+  fail(code: string): void {
+    if (this.isFinished) return;
+    this.aborted = true;
+    this.errorCode = code;
+    for (const sub of this.subscribers) {
+      sub({ error: code });
+    }
+    this.subscribers.clear();
+    this.scheduleDispose(5_000);
+  }
+
+  subscribe(cb: (event: SegmentStreamEvent) => void): () => void {
+    if (this.chunks.length > 0) {
+      const backlog = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks);
+      cb({ chunk: backlog });
+    }
+    if (this.completed) {
+      cb({ done: true });
+      return () => undefined;
+    }
+    if (this.aborted) {
+      cb({ error: this.errorCode ?? 'tts_unavailable' });
+      return () => undefined;
+    }
+    this.subscribers.add(cb);
+    return () => {
+      this.subscribers.delete(cb);
+    };
+  }
+
+  dispose(): void {
+    if (this.cleanupTimer) {
+      clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
+    if (!this.isFinished) {
+      this.aborted = true;
+      for (const sub of this.subscribers) {
+        sub({ error: 'tts_cancelled' });
+      }
+      this.subscribers.clear();
+    }
+    this.chunks.length = 0;
+  }
+
+  private scheduleDispose(ms: number): void {
+    if (this.cleanupTimer) clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = setTimeout(() => {
+      this.dispose();
+      this.onDispose(this.segmentId);
+    }, ms);
+    this.cleanupTimer.unref();
+  }
+}
+
+interface CallSseFrame {
+  id: number;
+  event: string;
+  data: Record<string, unknown>;
+}
+
+interface CallEventChannel {
+  seq: number;
+  minSeq: number;
+  history: CallSseFrame[];
+  subscribers: Set<(frame: CallSseFrame) => void>;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
+}
+
 export class CallService {
   readonly idleTimeoutMs: number;
   private timer?: ReturnType<typeof setInterval>;
@@ -169,6 +345,11 @@ export class CallService {
   private readonly activeTtsControllers = new Map<string, Set<AbortController>>();
   private readonly runningTtsLoops = new Set<string>();
   private readonly hangupFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly liveSegments = new Map<string, LiveSegmentStream>();
+  private readonly callChannels = new Map<string, CallEventChannel>();
+  private readonly turnMonoStartMs = new Map<string, number>();
+  private readonly lastDeltaPushMs = new Map<string, number>();
+  private readonly activeStreamClosers = new Set<() => void>();
 
   constructor(private readonly deps: CallServiceDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_CALL_IDLE_TIMEOUT_MS;
@@ -208,6 +389,149 @@ export class CallService {
       for (const c of controllers) c.abort();
     }
     this.activeTtsControllers.clear();
+    for (const seg of this.liveSegments.values()) {
+      seg.dispose();
+    }
+    this.liveSegments.clear();
+    for (const ch of this.callChannels.values()) {
+      if (ch.cleanupTimer) clearTimeout(ch.cleanupTimer);
+      ch.subscribers.clear();
+    }
+    this.callChannels.clear();
+    this.turnMonoStartMs.clear();
+    this.lastDeltaPushMs.clear();
+    for (const closer of [...this.activeStreamClosers]) {
+      try {
+        closer();
+      } catch {}
+    }
+    this.activeStreamClosers.clear();
+  }
+
+  registerStreamCloser(closer: () => void): () => void {
+    this.activeStreamClosers.add(closer);
+    return () => {
+      this.activeStreamClosers.delete(closer);
+    };
+  }
+
+  private getOrCreateChannel(callId: string): CallEventChannel {
+    let ch = this.callChannels.get(callId);
+    if (!ch) {
+      ch = { seq: 0, minSeq: 1, history: [], subscribers: new Set() };
+      this.callChannels.set(callId, ch);
+    }
+    if (ch.cleanupTimer) {
+      clearTimeout(ch.cleanupTimer);
+      ch.cleanupTimer = undefined;
+    }
+    return ch;
+  }
+
+  private publishCallEvent(callId: string, event: string, data: Record<string, unknown>): void {
+    const ch = this.getOrCreateChannel(callId);
+    const frame: CallSseFrame = { id: ++ch.seq, event, data };
+    ch.history.push(frame);
+    if (ch.history.length > 200) {
+      ch.history.shift();
+      ch.minSeq = ch.history[0]!.id;
+    }
+    for (const sub of ch.subscribers) {
+      sub(frame);
+    }
+    if (event === 'call.ended') {
+      ch.subscribers.clear();
+      ch.cleanupTimer = setTimeout(() => {
+        this.callChannels.delete(callId);
+      }, 30_000);
+      ch.cleanupTimer.unref();
+    }
+  }
+
+  async prepareEventSubscription(
+    userId: string,
+    callId: string,
+    lastEventId?: number,
+  ): Promise<{
+    initialFrames: Array<{ id?: number; event: string; data: Record<string, unknown> }>;
+    terminal: boolean;
+    subscribe: (cb: (frame: CallSseFrame) => void) => () => void;
+  }> {
+    const snapshot = await this.getCall(userId, callId);
+    const ch = this.getOrCreateChannel(callId);
+    const callDto = snapshot.call;
+    const isEnded = callDto.status === 'ended';
+
+    if (isEnded) {
+      return {
+        initialFrames: [
+          {
+            id: ch.seq || undefined,
+            event: 'call.snapshot',
+            data: { call: callDto, active_turn: snapshot.active_turn },
+          },
+          {
+            id: ch.seq || undefined,
+            event: 'call.ended',
+            data: { call: callDto, reason: callDto.end_reason ?? 'ended' },
+          },
+        ],
+        terminal: true,
+        subscribe: () => () => undefined,
+      };
+    }
+
+    const canReplay =
+      typeof lastEventId === 'number' &&
+      Number.isInteger(lastEventId) &&
+      lastEventId >= 0 &&
+      ch.seq > 0 &&
+      lastEventId >= ch.minSeq - 1;
+
+    const initialFrames: Array<{ id?: number; event: string; data: Record<string, unknown> }> = canReplay
+      ? ch.history.filter((f) => f.id > lastEventId!)
+      : [
+          {
+            ...(ch.seq > 0 ? { id: ch.seq } : {}),
+            event: 'call.snapshot',
+            data: { call: callDto, active_turn: snapshot.active_turn },
+          },
+        ];
+
+    return {
+      initialFrames,
+      terminal: false,
+      subscribe: (cb) => {
+        ch.subscribers.add(cb);
+        return () => {
+          ch.subscribers.delete(cb);
+        };
+      },
+    };
+  }
+
+  private turnElapsedMs(turnId: string, fallbackStartedAtMs?: unknown): number {
+    const mono = this.turnMonoStartMs.get(turnId);
+    if (mono !== undefined) return Math.max(0, Math.round(performance.now() - mono));
+    const wall = Number(fallbackStartedAtMs);
+    if (Number.isFinite(wall) && wall > 0) return Math.max(0, Math.round(Date.now() - wall));
+    return 0;
+  }
+
+  async recordTurnTimings(turnId: string, patch: Record<string, number | undefined>): Promise<void> {
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        clean[k] = Math.round(v);
+      }
+    }
+    if (Object.keys(clean).length === 0) return;
+    await this.db.execute(
+      sql`UPDATE call_turn_v1
+          SET timings = coalesce(timings, '{}'::jsonb) || ${JSON.stringify(clean)}::jsonb,
+              updated_at = now()
+          WHERE id = ${turnId}`,
+    );
   }
 
   async authorize(userId: string): Promise<void> {
@@ -296,6 +620,7 @@ export class CallService {
           endedCount += 1;
           this.cancelCallTts(c.id);
           await this.cleanupCallTtsFiles(c.id);
+          this.publishCallEvent(c.id, 'call.ended', { call_id: c.id, reason: 'idle_timeout' });
           this.deps.syncNotifier?.bump();
         }
       }
@@ -775,6 +1100,13 @@ export class CallService {
         result.turn
       : null;
 
+    if (freshTurn) {
+      this.publishCallEvent(callId, 'turn.interrupted', {
+        call_id: callId,
+        turn_id: freshTurn.id,
+        turn: this.toTurnDto(freshTurn),
+      });
+    }
     this.deps.syncNotifier?.bump();
     return {
       call: this.toCallDto(result.call),
@@ -915,7 +1247,7 @@ export class CallService {
     ownerUserId: string,
     audioBytes: Buffer,
     hintMime?: string,
-  ): Promise<VoiceInputResult> {
+  ): Promise<VoiceInputResult & { audioValidateMs: number }> {
     if (!audioBytes.length || audioBytes.length > MAX_VOICE_BYTES) {
       throw new AppError('validation_error', {
         message: 'call voice audio size invalid',
@@ -923,13 +1255,21 @@ export class CallService {
       });
     }
 
-    await mkdir(this.tempDir, { recursive: true, mode: 0o700 });
-    const tempFile = path.join(this.tempDir, `call-ephemeral-${ulid()}.tmp`);
-    await writeFile(tempFile, audioBytes, { mode: 0o600 });
+    const validateStart = performance.now();
+    const fastWav = validatePcmWavBuffer(audioBytes);
+    let detectedMime: string | undefined = fastWav?.mime;
+    let tempFile: string | undefined;
 
     try {
-      const probe = await probeRecordedAudio(tempFile);
-      const detectedMime = probe?.mime ?? detectAudioMimeFromBytes(audioBytes, hintMime);
+      if (!detectedMime) {
+        await mkdir(this.tempDir, { recursive: true, mode: 0o700 });
+        tempFile = path.join(this.tempDir, `call-ephemeral-${ulid()}.tmp`);
+        await writeFile(tempFile, audioBytes, { mode: 0o600 });
+        const probe = await probeRecordedAudio(tempFile);
+        detectedMime = probe?.mime ?? detectAudioMimeFromBytes(audioBytes, hintMime);
+      }
+      const audioValidateMs = Math.round(performance.now() - validateStart);
+
       if (!detectedMime) {
         throw new AppError('validation_error', {
           message: 'call voice audio format invalid',
@@ -961,7 +1301,8 @@ export class CallService {
       }
 
       try {
-        return await processVoice(audioBytes, detectedMime, 'voice', transport);
+        const res = await processVoice(audioBytes, detectedMime, 'voice', transport);
+        return { ...res, audioValidateMs };
       } catch (err) {
         const reason = err instanceof VoiceInputError ? err.reason : 'voice_processing_failed';
         // Secondary tone/analysis failure degrades gracefully to pure STT if STT is configured,
@@ -973,7 +1314,8 @@ export class CallService {
           reason !== 'stt_empty_result'
         ) {
           try {
-            return await processVoice(audioBytes, detectedMime, 'stt', transport);
+            const res = await processVoice(audioBytes, detectedMime, 'stt', transport);
+            return { ...res, audioValidateMs };
           } catch {
             // Fall through to standard error reporting below
           }
@@ -993,7 +1335,9 @@ export class CallService {
       }
     } finally {
       // HARD REQUIREMENT: Delete raw audio immediately after transcription!
-      await unlink(tempFile).catch(() => undefined);
+      if (tempFile) {
+        await unlink(tempFile).catch(() => undefined);
+      }
     }
   }
 
@@ -1011,6 +1355,7 @@ export class CallService {
       mimeType?: string;
       idempotencyKey: string;
       vadMs?: number;
+      vadTailMs?: number;
       interrupt?: {
         turn_id?: string;
         played_segment_index?: number;
@@ -1087,8 +1432,8 @@ export class CallService {
     );
 
     // 3. Ephemeral transcription (raw audio deleted in finally)
-    const sttStart = Date.now();
-    let transcription: VoiceInputResult;
+    const sttStart = performance.now();
+    let transcription: VoiceInputResult & { audioValidateMs: number };
     try {
       transcription = await this.transcribeEphemeralAudio(userId, input.audioBytes, input.mimeType);
     } catch (err) {
@@ -1105,7 +1450,9 @@ export class CallService {
       }
       throw err;
     }
-    const sttMs = Date.now() - sttStart;
+    const sttTotalMs = Math.round(performance.now() - sttStart);
+    const audioValidateMs = transcription.audioValidateMs;
+    const sttMs = Math.max(0, sttTotalMs - audioValidateMs);
 
     const cleanTranscript = transcription.text.replace(/\r\n?/g, '\n').trim();
     if (!cleanTranscript) {
@@ -1121,6 +1468,7 @@ export class CallService {
     }
 
     // 4. Wait briefly if a previous Generation on this conversation is still finishing (e.g. Claude P safe finish)
+    const prevGenWaitStart = performance.now();
     const waitDeadline = Date.now() + 12000;
     while (Date.now() < waitDeadline) {
       const activeGen = await new GenerationRepository(this.db).findActiveByConversation(callRow.conversation_id);
@@ -1130,8 +1478,10 @@ export class CallService {
       if (!stillActive) break;
       await new Promise((r) => setTimeout(r, 60));
     }
+    const prevGenWaitMs = Math.round(performance.now() - prevGenWaitStart);
 
     // 5. Create user message and call_turn_v1 in one transaction
+    const turnDbStart = performance.now();
     const turnCreation = await this.db.transaction(async (tx) => {
       const lockedCall = (
         await tx.execute<CallSessionRow>(
@@ -1205,7 +1555,10 @@ export class CallService {
 
       const timings: Record<string, unknown> = {
         ...(typeof input.vadMs === 'number' && Number.isFinite(input.vadMs) ? { vad_ms: Math.round(input.vadMs) } : {}),
+        ...(typeof input.vadTailMs === 'number' && Number.isFinite(input.vadTailMs) ? { vad_tail_ms: Math.round(input.vadTailMs) } : {}),
+        audio_validate_ms: audioValidateMs,
         stt_ms: sttMs,
+        prev_gen_wait_ms: prevGenWaitMs,
         turn_started_at_ms: Date.now(),
       };
 
@@ -1245,13 +1598,16 @@ export class CallService {
       };
     }
 
+    const turnDbMs = Math.round(performance.now() - turnDbStart);
+
     // 6. Trigger normal GenerationCreateService on the shared conversation!
     const createSvc = this.deps.createGeneration();
     if (!createSvc) {
       throw new AppError('internal_error', { message: 'generation service unavailable' });
     }
 
-    const contextStart = Date.now();
+    this.turnMonoStartMs.set(turnCreation.turn.id, performance.now());
+    const contextStart = performance.now();
     try {
       const genResult = await createSvc.create({
         conversationId: turnCreation.call.conversation_id,
@@ -1263,21 +1619,32 @@ export class CallService {
           tone: transcription.tone,
         },
       });
-      const contextMs = Date.now() - contextStart;
+      const contextMs = Math.round(performance.now() - contextStart);
+      const timingPatch: Record<string, unknown> = {
+        turn_db_ms: turnDbMs,
+        context_ms: contextMs,
+        ...(genResult.timings?.context_assemble_ms !== undefined ? { context_assemble_ms: genResult.timings.context_assemble_ms } : {}),
+        ...(genResult.timings?.memory_recall_ms !== undefined ? { memory_recall_ms: genResult.timings.memory_recall_ms } : {}),
+      };
       const updatedTurn = (
         await this.db.execute<CallTurnRow>(
           sql`UPDATE call_turn_v1
               SET generation_id = ${genResult.generationId},
-                  timings = timings || ${JSON.stringify({ context_ms: contextMs })}::jsonb,
+                  timings = timings || ${JSON.stringify(timingPatch)}::jsonb,
                   updated_at = now()
               WHERE id = ${turnCreation.turn.id}
               RETURNING *`,
         )
       ).rows[0]!;
+      const turnDto = this.toTurnDto(updatedTurn);
+      this.publishCallEvent(callId, 'turn.started', {
+        call_id: callId,
+        turn: turnDto,
+      });
       this.deps.syncNotifier?.bump();
       return {
         call: this.toCallDto(turnCreation.call),
-        turn: this.toTurnDto(updatedTurn),
+        turn: turnDto,
       };
     } catch (err) {
       const code = err instanceof AppError ? err.code : 'generation_create_failed';
@@ -1337,15 +1704,18 @@ export class CallService {
     );
 
     const timings = { ...(turn.timings || {}) };
-    const startedMs = Number(timings.turn_started_at_ms || Date.now());
+    if (parsed.visibleContent.length > 0 && timings.first_token_ms === undefined) {
+      timings.first_token_ms = this.turnElapsedMs(turn.id, timings.turn_started_at_ms);
+    }
     if (newPieces.length > 0 && timings.first_segment_ms === undefined) {
-      timings.first_segment_ms = Math.max(0, Date.now() - startedMs);
+      timings.first_segment_ms = this.turnElapsedMs(turn.id, timings.turn_started_at_ms);
     }
 
+    const createdSegments: CallTtsSegment[] = [];
     for (const piece of newPieces) {
       const idx = existingSegments.length;
       const segId = segmentDigest(callInfo.callId, turn.id, idx, piece.text);
-      existingSegments.push({
+      const seg: CallTtsSegment = {
         segment_id: segId,
         index: idx,
         text: piece.text,
@@ -1353,7 +1723,9 @@ export class CallService {
         speakable_end: piece.end,
         status: canSynthesize ? 'pending' : 'failed',
         ...(canSynthesize ? {} : { error_code: turn.interrupted ? 'tts_interrupted' : 'tts_unconfigured' }),
-      });
+      };
+      existingSegments.push(seg);
+      createdSegments.push(seg);
     }
 
     const nextStatus =
@@ -1399,6 +1771,34 @@ export class CallService {
       });
     }
 
+    const nowMs = Date.now();
+    const lastDeltaAt = this.lastDeltaPushMs.get(turn.id) ?? 0;
+    const shouldPushTurnUpdate =
+      final ||
+      createdSegments.length > 0 ||
+      parsed.hangupRequested ||
+      nowMs - lastDeltaAt >= 120;
+    if (shouldPushTurnUpdate) {
+      this.lastDeltaPushMs.set(turn.id, nowMs);
+      setImmediate(() => {
+        for (const seg of createdSegments) {
+          this.publishCallEvent(callInfo.callId, 'segment.created', {
+            call_id: callInfo.callId,
+            turn_id: turn.id,
+            segment: seg,
+          });
+        }
+        this.publishCallEvent(callInfo.callId, 'turn.updated', {
+          call_id: callInfo.callId,
+          turn_id: turn.id,
+          status: nextStatus,
+          speakable_text: parsed.speakableText,
+          assistant_hangup_requested: Boolean(turn.assistant_hangup_requested || parsed.hangupRequested),
+          using_tool: final ? null : turn.using_tool,
+        });
+      });
+    }
+
     const beforeVisible = prevParsed.visibleContent;
     const delta = parsed.visibleContent.startsWith(beforeVisible)
       ? parsed.visibleContent.slice(beforeVisible.length)
@@ -1411,11 +1811,22 @@ export class CallService {
   }
 
   async onToolEvent(generationId: string, toolName: string | null): Promise<void> {
-    await this.db.execute(
-      sql`UPDATE call_turn_v1
-          SET using_tool = ${toolName}, updated_at = now()
-          WHERE generation_id = ${generationId} AND status IN ('generating', 'speaking')`,
-    );
+    const updated = (
+      await this.db.execute<CallTurnRow>(
+        sql`UPDATE call_turn_v1
+            SET using_tool = ${toolName}, updated_at = now()
+            WHERE generation_id = ${generationId} AND status IN ('generating', 'speaking')
+            RETURNING *`,
+      )
+    ).rows[0];
+    if (updated) {
+      this.publishCallEvent(updated.call_id, 'turn.updated', {
+        call_id: updated.call_id,
+        turn_id: updated.id,
+        status: updated.status,
+        using_tool: updated.using_tool,
+      });
+    }
   }
 
   async onGenerationTerminated(
@@ -1431,14 +1842,24 @@ export class CallService {
     if (!turn) return;
 
     if (status === 'failed' || (status === 'aborted' && !turn.interrupted)) {
-      await this.db.execute(
-        sql`UPDATE call_turn_v1
-            SET status = CASE WHEN interrupted THEN 'interrupted' ELSE 'failed' END,
-                using_tool = NULL,
-                error_code = coalesce(error_code, ${errorCode ?? status}),
-                updated_at = now()
-            WHERE id = ${turn.id}`,
-      );
+      const failed = (
+        await this.db.execute<CallTurnRow>(
+          sql`UPDATE call_turn_v1
+              SET status = CASE WHEN interrupted THEN 'interrupted' ELSE 'failed' END,
+                  using_tool = NULL,
+                  error_code = coalesce(error_code, ${errorCode ?? status}),
+                  updated_at = now()
+              WHERE id = ${turn.id}
+              RETURNING *`,
+        )
+      ).rows[0];
+      if (failed) {
+        this.publishCallEvent(failed.call_id, failed.status === 'interrupted' ? 'turn.interrupted' : 'turn.failed', {
+          call_id: failed.call_id,
+          turn_id: failed.id,
+          turn: this.toTurnDto(failed),
+        });
+      }
       return;
     }
 
@@ -1485,6 +1906,10 @@ export class CallService {
             SET status = 'completed', using_tool = NULL, updated_at = now()
             WHERE id = ${refreshed.id} AND status IN ('generating', 'speaking')`,
       );
+      this.publishCallEvent(refreshed.call_id, 'turn.completed', {
+        call_id: refreshed.call_id,
+        turn_id: refreshed.id,
+      });
     }
     if (refreshed.assistant_hangup_requested && !refreshed.assistant_hangup_cancelled) {
       this.scheduleHangupFallback(refreshed.call_id, refreshed.id);
@@ -1585,24 +2010,87 @@ export class CallService {
 
     const file = path.join(this.ttsDir, `${segment.segment_id}.mp3`);
     const tmp = `${file}.${ulid()}.tmp`;
+    const streamUrl = `/api/v1/calls/${encodeURIComponent(callId)}/turns/${encodeURIComponent(turnId)}/segments/${encodeURIComponent(segment.segment_id)}/stream`;
+    const liveStream = new LiveSegmentStream(callId, turnId, segment.segment_id, (id) => {
+      this.liveSegments.delete(id);
+    });
+    this.liveSegments.set(segment.segment_id, liveStream);
 
     try {
       const key = await this.deps.connections!.resolveApiKeyByRefOrThrow(config.key_ref);
       const voiceOpts = this.deps.voice?.options ?? {};
       const limits = this.deps.voice?.limits;
-      const result = await synthesize(config, segment.text, key, {
-        fetchImpl: voiceOpts.fetchImpl,
-        socketFactory: voiceOpts.socketFactory,
-        signal: controller.signal,
-        maxBytes: limits?.maxBytes ?? 8 * 1024 * 1024,
-        timeoutMs: limits?.timeoutMs ?? 30000,
+      await this.recordTurnTimings(turnId, {
+        first_tts_req_ms: this.turnElapsedMs(turnId),
       });
+
+      let firstChunkSeen = false;
+      let chunkDbPromise: Promise<void> | undefined;
+      const result = await synthesizeStream(
+        config,
+        segment.text,
+        key,
+        {
+          fetchImpl: voiceOpts.fetchImpl,
+          socketFactory: voiceOpts.socketFactory,
+          signal: controller.signal,
+          maxBytes: limits?.maxBytes ?? 8 * 1024 * 1024,
+          timeoutMs: limits?.timeoutMs ?? 30000,
+        },
+        (chunk) => {
+          if (controller.signal.aborted) return;
+          liveStream.push(chunk);
+          if (!firstChunkSeen) {
+            firstChunkSeen = true;
+            const firstChunkMs = this.turnElapsedMs(turnId);
+            this.publishCallEvent(callId, 'segment.audio_started', {
+              call_id: callId,
+              turn_id: turnId,
+              segment: {
+                ...segment,
+                status: 'processing',
+                stream_ready: true,
+                stream_url: streamUrl,
+              },
+              first_tts_chunk_ms: firstChunkMs,
+            });
+            chunkDbPromise = this.db
+              .transaction(async (tx) => {
+                const locked = (
+                  await tx.execute<CallTurnRow>(sql`SELECT * FROM call_turn_v1 WHERE id = ${turnId} FOR UPDATE`)
+                ).rows[0];
+                if (!locked || locked.interrupted) return;
+                const segs = Array.isArray(locked.tts_segments) ? [...locked.tts_segments] : [];
+                const target = segs.find((s) => s.segment_id === segment.segment_id);
+                if (target && target.status !== 'ready' && target.status !== 'failed') {
+                  target.stream_ready = true;
+                  target.stream_url = streamUrl;
+                }
+                const timings = { ...(locked.timings || {}) };
+                if (timings.first_tts_chunk_ms === undefined) {
+                  timings.first_tts_chunk_ms = this.turnElapsedMs(turnId, timings.turn_started_at_ms);
+                }
+                await tx.execute(
+                  sql`UPDATE call_turn_v1
+                      SET tts_segments = ${JSON.stringify(segs)}::jsonb,
+                          timings = ${JSON.stringify(timings)}::jsonb,
+                          updated_at = now()
+                      WHERE id = ${turnId}`,
+                );
+              })
+              .catch(() => undefined);
+          }
+        },
+      );
       if (controller.signal.aborted) throw new Error('tts_cancelled');
+      if (chunkDbPromise) await chunkDbPromise;
+      liveStream.complete();
 
       await mkdir(this.ttsDir, { recursive: true, mode: 0o700 });
       await writeFile(tmp, result.audio, { mode: 0o600 });
       await rename(tmp, file);
 
+      let readySegment: CallTtsSegment | undefined;
       await this.db.transaction(async (tx) => {
         const locked = (
           await tx.execute<CallTurnRow>(sql`SELECT * FROM call_turn_v1 WHERE id = ${turnId} FOR UPDATE`)
@@ -1617,12 +2105,17 @@ export class CallService {
           target.status = 'ready';
           target.duration_ms = result.durationMs;
           target.content_url = `/api/v1/calls/${encodeURIComponent(callId)}/turns/${encodeURIComponent(turnId)}/segments/${encodeURIComponent(segment.segment_id)}/audio`;
+          target.stream_ready = true;
+          target.stream_url = streamUrl;
           delete target.error_code;
+          readySegment = { ...target };
         }
         const timings = { ...(locked.timings || {}) };
-        const startedMs = Number(timings.turn_started_at_ms || Date.now());
+        if (timings.first_tts_chunk_ms === undefined) {
+          timings.first_tts_chunk_ms = this.turnElapsedMs(turnId, timings.turn_started_at_ms);
+        }
         if (timings.first_tts_ms === undefined) {
-          timings.first_tts_ms = Math.max(0, Date.now() - startedMs);
+          timings.first_tts_ms = this.turnElapsedMs(turnId, timings.turn_started_at_ms);
         }
         await tx.execute(
           sql`UPDATE call_turn_v1
@@ -1632,10 +2125,18 @@ export class CallService {
               WHERE id = ${turnId}`,
         );
       });
+      if (readySegment) {
+        this.publishCallEvent(callId, 'segment.ready', {
+          call_id: callId,
+          turn_id: turnId,
+          segment: readySegment,
+        });
+      }
     } catch (err) {
       await unlink(tmp).catch(() => undefined);
       const code =
         err instanceof Error && /^tts_[a-z0-9_]+$/.test(err.message) ? err.message : 'tts_unavailable';
+      liveStream.fail(code);
       await this.db.transaction(async (tx) => {
         const locked = (
           await tx.execute<CallTurnRow>(sql`SELECT * FROM call_turn_v1 WHERE id = ${turnId} FOR UPDATE`)
@@ -1653,6 +2154,13 @@ export class CallService {
               WHERE id = ${turnId}`,
         );
       });
+      this.publishCallEvent(callId, 'segment.failed', {
+        call_id: callId,
+        turn_id: turnId,
+        segment_id: segment.segment_id,
+        index: segment.index,
+        error_code: code,
+      });
     } finally {
       set.delete(controller);
       if (set.size === 0) this.activeTtsControllers.delete(turnId);
@@ -1661,9 +2169,16 @@ export class CallService {
 
   private cancelTurnTts(turnId: string): void {
     const controllers = this.activeTtsControllers.get(turnId);
-    if (!controllers) return;
-    for (const c of controllers) c.abort();
-    this.activeTtsControllers.delete(turnId);
+    if (controllers) {
+      for (const c of controllers) c.abort();
+      this.activeTtsControllers.delete(turnId);
+    }
+    for (const [segId, live] of this.liveSegments) {
+      if (live.turnId === turnId) {
+        live.fail('tts_cancelled');
+        this.liveSegments.delete(segId);
+      }
+    }
   }
 
   private cancelCallTts(callId: string): void {
@@ -1719,6 +2234,7 @@ export class CallService {
     if (didEnd) {
       this.cancelCallTts(callId);
       await this.cleanupCallTtsFiles(callId);
+      this.publishCallEvent(callId, 'call.ended', { call_id: callId, reason: 'assistant_hangup' });
       this.deps.syncNotifier?.bump();
     }
   }
@@ -1737,6 +2253,8 @@ export class CallService {
       heard_text?: string;
       completed?: boolean;
       first_play_ms?: number;
+      client_first_audio_byte_ms?: number;
+      client_decode_ms?: number;
     },
   ): Promise<{ call: Record<string, unknown>; turn: Record<string, unknown> }> {
     await this.authorize(userId);
@@ -1774,6 +2292,12 @@ export class CallService {
       const timings = { ...(turn.timings || {}) };
       if (typeof input.first_play_ms === 'number' && Number.isFinite(input.first_play_ms) && timings.first_play_ms === undefined) {
         timings.first_play_ms = Math.max(0, Math.round(input.first_play_ms));
+      }
+      if (typeof input.client_first_audio_byte_ms === 'number' && Number.isFinite(input.client_first_audio_byte_ms) && timings.client_first_audio_byte_ms === undefined) {
+        timings.client_first_audio_byte_ms = Math.max(0, Math.round(input.client_first_audio_byte_ms));
+      }
+      if (typeof input.client_decode_ms === 'number' && Number.isFinite(input.client_decode_ms) && timings.client_decode_ms === undefined) {
+        timings.client_decode_ms = Math.max(0, Math.round(input.client_decode_ms));
       }
 
       const nextStatus =
@@ -1931,12 +2455,57 @@ export class CallService {
     if (outcome.newlyEnded) {
       this.cancelCallTts(callId);
       await this.cleanupCallTtsFiles(callId);
+      this.publishCallEvent(callId, 'call.ended', {
+        call_id: callId,
+        reason: outcome.call.end_reason ?? reason,
+      });
       this.deps.syncNotifier?.bump();
     }
 
     return {
       call: this.toCallDto(outcome.call),
     };
+  }
+
+  async getSegmentAudioStream(
+    userId: string,
+    callId: string,
+    turnId: string,
+    segmentId: string,
+  ): Promise<{ type: 'live'; stream: LiveSegmentStream } | { type: 'file'; buffer: Buffer }> {
+    await this.authorize(userId);
+    if (!/^[a-f0-9]{64}$/.test(segmentId)) {
+      throw new AppError('not_found', { message: 'segment audio not found', userMessage: '语音片段不存在' });
+    }
+    const row = (
+      await this.db.execute<CallTurnRow>(
+        sql`SELECT t.tts_segments, t.interrupted
+            FROM call_turn_v1 t
+            JOIN call_session_v1 s ON s.id = t.call_id
+            WHERE t.id = ${turnId} AND t.call_id = ${callId} AND s.owner_user_id = ${userId}`,
+      )
+    ).rows[0];
+    if (!row || row.interrupted) {
+      throw new AppError('not_found', { message: 'call turn not found', userMessage: '语音片段不存在' });
+    }
+    const segs = Array.isArray(row.tts_segments) ? row.tts_segments : [];
+    const matched = segs.find((s) => s.segment_id === segmentId);
+    if (!matched || matched.status === 'failed') {
+      throw new AppError('not_found', { message: 'segment not available', userMessage: '语音片段不可用' });
+    }
+    const live = this.liveSegments.get(segmentId);
+    if (live && live.callId === callId && live.turnId === turnId) {
+      return { type: 'live', stream: live };
+    }
+    if (matched.status !== 'ready') {
+      throw new AppError('not_found', { message: 'segment not ready', userMessage: '语音片段尚未就绪' });
+    }
+    try {
+      const buffer = await readFile(path.join(this.ttsDir, `${segmentId}.mp3`));
+      return { type: 'file', buffer };
+    } catch {
+      throw new AppError('not_found', { message: 'segment audio file missing', userMessage: '语音片段已清理' });
+    }
   }
 
   async getSegmentAudio(
