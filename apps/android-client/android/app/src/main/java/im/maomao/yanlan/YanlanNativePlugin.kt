@@ -23,7 +23,7 @@ import okio.buffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-@CapacitorPlugin(name="YanlanNative",permissions=[com.getcapacitor.annotation.Permission(alias="notifications",strings=[android.Manifest.permission.POST_NOTIFICATIONS])])
+@CapacitorPlugin(name="YanlanNative",permissions=[com.getcapacitor.annotation.Permission(alias="callMic",strings=[android.Manifest.permission.RECORD_AUDIO]),com.getcapacitor.annotation.Permission(alias="notifications",strings=[android.Manifest.permission.POST_NOTIFICATIONS])])
 class YanlanNativePlugin: Plugin() {
     private var externalUI = false
     private val pool=Executors.newFixedThreadPool(4)
@@ -45,6 +45,56 @@ class YanlanNativePlugin: Plugin() {
         if(call==null)return
         if(result.resultCode!=Activity.RESULT_OK){call.reject("解锁已取消","LOCAL_LOCKED");return}
         task(call){vault.unlock();(activity as MainActivity).setContentUnlocked(true);call.resolve()}
+    }
+    @PluginMethod fun callPermission(call: PluginCall) {
+        if(getPermissionState("callMic") == PermissionState.GRANTED) call.resolve()
+        else requestPermissionForAlias("callMic",call,"callMicResult")
+    }
+    @com.getcapacitor.annotation.PermissionCallback private fun callMicResult(call: PluginCall) {
+        if(getPermissionState("callMic") == PermissionState.GRANTED) call.resolve() else call.reject("麦克风未授权")
+    }
+    @PluginMethod fun startAudioCall(call: PluginCall) = task(call) {
+        vault.requireUnlocked()
+        val id=call.getString("callId") ?: error("missing call")
+        val cid=call.getString("cid") ?: error("missing conversation")
+        val url=okhttp3.HttpUrl.Builder().scheme("https").host(java.net.URI(NetworkPolicy.ORIGIN).host)
+            .addPathSegments("api/v1/calls").addPathSegment(id).build()
+        val cookie=network.client.cookieJar.loadForRequest(url).single { it.name=="yanlan_session" }
+        val session=CallTransport(id,cid,cookie.name+"="+cookie.value,call.getLong("startedAt") ?: System.currentTimeMillis())
+        activity.runOnUiThread {
+            try {
+                check(PushVisibility.foreground && getPermissionState("callMic")==PermissionState.GRANTED)
+                val current=CallService.session
+                check(current==null || current.id==id)
+                if(current==null) {
+                    CallService.session=session
+                    try { context.startForegroundService(Intent(context,CallService::class.java)) }
+                    catch(e:Exception) { CallService.session=null; throw e }
+                }
+                call.resolve()
+            } catch(_:Exception) { call.reject("请在解锁后的前台打开通话并允许麦克风") }
+        }
+    }
+    @PluginMethod fun audioCallState(call:PluginCall) {
+        activity.runOnUiThread {
+            if(!vault.unlocked) { call.resolve(JSObject().put("locked",true)); return@runOnUiThread }
+            val session=CallService.session
+            val state=CallService.instance?.snapshot() ?: JSONObject()
+            if(session!=null && !state.has("callId")) state.put("callId",session.id).put("cid",session.conversation).put("startedAt",session.began)
+            state.put("restore",CallService.returnRequested)
+            CallService.returnRequested=false
+            call.resolve(JSObject(state.toString()))
+        }
+    }
+    @PluginMethod fun endAudioCall(call:PluginCall) {
+        activity.runOnUiThread {
+            if(CallService.session?.id==call.getString("callId")) {
+                val instance=CallService.instance
+                if(instance!=null) instance.finish("user_hangup")
+                else CallService.session=null
+            }
+            call.resolve()
+        }
     }
     @PluginMethod fun capturePolicy(call:PluginCall)=task(call){
         vault.requireUnlocked();val a=activity as MainActivity

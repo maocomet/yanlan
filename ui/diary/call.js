@@ -382,6 +382,12 @@
       callBtn,
     };
     activeComposerCtx = ctx;
+    if(global.YanlanNative?.audioCall && !activeCallSession && host.live?.isAuthenticated()) {
+      void global.YanlanNative.audioCall.state().then(state=>{
+        if(state.callId && activeComposerCtx===ctx && !activeCallSession)
+          return startCallFlow({...ctx,cid:state.cid,pid:undefined},state);
+      }).catch(()=>{});
+    }
     morePanelOpen = false;
     form.dataset.callMounted = "true";
 
@@ -593,7 +599,14 @@
     return true;
   }
 
-  async function startCallFlow(ctx) {
+  let openingCall = false;
+  async function startCallFlow(ctx, existing) {
+    if(openingCall)return;
+    openingCall=true;
+    try { await openCall(ctx,existing); } finally { openingCall=false; }
+  }
+  async function openCall(ctx, existing) {
+    const native = global.YanlanNative?.audioCall;
     if (activeCallSession && !activeCallSession.ended) {
       if (activeCallSession.minimized) {
         restoreCall(activeCallSession);
@@ -613,12 +626,12 @@
       return;
     }
 
-    if (ctx.live?.flowRunning?.(info.cid)) {
+    if (!existing && ctx.live?.flowRunning?.(info.cid)) {
       notify("当前聊天正在生成回复，请等待完成后再拨打");
       return;
     }
 
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!native && !navigator.mediaDevices?.getUserMedia) {
       notify("当前浏览器环境不支持麦克风录音，无法发起语音通话");
       return;
     }
@@ -626,7 +639,8 @@
     // 1. Acquire microphone permission first (never create a ghost session if mic is denied)
     let micStream;
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({
+      if (native) { if(!existing) await native.permission(); }
+      else micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
@@ -913,7 +927,10 @@
 
       // Settle backend hangup and chat history refresh asynchronously in the background
       const callId = session.callId;
-      if (callId) {
+      if (session.nativeOwned) {
+        if(reason!=="native_ended") void native.end(callId).catch(()=>{});
+        void ctx.live?.refreshVisibleChat?.(session.cid);
+      } else if (callId) {
         void sendBackendHangupAndRefresh(callId, reason);
       }
     };
@@ -947,7 +964,7 @@
     };
     session.clockTimer = setInterval(updateClock, 500);
 
-    setupAudioAndVad(session);
+    if (!native) setupAudioAndVad(session);
     startWaveformLoop(session);
 
     // 4. Create or join backend CallSession (never triggers LLM on dial)
@@ -959,7 +976,7 @@
     }
 
     try {
-      const res = await ctx.api(`/conversations/${encodeURIComponent(info.cid)}/calls`, {
+      const res = existing ? {call:{call_id:existing.callId,started_at:existing.startedAt}} : await ctx.api(`/conversations/${encodeURIComponent(info.cid)}/calls`, {
         method: "POST",
         body: { operation_key: crypto.randomUUID(), initiated_by: "user" },
       });
@@ -977,11 +994,32 @@
         if (Number.isFinite(parsedStart)) session.startedAtMs = parsedStart;
       }
       updateClock();
+      if(native) {
+        if(!existing) await native.start({callId:session.callId,cid:info.cid,startedAt:session.startedAtMs});
+        if(session.ended){await native.end(call.call_id);return;}
+        session.nativeOwned=true;
+      }
       setPhase(
         "listening",
         "正在聆听…",
         call?.tts_configured === false ? "伙伴尚未配置语音合成（TTS），将以文字回复" : "",
       );
+      if(native) {
+        let checking=false;
+        session.pollTimer=setInterval(async()=>{
+          if(checking || document.hidden || session.ended)return;
+          checking=true;
+          try {
+            const state=await native.state();
+            if(state.locked || session.ended)return;
+            if(state.callId!==session.callId){endCall("native_ended");return;}
+            session.currentLevel=state.level||0;
+            setPhase(state.phase||"connecting",state.phase==="paused"?"系统音频暂时被占用":undefined);
+            if(state.restore)restoreCall(session);
+          } catch { setPhase("reconnecting"); } finally { checking=false; }
+        },350);
+        return;
+      }
       session.pollTimer = setInterval(() => {
         void pollCallState(session, setPhase, endCall);
       }, 360);

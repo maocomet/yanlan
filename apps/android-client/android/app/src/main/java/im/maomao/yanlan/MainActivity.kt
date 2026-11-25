@@ -18,7 +18,7 @@ class MainActivity: BridgeActivity() {
     override fun onPause(){PushVisibility.foreground=false;background=true;applyCapturePolicy();super.onPause()}
     var shareReceiptId=java.util.UUID.randomUUID().toString()
     override fun onSaveInstanceState(outState:Bundle){outState.putString("yanlan.share.receipt",shareReceiptId);super.onSaveInstanceState(outState)}
-    override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);shareReceiptId=java.util.UUID.randomUUID().toString()}
+    override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);if(intent.action=="return-to-call")CallService.returnRequested=true;shareReceiptId=java.util.UUID.randomUUID().toString()}
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(YanlanNativePlugin::class.java)
         super.onCreate(savedInstanceState)

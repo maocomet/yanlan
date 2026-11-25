@@ -4,3 +4,5 @@ body[data-native-locked="true"] #app,body[data-native-locked="true"] #floatingSp
 
 .native-file-row{padding:14px 0;border-bottom:1px dashed #aaa8a166}.native-file-row small{display:block}.native-file-row button{font-size:13px}body[data-native-locked="true"] dialog{visibility:hidden}
 .native-file-choice{background:#f5f5f2;border:0;border-radius:12px;max-width:88vw;padding:20px}.native-file-choice button{display:block;width:100%;text-align:left}.native-file-choice::backdrop{background:#3a3a3822}
+
+body[data-native-locked="true"] :is(.yanlan-call-screen,.yanlan-call-floating-ball){visibility:hidden}
