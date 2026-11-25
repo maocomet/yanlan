@@ -57,11 +57,22 @@ jobs:
         run: |
           set -euo pipefail
           sudo chmod 666 /dev/kvm
-          sdkmanager 'emulator' 'system-images;android-35;google_apis;x86_64'
-          echo no | avdmanager create avd --name calltest -k 'system-images;android-35;google_apis;x86_64'
-          "$ANDROID_HOME/emulator/emulator" -avd calltest -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/avd.log" 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          adb wait-for-device
+          sudo apt-get update -qq
+          sudo apt-get install -y libpulse0 libxkbcommon-x11-0 libxcb-cursor0
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          df -h "$RUNNER_TEMP"
+          sdkmanager 'emulator' 'system-images;android-35;default;x86_64'
+          echo no | avdmanager create avd --device pixel_2 --name calltest -k 'system-images;android-35;default;x86_64'
+          "$ANDROID_HOME/emulator/emulator" -avd calltest -no-window -no-snapshot -no-boot-anim -noaudio -camera-back none -gpu swiftshader_indirect > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator_pid=$!
+          trap 'tail -80 "$RUNNER_TEMP/avd.log"; adb emu kill || true' EXIT
+          for attempt in {1..90}; do
+            kill -0 "$emulator_pid"
+            if adb devices | grep -q '^emulator-'; then break; fi
+            sleep 2
+          done
+          timeout 60 adb wait-for-device
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
           ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.CallLifecycleTest --no-daemon --max-workers=2
       - name: Validate distinct Debug identity
