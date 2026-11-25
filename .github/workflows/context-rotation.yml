@@ -22,7 +22,7 @@ jobs:
       - name: Auditable production and tooling dependency gate
         run: npm run audit:release
   regression:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
       postgres:
@@ -59,6 +59,8 @@ jobs:
           JS
       - name: Full isolated empty and legacy upgrade verification
         run: DATABASE_URL="$TEST_DATABASE_URL" node dist/scripts/verify-migrations.js
+      - name: Install the matching PostgreSQL client for the restore fixture
+        run: sudo apt-get update -qq && sudo apt-get install -y postgresql-client-16
       - name: Notification upgrade, private fixture restore and disabled-feature rollback
         run: node reports/quota-fcm-integration-20261026/restore-rehearsal.mjs && node reports/android/preview3-20261026/application-role-check.mjs
       - name: Independent quota authorization renewal safety fixtures
