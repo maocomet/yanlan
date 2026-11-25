@@ -50,7 +50,7 @@
     // Tab-scoped, cleared on logout. Keep idempotency keys before any write.
     // If storage is unavailable, refuse the write rather than lose retry identity.
     const pending={version:2,attempts:[...attempts.values()]};
-    if (window.YanlanNative) {void window.YanlanNative.pending(attempts.size?pending:null).catch(report);return;}
+    if (window.YanlanNative) {const saved=window.YanlanNative.pending(attempts.size?pending:null);saved.catch(report);return saved;}
     if(attempts.size)sessionStorage.setItem(pendingKey,JSON.stringify(pending));
     else sessionStorage.removeItem(pendingKey);
   }
@@ -1808,7 +1808,7 @@
   }
   async function send(content) {
     const cid = ui.route().cid;
-    if (window.YanlanNative && !authenticated) {state.drafts[cid] = content;window.YanlanNative.persist(state);ui.notice("草稿已保存在本机，请连接云端后手动发送");return;}
+    if (window.YanlanNative && !authenticated) {state.drafts[cid] = content;window.YanlanNative.saveDraft(cid,content);ui.notice("草稿已保存在本机，请连接云端后手动发送");return;}
     if (!cid || flows.has(cid)) return;
     if (lastTurnUI?.busy.has(cid)) {
       ui.notice("请等待这一轮修改保存完成");
@@ -1846,7 +1846,6 @@
       messageKey: crypto.randomUUID(),
       generationKey: crypto.randomUUID(),
     });
-    saveAttempt();
     await submitAttempt(attempts.get(cid));
   }
   async function submitAttempt(current) {
@@ -1854,7 +1853,6 @@
     if (flows.has(cid)) return;
     if (!Number.isFinite(current.createdAt) || Date.now() - current.createdAt > 23 * 3600000)
       throw new Error("这次发送结果待核对，已超过安全重试窗口；请先查看会话记录，不会自动重发");
-    saveAttempt();
     const c = state.conversations.find(c => c.id === cid);
     const optimisticId = "sending-" + current.messageKey;
     if (c && !current.message && !c.messages.some(m => m.id === optimisticId))
@@ -1883,6 +1881,7 @@
       }
     }
     try {
+      if (!current.message) await saveAttempt();
       if (!current.message)
         current.message = (
           await api("/conversations/" + enc(cid) + "/messages", {
@@ -1896,7 +1895,7 @@
           })
         ).message;
       if (epoch !== sessionEpoch || !authenticated) return;
-      saveAttempt();
+      if (clearComposer && !state.drafts[cid]) window.YanlanNative?.saveDraft?.(cid, "");
       if (c && current.message) {
         const optimisticIndex = c.messages.findIndex((m) => m.id === optimisticId);
         const mapped = mapMessage(current.message);
@@ -1924,6 +1923,7 @@
         }
       }
       if (flow.cancel) {
+        await saveAttempt();
         const cancelled = await api("/conversations/" + enc(cid) + "/messages/" + enc(current.message.id) + "/cancel-send", { method: "POST", body: {} });
         if (epoch !== sessionEpoch || !authenticated) return;
         if (cancelled.generation_id) {
@@ -1946,7 +1946,8 @@
         return;
       }
       current.generationRequested = true;
-      saveAttempt();
+      try { await saveAttempt(); }
+      catch (error) { current.generationRequested = false; throw error; }
       flow.phase = "confirming";
       if (ui.route().cid === cid) pendingStatus("消息已保存，正在等待回复确认…");
       const r = await api("/conversations/" + enc(cid) + "/generations", {
@@ -1997,7 +1998,10 @@
         current.generationRequested = false;
         saveAttempt();
       }
-      if (!current.message && !state.drafts[cid]) state.drafts[cid] = current.content;
+      if (!current.message && !state.drafts[cid]) {
+        state.drafts[cid] = current.content;
+        window.YanlanNative?.saveDraft?.(cid, current.content);
+      }
       if (ui.route().cid === cid) {
         ui.setGeneration(null);
         ui.render();
@@ -2025,7 +2029,7 @@
     try {
       const result = await api(
         "/conversations/" + enc(cid) + "/last-turn/generate",
-        { method: "POST", headers: { "Idempotency-Key": key }, body },
+        { method: "POST", headers: { "Idempotency-Key": key }, body, signal:AbortSignal.timeout(90000) },
       );
       prior?.controller?.abort();
       reservation.id = result.generation.generation_id;
@@ -2301,9 +2305,18 @@
             },
           );
           if (r.status === 401) {
-            await api("/auth/session");
-            throw new Error("登录已失效");
+            try { await api("/auth/session"); }
+            catch (error) {
+              if (error.status === 401 && window.YanlanNative) {
+                authenticated = false;
+                window.YanlanNative.status(false);
+                void nativeReconnect(true).then(() => recoverConnection()).catch(report);
+              }
+              throw error;
+            }
+            throw Object.assign(new Error("回复流认证失败，请重新连接"), {status:401});
           }
+          if ([403,404].includes(r.status)) throw Object.assign(new Error("当前会话无法读取该回复"), {status:r.status});
           if (!r.ok) { diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, status: r.status, seq: f.lastSeq });throw new Error("回复流暂时不可用"); }
           lastReceived = Date.now();
           const reader = r.body.getReader(),
@@ -2341,6 +2354,13 @@
             }
           }
         } catch (e) {
+          if ([401,403,404].includes(e.status)) {
+            if (flows.get(f.cid) === f) {
+              flows.delete(f.cid);
+              if (ui.route().cid === f.cid) ui.setGeneration(null);
+            }
+            throw e;
+          }
           if (e.name === "AbortError" && !f.polling) return;
           diag?.event("sse.interrupted", { category: "sse", severity: "error", generationId: f.id, seq: f.lastSeq, phase: "unknown" });
         } finally {
@@ -2783,7 +2803,10 @@
     if (existing && existing.id !== id) return false;
     const flow = existing || { cid, id, phase: "running", lastSeq: 0 };
     flows.set(cid, flow);
-    if (current.signature && state.drafts[cid] === current.content) state.drafts[cid] = "";
+    if (current.signature && state.drafts[cid] === current.content) {
+      state.drafts[cid] = "";
+      window.YanlanNative?.saveDraft?.(cid, "");
+    }
     attempts.delete(cid);
     saveAttempt();
     if (ui.route().cid === cid) ui.setGeneration(flow);

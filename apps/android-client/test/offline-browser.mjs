@@ -10,7 +10,9 @@ try{
   window.androidBridge={};window.__requests=[];window.__records={'ui.snapshot':JSON.stringify({version:1,last:'fiction-c',partners:[{id:'fiction-p',name:'虚构伙伴',emoji:'☾',model:'离线测试模型',about:'',tools:{},servers:{}}],conversations:[{id:'fiction-c',partner:'fiction-p',title:'虚构离线会话',messages:[],archived:false}],providers:[],servers:[],avatars:[],memories:[],people:[],drafts:{'fiction-c':'虚构未发送草稿'},profile:{name:'虚构猫猫'},reduced:true})};
   const methods=['unlock','read','write','request','commitSync','storageInfo','localFiles','pendingOperations','cancel','stream'];
   window.__records['chat:fiction-c']=JSON.stringify([{id:'fiction-m',role:'assistant',text:'虚构已缓存回复',thought:'公开摘要示例'}]);
-  window.Capacitor={PluginHeaders:[{name:'YanlanNative',methods:[...methods.map(name=>({name,rtype:'promise'})),{name:'addListener',rtype:'callback'},{name:'removeListener',rtype:'promise'}]}],nativeCallback:(_p,m,o,callback)=>{window.__listeners??={};if(m==='addListener')window.__listeners[o.eventName]=callback;return 'listener';},nativePromise:async(_plugin,m,o)=>{if(m==='localFiles')return {files:[]};if(m==='storageInfo')return {databaseBytes:123,cacheBytes:45,pendingFileBytes:6};if(m==='pendingOperations')return {operations:[]};if(m==='read')return {value:window.__records[o.key]};if(m==='write'){if(window.__failWrite){window.__failWrite=false;throw Error('synthetic storage failure');}window.__records[o.key]=o.value;return {}};if(m==='stream'){window.__streamId=o.id;if(window.__rejectStream)throw Error('HTTP_403');return await new Promise(resolve=>{window.__acceptStream=resolve;});};if(m==='request'){window.__requests.push(o);if(window.__onlineRoutes){let data;if(o.path.includes('/auth/session'))data={};else if(o.path.includes('/sync/'))data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};else if(o.path.endsWith('/last-turn'))data={supported:false};else if(o.path.endsWith('/generation-state'))data={active_generation:null};if(data)return {status:200,headers:{},body:JSON.stringify(data)};}throw new Error('offline synthetic network');}return {};}};
+  window.Capacitor={PluginHeaders:[{name:'YanlanNative',methods:[...methods.map(name=>({name,rtype:'promise'})),{name:'addListener',rtype:'callback'},{name:'removeListener',rtype:'promise'}]}],nativeCallback:(_p,m,o,callback)=>{window.__listeners??={};if(m==='addListener')window.__listeners[o.eventName]=callback;return 'listener';},nativePromise:async(_plugin,m,o)=>{if(m==='localFiles')return {files:[]};if(m==='storageInfo')return {databaseBytes:123,cacheBytes:45,pendingFileBytes:6};if(m==='pendingOperations')return {operations:[]};if(m==='read')return {value:window.__records[o.key]};if(m==='write'){if(window.__holdDraft && o.key.startsWith('draft:')){window.__draftStarted=true;await window.__holdDraft;}
+  if(window.__holdSnapshot && o.key==='ui.snapshot')await window.__holdSnapshot;
+  if(window.__failWrite){window.__failWrite=false;throw Error('synthetic storage failure');}window.__records[o.key]=o.value;return {}};if(m==='stream'){window.__streamId=o.id;if(window.__rejectStream)throw Object.assign(Error('expired'),{code:'HTTP_401'});return await new Promise(resolve=>{window.__acceptStream=resolve;});};if(m==='request'){window.__requests.push(o);if(window.__onlineRoutes){let data;if(o.path.includes('/auth/session'))data={};else if(o.path.includes('/sync/'))data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};else if(o.path.endsWith('/last-turn'))data={supported:false};else if(o.path.endsWith('/generation-state'))data={active_generation:null};if(data)return {status:200,headers:{},body:JSON.stringify(data)};}throw new Error('offline synthetic network');}return {};}};
  });
  await page.goto(origin);try{await page.waitForSelector('.chat-layout',{timeout:8000});}catch(e){console.log('UI',await page.locator('body').innerText(),'ERRORS',errors);throw e;}await page.waitForTimeout(500);
  assert.ok((await page.locator('#app').innerText()).includes('虚构已缓存回复'));await page.locator('[data-action="home"]').click();await page.locator('.home').waitFor();assert.ok((await page.locator('#app').innerText()).includes('虚构猫猫'));assert.equal(remote,0);assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.drafts['fiction-c']==='虚构未发送草稿'));
@@ -23,10 +25,22 @@ try{
   window.YanlanNative.status(true);window.__failWrite=true;
   let failed=false;try{await window.YanlanNative.pending({test:'first'});}catch{failed=true;}if(!failed)throw Error('failed storage must be reported');
   await window.YanlanNative.pending({test:'second'});if(JSON.parse(window.__records['send.pending']).test!=='second')throw Error('write queue stayed poisoned');
-  window.__rejectStream=true;let rejected=false;try{await fetch('/api/v1/generations/fiction-stream/stream');}catch{rejected=true;}if(!rejected)throw Error('HTTP rejection was fabricated as SSE 200');
+  let releaseDraft,releaseSnapshot;
+  window.__holdDraft=new Promise(r=>releaseDraft=r);
+  window.__holdSnapshot=new Promise(r=>releaseSnapshot=r);
+  window.YanlanNative.persist(window.YanlanDiaryLive.state);
+  window.YanlanNative.saveDraft('fiction-c','一');
+  window.YanlanNative.saveDraft('fiction-c','二');
+  window.YanlanNative.saveDraft('fiction-c','三');
+  await window.YanlanNative.pending({test:'independent'});
+  await fetch('/api/v1/conversations/fiction-c/messages',{method:'POST',body:'{}'}).catch(()=>{});
+  if(!window.__requests.some(r=>r.path.endsWith('/messages') && r.method==='POST'))throw Error('chat POST waited on draft or snapshot');
+  releaseDraft();releaseSnapshot();window.__holdDraft=null;window.__holdSnapshot=null;
+  window.__rejectStream=true;const denied=await fetch('/api/v1/generations/fiction-stream/stream');if(denied.status!==401)throw Error('native handshake lost HTTP authentication status');
   window.__rejectStream=false;window.__streamReturned=false;
   window.__pendingStream=fetch('/api/v1/generations/fiction-stream/stream').then(r=>{window.__streamReturned=true;return r;});
  });
+ await page.waitForFunction(()=>window.__records['draft:fiction-c']==='三');
  await page.waitForFunction(()=>typeof window.__acceptStream==='function');
  assert.equal(await page.evaluate(()=>window.__streamReturned),false,'SSE response waits for real native HTTP handshake');
  await page.evaluate(async()=>{

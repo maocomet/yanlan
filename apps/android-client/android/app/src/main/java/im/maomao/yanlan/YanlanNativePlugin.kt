@@ -52,8 +52,8 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("blocked",a.captureBlocked()))
     }
     @PluginMethod fun captureSensitive(call:PluginCall){(activity as MainActivity).setSensitive(call.getBoolean("sensitive")?:false);call.resolve()}
-    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else vault.get(k)))}
-    @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events"));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
+    @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else if(k=="ui.snapshot")vault.snapshotWithDrafts() else vault.get(k)))}
+    @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("draft:[A-Za-z0-9_-]{1,100}").matches(k));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
         vault.commitSnapshot(call.getString("snapshot")?:error("snapshot"),call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");call.resolve()
     }
@@ -79,9 +79,15 @@ class YanlanNativePlugin: Plugin() {
             require(r.header("Content-Type")?.startsWith("text/event-stream")==true)
             call.resolve()
             val source=r.body?.source()?:error("body")
+            val frame=StringBuilder()
             while(!source.exhausted()){
                 val line=source.readUtf8LineStrict(1024*1024)
-                notifyListeners("stream",JSObject().put("id",id).put("text",line+"\n"))
+                frame.append(line).append('\n')
+                // Dispatch a completed event immediately, including ping. Bound partial multiline frames.
+                if(line.isEmpty() || frame.length>=1024*1024){
+                    notifyListeners("stream",JSObject().put("id",id).put("text",frame.toString()))
+                    frame.setLength(0)
+                }
             }
             notifyListeners("stream",JSObject().put("id",id).put("done",true))
         }}catch(_:Exception){notifyListeners("stream",JSObject().put("id",id).put("error",true));call.reject("回复流中断","STREAM_INTERRUPTED")}
@@ -201,7 +207,7 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun clearCache(call: PluginCall)=task(call){vault.requireUnlocked();File(context.cacheDir,"media").deleteRecursively();call.resolve()}
     @PluginMethod fun exportData(call: PluginCall){externalUI=true;startActivityForResult(call,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"yanlan-local-export.json"),"exportResult")}
     @ActivityCallback private fun exportResult(call: PluginCall?,result: ActivityResult){externalUI=false;if(call==null)return;val uri=result.data?.data;if(result.resultCode!=Activity.RESULT_OK||uri==null){call.reject("导出已取消");return};task(call){
-        val data=JSONObject().put("format",1).put("snapshot",vault.get("ui.snapshot")).put("pending",vault.get("send.pending")).put("operations",vault.journal("operations")).put("memory_versions",vault.journal("memory_versions"))
+        val data=JSONObject().put("format",1).put("snapshot",vault.snapshotWithDrafts()).put("pending",vault.get("send.pending")).put("operations",vault.journal("operations")).put("memory_versions",vault.journal("memory_versions"))
         context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(data.toString().toByteArray())};call.resolve()
     }}
     @PluginMethod fun diagnosticContext(call: PluginCall){call.resolve(JSObject().put("origin",NetworkPolicy.ORIGIN))}

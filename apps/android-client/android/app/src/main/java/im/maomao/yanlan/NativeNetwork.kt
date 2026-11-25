@@ -22,6 +22,9 @@ class NativeNetwork(private val vault: LocalVault) {
     }
     val client=OkHttpClient.Builder().cookieJar(jar).followRedirects(false).followSslRedirects(false)
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS).callTimeout(40,TimeUnit.SECONDS).build()
+    private val generationClient=client.newBuilder()
+        .readTimeout(90,TimeUnit.SECONDS).callTimeout(90,TimeUnit.SECONDS).build()
+    private val generationPath=Regex("/api/v1/conversations/[A-Za-z0-9_-]+/(generations|last-turn/generate)")
     fun request(id: String,path: String,method: String,headers: JSONObject,body: String?): JSONObject {
         vault.requireUnlocked();require(method in NetworkPolicy.methods)
         val p=NetworkPolicy.path(path)
@@ -32,7 +35,8 @@ class NativeNetwork(private val vault: LocalVault) {
         val operationKey=if(method !in setOf("GET","HEAD") && Regex("/api/v1/(conversations|generations)/").containsMatchIn(p)) headers.keys().asSequence().firstOrNull{it.lowercase()=="idempotency-key"}?.let{headers.getString(it)} else null
         val operation=JSONObject().put("path",p).put("method",method).put("body",body).put("key",operationKey).put("status","outcome_unknown")
         if(operationKey!=null)vault.operation(operationKey,operation.toString())
-        val call=client.newCall(builder.build()); calls[id]=call;cancellations.track(id){call.cancel()}
+        val requestClient=if(method=="POST" && generationPath.matches(p))generationClient else client
+        val call=requestClient.newCall(builder.build()); calls[id]=call;cancellations.track(id){call.cancel()}
         try {
             call.execute().use { r ->
                 require(r.code !in 300..399) { "REDIRECT_REJECTED" }

@@ -2052,7 +2052,8 @@
     if (e.target.matches(".composer textarea")) {
       fitComposer(e.target);
       state.drafts[conv().id] = e.target.value;
-      persist();
+      if (window.YanlanNative?.saveDraft) window.YanlanNative.saveDraft(conv().id, e.target.value);
+      else persist();
       window.YanlanCall?.syncComposerButton?.();
     } else if (
       e.target.type !== "checkbox" &&

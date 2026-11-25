@@ -74,6 +74,18 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
         requireUnlocked()
         return readableDatabase.rawQuery("SELECT value FROM records WHERE id=?", arrayOf(id(k))).use { if(it.moveToFirst())String(decrypt(k,it.getBlob(0)))else null }
     }
+    // Overlay per-chat edits on the legacy compact snapshot, including an explicitly cleared draft.
+    @Synchronized fun snapshotWithDrafts(): String? {
+        val snapshot = get("ui.snapshot") ?: return null
+        val data = org.json.JSONObject(snapshot)
+        val drafts = data.optJSONObject("drafts") ?: org.json.JSONObject()
+        val chats = data.optJSONArray("conversations") ?: org.json.JSONArray()
+        for (i in 0 until chats.length()) {
+            val cid = chats.getJSONObject(i).getString("id")
+            get("draft:$cid")?.let { drafts.put(cid, it) }
+        }
+        return data.put("drafts", drafts).toString()
+    }
     @Synchronized fun commitSnapshot(json: String, cursor: String) {
         val db=writableDatabase;db.beginTransaction()
         try{snapshot(json);put("sync.cursor",cursor);db.setTransactionSuccessful()}finally{db.endTransaction()}
@@ -87,7 +99,13 @@ class LocalVault(private val context: Context) : SQLiteOpenHelper(context, "yanl
             for(i in 0 until conversations.length()){
                 val c=conversations.getJSONObject(i);val id=c.getString("id")
                 val messages=c.optJSONArray("messages")
-                if(messages!=null && (messages.length()>0 || get("chat:$id")==null))put("chat:$id",messages.toString())
+                if (messages != null) {
+                    val existing = get("chat:$id")
+                    if (messages.length() > 0 || existing == null) {
+                        val content = messages.toString()
+                        if (existing != content) put("chat:$id",content)
+                    }
+                }
                 c.put("messages",org.json.JSONArray())
             }
             put("ui.snapshot",data.toString())

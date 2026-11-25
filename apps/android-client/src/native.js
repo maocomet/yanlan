@@ -24,6 +24,23 @@ if (window.Capacitor?.isNativePlatform()) {
  }
  async function get(key){const r=await plugin.read({key});return r.value?JSON.parse(r.value):null;}
  function put(key,value){writes=writes.catch(()=>undefined).then(()=>plugin.write({key,value:JSON.stringify(value)}));return writes;}
+ // Persist the first edit immediately; collapse edits arriving during a write to the latest value.
+ const drafts = new Map();
+ let pendingWrites = Promise.resolve();
+ async function saveDraft(cid, value){
+  if(!ready)return;
+  const queued=drafts.get(cid);
+  if(queued){queued.value=value;return;}
+  const draft={value};drafts.set(cid,draft);
+  try{
+   let saved;
+   do {
+    saved=draft.value;
+    await plugin.write({key:'draft:'+cid,value:saved});
+   } while(draft.value!==saved);
+  }catch{message('草稿未能保存，请保持应用打开并解锁后重试');}
+  finally{drafts.delete(cid);}
+ }
  function failOffline(){throw new Error('当前为离线资料；请先连接并验证设备会话，不会自动重发消息');}
  window.fetch=async(input,options={})=>{
   const raw=typeof input==='string'?input:input.url;
@@ -31,7 +48,9 @@ if (window.Capacitor?.isNativePlatform()) {
   const path=apiPath(raw),method=(options.method||'GET').toUpperCase();
   if(options.signal?.aborted)throw options.signal.reason;
   if(!online && method==='GET' && cacheable(path)){const r=await plugin.cached({path});if(!r.found)throw new Error('这项资料尚未保存在本机，请联网后读取');return new Response(r.body,{status:200});}
-  if(method!=='GET'&&method!=='HEAD'){if(!online&&!path.startsWith('/api/v1/auth/'))failOffline();await writes;}
+  if(method!=='GET'&&method!=='HEAD'){if(!online&&!path.startsWith('/api/v1/auth/'))failOffline();
+    // Chat sends persist their own retry identity before entering fetch.
+    if(!/^\/api\/v1\/conversations\/[A-Za-z0-9_-]+\/(messages|generations|last-turn\/generate)$/.test(path))await writes;}
   if(options.signal?.aborted)throw options.signal.reason;
   const headers=Object.fromEntries(new Headers(options.headers||{}));
   const id=crypto.randomUUID();let aborted=false;
@@ -51,7 +70,12 @@ if (window.Capacitor?.isNativePlatform()) {
      if(aborted)throw new DOMException('请求已取消','AbortError');
      await plugin.stream({id,path,headers}); // Native resolves only after an accepted SSE HTTP response.
      return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream'}});
-    } catch(e){if(!closed){closed=true;controller.close();}cleanup();throw e;}
+    } catch(e){
+     if(!closed){closed=true;controller.close();}cleanup();
+     const http=/^HTTP_([45]\d\d)$/.exec(e.code||'');
+     if(http)return new Response(null,{status:Number(http[1])});
+     throw e;
+    }
    }
    let r;
    if(options.body instanceof FormData){
@@ -82,7 +106,13 @@ if (window.Capacitor?.isNativePlatform()) {
   async restore(){try{await plugin.unlock();ready=true;window.YanlanStatus?.dismiss();delete document.body.dataset.nativeLocked;try{window.YanlanNative.serviceOrigin=(await plugin.diagnosticContext()).origin;}catch{/* Older test bridges cannot attest the endpoint. */}await window.YanlanDiagnostics?.useStorage({load:async()=> (await plugin.read({key:'diagnostics.events'})).value,save:value=>plugin.write({key:'diagnostics.events',value})});const data=await get('ui.snapshot');if(data?.last){const c=data.conversations?.find(c=>c.id===data.last);if(c)c.messages=(await get('chat:'+data.last))||c.messages||[];}const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:resumeUnlock});return null;}},
   status(value){if(!ready){online=false;message('请先设置系统锁屏并解锁本地资料',{label:'解锁',run:resumeUnlock});return;}online=value;synced=false;if(value)void plugin.consumeSharedFiles().then(({files=[]})=>{const fresh=files.filter(f=>!seenShared.has(f.nativeFileId));fresh.forEach(f=>seenShared.add(f.nativeFileId));if(fresh.length)message('已接收 '+fresh.length+' 个文件 · 尚未上传',{label:'本机文件',run:showFiles});}).catch(()=>undefined);window.YanlanStatus?.set(value?'checking':'offline');},
   persist(state){if(!ready)return;void put('ui.snapshot',state).catch(()=>message('本地保存失败，请勿关闭应用'));},
-  pending(value){if(!ready)throw new Error('请先解锁本地存储');return put('send.pending',value);},
+  saveDraft,
+  pending(value){
+   if(!ready)throw new Error('请先解锁本地存储');
+   const record=JSON.stringify(value);
+   pendingWrites=pendingWrites.catch(()=>undefined).then(()=>plugin.write({key:'send.pending',value:record}));
+   return pendingWrites;
+  },
   async file(){return new Promise((resolve,reject)=>{
    const d=document.createElement('dialog');d.className='native-file-choice';const title=document.createElement('p');title.textContent='添加附件';d.append(title);
    for(const [label,method]of [['选择文件','pickFile'],['选择图片','pickImage'],['拍照','capturePhoto']])button(d,label,async()=>{try{const file=await plugin[method]();resolve(file);}catch(e){reject(e);}finally{d.close();d.remove();}});
@@ -111,5 +141,4 @@ if (window.Capacitor?.isNativePlatform()) {
  window.addEventListener('pagehide',()=>{if(ready&&window.YanlanDiaryLive)void put('ui.snapshot',window.YanlanDiaryLive.state);});
  document.addEventListener('focusin',e=>{if(e.target.matches?.('input[type=password]'))void plugin.captureSensitive({sensitive:true}).catch(()=>undefined);});
  document.addEventListener('focusout',()=>queueMicrotask(()=>void plugin.captureSensitive({sensitive:!!document.activeElement?.matches?.('input[type=password]')}).catch(()=>undefined)));
- document.addEventListener('input',()=>{if(ready&&window.YanlanDiaryLive)window.YanlanNative.persist(window.YanlanDiaryLive.state);});
 }
