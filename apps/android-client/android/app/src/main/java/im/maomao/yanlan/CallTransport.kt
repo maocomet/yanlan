@@ -12,8 +12,10 @@ import java.util.concurrent.TimeUnit
 internal data class ParsedSseEvent(
     val id: String?,
     val event: String,
-    val data: JSONObject,
-)
+    val rawData: String,
+) {
+    fun json(): JSONObject? = runCatching { JSONObject(rawData) }.getOrNull()
+}
 
 /** Stateful incremental SSE frame parser (pure Kotlin for JVM unit tests). */
 internal class SseFrameParser {
@@ -41,10 +43,7 @@ internal class SseFrameParser {
                 }
             }
             if (dataLines.isNotEmpty() && evType != "ping") {
-                val parsed = runCatching { JSONObject(dataLines.joinToString("\n")) }.getOrNull()
-                if (parsed != null) {
-                    out.add(ParsedSseEvent(evId, evType, parsed))
-                }
+                out.add(ParsedSseEvent(evId, evType, dataLines.joinToString("\n")))
             }
         }
         return out

@@ -17,7 +17,15 @@ class CallTransportSseTest {
         assertEquals(1, second.size)
         assertEquals("2", second[0].id)
         assertEquals("segment.audio_started", second[0].event)
-        assertEquals("t1", second[0].data.getString("turn_id"))
-        assertEquals("abc", second[0].data.getJSONObject("segment").getString("segment_id"))
+        assertEquals("{\"turn_id\":\"t1\",\"segment\":{\"segment_id\":\"abc\"}}", second[0].rawData)
+    }
+
+    @Test
+    fun joinsMultilineDataFieldsCleanly() {
+        val parser = SseFrameParser()
+        val parsed = parser.feed("event: turn.updated\ndata: {\"a\":1,\ndata: \"b\":2}\n\n")
+        assertEquals(1, parsed.size)
+        assertEquals("turn.updated", parsed[0].event)
+        assertEquals("{\"a\":1,\n\"b\":2}", parsed[0].rawData)
     }
 }

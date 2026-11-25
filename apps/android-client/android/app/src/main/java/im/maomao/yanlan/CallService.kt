@@ -332,7 +332,7 @@ class CallService : Service() {
                 if (ending) return@openEvents
                 sseBackoffMs = 500L
                 if (!ev.id.isNullOrBlank()) lastEventId = ev.id
-                handleSseEvent(ev.event, ev.data)
+                ev.json()?.let { handleSseEvent(ev.event, it) }
             },
             onNonSseFallback = {
                 sseCall = null
