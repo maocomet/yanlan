@@ -294,6 +294,17 @@ describe('Voice Call V1 (P1-P3) isolated DB integration', () => {
 
       // 3. Submit Call Turn 1 (Ephemeral WAV audio)
       const wav1 = makeValidWavBuffer(0.6);
+      const beforeCandidate = await db.execute(sql`SELECT last_user_speech_at FROM call_session_v1 WHERE id=${callId}`);
+      const quietKey = ulid();
+      const quiet = buildMultipartWavPayload(Buffer.from(wav1).fill(0,44), {candidate_id:quietKey, vad_ms:'1000', interrupt:JSON.stringify({turn_id:''})});
+      const quietResult = await app.inject({method:'POST',url:`/api/v1/calls/${callId}/turns`,
+        headers:{cookie,'idempotency-key':quietKey,'content-type':quiet.contentType},payload:quiet.body});
+      expect(quietResult.json()).toMatchObject({ignored:true,reason:'no_speech',turn:null});
+      expect((await db.execute(sql`SELECT last_user_speech_at FROM call_session_v1 WHERE id=${callId}`)).rows).toEqual(beforeCandidate.rows);
+      expect(capturedRequests.length).toBe(genCountBeforeDial);
+      const quietReplay=await app.inject({method:'POST',url:`/api/v1/calls/${callId}/turns`,headers:{cookie,'idempotency-key':quietKey,'content-type':quiet.contentType},payload:quiet.body});
+      expect(quietReplay.json()).toMatchObject({outcome:'ignored',reason:'no_speech',candidate_id:quietKey});
+      expect(transcribeCalls).toBe(0);
       const mp1 = buildMultipartWavPayload(wav1, { vad_ms: '420' });
       const turn1Key = ulid();
       const turn1Res = await app.inject({
@@ -310,6 +321,11 @@ describe('Voice Call V1 (P1-P3) isolated DB integration', () => {
       const turn1 = turn1Res.json().turn;
       expect(turn1.transcript_text).toBe('喂，小岚你能听到吗？');
       expect(turn1.generation_id).toBeTruthy();
+      const staleKey=ulid();
+      const late=buildMultipartWavPayload(wav1,{candidate_id:staleKey,interrupt:JSON.stringify({turn_id:''})});
+      const stale=await app.inject({method:'POST',url:`/api/v1/calls/${callId}/turns`,headers:{cookie,'idempotency-key':staleKey,'content-type':late.contentType},payload:late.body});
+      expect(stale.json()).toMatchObject({outcome:'ignored',reason:'stale_candidate',turn:null});
+      expect(transcribeCalls).toBe(1);
 
       // Verify idempotency: repeating same key does not re-transcribe
       const callsBeforeReplay = transcribeCalls;

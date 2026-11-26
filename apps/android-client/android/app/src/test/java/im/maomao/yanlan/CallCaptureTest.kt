@@ -59,6 +59,7 @@ class CallCaptureTest {
         assertEquals(1, starts)
         assertEquals(0, cancels)
         val res = outputs.single()
+        assertEquals(128, res.speechMs) // excludes pre-roll, trailing silence and PCM padding
         assertEquals("RIFF", String(res.wav, 0, 4))
         val pcmBytes = ByteBuffer.wrap(res.wav).order(ByteOrder.LITTLE_ENDIAN).getInt(40)
         // Must be padded to >= 15360 bytes (0.48s) so ffprobe/WAV >= 0.35s always accepts short "嗯/好"

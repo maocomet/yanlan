@@ -224,6 +224,30 @@ export function validatePcmWavBuffer(bytes: Buffer): { mime: 'audio/wav'; second
   return { mime: 'audio/wav', seconds };
 }
 
+/** Check actual signed PCM energy in 20 ms windows, independent of client VAD and silence padding. */
+function hasPcmActivity(bytes:Buffer) {
+  let byteRate=0;
+  for(let offset=12;offset+8<=bytes.length;) {
+    const length=bytes.readUInt32LE(offset+4), start=offset+8;
+    const tag=bytes.toString('ascii',offset,offset+4);
+    if(tag==='fmt ')byteRate=bytes.readUInt32LE(start+8);
+    if(tag==='data' && byteRate>0) {
+      const samples=Math.max(1,Math.round(byteRate/100));
+      let active=0, energy=0, n=0;
+      for(let i=start;i+1<start+length;i+=2) {
+        energy+=bytes.readInt16LE(i)**2;
+        if(++n===samples) {
+          if(energy>n*64 && ++active>=3)return true;
+          energy=0;n=0;
+        }
+      }
+      return false;
+    }
+    offset=start+length+(length&1);
+  }
+  return true;
+}
+
 export type SegmentStreamEvent = { chunk?: Buffer; done?: boolean; error?: string };
 
 export class LiveSegmentStream {
@@ -338,10 +362,42 @@ interface CallEventChannel {
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
+function candidateMetrics(raw:unknown):Record<string,unknown> {
+  if(!raw || typeof raw!=="object")return {};
+  const input=raw as Record<string,unknown>,out:Record<string,unknown>={};
+  if(input.platform==="pwa" || input.platform==="android")out.platform=input.platform;
+  if(input.engine==="silero" || input.engine==="adaptive_rms")out.engine=input.engine;
+  for(const [key,max] of Object.entries({rms:1,noise:1,probability:1,frames:10000,duration_ms:60000})){
+    const value=input[key];
+    if(typeof value==="number" && Number.isFinite(value) && value>=0 && value<=max)out[key]=value;
+  }
+  return out;
+}
+
+interface CallCandidateInput {
+  candidateId?: string;
+  candidateStats?: unknown;
+      audioBytes: Buffer;
+      mimeType?: string;
+      idempotencyKey: string;
+      vadMs?: number;
+      vadTailMs?: number;
+      interrupt?: {
+        turn_id?: string;
+        played_segment_index?: number;
+        played_char_offset?: number;
+        heard_text?: string;
+      };
+}
+
 export class CallService {
+  private readonly candidateRequests = new Map<string,{hash:string,pending:ReturnType<CallService["confirmTurn"]>}>();
+  private readonly candidateScopes = new Map<string,{newest:number,active:number}>();
+  private candidateSequence=0;
   readonly idleTimeoutMs: number;
   private timer?: ReturnType<typeof setInterval>;
   private sweeping = false;
+  private receiptSweepAt=0;
   private readonly activeTtsControllers = new Map<string, Set<AbortController>>();
   private readonly runningTtsLoops = new Set<string>();
   private readonly hangupFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -571,6 +627,10 @@ export class CallService {
     let endedCount = 0;
     try {
       const cutoff = new Date(now.getTime() - this.idleTimeoutMs);
+      if(now.getTime()>=this.receiptSweepAt){
+        this.receiptSweepAt=now.getTime()+3600000;
+        await this.db.execute(sql`DELETE FROM idempotency_record WHERE resource_type='call_candidate' AND expires_at<=now()`);
+      }
       const staleTurnCutoff = new Date(now.getTime() - STALE_ACTIVE_TURN_MS);
       const candidates = (
         await this.db.execute<CallSessionRow>(
@@ -940,8 +1000,7 @@ export class CallService {
   }
 
   /**
-   * Updates `last_user_speech_at` when confirmed user speech starts so the 10-minute idle timer
-   * does not race with a user currently speaking a long utterance.
+   * Legacy onset notification. Only accepted transcripts and explicit actions extend the call.
    */
   async recordSpeechActivity(
     userId: string,
@@ -951,10 +1010,7 @@ export class CallService {
     await this.checkSingleCallIdleTimeout(callId);
     const updated = (
       await this.db.execute<CallSessionRow>(
-        sql`UPDATE call_session_v1
-            SET last_user_speech_at = now(), updated_at = now()
-            WHERE id = ${callId} AND owner_user_id = ${userId} AND status = 'active'
-            RETURNING *`,
+        sql`SELECT * FROM call_session_v1 WHERE id = ${callId} AND owner_user_id = ${userId} AND status='active' `,
       )
     ).rows[0];
     if (!updated) {
@@ -1007,6 +1063,13 @@ export class CallService {
         return { call, turn: lastTurn ?? null, generationToSettle: null as string | null };
       }
 
+      return this.interruptLocked(tx,call,input);
+    });
+    return this.finishInterrupt(callId,result);
+  }
+
+  private async interruptLocked(tx:DbClient,call:CallSessionRow,input:{turn_id?:string;played_segment_index?:number;played_char_offset?:number;heard_text?:string}) {
+      const callId=call.id;
       const targetTurnId = input.turn_id ?? call.active_turn_id;
       const turn = targetTurnId
         ? (
@@ -1034,8 +1097,7 @@ export class CallService {
         return { call: updatedCall, turn: null, generationToSettle: null as string | null };
       }
 
-      this.clearHangupFallbackTimer(turn.id);
-      this.cancelTurnTts(turn.id);
+
 
       const segments = Array.isArray(turn.tts_segments) ? [...turn.tts_segments] : [];
       const progress = computeHeardUnheard(turn.speakable_text, segments, {
@@ -1089,7 +1151,14 @@ export class CallService {
         turn: updatedTurn,
         generationToSettle: updatedTurn.generation_id,
       };
-    });
+
+  }
+
+  private async finishInterrupt(callId:string,result:{call:CallSessionRow;turn:CallTurnRow|null;generationToSettle:string|null}) {
+    if(result.turn?.interrupted){
+      this.clearHangupFallbackTimer(result.turn.id);
+      this.cancelTurnTts(result.turn.id);
+    }
 
     if (result.generationToSettle) {
       await this.settleInterruptedGeneration(result.generationToSettle, result.turn?.id);
@@ -1301,25 +1370,10 @@ export class CallService {
       }
 
       try {
-        const res = await processVoice(audioBytes, detectedMime, 'voice', transport);
+        const res = await processVoice(audioBytes, detectedMime, 'voice', transport,true);
         return { ...res, audioValidateMs };
       } catch (err) {
         const reason = err instanceof VoiceInputError ? err.reason : 'voice_processing_failed';
-        // Secondary tone/analysis failure degrades gracefully to pure STT if STT is configured,
-        // unless Ears explicitly rejected speaker identity.
-        if (
-          transport.stt &&
-          reason !== 'voice_identity_or_analysis_rejected' &&
-          reason !== 'voice_access_denied' &&
-          reason !== 'stt_empty_result'
-        ) {
-          try {
-            const res = await processVoice(audioBytes, detectedMime, 'stt', transport);
-            return { ...res, audioValidateMs };
-          } catch {
-            // Fall through to standard error reporting below
-          }
-        }
         throw new AppError('provider_error', {
           message: reason,
           userMessage:
@@ -1330,7 +1384,7 @@ export class CallService {
                 : reason.includes('reject') || reason === 'voice_access_denied'
                   ? '语音验证未通过'
                   : '语音转写暂不可用，可继续说话重试或挂断',
-          technicalDetails: { stage: 'call_voice_input', reason },
+          technicalDetails: { stage: 'call_voice_input', reason, quality:err instanceof VoiceInputError ? err.quality : undefined },
         });
       }
     } finally {
@@ -1350,26 +1404,58 @@ export class CallService {
   async submitTurn(
     userId: string,
     callId: string,
-    input: {
-      audioBytes: Buffer;
-      mimeType?: string;
-      idempotencyKey: string;
-      vadMs?: number;
-      vadTailMs?: number;
-      interrupt?: {
-        turn_id?: string;
-        played_segment_index?: number;
-        played_char_offset?: number;
-        heard_text?: string;
-      };
-    },
+    input: CallCandidateInput
+  ) {
+    await this.authorize(userId);
+    if(input.candidateId !== undefined && (input.candidateId!==input.idempotencyKey || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.candidateId)))
+      throw new AppError('validation_error',{message:'invalid candidate identifier'});
+    const key = JSON.stringify([userId,callId,input.idempotencyKey]);
+    const hash=input.candidateId ? createHash('sha256').update(input.audioBytes).update(JSON.stringify(input.interrupt??{})).digest('hex') : '';
+    const duplicate=this.candidateRequests.get(key);
+    if(duplicate){
+      if(hash!==duplicate.hash)throw new AppError('validation_error',{message:'candidate payload changed'});
+      return duplicate.pending;
+    }
+    const scope=JSON.stringify([userId,callId]);
+    const group=this.candidateScopes.get(scope)??{newest:0,active:0};
+    group.active++;
+    this.candidateScopes.set(scope,group);
+    const order=++this.candidateSequence;
+    const receipt:{id?:string,quality?:unknown}={};
+    const pending=this.confirmTurn(userId,callId,input,hash,()=>{
+      group.newest=Math.max(group.newest,order);
+    },()=>group.newest===order,receipt);
+    this.candidateRequests.set(key,{hash,pending});
+    const started=performance.now();
+    try {
+      const result=await pending;
+      if(receipt.id){
+        const metadata={...candidateMetrics(input.candidateStats),asr_quality:receipt.quality,reason:result.reason??'accepted',voiced_ms:input.vadMs,
+          tail_ms:input.vadTailMs,elapsed_ms:Math.round(performance.now()-started)};
+        await this.db.execute(sql`UPDATE idempotency_record SET response_status=200,response_snapshot=${JSON.stringify(metadata)}::jsonb
+          WHERE id=${receipt.id} AND response_status=202`);
+      }
+      return result;
+    } catch(error) {
+      if(receipt.id) {
+        const reason=error instanceof AppError ? error.code : 'internal_error';
+        await this.db.execute(sql`UPDATE idempotency_record SET response_status=502,response_snapshot=${JSON.stringify({reason, ...candidateMetrics(input.candidateStats),elapsed_ms:Math.round(performance.now()-started)})}::jsonb
+          WHERE id=${receipt.id} AND response_status=202`);
+      }
+      throw error;
+    } finally {
+      if(--group.active===0)this.candidateScopes.delete(scope);
+      this.candidateRequests.delete(key);
+    }
+  }
+
+  private async confirmTurn(userId:string,callId:string,input:CallCandidateInput,hash:string,activate:()=>void,current:()=>boolean,claim:{id?:string,quality?:unknown},
   ): Promise<{
     call: Record<string, unknown>;
     turn: Record<string, unknown> | null;
     ignored?: boolean;
     reason?: string;
   }> {
-    await this.authorize(userId);
     await this.checkSingleCallIdleTimeout(callId);
 
     const idemKey = input.idempotencyKey.trim();
@@ -1411,25 +1497,26 @@ export class CallService {
       });
     }
 
-    // 2. If user interrupted an ongoing/speaking turn, apply interrupt first
-    if (input.interrupt || callRow.active_turn_id) {
-      const prevTurn = callRow.active_turn_id
-        ? (await this.db.execute<CallTurnRow>(sql`SELECT * FROM call_turn_v1 WHERE id = ${callRow.active_turn_id}`)).rows[0]
-        : undefined;
-      if (input.interrupt || (prevTurn && ['generating', 'speaking'].includes(prevTurn.status))) {
-        await this.interrupt(userId, callId, {
-          turn_id: input.interrupt?.turn_id ?? prevTurn?.id,
-          played_segment_index: input.interrupt?.played_segment_index,
-          played_char_offset: input.interrupt?.played_char_offset,
-          heard_text: input.interrupt?.heard_text,
-        });
+    const ignore = (reason:string) => ({call:this.toCallDto(callRow),turn:null,ignored:true,reason});
+    if(input.candidateId){
+      const scope='call_candidate:'+callId;
+      const receipt=await this.db.execute(sql`INSERT INTO idempotency_record
+        (id,scope,idempotency_key,request_hash,resource_type,resource_id,response_status,response_snapshot,created_at,expires_at)
+        VALUES (${ulid()},${scope},${idemKey},${hash},'call_candidate',${callId},202,'{}'::jsonb,now(),now()+interval '7 days')
+        ON CONFLICT(scope,idempotency_key) DO NOTHING RETURNING id`);
+      if(!receipt.rowCount){
+        const prev=(await this.db.execute(sql`SELECT request_hash,response_status,response_snapshot FROM idempotency_record WHERE scope=${scope} AND idempotency_key=${idemKey}`)).rows[0];
+        if(prev?.request_hash!==hash)throw new AppError('validation_error',{message:'candidate payload changed'});
+        const snapshot=prev.response_snapshot as {reason?:string};
+        if(prev.response_status===502)throw new AppError('provider_error',{message:'previous_candidate_error'});
+        return ignore(snapshot.reason??'candidate_already_received');
       }
+      claim.id=String(receipt.rows[0]!.id);
     }
-
-    // Update last_user_speech_at right before transcription so 10-min timer does not race
-    await this.db.execute(
-      sql`UPDATE call_session_v1 SET last_user_speech_at = now(), updated_at = now() WHERE id = ${callId} AND status = 'active'`,
-    );
+    if(input.interrupt?.turn_id!==undefined && input.interrupt.turn_id!==(callRow.active_turn_id??''))return ignore('stale_candidate');
+    activate();
+    if(!current())return ignore('stale_candidate');
+    if(input.candidateId && validatePcmWavBuffer(input.audioBytes) && !hasPcmActivity(input.audioBytes))return ignore('no_speech');
 
     // 3. Ephemeral transcription (raw audio deleted in finally)
     const sttStart = performance.now();
@@ -1437,7 +1524,8 @@ export class CallService {
     try {
       transcription = await this.transcribeEphemeralAudio(userId, input.audioBytes, input.mimeType);
     } catch (err) {
-      if (err instanceof AppError && (err.message === 'stt_empty_result' || err.message === 'voice_invalid_audio')) {
+      if (err instanceof AppError && (['stt_empty_result','voice_invalid_audio','no_speech','low_confidence'].includes(err.message))) {
+        claim.quality=err.technicalDetails?.quality;
         const latestCall = (
           await this.db.execute<CallSessionRow>(sql`SELECT * FROM call_session_v1 WHERE id = ${callId}`)
         ).rows[0]!;
@@ -1467,19 +1555,6 @@ export class CallService {
       };
     }
 
-    // 4. Wait briefly if a previous Generation on this conversation is still finishing (e.g. Claude P safe finish)
-    const prevGenWaitStart = performance.now();
-    const waitDeadline = Date.now() + 12000;
-    while (Date.now() < waitDeadline) {
-      const activeGen = await new GenerationRepository(this.db).findActiveByConversation(callRow.conversation_id);
-      if (!activeGen) break;
-      await this.settleInterruptedGeneration(activeGen.id);
-      const stillActive = await new GenerationRepository(this.db).findActiveByConversation(callRow.conversation_id);
-      if (!stillActive) break;
-      await new Promise((r) => setTimeout(r, 60));
-    }
-    const prevGenWaitMs = Math.round(performance.now() - prevGenWaitStart);
-
     // 5. Create user message and call_turn_v1 in one transaction
     const turnDbStart = performance.now();
     const turnCreation = await this.db.transaction(async (tx) => {
@@ -1501,6 +1576,16 @@ export class CallService {
         return { call: lockedCall, turn: duplicate, alreadyExisted: true };
       }
 
+      const expectedTurn = input.interrupt?.turn_id ?? callRow.active_turn_id;
+      if (!current() || (lockedCall.active_turn_id ?? '') !== (expectedTurn ?? '')) {
+        return { call:lockedCall, stale:true as const };
+      }
+      const previous = expectedTurn ? (await tx.execute<CallTurnRow>(
+        sql`SELECT * FROM call_turn_v1 WHERE id=${expectedTurn} AND call_id=${callId} FOR UPDATE`
+      )).rows[0] : undefined;
+      const interrupted = previous && ['generating','speaking'].includes(previous.status)
+        ? await this.interruptLocked(tx,lockedCall,{...input.interrupt,turn_id:previous.id})
+        : undefined;
       // Cancel any pending assistant hangup on previous turns since user spoke again before hangup!
       await tx.execute(
         sql`UPDATE call_turn_v1
@@ -1558,7 +1643,7 @@ export class CallService {
         ...(typeof input.vadTailMs === 'number' && Number.isFinite(input.vadTailMs) ? { vad_tail_ms: Math.round(input.vadTailMs) } : {}),
         audio_validate_ms: audioValidateMs,
         stt_ms: sttMs,
-        prev_gen_wait_ms: prevGenWaitMs,
+
         turn_started_at_ms: Date.now(),
       };
 
@@ -1588,9 +1673,22 @@ export class CallService {
         )
       ).rows[0]!;
 
-      return { call: updatedCall, turn: createdTurn, alreadyExisted: false };
+      return { call: updatedCall, turn: createdTurn, alreadyExisted: false, interrupted };
     });
 
+    if(turnCreation.stale)return {call:this.toCallDto(turnCreation.call),ignored:true,reason:'stale_candidate',turn:null};
+    const previousGeneration = turnCreation.interrupted?.generationToSettle;
+    const waitStart = performance.now();
+    if(turnCreation.interrupted)await this.finishInterrupt(callId,turnCreation.interrupted);
+    if(previousGeneration){
+      const deadline=Date.now()+12000;
+      const repo=new GenerationRepository(this.db);
+      while(Date.now()<deadline){
+        const prior=await repo.findById(previousGeneration);
+        if(!prior || !['pending','running','streaming'].includes(prior.status))break;
+        await new Promise(resolve=>setTimeout(resolve,60));
+      }
+    }
     if (turnCreation.alreadyExisted) {
       return {
         call: this.toCallDto(turnCreation.call),
@@ -1598,7 +1696,8 @@ export class CallService {
       };
     }
 
-    const turnDbMs = Math.round(performance.now() - turnDbStart);
+    const prevGenWaitMs=Math.round(performance.now()-waitStart);
+    const turnDbMs = Math.round(performance.now() - turnDbStart)-prevGenWaitMs;
 
     // 6. Trigger normal GenerationCreateService on the shared conversation!
     const createSvc = this.deps.createGeneration();
@@ -1621,7 +1720,7 @@ export class CallService {
       });
       const contextMs = Math.round(performance.now() - contextStart);
       const timingPatch: Record<string, unknown> = {
-        turn_db_ms: turnDbMs,
+        prev_gen_wait_ms:prevGenWaitMs,turn_db_ms: turnDbMs,
         context_ms: contextMs,
         ...(genResult.timings?.context_assemble_ms !== undefined ? { context_assemble_ms: genResult.timings.context_assemble_ms } : {}),
         ...(genResult.timings?.memory_recall_ms !== undefined ? { memory_recall_ms: genResult.timings.memory_recall_ms } : {}),
@@ -2084,7 +2183,6 @@ export class CallService {
       );
       if (controller.signal.aborted) throw new Error('tts_cancelled');
       if (chunkDbPromise) await chunkDbPromise;
-      liveStream.complete();
 
       await mkdir(this.ttsDir, { recursive: true, mode: 0o700 });
       await writeFile(tmp, result.audio, { mode: 0o600 });
@@ -2125,6 +2223,7 @@ export class CallService {
               WHERE id = ${turnId}`,
         );
       });
+      liveStream.complete();
       if (readySegment) {
         this.publishCallEvent(callId, 'segment.ready', {
           call_id: callId,

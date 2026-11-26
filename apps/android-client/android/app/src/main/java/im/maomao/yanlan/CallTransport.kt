@@ -88,13 +88,16 @@ internal class CallTransport(
         interrupt: JSONObject?,
         vadMs: Int = ((wav.size - 44) / 32),
         vadTailMs: Int? = null,
+        diagnostics: JSONObject? = null,
         done: (Int, ByteArray) -> Unit,
     ) {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("candidate_id", key)
             .addFormDataPart("vad_ms", maxOf(0, vadMs).toString())
         if (vadTailMs != null && vadTailMs >= 0) {
             form.addFormDataPart("vad_tail_ms", vadTailMs.toString())
         }
+        diagnostics?.let { form.addFormDataPart("candidate_stats", it.toString()) }
         interrupt?.let { form.addFormDataPart("interrupt", it.toString()) }
         form.addFormDataPart("file", "turn.wav", wav.toRequestBody("audio/wav".toMediaType()))
         request("/turns", form.build(), key, done)

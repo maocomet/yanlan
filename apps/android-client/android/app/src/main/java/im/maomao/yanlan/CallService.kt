@@ -72,10 +72,10 @@ class CallService : Service() {
                 val sp = streamPlayer
                 if (playing && p?.isPlaying == true) {
                     p.pause()
-                    main.postDelayed({ if (player === p && focused && !ending && !speaking && playing) p.start() }, 320)
+                    main.postDelayed({ if (player === p && focused && !ending && !speaking && uploads == 0 && playing) p.start() }, 320)
                 } else if (playing && sp != null) {
                     sp.setPaused(true)
-                    main.postDelayed({ if (streamPlayer === sp && focused && !ending && !speaking && playing) sp.setPaused(false) }, 320)
+                    main.postDelayed({ if (streamPlayer === sp && focused && !ending && !speaking && uploads == 0 && playing) sp.setPaused(false) }, 320)
                 }
             }
         }
@@ -154,8 +154,8 @@ class CallService : Service() {
                             focused = true
                             route()
                             listen()
-                            player?.let { if (!it.isPlaying && playing) it.start() }
-                            streamPlayer?.setPaused(false)
+                            player?.let { if (!candidateHeld && !it.isPlaying && playing) it.start() }
+                            if (candidateHeld) restoreCandidate() else streamPlayer?.setPaused(false)
                         }
                         AudioManager.AUDIOFOCUS_LOSS -> finish("error")
                         else -> {
@@ -270,26 +270,50 @@ class CallService : Service() {
     private fun speechStart() {
         speaking = true
         phase = "user_speaking"
-        if (turn.isNotEmpty() && interrupted != turn && (loading || player != null || streamPlayer != null || busyTurn)) {
-            barge = progress().put("turn_id", turn)
-            interrupted = turn
-            stopPlayback()
-            net.json("/interrupt", barge) { _, _ -> }
-        } else {
-            net.json("/speech-activity", JSONObject()) { _, _ -> }
+        candidateHeld = true
+        barge = progress().put("turn_id",turn)
+        val epoch = ++candidateEpoch
+        val current = player
+        val stream = streamPlayer
+        for (step in 1..4) main.postDelayed({
+            if (epoch == candidateEpoch && !ending && (speaking || uploads > 0)) {
+                val gain = 1f - step * 0.1875f
+                current?.takeIf { it === player }?.setVolume(gain,gain)
+                stream?.takeIf { it === streamPlayer }?.setGain(gain)
+            }
+        },step * 12L)
+        stream?.holdCompletion(true)
+        main.postDelayed({
+            if (epoch == candidateEpoch && (speaking || uploads > 0)) {
+                current?.takeIf { it === player && it.isPlaying }?.pause()
+                stream?.takeIf { it === streamPlayer }?.setPaused(true)
+            }
+        },1500)
+    }
+
+    private var candidateHeld = false
+    private var candidateEpoch = 0L
+    private fun restoreCandidate() {
+        if (ending || speaking || uploads > 0 || !focused || !candidateHeld) return
+        candidateHeld = false
+        candidateEpoch++
+        streamPlayer?.restoreSentence()
+        player?.let { audio ->
+            audio.setVolume(1f,1f)
+            if (playing) { audio.seekTo(0); audio.start() }
         }
+        turnData?.let { updateTurn(it) }
     }
 
     private fun speechCancel() {
         if (!speaking) return
         speaking = false
         barge = null
-        if (!ending && uploads == 0 && focused) {
-            phase = if (playing) "assistant_speaking" else if (busyTurn) "thinking" else "listening"
-        }
+        restoreCandidate()
     }
 
     private fun submit(res: UtteranceResult) {
+        val candidateTurn = turn
         val mark = barge
         barge = null
         speaking = false
@@ -297,20 +321,19 @@ class CallService : Service() {
         phase = "transcribing"
         turnSubmitNs = SystemClock.elapsedRealtimeNanos()
         val key = UUID.randomUUID().toString()
-        fun send(retry: Boolean) {
-            net.upload(res.wav, key, mark, res.speechMs, res.tailSilenceMs) { code, body ->
+        fun send() {
+            val stats = JSONObject().put("platform","android").put("engine",capture?.diagnostics?.vadEngine)
+                .put("rms",res.peakRms).put("noise",res.noiseFloorRms).put("frames",res.speechMs/32)
+                .put("duration_ms",(res.wav.size-44)/32)
+            net.upload(res.wav, key, mark, res.speechMs, res.tailSilenceMs,stats) { code, body ->
                 if (ending) return@upload
-                if (code == 0 && retry) {
-                    send(false)
-                    return@upload
-                }
                 uploads--
                 if (code == 401 || code == 403) {
                     finish("error")
                 } else if (code in 200..299) {
                     val parsed = runCatching { JSONObject(body.decodeToString()) }.getOrNull()
                     val t = parsed?.optJSONObject("turn")
-                    if (t != null) {
+                    if (t != null && (turn == candidateTurn || turn == t.optString("turn_id"))) {
                         updateTurn(t)
                     } else if (parsed?.optBoolean("ignored") == true && !speaking && uploads == 0 && focused) {
                         phase = "listening"
@@ -318,9 +341,10 @@ class CallService : Service() {
                 } else {
                     phase = "reconnecting"
                 }
+                if (turn == candidateTurn) restoreCandidate()
             }
         }
-        send(true)
+        send()
     }
 
     private fun connectEvents() {
@@ -469,7 +493,10 @@ class CallService : Service() {
     private fun updateTurn(t: JSONObject) {
         val id = t.optString("turn_id")
         if (!CallTransport.valid(id)) return
+        if (id != turn && t.optInt("turn_seq",Int.MAX_VALUE) < (turnData?.optInt("turn_seq",0) ?: 0)) return
         if (id != turn) {
+            candidateHeld = false
+            candidateEpoch++
             stopPlayback()
             turn = id
             turnData = JSONObject(t.toString())
@@ -652,6 +679,7 @@ class CallService : Service() {
                     if (epoch == playbackEpoch) {
                         playing = true
                         phase = "assistant_speaking"
+                        if (speaking || uploads > 0) it.setVolume(0.25f,0.25f)
                         if (focused) it.start()
                         if (firstPlayReportedTurns.add(currentTurn)) {
                             val firstPlayMs = maxOf(0L, (SystemClock.elapsedRealtimeNanos() - reqStartNs) / 1_000_000L)
@@ -661,6 +689,7 @@ class CallService : Service() {
                 }
                 media.setOnCompletionListener {
                     if (epoch == playbackEpoch) {
+                        if (speaking || uploads > 0) return@setOnCompletionListener
                         index = s.getInt("index")
                         offset = s.getInt("speakable_end")
                         heard = text.take(offset)

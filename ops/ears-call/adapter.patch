@@ -1,0 +1,20 @@
+--- adapter.py
++++ adapter.py
+@@ -12,0 +13 @@
++from call_asr import transcribe_call
+@@ -65 +66 @@
+-def listen(file: UploadFile = File(...), tone: bool = Form(False), voiceprint: bool = Form(False)):
++def listen(file: UploadFile = File(...), tone: bool = Form(False), voiceprint: bool = Form(False), call_candidate: bool = Form(False)):
+@@ -88 +89,2 @@
+-            if not 0.5 <= duration <= 60:
++            minimum = 0.35 if call_candidate is True else 0.5
++            if not minimum <= duration <= 60:
+@@ -96 +98,4 @@
+-                text = ears.transcribe(str(wav))
++                quality = transcribe_call(ears, wav) if call_candidate is True else {}
++                if quality and quality["status"] != "accepted":
++                    return quality
++                text = quality["text"] if quality else ears.transcribe(str(wav))
+@@ -111 +116 @@
+-            return {"text": text, "features": features if tone else {}, "relative": relative,
++            return {**quality, "text": text, "features": features if tone else {}, "relative": relative,

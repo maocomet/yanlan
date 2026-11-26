@@ -218,3 +218,52 @@ it('applies daily edits, split and hard delete, retaining the original ID and ti
  await reset();await s.apply(a,{id:todo!.id,action:'delete'});
  for(const [table,key] of [['managed_memory','id'],['memory_revision_v03','memory_id'],['memory_append_v03','memory_id'],['memory_mutation_v03','memory_id']])expect((await t.pool.query('SELECT 1 FROM '+table+' WHERE '+key+'=$1',[id])).rowCount).toBe(0);
 });
+
+it('carries fragmented SSE through selection and persistence, and records the failed stage without retaining model text',async()=>{
+ const id=await memory('虚构测试材料');
+ const retrieval=await inspector();
+ await enable({old_quota:0,long_quota:0});midnightNow();
+ let answer=JSON.stringify({todo_memory_ids:[id]});
+ let providerError=false;
+ const registry=new RuntimeRegistry();
+ registry.register('openai-compatible',()=>new OpenRouterRuntime({
+  apiKey:'fixture',model:'fictional-inspector',fetchImpl:async()=>{
+   const frame=(payload:unknown)=>'data: '+JSON.stringify(payload)+'\r\n\r\n';
+   const content=providerError?frame({error:{code:502,message:'private-fixture-upstream-text'}}):
+    [answer.slice(0,9),answer.slice(9)].map(text=>frame({choices:[{delta:{content:text}}]})).join('')+
+    frame({choices:[{delta:{},finish_reason:'stop'}]});
+   const bytes=new TextEncoder().encode(': comment\r\n\r\n'+content+'data: [DONE]\r\n\r\n');
+   return new Response(new ReadableStream({start(c){for(const byte of bytes)c.enqueue(Uint8Array.of(byte));c.close();}}),{headers:{'content-type':'text/event-stream'}});
+  }
+ }));
+ runtime=inspectorRuntime(retrieval,()=>registry);
+ await w.tick();
+ expect(await latest()).toMatchObject({status:'completed',metrics:{finish_reason:'stop',delta_count:2,transport_completion:'done'}});
+ expect(await pending()).toMatchObject([{kinds:['mixed_events']}]);
+ async function nextDay(){now=new Date(now.getTime()+86400000);await memory('虚构新候选');await w.tick();return latest();}
+ answer='not-json private-fixture-body';
+ let run=await nextDay();
+ expect(run).toMatchObject({status:'failed',requests:1,error_code:'inspector_invalid_json',semantic_result:null,metrics:{last_failure:{stage:'validate_result',finish_reason:'stop',delta_count:2}}});
+ expect(JSON.stringify(run.metrics)).not.toContain('private-fixture-body');
+ providerError=true;
+ run=await nextDay();
+ expect(run).toMatchObject({error_code:'inspector_generation_error',metrics:{last_failure:{stage:'stream',generation_error:{code:'provider_error'}}}});
+ expect(JSON.stringify(run.metrics)).not.toContain('private-fixture-upstream-text');
+ providerError=false;answer='{"todo_memory_ids":[]}';
+ // Inject failure only on saving the semantic result; the diagnostic write must still succeed.
+ await t.pool.query("CREATE FUNCTION fixture_reject_result() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-fixture-db'; END $$; CREATE TRIGGER fixture_reject_result BEFORE UPDATE OF semantic_result ON memory_check_run_v2 FOR EACH ROW EXECUTE FUNCTION fixture_reject_result()");
+ try {
+  run=await nextDay();
+  expect(run).toMatchObject({error_code:'inspector_save_result_failed',semantic_result:null,metrics:{last_failure:{stage:'save_result',sqlstate:'P0001'}}});
+  expect(JSON.stringify(run.metrics)).not.toContain('private-fixture-db');
+ }finally{await t.pool.query('DROP TRIGGER fixture_reject_result ON memory_check_run_v2; DROP FUNCTION fixture_reject_result()');}
+ // A failed todo transaction rolls back only publication, retaining the validated result.
+ const fresh=await memory('虚构待发布记忆');answer=JSON.stringify({todo_memory_ids:[fresh]});
+ await t.pool.query("CREATE FUNCTION fixture_reject_todo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-fixture-db'; END $$; CREATE TRIGGER fixture_reject_todo BEFORE INSERT ON memory_todo_v2 FOR EACH ROW EXECUTE FUNCTION fixture_reject_todo()");
+ try {
+  run=await nextDay();
+  expect(run).toMatchObject({error_code:'inspector_publish_todos_failed',requests:1,metrics:{last_failure:{stage:'publish_todos',sqlstate:'P0001'}}});
+  expect(run.semantic_result).toMatchObject({issues:[{kinds:['mixed_events']}]});
+ }finally{await t.pool.query('DROP TRIGGER fixture_reject_todo ON memory_todo_v2; DROP FUNCTION fixture_reject_todo()');}
+
+});

@@ -125,6 +125,8 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
     let audioBytes: Buffer | undefined;
     let mimeType: string | undefined;
     let idempotencyKey = headerKey ?? '';
+    let candidateId: string | undefined;
+    let candidateStats: unknown;
     let vadMs: number | undefined;
     let vadTailMs: number | undefined;
     let interrupt:
@@ -163,6 +165,10 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
         } else {
           const val = String(part.value ?? '').trim();
           if (part.fieldname === 'idempotency_key' && val) idempotencyKey = val;
+          else if(part.fieldname==='candidate_stats' && val.length<=512) {
+            try {candidateStats=JSON.parse(val);} catch { /* optional diagnostics */ }
+          }
+          else if (part.fieldname === 'candidate_id') candidateId=val;
           else if (part.fieldname === 'vad_ms' && val) vadMs = Number(val);
           else if (part.fieldname === 'vad_tail_ms' && val) vadTailMs = Number(val);
           else if (part.fieldname === 'interrupt' && val) {
@@ -176,6 +182,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       }
     } else {
       const body = (req.body ?? {}) as {
+        candidate_id?: string;
         audio_base64?: string;
         mime_type?: string;
         idempotency_key?: string;
@@ -194,6 +201,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       if (typeof body.audio_base64 === 'string') {
         audioBytes = Buffer.from(body.audio_base64, 'base64');
       }
+      candidateId = body.candidate_id;
       mimeType = body.mime_type;
       vadMs = body.vad_ms;
       vadTailMs = body.vad_tail_ms;
@@ -217,12 +225,14 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       audioBytes,
       mimeType,
       idempotencyKey,
+      candidateId,
+      candidateStats,
       vadMs,
       vadTailMs,
       interrupt,
     });
     reply.code(result.ignored ? 200 : 201);
-    return result;
+    return candidateId ? {...result,candidate_id:candidateId,outcome:result.ignored?'ignored':'accepted'} : result;
   });
 
   app.post(
