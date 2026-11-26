@@ -126,6 +126,7 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
     let mimeType: string | undefined;
     let idempotencyKey = headerKey ?? '';
     let candidateId: string | undefined;
+    let candidateStats: unknown;
     let vadMs: number | undefined;
     let vadTailMs: number | undefined;
     let interrupt:
@@ -164,6 +165,9 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
         } else {
           const val = String(part.value ?? '').trim();
           if (part.fieldname === 'idempotency_key' && val) idempotencyKey = val;
+          else if(part.fieldname==='candidate_stats' && val.length<=512) {
+            try {candidateStats=JSON.parse(val);} catch { /* optional diagnostics */ }
+          }
           else if (part.fieldname === 'candidate_id') candidateId=val;
           else if (part.fieldname === 'vad_ms' && val) vadMs = Number(val);
           else if (part.fieldname === 'vad_tail_ms' && val) vadTailMs = Number(val);
@@ -222,12 +226,13 @@ export function registerCallRoutes(app: FastifyInstance, service: CallService): 
       mimeType,
       idempotencyKey,
       candidateId,
+      candidateStats,
       vadMs,
       vadTailMs,
       interrupt,
     });
     reply.code(result.ignored ? 200 : 201);
-    return result;
+    return candidateId ? {...result,candidate_id:candidateId,outcome:result.ignored?'ignored':'accepted'} : result;
   });
 
   app.post(

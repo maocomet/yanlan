@@ -2,7 +2,7 @@ import {readFile,stat} from 'node:fs/promises';
 import {normalizePublicBaseUrl,publicProviderFetch} from '../network/public-fetch.js';
 export const MAX_VOICE_BYTES=8*1024*1024;
 export interface VoiceInputResult {text:string;tone?:{emotion?:string;hint?:string};source:'ears'|'stt';tone_status:'available'|'not_requested'|'unavailable'}
-export class VoiceInputError extends Error {constructor(readonly reason:string){super(reason);}}
+export class VoiceInputError extends Error {constructor(readonly reason:string,readonly quality?:Record<string,number>[]){super(reason);}}
 /** Never persist arbitrary upstream errors, response bodies, relative baselines or credentials. */
 async function boundedJson(response:Response){
  if(!response.ok){if(response.status===503){let body:unknown;try{body=await boundedJson(new Response(response.body,{status:200}));}catch{/* Ignore non-JSON diagnostics. */}if(body&&typeof body==='object'&&(body as Record<string,unknown>).detail==='voiceprint_model_not_configured'){throw new VoiceInputError('voice_identity_unavailable');}}if(!response.bodyUsed)await response.body?.cancel();throw new VoiceInputError(response.status>=400&&response.status<500&&response.status!==429?'voice_access_denied':'voice_upstream_'+response.status);}
@@ -11,6 +11,17 @@ async function boundedJson(response:Response){
  try{for(;;){const p=await reader.read();if(p.done)break;count+=p.value.length;if(count>128*1024)throw new VoiceInputError('voice_response_too_large');chunks.push(p.value);}return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string,unknown>;}finally{await reader.cancel().catch(()=>{});}
 }
 const clean=(s:unknown,n:number)=>typeof s==='string'?s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,n):'';
+function callAsrError(response:Record<string,unknown>) {
+ const quality=Array.isArray(response.segments_quality)?response.segments_quality.slice(0,32).map(segment=>{
+   const scores:Record<string,number>={};
+   for(const key of ['no_speech_prob','avg_logprob','compression_ratio']){
+     const value=segment?.[key];
+     if(typeof value==='number' && Number.isFinite(value))scores[key]=value;
+   }
+   return scores;
+ }):undefined;
+ return new VoiceInputError(String(response.status),quality);
+}
 export interface VoiceTransport {fetchImpl?:typeof fetch;ears?:{url:string;token:string;ownerLabel?:string;protocol?:'upstream'|'authenticated-adapter'};stt?:{baseUrl:string;key:string;model:string;protocol?:'openai-compatible'|'authenticated-adapter'}}
 export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',options:VoiceTransport,callCandidate=false):Promise<VoiceInputResult>{
  if(!bytes.length||bytes.length>MAX_VOICE_BYTES)throw new VoiceInputError('voice_size_invalid');
@@ -29,7 +40,7 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
   // Any explicit application error or negative identity verdict is fail-closed, never sent to a second service.
   if(typeof response.speaker==='string'&&response.speaker!==options.ears.ownerLabel)throw new VoiceInputError('voice_identity_or_analysis_rejected');
   if(response.error||response.accepted===false||response.owner_verified===false||response.voiceprint_match===false||response.rejected===true)throw new VoiceInputError('voice_identity_or_analysis_rejected');
-  if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw new VoiceInputError(response.status);
+  if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw callAsrError(response);
   if(callCandidate && !response.transport_failed && !clean(response.text,20000))throw new VoiceInputError('stt_empty_result');
   const inferred=options.ears.protocol==='authenticated-adapter'&&response.inference&&typeof response.inference==='object'?response.inference as Record<string,unknown>:response;
   const text=clean(response.text,20000);
@@ -40,7 +51,7 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
  let response:Record<string,unknown>;
  try{response=options.stt.protocol==='authenticated-adapter'?await request(normalizePublicBaseUrl(options.stt.baseUrl)+'/api/listen',options.stt.key,undefined,'stt'):await request(normalizePublicBaseUrl(options.stt.baseUrl)+'/audio/transcriptions',options.stt.key,options.stt.model);}catch(e){if(e instanceof VoiceInputError)throw e;throw new VoiceInputError('voice_outcome_unknown');}
  if(response.error||response.accepted===false||response.rejected===true)throw new VoiceInputError('stt_rejected');
- if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw new VoiceInputError(response.status);
+ if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw callAsrError(response);
  const text=clean(response.text,20000);
  if(typeof response.text==='string'&&response.text.length>20000)throw new VoiceInputError('stt_result_too_large');
  if(!text)throw new VoiceInputError('stt_empty_result');

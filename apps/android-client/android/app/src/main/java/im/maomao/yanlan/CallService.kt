@@ -72,10 +72,10 @@ class CallService : Service() {
                 val sp = streamPlayer
                 if (playing && p?.isPlaying == true) {
                     p.pause()
-                    main.postDelayed({ if (player === p && focused && !ending && !speaking && playing) p.start() }, 320)
+                    main.postDelayed({ if (player === p && focused && !ending && !speaking && uploads == 0 && playing) p.start() }, 320)
                 } else if (playing && sp != null) {
                     sp.setPaused(true)
-                    main.postDelayed({ if (streamPlayer === sp && focused && !ending && !speaking && playing) sp.setPaused(false) }, 320)
+                    main.postDelayed({ if (streamPlayer === sp && focused && !ending && !speaking && uploads == 0 && playing) sp.setPaused(false) }, 320)
                 }
             }
         }
@@ -154,7 +154,7 @@ class CallService : Service() {
                             focused = true
                             route()
                             listen()
-                            player?.let { if (!it.isPlaying && playing) it.start() }
+                            player?.let { if (!candidateHeld && !it.isPlaying && playing) it.start() }
                             if (candidateHeld) restoreCandidate() else streamPlayer?.setPaused(false)
                         }
                         AudioManager.AUDIOFOCUS_LOSS -> finish("error")
@@ -322,7 +322,10 @@ class CallService : Service() {
         turnSubmitNs = SystemClock.elapsedRealtimeNanos()
         val key = UUID.randomUUID().toString()
         fun send() {
-            net.upload(res.wav, key, mark, res.speechMs, res.tailSilenceMs) { code, body ->
+            val stats = JSONObject().put("platform","android").put("engine",capture?.diagnostics?.vadEngine)
+                .put("rms",res.peakRms).put("noise",res.noiseFloorRms).put("frames",res.speechMs/32)
+                .put("duration_ms",(res.wav.size-44)/32)
+            net.upload(res.wav, key, mark, res.speechMs, res.tailSilenceMs,stats) { code, body ->
                 if (ending) return@upload
                 uploads--
                 if (code == 401 || code == 403) {
@@ -490,6 +493,7 @@ class CallService : Service() {
     private fun updateTurn(t: JSONObject) {
         val id = t.optString("turn_id")
         if (!CallTransport.valid(id)) return
+        if (id != turn && t.optInt("turn_seq",Int.MAX_VALUE) < (turnData?.optInt("turn_seq",0) ?: 0)) return
         if (id != turn) {
             candidateHeld = false
             candidateEpoch++

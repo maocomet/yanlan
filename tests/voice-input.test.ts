@@ -37,3 +37,14 @@ describe('real adapter connection and independent STT contract',()=>{
   try{await expect(sttFromEnvironment()).rejects.toThrow('stt_configuration_invalid');}finally{if(old===undefined)delete process.env.YANLAN_STT_URL;else process.env.YANLAN_STT_URL=old;if(oldFile===undefined)delete process.env.YANLAN_STT_TOKEN_FILE;else process.env.YANLAN_STT_TOKEN_FILE=oldFile;}
  });
 });
+
+it.each(['low_confidence','no_speech'])('keeps an explicit call ASR verdict %s without invoking fallback STT',async(status)=>{
+ let requests=0;
+ const fetchImpl:typeof fetch=async(_url,init)=>{
+  requests++;
+  expect((init?.body as FormData).get('call_candidate')).toBe('true');
+  return Response.json({status,text:''});
+ };
+ await expect(processVoice(bytes,'audio/wav','voice',{ears:{...ears,protocol:'authenticated-adapter'},stt,fetchImpl},true)).rejects.toThrow(status);
+ expect(requests).toBe(1);
+});

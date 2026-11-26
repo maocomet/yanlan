@@ -1140,6 +1140,7 @@
           session.vadBusy = true;
           session.vadWorker.postMessage({samples:copy,rate:audioCtx.sampleRate});
         }
+        session.lastRms = rms;
         const probability = performance.now()-session.probabilityAt < 150 ? session.voiceProbability : null;
         session.currentLevel = rms;
         if (!session.autoVadEnabled) return;
@@ -1175,6 +1176,7 @@
             session.bargeInSpeechFrames = Math.max(0, session.bargeInSpeechFrames - 1);
           }
         } else {
+          session.speechPeak = Math.max(session.speechPeak,rms);
           session.speechChunks.push(copy);
           if (probability == null ? rms >= sustainThreshold : probability >= 0.32) {
             session.voicedMs += copy.length * 1000 / audioCtx.sampleRate;
@@ -1212,6 +1214,7 @@
     session.speechChunks = [...session.preRollChunks];
     session.preRollChunks = [];
 
+    session.speechPeak = session.lastRms;
     session.voicedMs = session.audioCtx ? (isBargeIn ? 4 : 2)*2048*1000/session.audioCtx.sampleRate : 0;
     session.candidate = {id:crypto.randomUUID(),turn:session.activeTurnId || "",progress:snapshotPlayedProgress(session)};
     const audio = session.playingAudio;
@@ -1297,7 +1300,6 @@
     const chunks = session.speechChunks;
     session.speechChunks = [];
     const nowPerf = performance.now();
-    const vadMs = Math.max(0, Math.round(nowPerf - session.speechStartedAtMs));
     const vadTailMs = Math.max(0, Math.round(nowPerf - session.lastVoiceFrameAtMs));
     if (!chunks.length) return releaseCandidate(session,session.candidate);
 
@@ -1326,7 +1328,13 @@
     const submitPerfMs = performance.now();
     const idemKey = opts.idempotencyKey || candidate?.id || crypto.randomUUID();
     const form = new FormData();
-    if(candidate) form.append("candidate_id",candidate.id);
+    if(candidate) {
+      form.append("candidate_id",candidate.id);
+      const rate=session.audioCtx?.sampleRate || 48000;
+      form.append("candidate_stats",JSON.stringify({platform:"pwa",engine:session.vadReady?"silero":"adaptive_rms",
+        probability:session.vadReady?session.voiceProbability:undefined,noise:session.noiseFloorRms,
+        rms:session.speechPeak,frames:Math.round(session.voicedMs*rate/2048000),duration_ms:(audioBlob.size-44)/32}));
+    }
     if (opts.vadMs !== undefined) form.append("vad_ms", String(opts.vadMs));
     if (opts.vadTailMs !== undefined) form.append("vad_tail_ms", String(opts.vadTailMs));
     if (interruptPayload) form.append("interrupt", JSON.stringify(interruptPayload));
@@ -1388,6 +1396,7 @@
 
   function activateTurnOnClient(session, turn) {
     if (!turn?.turn_id) return;
+    if (turn.turn_seq < session.activeTurnData?.turn_seq) return;
     if (session.activeTurnId !== turn.turn_id) {
       session.candidate = null;
       stopLocalTtsPlayback(session);

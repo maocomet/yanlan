@@ -228,7 +228,7 @@ internal class SpeechFrames(
                 onEnd(
                     UtteranceResult(
                         wav = wav(pcm),
-                        speechMs = activeMs,
+                        speechMs = voicedFrames * FRAME_MS,
                         tailSilenceMs = tailMs,
                         peakRms = peakRms,
                         noiseFloorRms = noiseFloorRms,
