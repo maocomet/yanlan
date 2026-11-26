@@ -1,4 +1,5 @@
 import {sql} from 'drizzle-orm';
+import pg from 'pg';
 import type {Database,DbClient} from '../db/db.js';
 import {MemoryRetrievalService} from '../memory-retrieval/service.js';
 import {ManagedMemoryService} from '../managed-memory/service.js';
@@ -7,8 +8,17 @@ import {ulid} from '../types/ulid.js';
 import {MemoryCheckService,checkLock} from './service.js';
 import {localDay,nextMidnight,type CheckRun,type CheckConfig,type Candidate} from './types.js';
 import {selectCandidates,sources} from './sources.js';
-import {planInspector,validateIssues,type InspectorRunner} from './inspector.js';
+import {planInspector,validateIssues,InspectorFailure,type InspectorRunner} from './inspector.js';
+import {captureDiagnostic} from '../errors/diagnostic.js';
 class NoSend extends Error{}
+function databaseErrorCode(error:unknown):string|undefined {
+ let current=error;
+ for(let depth=0;depth<4 && current instanceof Error;depth++){
+  if(current instanceof pg.DatabaseError && current.code && /^[A-Z0-9]{5}$/.test(current.code))return current.code;
+  current=current.cause;
+ }
+ return undefined;
+}
 const protectedTables=['managed_memory','memory_append_v03','memory_revision_v03','memory_mutation_v03','memory_relation_v2','social_person_v03','social_event_v03','memory_review_v1','generation','generation_event','conversation','message','cc_session_binding','cc_generation_run'];
 /** Fail closed when composed with a normal application owner connection. No runtime SET ROLE. */
 export async function checkWorkerRoles(reader:Database,writer:Database){
@@ -65,6 +75,8 @@ export class MemoryCheckWorker{
    const row=(await db.execute<CheckRun>(sql`SELECT r.*,r.target_day::text AS target_day FROM memory_check_run_v2 r JOIN memory_check_config_v2 c ON c.agent_id=r.agent_id AND c.enabled AND c.version=r.config_version WHERE r.status IN ('queued','retry_wait','paused') AND (r.retry_at IS NULL OR r.retry_at<=${now}) AND r.attempts<3 ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1`)).rows[0];if(!row)return;
    await db.execute(sql`UPDATE memory_check_run_v2 SET status='running',attempts=attempts+1,lease_token=${token},lease_until=${new Date(now.getTime()+120000)} WHERE id=${row.id}`);return{...row,lease_token:token,attempts:row.attempts+1};
   });if(!run)return;
+  let stage="preflight";
+  let responseMetrics:Record<string,unknown>={};
   try{if(!await this.allowed(run.agent_id))throw new NoSend('memory_disabled');
    await this.objectives(run,now);
    const after=(await this.writer.execute<CheckRun>(sql`SELECT *,target_day::text AS target_day FROM memory_check_run_v2 WHERE id=${run.id}`)).rows[0]!;if(after.status!=='running')return;
@@ -83,6 +95,7 @@ export class MemoryCheckWorker{
       if(pairs.some(p=>p.refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash))))semanticReason='source_changed';
       else{const plan=await planInspector(retrieval,run.snapshot.config,pairs,current);
        if(!plan)semanticReason='inspector_unavailable';else{
+        stage="stream";
         const result=await this.inspector(plan.input,this.controller.signal,async()=>{
          const active=await this.allowed(run.agent_id),rm=await retrieval.resolved('inspector');
          if(!active||active.version!==run.config_version||rm?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
@@ -90,24 +103,38 @@ export class MemoryCheckWorker{
          const busy=(await this.reader.execute(sql`SELECT 1 FROM generation WHERE agent_id=${run.agent_id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length;if(busy)throw new NoSend('foreground_chat_priority');
          const valid=await this.writer.execute(sql`UPDATE memory_check_run_v2 SET requests=requests+1,reserved_tokens=reserved_tokens+${estimateTokens(plan.input.prompt)+estimateTokens(plan.input.system)},outbound_started_at=${this.clock()} WHERE id=${run.id} AND status='running' AND lease_token=${token} AND lease_until>${this.clock()} AND outbound_started_at IS NULL AND requests<${run.snapshot.config.request_limit} RETURNING id`);if(!valid.rows.length)throw new NoSend('quota_or_lease_changed');
         });
-        if(this.controller.signal.aborted)throw new Error('inspector_cancelled');
-        if(['length','max_tokens','content_filter','error'].includes(result.finish_reason??''))throw new Error('inspector_incomplete');
+        responseMetrics={finish_reason:result.finish_reason,output_tokens:result.output_tokens,reasoning_tokens:result.reasoning_tokens,body_characters:result.text.length,...result.diagnostics};
+        if(this.controller.signal.aborted)throw new InspectorFailure('inspector_cancelled');
+        if(['length','max_tokens','content_filter','error','sensitive','network_error','model_context_window_exceeded','tool_calls'].includes(result.finish_reason??''))throw new InspectorFailure('inspector_incomplete');
+        stage="revalidate";
         const latestModel=await retrieval.resolved('inspector');if(!(await this.allowed(run.agent_id))||latestModel?.fingerprint!==plan.input.fingerprint)throw new NoSend('consent_or_configuration_changed');
-        partialCoverage=plan.partial;semantic=validateIssues(result.text,pairs,plan.visible);await this.writer.execute(sql`UPDATE memory_check_run_v2 SET semantic_result=${JSON.stringify({issues:semantic})}::jsonb,metrics=metrics||${JSON.stringify({finish_reason:result.finish_reason,output_tokens:result.output_tokens,reasoning_tokens:result.reasoning_tokens,partial_coverage:plan.partial,semantic_checked:true})}::jsonb WHERE id=${run.id} AND lease_token=${token} AND status='running'`);
+        stage="validate_result";
+        partialCoverage=plan.partial;
+        semantic=validateIssues(result.text,pairs,plan.visible);
+        stage="save_result";
+        const saved=await this.writer.execute(sql`UPDATE memory_check_run_v2 SET semantic_result=${JSON.stringify({issues:semantic})}::jsonb,metrics=metrics||${JSON.stringify({...responseMetrics,partial_coverage:plan.partial,semantic_checked:true})}::jsonb WHERE id=${run.id} AND lease_token=${token} AND status='running' RETURNING id`);
+        if(!saved.rows.length)throw new InspectorFailure('inspector_result_lease_lost');
        }
       }
      }
     }
-    if(!semanticReason){await this.writer.transaction(async db=>{await checkLock(db,run.agent_id);if(!await this.validLease(db,run))return;for(const issue of semantic){const current=await sources(this.reader,run.agent_id,issue.refs.map(r=>r.id));if(issue.refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash))){semanticReason='source_changed';continue;}if(await this.service.publish(db,run,issue,now)==='full'){semanticReason='todo_capacity';break;}}if(!semanticReason&&!partialCoverage)for(const p of pairs)await this.mark(db,run,p,now);});}
+    stage="publish_todos";
+    if(!semanticReason){await this.writer.transaction(async db=>{await checkLock(db,run.agent_id);if(!await this.validLease(db,run))throw new NoSend('consent_or_lease_changed');for(const issue of semantic){const current=await sources(this.reader,run.agent_id,issue.refs.map(r=>r.id));if(issue.refs.some(r=>!current.some(m=>m.id===r.id&&m.version===r.version&&m.content_hash===r.content_hash))){semanticReason='source_changed';continue;}if(await this.service.publish(db,run,issue,now)==='full'){semanticReason='todo_capacity';break;}}if(!semanticReason&&!partialCoverage)for(const p of pairs)await this.mark(db,run,p,now);});}
    }
+   stage="finish_run";
    if(semanticReason==='todo_capacity'){await this.writer.execute(sql`UPDATE memory_check_run_v2 SET status='paused',error_code='todo_capacity',retry_at=${new Date(this.clock().getTime()+60000)},lease_token=NULL,attempts=greatest(attempts-1,0) WHERE id=${run.id} AND status='running' AND lease_token=${token}`);return;}
    semanticReason??=partialCoverage?'partial_inspector_coverage':null;
    await this.writer.execute(sql`UPDATE memory_check_run_v2 SET cursor=CASE WHEN ${!semanticReason} THEN jsonb_array_length(candidates) ELSE cursor END,status=${semanticReason?'partial':'completed'},error_code=${semanticReason},finished_at=${this.clock()},lease_token=NULL,updated_at=now() WHERE id=${run.id} AND status='running' AND lease_token=${token}`);
   }catch(error){
+   const details={stage,...responseMetrics,...(error instanceof InspectorFailure?error.details:{diagnostic:captureDiagnostic(error),sqlstate:databaseErrorCode(error)})};
+   const reason=error instanceof InspectorFailure || error instanceof NoSend?error.message:'inspector_'+stage+'_failed';
+   // Emit before touching the database again: even a lost lease or failed writer leaves a diagnostic.
+   console.warn(JSON.stringify({event:'memory_check_failure',run_id:run.id,reason,...details}));
    const row=(await this.writer.execute<CheckRun>(sql`SELECT *,target_day::text AS target_day FROM memory_check_run_v2 WHERE id=${run.id}`)).rows[0];if(!row||row.status!=='running'||row.lease_token!==token)return;
-   const sent=!!row.outbound_started_at,code=error instanceof NoSend?error.message:sent?'inspector_failed_no_retry':'preflight_failed';
+   const sent=!!row.outbound_started_at,code=!sent && !(error instanceof NoSend)?'preflight_failed':reason;
    const retry=!sent&&!(error instanceof NoSend)&&run.attempts<3;
-   await this.writer.execute(sql`UPDATE memory_check_run_v2 SET status=${retry?'retry_wait':sent?'failed':'partial'},error_code=${code},retry_at=${retry?new Date(this.clock().getTime()+run.attempts*60000):null},finished_at=${retry?null:this.clock()},lease_token=NULL WHERE id=${run.id} AND status='running' AND lease_token=${token}`);
+   await this.writer.execute(sql`UPDATE memory_check_run_v2 SET status=${retry?'retry_wait':sent?'failed':'partial'},error_code=${code},metrics=metrics||${JSON.stringify({last_failure:{reason,...details}})}::jsonb,retry_at=${retry?new Date(this.clock().getTime()+run.attempts*60000):null},finished_at=${retry?null:this.clock()},lease_token=NULL WHERE id=${run.id} AND status='running' AND lease_token=${token}`);
+
   }
  }
  private async validLease(db:DbClient,run:CheckRun){const c=await this.service.config(run.agent_id,db);return c.enabled&&c.version===run.config_version&&(await new ManagedMemoryService(this.reader,true).settings(run.agent_id)).memory==='managed'&&(await db.execute(sql`SELECT 1 FROM memory_check_run_v2 WHERE id=${run.id} AND status='running' AND lease_token=${run.lease_token} AND lease_until>${this.clock()}`)).rows.length>0;}

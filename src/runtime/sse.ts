@@ -35,8 +35,14 @@ function extractDataLines(block: string): string | undefined {
 export class SseParser {
   private buffer = '';
 
+  private previousEndedWithCR = false;
+
   push(chunk: string): SseFrame[] {
-    this.buffer += chunk.replace(/\r\n/g, '\n');
+    if (!chunk) return [];
+    // A CR already terminated the previous line, even when its LF arrives in another read.
+    if (this.previousEndedWithCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+    this.previousEndedWithCR = chunk.endsWith('\r');
+    this.buffer += chunk.replace(/\r\n?/g, '\n');
     const out: SseFrame[] = [];
     let idx: number;
     while ((idx = this.buffer.indexOf('\n\n')) !== -1) {
@@ -49,6 +55,7 @@ export class SseParser {
   }
 
   finish(): SseFrame[] {
+    this.previousEndedWithCR = false;
     const tail = this.buffer.trim();
     this.buffer = '';
     if (tail === '') return [];
