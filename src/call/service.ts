@@ -224,6 +224,30 @@ export function validatePcmWavBuffer(bytes: Buffer): { mime: 'audio/wav'; second
   return { mime: 'audio/wav', seconds };
 }
 
+/** Check actual signed PCM energy in 20 ms windows, independent of client VAD and silence padding. */
+function hasPcmActivity(bytes:Buffer) {
+  let byteRate=0;
+  for(let offset=12;offset+8<=bytes.length;) {
+    const length=bytes.readUInt32LE(offset+4), start=offset+8;
+    const tag=bytes.toString('ascii',offset,offset+4);
+    if(tag==='fmt ')byteRate=bytes.readUInt32LE(start+8);
+    if(tag==='data' && byteRate>0) {
+      const samples=Math.max(1,Math.round(byteRate/100));
+      let active=0, energy=0, n=0;
+      for(let i=start;i+1<start+length;i+=2) {
+        energy+=bytes.readInt16LE(i)**2;
+        if(++n===samples) {
+          if(energy>n*64 && ++active>=3)return true;
+          energy=0;n=0;
+        }
+      }
+      return false;
+    }
+    offset=start+length+(length&1);
+  }
+  return true;
+}
+
 export type SegmentStreamEvent = { chunk?: Buffer; done?: boolean; error?: string };
 
 export class LiveSegmentStream {
@@ -338,7 +362,24 @@ interface CallEventChannel {
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface CallCandidateInput {
+  candidateId?: string;
+      audioBytes: Buffer;
+      mimeType?: string;
+      idempotencyKey: string;
+      vadMs?: number;
+      vadTailMs?: number;
+      interrupt?: {
+        turn_id?: string;
+        played_segment_index?: number;
+        played_char_offset?: number;
+        heard_text?: string;
+      };
+}
+
 export class CallService {
+  private readonly candidateRequests = new Map<string,ReturnType<CallService["confirmTurn"]>>();
+  private readonly latestCandidate = new Map<string,symbol>();
   readonly idleTimeoutMs: number;
   private timer?: ReturnType<typeof setInterval>;
   private sweeping = false;
@@ -1007,6 +1048,13 @@ export class CallService {
         return { call, turn: lastTurn ?? null, generationToSettle: null as string | null };
       }
 
+      return this.interruptLocked(tx,call,input);
+    });
+    return this.finishInterrupt(callId,result);
+  }
+
+  private async interruptLocked(tx:DbClient,call:CallSessionRow,input:{turn_id?:string;played_segment_index?:number;played_char_offset?:number;heard_text?:string}) {
+      const callId=call.id;
       const targetTurnId = input.turn_id ?? call.active_turn_id;
       const turn = targetTurnId
         ? (
@@ -1034,8 +1082,7 @@ export class CallService {
         return { call: updatedCall, turn: null, generationToSettle: null as string | null };
       }
 
-      this.clearHangupFallbackTimer(turn.id);
-      this.cancelTurnTts(turn.id);
+
 
       const segments = Array.isArray(turn.tts_segments) ? [...turn.tts_segments] : [];
       const progress = computeHeardUnheard(turn.speakable_text, segments, {
@@ -1089,7 +1136,14 @@ export class CallService {
         turn: updatedTurn,
         generationToSettle: updatedTurn.generation_id,
       };
-    });
+
+  }
+
+  private async finishInterrupt(callId:string,result:{call:CallSessionRow;turn:CallTurnRow|null;generationToSettle:string|null}) {
+    if(result.turn?.interrupted){
+      this.clearHangupFallbackTimer(result.turn.id);
+      this.cancelTurnTts(result.turn.id);
+    }
 
     if (result.generationToSettle) {
       await this.settleInterruptedGeneration(result.generationToSettle, result.turn?.id);
@@ -1301,25 +1355,10 @@ export class CallService {
       }
 
       try {
-        const res = await processVoice(audioBytes, detectedMime, 'voice', transport);
+        const res = await processVoice(audioBytes, detectedMime, 'voice', transport,true);
         return { ...res, audioValidateMs };
       } catch (err) {
         const reason = err instanceof VoiceInputError ? err.reason : 'voice_processing_failed';
-        // Secondary tone/analysis failure degrades gracefully to pure STT if STT is configured,
-        // unless Ears explicitly rejected speaker identity.
-        if (
-          transport.stt &&
-          reason !== 'voice_identity_or_analysis_rejected' &&
-          reason !== 'voice_access_denied' &&
-          reason !== 'stt_empty_result'
-        ) {
-          try {
-            const res = await processVoice(audioBytes, detectedMime, 'stt', transport);
-            return { ...res, audioValidateMs };
-          } catch {
-            // Fall through to standard error reporting below
-          }
-        }
         throw new AppError('provider_error', {
           message: reason,
           userMessage:
@@ -1350,19 +1389,28 @@ export class CallService {
   async submitTurn(
     userId: string,
     callId: string,
-    input: {
-      audioBytes: Buffer;
-      mimeType?: string;
-      idempotencyKey: string;
-      vadMs?: number;
-      vadTailMs?: number;
-      interrupt?: {
-        turn_id?: string;
-        played_segment_index?: number;
-        played_char_offset?: number;
-        heard_text?: string;
-      };
-    },
+    input: CallCandidateInput
+  ) {
+    await this.authorize(userId);
+    if(input.candidateId !== undefined && (input.candidateId!==input.idempotencyKey || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.candidateId)))
+      throw new AppError('validation_error',{message:'invalid candidate identifier'});
+    const key = JSON.stringify([userId,callId,input.idempotencyKey]);
+    const duplicate = this.candidateRequests.get(key);
+    if(duplicate) return duplicate;
+    const owner = Symbol();
+    const scope = JSON.stringify([userId,callId]);
+    this.latestCandidate.set(scope,owner);
+    const pending = this.confirmTurn(userId,callId,input,()=>this.latestCandidate.get(scope)===owner);
+    this.candidateRequests.set(key,pending);
+    try {
+      return await pending;
+    } finally {
+      if(this.latestCandidate.get(scope)===owner)this.latestCandidate.delete(scope);
+      this.candidateRequests.delete(key);
+    }
+  }
+
+  private async confirmTurn(userId:string,callId:string,input:CallCandidateInput,current:()=>boolean,
   ): Promise<{
     call: Record<string, unknown>;
     turn: Record<string, unknown> | null;
@@ -1411,25 +1459,9 @@ export class CallService {
       });
     }
 
-    // 2. If user interrupted an ongoing/speaking turn, apply interrupt first
-    if (input.interrupt || callRow.active_turn_id) {
-      const prevTurn = callRow.active_turn_id
-        ? (await this.db.execute<CallTurnRow>(sql`SELECT * FROM call_turn_v1 WHERE id = ${callRow.active_turn_id}`)).rows[0]
-        : undefined;
-      if (input.interrupt || (prevTurn && ['generating', 'speaking'].includes(prevTurn.status))) {
-        await this.interrupt(userId, callId, {
-          turn_id: input.interrupt?.turn_id ?? prevTurn?.id,
-          played_segment_index: input.interrupt?.played_segment_index,
-          played_char_offset: input.interrupt?.played_char_offset,
-          heard_text: input.interrupt?.heard_text,
-        });
-      }
-    }
-
-    // Update last_user_speech_at right before transcription so 10-min timer does not race
-    await this.db.execute(
-      sql`UPDATE call_session_v1 SET last_user_speech_at = now(), updated_at = now() WHERE id = ${callId} AND status = 'active'`,
-    );
+    const ignore = (reason:string) => ({call:this.toCallDto(callRow),turn:null,ignored:true,reason});
+    if(!current() || (input.interrupt?.turn_id!==undefined && input.interrupt.turn_id!==(callRow.active_turn_id??'')))return ignore('stale_candidate');
+    if(input.candidateId && validatePcmWavBuffer(input.audioBytes) && !hasPcmActivity(input.audioBytes))return ignore('no_speech');
 
     // 3. Ephemeral transcription (raw audio deleted in finally)
     const sttStart = performance.now();
@@ -1437,7 +1469,7 @@ export class CallService {
     try {
       transcription = await this.transcribeEphemeralAudio(userId, input.audioBytes, input.mimeType);
     } catch (err) {
-      if (err instanceof AppError && (err.message === 'stt_empty_result' || err.message === 'voice_invalid_audio')) {
+      if (err instanceof AppError && (['stt_empty_result','voice_invalid_audio','no_speech','low_confidence'].includes(err.message))) {
         const latestCall = (
           await this.db.execute<CallSessionRow>(sql`SELECT * FROM call_session_v1 WHERE id = ${callId}`)
         ).rows[0]!;
@@ -1467,19 +1499,6 @@ export class CallService {
       };
     }
 
-    // 4. Wait briefly if a previous Generation on this conversation is still finishing (e.g. Claude P safe finish)
-    const prevGenWaitStart = performance.now();
-    const waitDeadline = Date.now() + 12000;
-    while (Date.now() < waitDeadline) {
-      const activeGen = await new GenerationRepository(this.db).findActiveByConversation(callRow.conversation_id);
-      if (!activeGen) break;
-      await this.settleInterruptedGeneration(activeGen.id);
-      const stillActive = await new GenerationRepository(this.db).findActiveByConversation(callRow.conversation_id);
-      if (!stillActive) break;
-      await new Promise((r) => setTimeout(r, 60));
-    }
-    const prevGenWaitMs = Math.round(performance.now() - prevGenWaitStart);
-
     // 5. Create user message and call_turn_v1 in one transaction
     const turnDbStart = performance.now();
     const turnCreation = await this.db.transaction(async (tx) => {
@@ -1501,6 +1520,16 @@ export class CallService {
         return { call: lockedCall, turn: duplicate, alreadyExisted: true };
       }
 
+      const expectedTurn = input.interrupt?.turn_id ?? callRow.active_turn_id;
+      if (!current() || (lockedCall.active_turn_id ?? '') !== (expectedTurn ?? '')) {
+        return { call:lockedCall, stale:true as const };
+      }
+      const previous = expectedTurn ? (await tx.execute<CallTurnRow>(
+        sql`SELECT * FROM call_turn_v1 WHERE id=${expectedTurn} AND call_id=${callId} FOR UPDATE`
+      )).rows[0] : undefined;
+      const interrupted = previous && ['generating','speaking'].includes(previous.status)
+        ? await this.interruptLocked(tx,lockedCall,{...input.interrupt,turn_id:previous.id})
+        : undefined;
       // Cancel any pending assistant hangup on previous turns since user spoke again before hangup!
       await tx.execute(
         sql`UPDATE call_turn_v1
@@ -1558,7 +1587,7 @@ export class CallService {
         ...(typeof input.vadTailMs === 'number' && Number.isFinite(input.vadTailMs) ? { vad_tail_ms: Math.round(input.vadTailMs) } : {}),
         audio_validate_ms: audioValidateMs,
         stt_ms: sttMs,
-        prev_gen_wait_ms: prevGenWaitMs,
+
         turn_started_at_ms: Date.now(),
       };
 
@@ -1588,9 +1617,11 @@ export class CallService {
         )
       ).rows[0]!;
 
-      return { call: updatedCall, turn: createdTurn, alreadyExisted: false };
+      return { call: updatedCall, turn: createdTurn, alreadyExisted: false, interrupted };
     });
 
+    if(turnCreation.stale)return {call:this.toCallDto(turnCreation.call),ignored:true,reason:'stale_candidate',turn:null};
+    if(turnCreation.interrupted)await this.finishInterrupt(callId,turnCreation.interrupted);
     if (turnCreation.alreadyExisted) {
       return {
         call: this.toCallDto(turnCreation.call),
@@ -2084,7 +2115,6 @@ export class CallService {
       );
       if (controller.signal.aborted) throw new Error('tts_cancelled');
       if (chunkDbPromise) await chunkDbPromise;
-      liveStream.complete();
 
       await mkdir(this.ttsDir, { recursive: true, mode: 0o700 });
       await writeFile(tmp, result.audio, { mode: 0o600 });
@@ -2125,6 +2155,7 @@ export class CallService {
               WHERE id = ${turnId}`,
         );
       });
+      liveStream.complete();
       if (readySegment) {
         this.publishCallEvent(callId, 'segment.ready', {
           call_id: callId,

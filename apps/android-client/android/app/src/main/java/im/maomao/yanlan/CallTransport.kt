@@ -91,6 +91,7 @@ internal class CallTransport(
         done: (Int, ByteArray) -> Unit,
     ) {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("candidate_id", key)
             .addFormDataPart("vad_ms", maxOf(0, vadMs).toString())
         if (vadTailMs != null && vadTailMs >= 0) {
             form.addFormDataPart("vad_tail_ms", vadTailMs.toString())

@@ -294,6 +294,14 @@ describe('Voice Call V1 (P1-P3) isolated DB integration', () => {
 
       // 3. Submit Call Turn 1 (Ephemeral WAV audio)
       const wav1 = makeValidWavBuffer(0.6);
+      const beforeCandidate = await db.execute(sql`SELECT last_user_speech_at FROM call_session_v1 WHERE id=${callId}`);
+      const quietKey = ulid();
+      const quiet = buildMultipartWavPayload(wav1, {candidate_id:quietKey, vad_ms:'1000', interrupt:JSON.stringify({turn_id:''})});
+      const quietResult = await app.inject({method:'POST',url:`/api/v1/calls/${callId}/turns`,
+        headers:{cookie,'idempotency-key':quietKey,'content-type':quiet.contentType},payload:quiet.body});
+      expect(quietResult.json()).toMatchObject({ignored:true,reason:'no_speech',turn:null});
+      expect((await db.execute(sql`SELECT last_user_speech_at FROM call_session_v1 WHERE id=${callId}`)).rows).toEqual(beforeCandidate.rows);
+      expect(capturedRequests.length).toBe(genCountBeforeDial);
       const mp1 = buildMultipartWavPayload(wav1, { vad_ms: '420' });
       const turn1Key = ulid();
       const turn1Res = await app.inject({

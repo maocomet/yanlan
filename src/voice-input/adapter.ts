@@ -12,13 +12,13 @@ async function boundedJson(response:Response){
 }
 const clean=(s:unknown,n:number)=>typeof s==='string'?s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,n):'';
 export interface VoiceTransport {fetchImpl?:typeof fetch;ears?:{url:string;token:string;ownerLabel?:string;protocol?:'upstream'|'authenticated-adapter'};stt?:{baseUrl:string;key:string;model:string;protocol?:'openai-compatible'|'authenticated-adapter'}}
-export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',options:VoiceTransport):Promise<VoiceInputResult>{
+export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',options:VoiceTransport,callCandidate=false):Promise<VoiceInputResult>{
  if(!bytes.length||bytes.length>MAX_VOICE_BYTES)throw new VoiceInputError('voice_size_invalid');
  const fetcher=options.fetchImpl??publicProviderFetch;
  const request=async(url:string,key:string,model?:string,earsFlags?:'voice'|'stt')=>{
   normalizePublicBaseUrl(url);const form=new FormData();const ext=({'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/wav':'wav','audio/mpeg':'mp3'} as Record<string,string>)[mime]??'audio';
   // Yanlan voice mode requests tone only; speaker enrollment is not enabled.
-  if(earsFlags){form.append('tone',String(earsFlags==='voice'));form.append('voiceprint','false');}
+  if(earsFlags){form.append('tone',String(earsFlags==='voice'));form.append('voiceprint','false');if(callCandidate)form.append('call_candidate','true');}
   form.append('file',new Blob([new Uint8Array(bytes)],{type:mime}),'voice.'+ext);if(model){form.append('model',model);form.append('response_format','json');}
   return boundedJson(await fetcher(url,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key},body:form,signal:AbortSignal.timeout(60000)}));
  };
@@ -29,6 +29,8 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
   // Any explicit application error or negative identity verdict is fail-closed, never sent to a second service.
   if(typeof response.speaker==='string'&&response.speaker!==options.ears.ownerLabel)throw new VoiceInputError('voice_identity_or_analysis_rejected');
   if(response.error||response.accepted===false||response.owner_verified===false||response.voiceprint_match===false||response.rejected===true)throw new VoiceInputError('voice_identity_or_analysis_rejected');
+  if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw new VoiceInputError(response.status);
+  if(callCandidate && !response.transport_failed && !clean(response.text,20000))throw new VoiceInputError('stt_empty_result');
   const inferred=options.ears.protocol==='authenticated-adapter'&&response.inference&&typeof response.inference==='object'?response.inference as Record<string,unknown>:response;
   const text=clean(response.text,20000);
   if(typeof response.text==='string'&&response.text.length>20000)throw new VoiceInputError('stt_result_too_large');
@@ -38,6 +40,7 @@ export async function processVoice(bytes:Buffer,mime:string,mode:'voice'|'stt',o
  let response:Record<string,unknown>;
  try{response=options.stt.protocol==='authenticated-adapter'?await request(normalizePublicBaseUrl(options.stt.baseUrl)+'/api/listen',options.stt.key,undefined,'stt'):await request(normalizePublicBaseUrl(options.stt.baseUrl)+'/audio/transcriptions',options.stt.key,options.stt.model);}catch(e){if(e instanceof VoiceInputError)throw e;throw new VoiceInputError('voice_outcome_unknown');}
  if(response.error||response.accepted===false||response.rejected===true)throw new VoiceInputError('stt_rejected');
+ if(callCandidate && (response.status==='no_speech'||response.status==='low_confidence'))throw new VoiceInputError(response.status);
  const text=clean(response.text,20000);
  if(typeof response.text==='string'&&response.text.length>20000)throw new VoiceInputError('stt_result_too_large');
  if(!text)throw new VoiceInputError('stt_empty_result');

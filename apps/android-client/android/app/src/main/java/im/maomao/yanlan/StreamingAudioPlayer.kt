@@ -172,6 +172,22 @@ internal class StreamingAudioPlayer(private val attrs: AudioAttributes) {
         minOf(wraps + head, if (realPcmFrames > 0L) realPcmFrames else Long.MAX_VALUE)
     }
 
+    @Volatile private var gain = 1f
+    private val holding = AtomicBoolean(false)
+    private val rewind = AtomicBoolean(false)
+    private val prefix = java.io.ByteArrayOutputStream()
+
+    fun setGain(value: Float) {
+        gain = value
+        synchronized(trackLock) { track?.setVolume(value) }
+    }
+    fun holdCompletion(value: Boolean) { holding.set(value) }
+    fun restoreSentence() {
+        if (holding.getAndSet(false)) rewind.set(true)
+        setGain(1f)
+        setPaused(false)
+    }
+
     fun setPaused(value: Boolean) {
         paused.set(value)
         synchronized(trackLock) {
@@ -276,7 +292,9 @@ internal class StreamingAudioPlayer(private val attrs: AudioAttributes) {
                                 val pcm = ByteArray(bufferInfo.size)
                                 outBuf.get(pcm)
                                 val activeTrack = ensureTrack(activeSampleRate, activeChannels)
+                                replayIfNeeded(activeTrack)
                                 writeBlocking(activeTrack, pcm)
+                                if (prefix.size() + pcm.size <= 32*1024*1024) prefix.write(pcm)
                                 pcmWritten = true
                                 totalPcmBytes += pcm.size
                                 realPcmFrames = totalPcmBytes / (activeChannels * 2L)
@@ -295,7 +313,11 @@ internal class StreamingAudioPlayer(private val attrs: AudioAttributes) {
                 }
 
                 if (!stopped.get() && pcmWritten) {
-                    drainTrack(realPcmFrames, activeChannels)
+                    do {
+                        replayIfNeeded(ensureTrack(activeSampleRate,activeChannels))
+                        drainTrack(realPcmFrames, activeChannels)
+                        while (holding.get() && !stopped.get()) Thread.sleep(10)
+                    } while (rewind.get() && !stopped.get())
                     if (!stopped.get()) onComplete()
                 } else if (!stopped.get() && !audioStarted) {
                     onFallback()
@@ -339,6 +361,7 @@ internal class StreamingAudioPlayer(private val attrs: AudioAttributes) {
             .setBufferSizeInBytes(bufSize)
             .build()
         check(created.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack init failed" }
+        created.setVolume(gain)
         if (!paused.get()) created.play()
         track = created
         wraps = 0L
@@ -357,6 +380,19 @@ internal class StreamingAudioPlayer(private val attrs: AudioAttributes) {
             if (written < 0) error("AudioTrack write failed: $written")
             if (written == 0) Thread.sleep(5) else offset += written
         }
+    }
+
+    private fun replayIfNeeded(t: AudioTrack) {
+        if (!rewind.getAndSet(false) || stopped.get()) return
+        synchronized(trackLock) {
+            if (track !== t) return
+            t.pause()
+            t.flush()
+            wraps = 0
+            lastHead = 0
+            if (!paused.get()) t.play()
+        }
+        writeBlocking(t,prefix.toByteArray())
     }
 
     private fun drainTrack(targetFrames: Long, channels: Int) {

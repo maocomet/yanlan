@@ -262,7 +262,10 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
-    if (name === "/manifest.webmanifest")
+    if(name === "/call-vad-worker.js")headers["content-security-policy"]="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
+    if (["ort.wasm.min.js","ort-wasm-simd-threaded.mjs","ort-wasm-simd-threaded.wasm","silero_vad_v5.onnx"].some(f => name === "/call-vad-v1/"+f))
+      file = path.join(repo,"ui/vendor",name.slice(1));
+    else if (name === "/manifest.webmanifest")
       file = path.join(root, "pwa/manifest.webmanifest");
     else if (name === "/connection-check-v2.js")
       file = path.join(root, "connection-check.js");
@@ -281,6 +284,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "/stickers.js",
         "/stickers.css",
         "/call.js",
+        "/call-vad-worker.js",
         "/call.css",
         "/html-artifact.js",
         "/html-artifact.css",
@@ -368,6 +372,8 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       }
       const type =
         {
+          ".wasm":"application/wasm",
+          ".mjs":"text/javascript; charset=utf-8",
           ".js": "text/javascript; charset=utf-8",
           ".css": "text/css; charset=utf-8",
           ".svg": "image/svg+xml",
