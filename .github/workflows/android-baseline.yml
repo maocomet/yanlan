@@ -83,6 +83,8 @@ jobs:
           timeout 60 adb wait-for-device
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
           ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.CallLifecycleTest --no-daemon --max-workers=2
+          adb install -r "$(find app/build/outputs/apk/development/debug -name '*.apk' -print -quit)"
+          adb install -r "$(find app/build/outputs/apk/androidTest/development/debug -name '*.apk' -print -quit)"
           adb shell locksettings set-pin 1234
           adb shell input keyevent KEYCODE_SLEEP
           sleep 2
