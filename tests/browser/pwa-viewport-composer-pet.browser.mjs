@@ -126,7 +126,7 @@ try {
               await new Promise((r) => setTimeout(r, 90));
             }
             controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`),
+              encoder.encode(`data: ${JSON.stringify({ usage: { prompt_tokens: 37, completion_tokens: 9, total_tokens: 46, prompt_tokens_details: { cached_tokens: 5 } }, choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`),
             );
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
@@ -527,6 +527,11 @@ try {
   await page.waitForFunction((cId) => !window.YanlanDiaryLive.flowRunning(cId), conv.id);
   pass("Completed stream clears indicator before history synchronization",
     await page.locator(".ink-status").count() === 0 && await page.getByText("慢慢来", {exact:false}).count() > 0);
+  const footer = page.locator("article.assistant").last().locator(".reply-footer");
+  await footer.getByRole("button", {name:"重新生成"}).waitFor();
+  pass("Final usage, server timestamp and regenerate control appear with history still blocked",
+    (await footer.locator(".reply-usage").innerText()).includes("↑37 tokens ↓9 tokens 5 cache read") &&
+    Boolean(await footer.locator("time.reply-time").getAttribute("datetime")));
   const syncResponse = page.waitForResponse(r => r.url().includes("/messages?limit=50") && r.status() === 503);
   releaseSync();
   await syncResponse;

@@ -667,6 +667,14 @@
         ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
             if (error.status !== 404) throw error;
             return { supported: false, hidden_message_ids: [] };
+          }).then(turn => {
+            if (completedId && authenticated && epoch === sessionEpoch && !superseded()
+                && ui.route().page === "chat" && ui.route().cid === cid) {
+              turns.set(cid, turn);
+              const list = document.getElementById("messages");
+              if (list?.dataset.cid === cid) lastTurnUI?.bind(list, turn, cid);
+            }
+            return turn;
           })
         : Promise.resolve({ supported: false, hidden_message_ids: [] }),
       api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
@@ -2178,8 +2186,29 @@
     flushStreamPaints();
     f.controller?.abort();
     flows.delete(f.cid);
-    if (ui.route().cid === f.cid) {
-      ui.setGeneration(null);
+    const outputs = snapshot.output_messages || [];
+    const messages = state.conversations.find(c => c.id === f.cid)?.messages || [];
+    const visible = ui.route().page === "chat" && ui.route().cid === f.cid;
+    if (visible) ui.setGeneration(null);
+    for (const output of outputs) {
+      const message = messages.find(m => m.id === output.message_id);
+      if (!message || message.role !== "assistant") continue;
+      const finalOutput = output === outputs.at(-1);
+      message.streaming = false;
+      message.generationId = finalOutput ? f.id : null;
+      message.usage = finalOutput ? snapshot.usage : null;
+      message.createdAt = output.created_at ?? message.createdAt;
+      if (visible) decorateChat(f.cid, message.id);
+    }
+    if (visible) {
+      const turn = turns.get(f.cid);
+      const version = turn?.versions?.find(v => v.generation_id === f.id);
+      const list = document.getElementById("messages");
+      if (version && turn.selected_generation_id === f.id && list?.dataset.cid === f.cid) {
+        version.output_message_ids = outputs.map(output => output.message_id);
+        version.status = snapshot.status;
+        lastTurnUI?.bind(list, turn, f.cid);
+      }
       if (snapshot.error)
         ui.notice(
           snapshot.error.user_message || "本次回复失败，已保留服务器记录",
