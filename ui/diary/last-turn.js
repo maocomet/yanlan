@@ -72,7 +72,7 @@
           article.addEventListener(e, cancel),
         );
         }
-        if (this.edits.has(cid)) this.paintEditor(article, turn, cid);
+        if (this.edits.has(cid) && !article.querySelector("[data-last-turn-editor]")) this.paintEditor(article, turn, cid);
       }
       const versions = turn.versions || [],
         index = versions.findIndex(
