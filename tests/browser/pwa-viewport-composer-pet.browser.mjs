@@ -242,6 +242,20 @@ try {
   const ta = page.locator(".composer textarea");
   await ta.focus();
   await ta.fill("不要丢失这段草稿");
+  const unreadMessage = await new MessageRepository(db).create({
+    id:ulid(), agentId:actor.id, conversationId:conv.id, conversationSeq:51,
+    role:"assistant", authorKind:"ai", contentType:"text", content:"未读刷新测试", status:"complete",
+  });
+  const inputBeforeRefresh = await ta.elementHandle();
+  await ta.evaluate(el => el.setSelectionRange(2, 4));
+  await page.route("**/api/v1/android-push/unread", route => route.fulfill({ json: {
+    conversations:[{conversation_id:conv.id,agent_id:actor.id,unread:1,last_message_seq:51,latest_at:new Date().toISOString()}]
+  }}));
+  await page.evaluate(() => window.YanlanNewMessages.poll());
+  await page.locator(`article[data-message="${unreadMessage.id}"]`).waitFor();
+  pass("Unread refresh preserves the focused composer, draft and selection",
+    await inputBeforeRefresh.evaluate(el => el === document.activeElement && el.value === "不要丢失这段草稿" && el.selectionStart === 2 && el.selectionEnd === 4));
+  await page.unroute("**/api/v1/android-push/unread");
   const msgCountBeforePoke = await page.locator("article.message").count();
   await page.locator("[data-composer-pet]").click();
   await page.waitForFunction(() => document.querySelector("[data-composer-pet]")?.dataset.petPhase === "action");
@@ -496,6 +510,13 @@ try {
     new MutationObserver(records => { window.oldPanelChanges += records.length; })
       .observe(oldReply, { subtree: true, attributes: true, attributeFilter: ["aria-busy","aria-expanded","hidden"] });
   });
+  let releaseSync;
+  const syncGate = new Promise(resolve => { releaseSync = resolve; });
+  const syncUrl = "**/conversations/" + conv.id + "/messages?limit=50";
+  await page.route(syncUrl, async route => {
+    await syncGate;
+    await route.fulfill({status:503,json:{error:{message:"模拟消息同步失败"}}});
+  });
   await page.locator(".composer button.send").click();
   await page.waitForFunction(() => document.body.innerText.includes("慢慢来"));
   pass("Sending and streaming leave historical reply panels untouched", await page.evaluate(() => window.oldPanelChanges === 0));
@@ -504,6 +525,14 @@ try {
     gen: window.YanlanComposerPet.getActiveState()?.generation,
   }));
   await page.waitForFunction((cId) => !window.YanlanDiaryLive.flowRunning(cId), conv.id);
+  pass("Completed stream clears indicator before history synchronization",
+    await page.locator(".ink-status").count() === 0 && await page.getByText("慢慢来", {exact:false}).count() > 0);
+  const syncResponse = page.waitForResponse(r => r.url().includes("/messages?limit=50") && r.status() === 503);
+  releaseSync();
+  await syncResponse;
+  await page.unroute(syncUrl);
+  pass("History sync failure leaves completed text visible and stop control cleared",
+    await page.locator(".composer [data-action=stop]").count() === 0 && await page.getByText("慢慢来", {exact:false}).count() > 0);
   pass(
     "SSE streaming tokens never rebuild pet DOM or reset active animation generation",
     duringStream.sameDomNode && duringStream.gen === genBeforeStream,
