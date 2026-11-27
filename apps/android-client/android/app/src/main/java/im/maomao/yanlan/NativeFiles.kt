@@ -34,7 +34,7 @@ class NativeFiles(private val context:Context,private val vault:LocalVault,priva
     }
     fun download(path:String):JSONObject{
         require(Regex("/api/v1/attachments/[A-Za-z0-9_-]{1,100}/content").matches(path));vault.requireUnlocked()
-        val key="download.ref:$path";val old=vault.get(key)
+        val key="download.ref:$path";val old=vault.getCached(key)
         if(old!=null){val meta=vault.get("file:$old")?.let{JSONObject(it)};if(meta!=null&&File(context.filesDir,"downloads/$old").isFile)return summary(meta)}
         val body=network.client.newCall(Request.Builder().url(NetworkPolicy.ORIGIN+path).build()).execute().use{r->
             require(r.isSuccessful){"DOWNLOAD_HTTP_${r.code}"}

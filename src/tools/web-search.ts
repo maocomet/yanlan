@@ -28,6 +28,7 @@ export const BUILTIN_RESERVED_TOOL_NAMES: readonly string[] = [
   'web_search',
   LIST_AVATAR_GALLERY_TOOL_NAME,
   SET_MY_AVATAR_TOOL_NAME,
+  'get_screen_usage',
 ];
 
 /** 内置 web_search 工具声明（OpenAI 兼容 parameters；ToolRegistry 注册同名 handler）。 */

@@ -492,11 +492,11 @@
       _profile: d.profile,
       _settings: settings.settings,
       _toolboxReady:functionModels.available===true,
-      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name))||t.name.startsWith('artifact_'))&&functionModels.available===true)])),
+      toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name))||t.name.startsWith('artifact_')||t.name==='get_screen_usage')&&functionModels.available===true)])),
       _catalog: catalog.tools || [],
     });
     for (const t of p._catalog)
-      p.tools[t.name] = t.name.startsWith("artifact_")?t.effective===true:settings.settings.tools[t.name] !== false;
+      p.tools[t.name] = t.name.startsWith("artifact_")?t.effective===true:t.name==="get_screen_usage"?settings.settings.tools[t.name]===true:settings.settings.tools[t.name] !== false;
     for (const s of state.servers) {
       const tools = p._catalog.filter(
         (t) => t.kind === "mcp" && t.server_id === s.id,
@@ -526,13 +526,12 @@
       (t) => t.kind === "builtin",
     );
     p._locals = locals;
-    const names={artifact_begin:"创建文件",artifact_append:"续写内容",artifact_finalize:"完成并发送",artifact_abort:"放弃草稿",list_memory_todos:"查看记忆待办",get_memory_todo:"待办详情",resolve_memory_todo:"处理待办",list_avatar_gallery:"查看头像",set_my_avatar:"更换头像",memory_search:"搜索记忆",memory_get:"读取记忆",memory_create:"新增记忆",memory_update:"修改记忆",memory_append:"追加记忆",memory_delete:"删除记忆",memory_clear:"清空资料",memory_change_opinion:"修订观点",social_person_search:"搜索人物",social_person_get:"人物资料",social_person_create:"新增人物",social_person_update:"修改人物",social_person_delete:"删除人物",social_event_search:"搜索事件",social_event_create:"新增事件",social_event_update:"修改事件",social_event_delete:"删除事件",web_search:"联网搜索",reading_list_books:"查看书库",reading_get_state:"阅读进度",reading_start:"邀请共读",reading_read:"自己读书",reading_get_annotations:"查看批注",reading_annotate:"划线与批注",reading_send_message:"共读留言",reading_finish:"结束共读"};
     const groups=[];
     for(const t of locals){
-      const key=t.name.startsWith("artifact_")?"artifact":t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name;
+      const key=t.name.startsWith("artifact_")?"artifact":t.name.startsWith("reading_")?"reading":/^(memory_|social_)|^(list_memory_todos|get_memory_todo|apply_memory_todo|resolve_memory_todo)$/.test(t.name)?"memory":['list_avatar_gallery','set_my_avatar'].includes(t.name)?"avatar":t.name==="get_screen_usage"?"device":t.name;
       let group=groups.find(g=>g.id===key);
-      if(!group){group={id:key,name:key==='artifact'?'文件创造':key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':names[t.name]||t.name,tools:[]};groups.push(group);}
-      group.tools.push({id:t.name,name:names[t.name]||t.name,available:t.available});
+      if(!group){group={id:key,name:key==='artifact'?'文件创造':key==='reading'?'共读':key==='memory'?'记忆工具':key==='avatar'?'头像工具':key==='device'?'设备工具':t.name,tools:[]};groups.push(group);}
+      group.tools.push({id:t.name,name:t.name,available:t.available});
     }
     groups.sort((a,b)=>(a.id==="reading"?1:0)-(b.id==="reading"?1:0));
     p._localCatalog=groups;
@@ -1230,7 +1229,7 @@
           const p = state.partners.find((p) => p.id === pid);
           if (type === "memory") {
             const names = p._catalog.filter((t) =>
-              /^(memory_|social_)|^(list_memory_todos|get_memory_todo|resolve_memory_todo)$/.test(t.name),
+              /^(memory_|social_)|^(list_memory_todos|get_memory_todo|apply_memory_todo|resolve_memory_todo)$/.test(t.name),
             );
             await saveGrants(
               pid,
@@ -1958,6 +1957,7 @@
           })
         ).message;
       if (epoch !== sessionEpoch || !authenticated) return;
+      window.YanlanNative?.triggerUsageSync?.("message_send");
       if (clearComposer && !state.drafts[cid]) window.YanlanNative?.saveDraft?.(cid, "");
       if (c && current.message) {
         const optimisticIndex = c.messages.findIndex((m) => m.id === optimisticId);
@@ -2504,6 +2504,56 @@
         "beforeend",
         '<button class="row" data-action="live-logout">退出当前设备登录</button>',
       );
+    }
+    if (route.page === "native-permissions") {
+      if (!window.YanlanNative) {
+        ui.go("settings");
+        return;
+      }
+      const box = root.querySelector("[data-native-permissions]");
+      if (box) {
+        box.innerHTML =
+          '<div class="permission-list"><div class="permission-row paper-switch-row"><span>读取屏幕使用时长</span><label class="switch"><span class="sr-only">读取屏幕使用时长</span><input type="checkbox" name="screen-usage" data-native-screen-usage></label></div></div>';
+        window.YanlanPencilSwitch?.enhance(box);
+        const input = box.querySelector("[data-native-screen-usage]");
+        const syncInput = (s) => {
+          if (!box.isConnected || !input) return;
+          input.checked = Boolean(s?.enabled && s?.systemGranted);
+          window.YanlanPencilSwitch?.sync(input);
+        };
+        input.onchange = async (event) => {
+          event.stopPropagation();
+          const wanted = input.checked;
+          input.disabled = true;
+          try {
+            const res = await window.YanlanNative.setScreenUsageEnabled(wanted);
+            syncInput(res);
+            if (!wanted && res && res.remoteCleared === false) {
+              ui.notice("已关闭本机采集，联网后将清除云端统计");
+            }
+          } catch (err) {
+            input.checked = !wanted;
+            window.YanlanPencilSwitch?.sync(input);
+            ui.notice(err?.message || "原生权限更新未完成");
+          } finally {
+            if (box.isConnected) {
+              input.disabled = false;
+              window.YanlanPencilSwitch?.sync(input);
+            }
+          }
+        };
+        void window.YanlanNative.getScreenUsageState().then(syncInput).catch(() => {});
+        const handle = window.YanlanNative.onUsageStateChange?.(syncInput);
+        if (handle) {
+          const observer = new MutationObserver(() => {
+            if (!box.isConnected) {
+              observer.disconnect();
+              void handle.remove?.();
+            }
+          });
+          observer.observe(root, { childList: true, subtree: true });
+        }
+      }
     }
     if(route.page==='gallery')root.querySelector('.fineprint').textContent='';
     if(route.page==='settings'||route.page==='account'){

@@ -63,6 +63,7 @@ export interface ContextAssembled {
 export interface HistoryMessage {
   recallReferences?: import('./recall-dedup.js').RecallContextEntry[];
   sourceContent?:string;
+  timeContext?: import('./message-time.js').FrozenTimeContextV1;
   historyAfter?:import('../runtime/types.js').NormalizedToolContextMessage[];
   messageId: string;
   role: 'user' | 'assistant' | 'system';

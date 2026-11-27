@@ -22,6 +22,9 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/api/v1/auth/recover',
   // Uses a separate device-scoped renewal secret, validated by its route; never anonymous.
   '/api/v1/android-push/refresh',
+  // Uses a separate device-scoped screen usage secret, validated by its route; never anonymous.
+  '/api/v1/android-screen-usage/sync',
+  '/api/v1/android-screen-usage/revoke',
 ]);
 
 function isExempt(path: string): boolean {

@@ -159,7 +159,7 @@ export class ManagedMemoryService {
     if(toolboxPatch){o.memory=previous.memory;tools=previous.tools;}
     const toolbox=object(toolboxPatch?{...previous.toolbox,...toolboxPatch}:o.toolbox??previous.toolbox??{});
     if(Object.keys(toolbox).length>500||Object.entries(toolbox).some(([k,v])=>!/^[A-Za-z0-9_.:-]{1,200}$/.test(k)||typeof v!=="boolean"))fail("工具箱配置非法");
-    if(Object.entries(toolbox).some(([k,v])=>v===true&&tools[k]===false&&previous.toolbox?.[k]!==true))fail("请先启用工具，再放入工具箱");
+    if(Object.entries(toolbox).some(([k,v])=>v===true&&(tools[k]===false||(k==='get_screen_usage'&&tools[k]!==true))&&previous.toolbox?.[k]!==true))fail("请先启用工具，再放入工具箱");
     if(Object.keys(toolbox).some(k=>k.startsWith("wakeup_")||k.startsWith("maintenance_")||k.startsWith("skill_")||k.startsWith("toolbox_")))fail("控制工具不能放入工具箱");
     config = { memory: o.memory, tools, toolbox } as AgentSettings;
     await db.execute(

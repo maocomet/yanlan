@@ -1,5 +1,6 @@
 import type { NormalizedContentPart, NormalizedInputMessage } from '../runtime/types.js';
 import { ContextBudgetExceededError } from './errors.js';
+import { renderTimedModelContent } from './message-time.js';
 
 /**
  * 确定性截断（第三关 §6.8 / 顺序书 5.2）：System Prompt 必保留 + 优先最近有效因果历史 +
@@ -41,9 +42,9 @@ export function estimateContentPartTokens(part: NormalizedContentPart): number {
   return 0;
 }
 
-/** 消息级 token 估算：文字 content + 各 part 派生文本。 */
+/** 消息级 token 估算：文字 content（含冻结时间前缀）+ 各 part 派生文本。 */
 export function estimateMessageTokens(m: NormalizedInputMessage): number {
-  let total = estimateTokens(m.content);
+  let total = estimateTokens(renderTimedModelContent(m.content, m.timeContext));
   if(m.historyAfter)total+=estimateTokens(JSON.stringify(m.historyAfter));
   if (m.parts !== undefined) {
     for (const p of m.parts) total += estimateContentPartTokens(p);

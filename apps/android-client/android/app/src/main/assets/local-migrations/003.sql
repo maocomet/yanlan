@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS vault_meta (
+  key TEXT PRIMARY KEY,
+  value BLOB NOT NULL
+);

@@ -158,6 +158,8 @@ export interface NormalizedInputMessage {
   recallReferences?: import('../context/recall-dedup.js').RecallContextEntry[];
   /** Private authored prose prior to system prefixes, recall references, or notices; never transmitted on wire. */
   sourceContent?: string;
+  /** Private frozen time context rendered onto model copy only; never transmitted as wire field. */
+  timeContext?: import('../context/message-time.js').FrozenTimeContextV1;
   /** Frozen chronological output/tool frames belonging to this historical user turn. */
   historyAfter?: NormalizedToolContextMessage[];
   /** 本地 canonical message_id（Backend 所有；透传至 wire `message_id`）。 */
