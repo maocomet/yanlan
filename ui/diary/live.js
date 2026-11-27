@@ -667,6 +667,14 @@
         ? api("/conversations/" + enc(cid) + "/last-turn").catch((error) => {
             if (error.status !== 404) throw error;
             return { supported: false, hidden_message_ids: [] };
+          }).then(turn => {
+            if (completedId && authenticated && epoch === sessionEpoch && !superseded()
+                && ui.route().page === "chat" && ui.route().cid === cid) {
+              turns.set(cid, turn);
+              const list = document.getElementById("messages");
+              if (list?.dataset.cid === cid) lastTurnUI?.bind(list, turn, cid);
+            }
+            return turn;
           })
         : Promise.resolve({ supported: false, hidden_message_ids: [] }),
       api("/conversations/" + enc(cid) + "/generation-state").catch(() => ({})),
@@ -2178,8 +2186,56 @@
     flushStreamPaints();
     f.controller?.abort();
     flows.delete(f.cid);
-    if (ui.route().cid === f.cid) {
-      ui.setGeneration(null);
+    const outputs = snapshot.output_messages || [];
+    const conversation = state.conversations.find(c => c.id === f.cid);
+    const messages = conversation?.messages || [];
+    const visible = ui.route().page === "chat" && ui.route().cid === f.cid;
+    if (visible) ui.setGeneration(null);
+    let appendedMissing = false;
+    for (const output of outputs) {
+      const finalOutput = output === outputs.at(-1);
+      let message = messages.find(m => m.id === output.message_id);
+      if (!message && conversation && output.role === "assistant" && (output.content || finalOutput)) {
+        message = {
+          id: output.message_id,
+          role: "assistant",
+          text: output.content || "",
+          thought: "",
+          createdAt: output.created_at ?? null,
+          generationId: finalOutput ? f.id : null,
+          usage: finalOutput ? snapshot.usage : null,
+          seq: Number.isSafeInteger(output.conversation_seq) ? output.conversation_seq : undefined,
+          streaming: false,
+        };
+        messages.push(message);
+        appendedMissing = true;
+        if (visible && typeof ui.paint === "function") ui.paint(f.cid, message.id);
+      }
+      if (!message || message.role !== "assistant") continue;
+      message.streaming = false;
+      message.generationId = finalOutput ? f.id : null;
+      message.usage = finalOutput ? snapshot.usage : null;
+      message.createdAt = output.created_at ?? message.createdAt;
+      if (Number.isSafeInteger(output.conversation_seq)) {
+        message.seq = output.conversation_seq;
+      }
+      if (typeof output.content === "string" && !message.text) {
+        message.text = output.content;
+      }
+      if (visible) decorateChat(f.cid, message.id);
+    }
+    const turn = turns.get(f.cid);
+    const version = turn?.versions?.find(v => v.generation_id === f.id);
+    if (version && turn.selected_generation_id === f.id) {
+      version.output_message_ids = outputs.map(output => output.message_id);
+      version.status = snapshot.status;
+    }
+    if (visible) {
+      const list = document.getElementById("messages");
+      if (version && turn.selected_generation_id === f.id && list?.dataset.cid === f.cid) {
+        lastTurnUI?.bind(list, turn, f.cid);
+      }
+      if (appendedMissing) window.YanlanNewMessages?.rendered(ui.route());
       if (snapshot.error)
         ui.notice(
           snapshot.error.user_message || "本次回复失败，已保留服务器记录",
@@ -2964,34 +3020,21 @@
       }
       if (receiptsOnly) return;
       for (const f of flows.values()) if (f.id && !f.reading) void follow(f).catch(report);
-      const cid = ui.route().cid;
+      const cid = ui.route().page === "chat" ? ui.route().cid : null;
       if (cid && !flows.has(cid) && !window.YanlanCall?.isCallActive?.() && (!initialBoot || window.YanlanNative)) {
-        await loadChat(cid);
-        ui.render();
+        const list = document.getElementById("messages");
+        if (list?.isConnected && list.dataset.cid === cid && typeof ui.reconcileChat === "function") {
+          await refreshChatMessages(cid);
+        } else {
+          await loadChat(cid);
+          if (ui.route().page === "chat" && ui.route().cid === cid) ui.render();
+        }
       }
     } catch { /* Existing flow/outbox remains available for the next recovery. */ }
     finally { recovering = false; }
   }
   setInterval(() => {
     if ([...attempts.values()].some(a => needsReplyCheck(a) && (!flows.has(a.cid) || flows.get(a.cid).id))) void recoverConnection(false, true);
-  }, 5000);
-  // Discover server-created replies without a browser activity heartbeat or a model request.
-  let checkingWakeup = false;
-  setInterval(async () => {
-    const cid = ui?.route().page === "chat" ? ui.route().cid : null;
-    if (!authenticated || !cid || document.hidden || checkingWakeup || flows.has(cid) || attempts.has(cid) || window.YanlanCall?.isCallActive?.()) return;
-    checkingWakeup = true;
-    try {
-      const epoch = sessionEpoch, c = state.conversations.find(c => c.id === cid);
-      const result = await api("/conversations/" + enc(cid) + "/messages?order=desc&limit=1");
-      if (epoch !== sessionEpoch || ui.route().cid !== cid) return;
-      const latest = result.messages?.[0];
-      if (latest?.source_event?.kind === "wakeup_trigger" && latest.id !== c?.messages.at(-1)?.id) {
-        await loadChat(cid);
-        if (ui.route().cid === cid) ui.render();
-      }
-    } catch { /* No polling retry of paid work; existing history remains readable. */ }
-    finally { checkingWakeup = false; }
   }, 5000);
   window.addEventListener("online", () => void recoverConnection());
   window.addEventListener("pageshow", () => void recoverConnection());

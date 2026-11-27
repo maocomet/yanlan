@@ -233,6 +233,7 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
       return {
         message_id: l.messageId,
         conversation_seq: m?.conversationSeq ?? null,
+        created_at: m?.createdAt.toISOString() ?? null,
         role: l.roleSnapshot,
         content: l.contentSnapshot,
         seq_in_generation: l.seqInGeneration,

@@ -74,7 +74,7 @@ body:has(.voice-recording-mask) .composer-pet {
   margin-bottom: -1px;
 }
 
-/* Clawd action GIFs (2750x1850 / 1189x800, standing body is ~43.3% tall at bottom, cx=48.5%). */
+/* Clawd action GIFs (324x218, standing body is ~43.3% tall at bottom, cx=48.5%). */
 .composer-pet[data-pet-character="clawd"][data-pet-phase="action"] .composer-pet-stage {
   transform: translateX(-48.5%);
 }
