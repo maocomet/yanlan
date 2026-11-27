@@ -640,14 +640,17 @@
     return JSON.stringify([state.partners.map(p=>[p.id,p.name]),state.conversations.map(c=>[c.id,c.partner,c.title,c.archived])]);
   }
   const artifactLoads = new WeakMap();
-  async function loadChat(cid, {navigation = false} = {}) {
+  async function loadChat(cid, {navigation = false, background = false, completedId} = {}) {
     const epoch = sessionEpoch;
     const c = state.conversations.find((c) => c.id === cid);
     if (!c) return;
     const partner = state.partners.find((p) => p.id === c.partner);
     const needTurn = partner?._runtime?.runtime_type !== "external";
 
+    const startingFlow = flows.get(cid);
     const token = {};
+    const superseded = () => ((navigation || background) && artifactLoads.get(c) !== token)
+      || (background && flows.get(cid) !== startingFlow);
     artifactLoads.set(c,token);
     const files = api("/conversations/"+enc(cid)+"/artifacts").then(result=>{
       if(epoch !== sessionEpoch || !authenticated || artifactLoads.get(c)!==token) return;
@@ -672,7 +675,7 @@
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
 
-    if (navigation && artifactLoads.get(c) !== token) return;
+    if (superseded()) return false;
     const turn = turnRes || { supported: false, hidden_message_ids: [] };
     turns.set(cid, turn);
     const hidden = new Set(turn.hidden_message_ids || []);
@@ -690,7 +693,7 @@
       );
       if (epoch !== sessionEpoch || !authenticated)
         throw new Error("旧会话读取已取消");
-      if (navigation && artifactLoads.get(c) !== token) return;
+      if (superseded()) return false;
       raw = (currentPage.messages || [])
         .filter((m) => !m.deleted_at && !hidden.has(m.id))
         .sort((a, b) => a.conversation_seq - b.conversation_seq)
@@ -735,7 +738,7 @@
         v.generation_id === turn.selected_generation_id &&
         ["pending", "running", "streaming"].includes(v.status),
     );
-    if (active && !flows.has(cid)) {
+    if (active && active.generation_id !== completedId && !flows.has(cid)) {
       const f = {
         cid,
         id: active.generation_id,
@@ -749,6 +752,19 @@
         void follow(f).catch(report);
       }
     }
+  }
+  async function refreshChatMessages(cid, completedId) {
+    const conversation = state.conversations.find(c => c.id === cid);
+    if (!conversation) return;
+    const list = document.getElementById("messages");
+    const previous = conversation.messages.slice();
+    if (await loadChat(cid, {background:true, completedId}) === false) return;
+    if (!list?.isConnected || list.dataset.cid !== cid || ui.route().cid !== cid) return;
+    ui.reconcileChat(cid, previous);
+    decorateRecovery(list, cid);
+    lastTurnUI?.bind(list, turns.get(cid), cid);
+    window.YanlanNewMessages?.rendered(ui.route());
+    window.YanlanNative?.persist(state);
   }
   async function loadOlderMessages(cid) {
     const epoch = sessionEpoch;
@@ -2159,18 +2175,11 @@
     if (flows.get(f.cid) !== f) return true;
     if (!f.diagnosticTerminal) { diag?.event(snapshot.status === "failed" ? "generation.failed" : snapshot.status === "aborted" || snapshot.status === "cancelled" ? "generation.aborted" : "generation.completed", { category:"generation",severity:snapshot.status === "failed" ? "error" : "info",generationId:f.id,seq:f.lastSeq,code:snapshot.error?.code,source:"backend" });f.diagnosticTerminal = true; }
     f._finishing = true;
-    pendingStreamPaints.delete(f.cid);
-    if (!pendingStreamPaints.size && streamPaintRaf) {
-      cancelAnimationFrame(streamPaintRaf);
-      streamPaintRaf = null;
-    }
-    await loadChat(f.cid);
-    if (flows.get(f.cid) !== f) return true;
+    flushStreamPaints();
     f.controller?.abort();
     flows.delete(f.cid);
     if (ui.route().cid === f.cid) {
       ui.setGeneration(null);
-      ui.render();
       if (snapshot.error)
         ui.notice(
           snapshot.error.user_message || "本次回复失败，已保留服务器记录",
@@ -2178,6 +2187,7 @@
       if (snapshot.usage) pendingStatus("回复已结束 · 用量以服务器记录为准");
     }
     void savePreferences({ active: { [f.cid]: null } }).catch(report);
+    await refreshChatMessages(f.cid, f.id).catch(report);
     return true;
   }
   let streamPaintRaf = null;
@@ -2316,8 +2326,7 @@
           processEvent(f, e.type, e.payload, String(e.seq));
         failures = 0;
         if (!page.has_more && terminal.has(page.status)) {
-          await finish(f);
-          return;
+          if (await finish(f)) return;
         }
         if (page.has_more) continue;
       } catch (error) {
@@ -2385,7 +2394,7 @@
           const reader = r.body.getReader(),
             decoder = new TextDecoder();
           let buffer = "";
-          while (true) {
+          readStream: while (true) {
             const { done, value } = await reader.read();
             if (done) break;
             if (!received) diag?.event(tries ? "sse.recovered" : "sse.connected", { category: "sse", generationId: f.id, seq: f.lastSeq });
@@ -2410,8 +2419,10 @@
                 const payload = JSON.parse(data.join("\n"));
                 processEvent(f, event, payload, id);
                 if (/^generation\.(completed|aborted|error)$/.test(event)) {
-                  await finish(f);
-                  return;
+                  if (await finish(f)) return;
+                  f.polling = true;
+                  f.controller.abort();
+                  break readStream;
                 }
               }
             }
@@ -3021,7 +3032,7 @@
     notificationPreference:()=>prefs().inAppNotifications,
     flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
     hasPendingUploads:(cid)=>Boolean((uploads.get(cid)||[]).length),
-    refreshVisibleChat:async(cid)=>{if(ui.route().page==='chat'&&ui.route().cid===cid){await loadChat(cid);ui.render();}},
+    refreshVisibleChat:async(cid)=>{if(ui.route().page==='chat'&&ui.route().cid===cid){await refreshChatMessages(cid);}},
     nativeContext:()=>({cid:ui?.route().page==='chat'?ui.route().cid:null}),
     nativeOpenNotification:async(event)=>{if(!authenticated)throw new Error('请先登录');if(!event.conversation_id||!event.agent_id)return;await loadConversations(event.agent_id);await ui.go('chat',{cid:event.conversation_id,pid:event.agent_id});},
     nativeReconnect,
