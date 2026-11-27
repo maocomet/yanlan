@@ -92,8 +92,11 @@ jobs:
           sleep 1
           adb shell input text 1234
           adb shell input keyevent KEYCODE_ENTER
-          sleep 2
-          ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.VaultKeystoreLifecycleTest -Pandroid.testInstrumentationRunnerArguments.realFiveMinuteKeystore=true --no-daemon --max-workers=2
+          sleep 1
+          adb shell dumpsys window | grep -E 'mShowingLockscreen|isStatusBarKeyguard' | head -n 5 || true
+          inst_out=$(adb shell am instrument -w -e class im.maomao.yanlan.VaultKeystoreLifecycleTest -e realFiveMinuteKeystore true im.maomao.yanlan.debug.test/androidx.test.runner.AndroidJUnitRunner)
+          echo "$inst_out"
+          grep -q "OK (1 test)" <<< "$inst_out"
           adb shell locksettings clear --old 1234 || true
           if [[ -n "$UPGRADE_TO" ]]; then
             [[ "$UPGRADE_TO" =~ ^[1-9][0-9]*$ ]]
