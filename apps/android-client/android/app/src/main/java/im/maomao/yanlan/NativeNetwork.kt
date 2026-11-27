@@ -49,7 +49,7 @@ class NativeNetwork(private val vault: LocalVault) {
                 }
                 if(method=="GET" && r.isSuccessful && NetworkPolicy.cacheable(p)){
                     if(p.contains("/memories") || p.contains("/memory/")){
-                        vault.get("http:$p")?.let{vault.rememberVersion(p,it)};vault.rememberVersion(p,text)
+                        vault.getCached("http:$p")?.let{vault.rememberVersion(p,it)};vault.rememberVersion(p,text)
                     }
                     vault.put("http:$p",text)
                 }
@@ -61,7 +61,7 @@ class NativeNetwork(private val vault: LocalVault) {
         } catch(e: java.io.IOException) {
             // GET fallback is explicitly marked; never replay writes or models.
             if(method=="GET" && NetworkPolicy.cacheable(p) && !call.isCanceled()) {
-                val cached=vault.get("http:$p")
+                val cached=vault.getCached("http:$p")
                 if(cached!=null)return JSONObject().put("status",200).put("body",cached).put("cached",true)
             }
             throw e

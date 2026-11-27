@@ -11,6 +11,8 @@ import {
   type AttachmentPartsDeps,
 } from './attachment-parts.js';
 import { HistoryBuilder } from './history.js';
+import { parseFrozenTimeContext, type FrozenTimeContextV1 } from './message-time.js';
+import { MessageTimeStore } from './message-time-store.js';
 import { DEFAULT_CONTEXT_TOKEN_BUDGET, truncateContext, estimateTokens,estimateMessageTokens } from './truncation.js';
 import { TriggerSelector } from './trigger-selector.js';
 import type { ContextAssembled, ContextAssembleInput } from './types.js';
@@ -118,6 +120,7 @@ export class ContextAssembler {
           messageId: h.messageId,
           role: h.role,
           ...(h.sourceContent !== undefined ? { sourceContent: h.sourceContent } : {}),
+          ...(h.timeContext !== undefined ? { timeContext: h.timeContext } : {}),
           ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
           ...(h.recallReferences?{recallReferences:h.recallReferences}:{}),
           content: h.content,
@@ -128,12 +131,24 @@ export class ContextAssembler {
       if (msgs.length > 0) historyRounds.push(msgs);
     }
 
+    const triggerTimeById = this.deps.client && triggers.length > 0
+      ? await new MessageTimeStore(this.deps.client).resolveAndFreezeUserMessages(
+          input.conversationId,
+          triggers.map((t) => t.id),
+        )
+      : new Map<string, FrozenTimeContextV1>();
+
     const triggerMessages: NormalizedInputMessage[] = triggers.map((t) => {
       const parts = triggerPartsByMessage?.get(t.id);
+      const timeContext =
+        interrupted.get(t.id)?.timeContext ??
+        parseFrozenTimeContext((t as { timeContextV1?: unknown }).timeContextV1) ??
+        triggerTimeById.get(t.id);
       return {
         messageId: t.id,
         role: 'user',
         sourceContent: interrupted.get(t.id)?.sourceContent ?? t.content,
+        ...(timeContext !== undefined ? { timeContext } : {}),
         content:interrupted.get(t.id)?.content??t.content,
         ...(interrupted.get(t.id)?.historyAfter?{historyAfter:interrupted.get(t.id)!.historyAfter}:{}),
         ...(parts !== undefined && parts.length > 0 ? { parts } : {}),

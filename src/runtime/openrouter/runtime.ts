@@ -4,6 +4,7 @@ import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
 import{sumRoundUsage}from'../usage-total.js';
 import {chatTransport} from '../chat-transport.js';
 import{assertWireBudget}from'../../context/wire-budget.js';
+import { renderTimedModelContent } from '../../context/message-time.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
 import type { ChatRuntime } from '../interface.js';
@@ -276,11 +277,12 @@ export class OpenRouterRuntime implements ChatRuntime {
    * image/file/audio 缺 dataUrl（wire 内容未解析）→ 快速失败（**不伪造 wire、不静默丢弃**）。
    */
   private buildWireMessage(m: NormalizedInputMessage): Record<string, unknown> {
+    const timedContent = renderTimedModelContent(m.content, m.timeContext);
     if (m.parts === undefined || m.parts.length === 0) {
-      return { role: m.role, content: m.content };
+      return { role: m.role, content: timedContent };
     }
     const content: Array<Record<string, unknown>> = [];
-    if (m.content !== '') content.push({ type: 'text', text: m.content });
+    if (timedContent !== '') content.push({ type: 'text', text: timedContent });
     for (const p of m.parts) content.push(this.buildWirePart(p));
     return { role: m.role, content };
   }

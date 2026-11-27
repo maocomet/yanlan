@@ -10,6 +10,8 @@ import type {
 } from '../repository/index.js';
 import type { NormalizedContentPart } from '../runtime/types.js';
 import {withMemoryReference} from './memory-reference.js';
+import { parseFrozenTimeContext, type FrozenTimeContextV1 } from './message-time.js';
+import { isRealUserMessageMeta, MessageTimeStore } from './message-time-store.js';
 import{buildToolTranscript,modelToolResult,type ToolTranscript}from'./tool-transcript.js';
 import type {RuntimeSnapshot} from '../chat/types.js';
 import { buildPartsFromFrozenLinks } from './attachment-parts.js';
@@ -72,17 +74,47 @@ export class HistoryBuilder {
       const reference=recall?.renderedReference;
       const recallReferences=deliveredRecallEntries(recall,g);
       const frozenMessages=new Map(((g.runtimeSnapshot as RuntimeSnapshot).context_messages??[]).map(m=>[m.messageId,m]));
-      const messages:import('./types.js').HistoryMessage[] = links
-        .filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden!==true))
+      const visibleLinks = links.filter((l) => l.messageDeletedAt === null && (!wake || l.messageHidden !== true));
+      const missingUserTimeIds: string[] = [];
+      for (const l of visibleLinks) {
+        const isUserRole = l.roleSnapshot !== 'assistant';
+        if (
+          isUserRole &&
+          isRealUserMessageMeta({
+            authorKind: l.messageAuthorKind,
+            role: 'user',
+            hidden: l.messageHidden,
+            sourceEvent: l.messageSourceEvent,
+          })
+        ) {
+          const frozenMsg = frozenMessages.get(l.messageId);
+          if (!parseFrozenTimeContext(frozenMsg?.timeContext) && !parseFrozenTimeContext(l.messageTimeContextV1)) {
+            missingUserTimeIds.push(l.messageId);
+          }
+        }
+      }
+      const timeStore = this.deps.client ? new MessageTimeStore(this.deps.client) : null;
+      const backfilledUserTimes =
+        timeStore && missingUserTimeIds.length > 0
+          ? await timeStore.resolveAndFreezeUserMessages(conversationId, missingUserTimeIds)
+          : new Map<string, FrozenTimeContextV1>();
+      const messages:import('./types.js').HistoryMessage[] = visibleLinks
         .map((l) => {
           const parts = partsByMessage.get(l.messageId);
           const frozenMsg = frozenMessages.get(l.messageId);
+          const isUserRole = l.roleSnapshot !== 'assistant';
+          const timeContext = isUserRole
+            ? (parseFrozenTimeContext(frozenMsg?.timeContext) ??
+               parseFrozenTimeContext(l.messageTimeContextV1) ??
+               backfilledUserTimes.get(l.messageId))
+            : undefined;
           const contentWithCallPrefix =
             l.isTrigger && l.messageId === firstTrigger && callPrefix
               ? `${callPrefix}\n\n${l.contentSnapshot}`
               : l.contentSnapshot;
           const base={
             sourceContent:frozenMsg?.sourceContent??l.contentSnapshot,
+            ...(timeContext ? { timeContext } : {}),
             messageId: l.messageId,
             role: l.roleSnapshot === 'assistant' ? ('assistant' as const) : ('user' as const),
             content: contentWithCallPrefix,
@@ -93,7 +125,17 @@ export class HistoryBuilder {
           return l.messageId===lastTrigger&&reference?{...withMemoryReference(base,reference),recallReferences}:base;
         });
       if(reading){const trigger=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='reading-trigger:'+reading.workId);if(trigger)messages.unshift({...structuredClone(trigger),recallReferences,sourceContent:trigger.content,isTrigger:true,seqInGeneration:0});}
-      if(wake){const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');messages.unshift({...structuredClone(frozen),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});}
+      if(wake){
+        const frozen=(g.runtimeSnapshot as RuntimeSnapshot).context_messages?.find(m=>m.messageId==='wakeup:'+wake.runId)??wakeupMessage(wake);
+        const wakeTimeContext =
+          parseFrozenTimeContext(frozen.timeContext) ??
+          parseFrozenTimeContext(wake.timeContext) ??
+          (timeStore && wake.runId && wake.actualAt
+            ? await timeStore.resolveAndFreezeWakeup(conversationId, wake.runId, wake.actualAt)
+            : undefined);
+        const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');
+        messages.unshift({...structuredClone(frozen),...(wakeTimeContext?{timeContext:wakeTimeContext}:{}),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});
+      }
       const storedCalls=(await this.deps.toolCalls?.listByGeneration(g.id))?.filter(c=>!c.parentCallId);
       let transcript=g.contextTranscript?structuredClone(g.contextTranscript as ToolTranscript):null;
       if(transcript&&storedCalls){const byId=new Map(storedCalls.map(c=>[c.id,c]));transcript.pieces=transcript.pieces.map(p=>{const c=p.role==='tool'?byId.get(p.toolCallId):undefined;return c?.status==='completed'&&p.role==='tool'?{...p,content:modelToolResult(toolboxHistory(c.toolName,c.arguments,c.result),c.id)}:p;});}

@@ -24,7 +24,7 @@ permissions:
 jobs:
   debug-candidate:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -83,6 +83,18 @@ jobs:
           timeout 60 adb wait-for-device
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
           ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.CallLifecycleTest --no-daemon --max-workers=2
+          adb shell locksettings set-pin 1234
+          adb shell input keyevent KEYCODE_SLEEP
+          sleep 2
+          adb shell input keyevent KEYCODE_WAKEUP
+          sleep 1
+          adb shell input swipe 540 1600 540 400 300
+          sleep 1
+          adb shell input text 1234
+          adb shell input keyevent KEYCODE_ENTER
+          sleep 2
+          ./gradlew :app:connectedDevelopmentDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=im.maomao.yanlan.VaultKeystoreLifecycleTest -Pandroid.testInstrumentationRunnerArguments.realFiveMinuteKeystore=true --no-daemon --max-workers=2
+          adb shell locksettings clear --old 1234 || true
           if [[ -n "$UPGRADE_TO" ]]; then
             [[ "$UPGRADE_TO" =~ ^[1-9][0-9]*$ ]]
             pkg=im.maomao.yanlan.preview

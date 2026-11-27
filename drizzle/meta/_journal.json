@@ -337,6 +337,13 @@
       "when": 1795435200000,
       "tag": "0047_recall_epoch_ledger_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1795521600000,
+      "tag": "0048_message_time_and_screen_usage",
+      "breakpoints": true
     }
   ]
 }

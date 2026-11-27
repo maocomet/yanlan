@@ -171,6 +171,7 @@ export const message = pgTable(
     reasoning: text('reasoning').notNull().default(''),
     hidden: boolean('hidden').notNull().default(false),
     sourceEvent: jsonb('source_event'),
+    timeContextV1: jsonb('time_context_v1'),
     status: text('status').notNull().default('complete'),
     editedAt: timestamp('edited_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),

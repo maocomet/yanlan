@@ -13,6 +13,11 @@ export type LinkDirection = 'input' | 'output';
 export interface LinkWithMessageStatus extends GenerationMessageLinkRow {
   messageDeletedAt: Date | null;
   messageHidden?:boolean;
+  messageCreatedAt?: Date;
+  messageTimeContextV1?: unknown;
+  messageAuthorKind?: string;
+  messageSourceEvent?: unknown;
+  messageConversationSeq?: number;
 }
 
 /**
@@ -92,6 +97,11 @@ export class GenerationMessageLinkRepository extends BaseRepository {
         contentSnapshot: generationMessageLink.contentSnapshot,
         messageDeletedAt: message.deletedAt,
         messageHidden:message.hidden,
+        messageCreatedAt: message.createdAt,
+        messageTimeContextV1: message.timeContextV1,
+        messageAuthorKind: message.authorKind,
+        messageSourceEvent: message.sourceEvent,
+        messageConversationSeq: message.conversationSeq,
       })
       .from(generationMessageLink)
       .innerJoin(message, eq(message.id, generationMessageLink.messageId))

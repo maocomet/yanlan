@@ -16,6 +16,7 @@ import {withMemoryReference} from '../context/memory-reference.js';
 import {sql} from 'drizzle-orm';
 import {selectTurn,assertTurnVersion,assertSingleTriggerSource} from './turn-selection.js';
 import { ContextAssembler } from '../context/index.js';
+import { MessageTimeStore } from '../context/message-time-store.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import { type MemoryRecallService } from '../memory-recall/index.js';
@@ -429,12 +430,28 @@ export class GenerationCreateService {
       !input.wakeup &&
       !input.reading &&
       Boolean(await this.deps.stickers?.hasActiveStickers(this.deps.contextClient));
+    const wakeupTrigger = input.wakeup
+      ? {
+          ...input.wakeup,
+          ...(input.wakeup.timeContext
+            ? {}
+            : this.deps.contextClient
+              ? {
+                  timeContext: await new MessageTimeStore(this.deps.contextClient).resolveAndFreezeWakeup(
+                    input.conversationId,
+                    input.wakeup.runId,
+                    input.wakeup.actualAt,
+                  ),
+                }
+              : {}),
+        }
+      : undefined;
     const assembleStart = performance.now();
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
-      ...(input.wakeup?{internalTrigger:wakeupMessage(input.wakeup)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
+      ...(wakeupTrigger?{internalTrigger:wakeupMessage(wakeupTrigger)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
@@ -584,7 +601,7 @@ export class GenerationCreateService {
         runtimeSnapshot.call_event_prefix=callEvents.map(e=>e.content).join('\n');
       }
     }
-    if(input.wakeup){runtimeSnapshot.wakeup={...input.wakeup,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${input.wakeup.runId}`);}
+    if(wakeupTrigger){runtimeSnapshot.wakeup={...wakeupTrigger,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${wakeupTrigger.runId}`);}
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};

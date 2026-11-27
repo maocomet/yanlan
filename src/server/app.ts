@@ -37,6 +37,13 @@ import {estimateTokens} from '../context/truncation.js';
 import {AndroidPushService} from '../android-push/service.js';
 import {FirebasePushSender,type PushSender} from '../android-push/fcm.js';
 import {registerAndroidPushRoutes,AndroidPushLoop} from '../android-push/routes.js';
+import { ScreenUsageService } from '../screen-usage/service.js';
+import { registerScreenUsageRoutes } from '../screen-usage/routes.js';
+import {
+  SCREEN_USAGE_TOOL_DECLARATION,
+  SCREEN_USAGE_TOOL_NAME,
+  createScreenUsageToolHandler,
+} from '../screen-usage/tool.js';
 import{WakeupService}from'../wakeup/service.js';
 import{WakeupRunner}from'../wakeup/runner.js';
 import{registerWakeupRoutes}from'../wakeup/routes.js';
@@ -740,6 +747,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerSkillRoutes(app, skills, { sync: syncNotifier, fetcher: opts.skillFetch });
     const managedMemory = new ManagedMemoryService(opts.db,config.readOnlyMode??false);
     registerManagedMemoryRoutes(app, managedMemory);
+    const screenUsage = new ScreenUsageService(opts.db, config.readOnlyMode ?? false);
+    registerScreenUsageRoutes(app, screenUsage);
     const memoryRetrieval=new MemoryRetrievalService(opts.db,opts.secretStore,opts.memoryEmbeddingFetch);
     registerMemoryRetrievalRoutes(app,memoryRetrieval);
     const recallReviewer=new RecallReviewerService(memoryRetrieval,opts.memoryReviewerRunner??reviewerRuntime(memoryRetrieval,()=>registry));
@@ -806,7 +815,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),
-        ...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS,...READING_TOOLS,...ARTIFACT_TOOLS,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
+        ...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS,...READING_TOOLS,...ARTIFACT_TOOLS,SCREEN_USAGE_TOOL_DECLARATION,...(advancedHistory?HISTORY_TOOL_DECLARATIONS:[]),
       ];
       const artifactState=await artifacts.state(id);
       const tools = local.map((t) => ({
@@ -823,7 +832,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             ? "记忆未启用"
             : "",
         effective:
-          t.name.startsWith('artifact_')?artifactState.enabled&&artifactState.available:settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
+          t.name.startsWith('artifact_')?artifactState.enabled&&artifactState.available:t.name===SCREEN_USAGE_TOOL_NAME?settings.tools[t.name]===true:settings.tools[t.name] !== false && (!t.name.startsWith("reading_") || reading.enabled) &&
           (!(t.name.startsWith("memory_") || t.name.startsWith("social_") || TODO_TOOL_NAMES.has(t.name)) ||
             settings.memory === "managed"),
       }));
@@ -864,10 +873,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS);
       tools.push(...await skills.declarations(agentId));
       if(reading.enabled)tools.push(...READING_TOOLS);
-      tools.push(WAKEUP_DECIDE,...await artifacts.declarations(agentId));
-      return tools.filter(tool => (tool.name.startsWith('artifact_')||settings.tools[tool.name] !== false) && tool.name !== 'breath_search');
+      tools.push(WAKEUP_DECIDE,SCREEN_USAGE_TOOL_DECLARATION,...await artifacts.declarations(agentId));
+      return tools.filter(tool => (tool.name===SCREEN_USAGE_TOOL_NAME?settings.tools[tool.name]===true:(tool.name.startsWith('artifact_')||settings.tools[tool.name] !== false)) && tool.name !== 'breath_search');
     };
-    const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=await toolbox.available();if(search)for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;if(!search)for(const t of all)if(t.name.startsWith('artifact_'))modes[t.name]=false;return toolboxPlan(all,modes,search);};
+    const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=await toolbox.available();if(search){for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;if(modes[SCREEN_USAGE_TOOL_NAME]===undefined)modes[SCREEN_USAGE_TOOL_NAME]=true;}if(!search)for(const t of all)if(t.name.startsWith('artifact_'))modes[t.name]=false;return toolboxPlan(all,modes,search);};
     const toolbox=new ToolboxService(opts.db,{resolveTools:resolveAllTools,runSearch:opts.toolboxSearchRunner??(async(selection,prompt,signal)=>{
       const connection=await new ProviderConnectionRepository(opts.db!).findById(selection.connection_id);
       if(!connection||connection.enabled!==1||!registry)throw new AppError('validation_error',{message:'工具搜索模型连接不可用'});
@@ -988,6 +997,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.3：注册内置 web_search；6.5：MCP handler 经 MCPToolDiscoveryService 动态注册到同一 registry。
       toolRegistry = new ToolRegistry();
       toolRegistry.registerBuiltin('web_search', webSearchHandler);
+      toolRegistry.registerBuiltin(SCREEN_USAGE_TOOL_NAME, createScreenUsageToolHandler(screenUsage));
       registerMemoryTools(toolRegistry, managedMemory);
       registerTodoTools(toolRegistry,checkService);
       registerWakeupTool(toolRegistry,opts.db);

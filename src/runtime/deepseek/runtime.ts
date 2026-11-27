@@ -4,6 +4,7 @@ import type{MaintenanceRoundDiagnostic}from'../../events/types.js';
 import{sumRoundUsage}from'../usage-total.js';
 import {chatTransport} from '../chat-transport.js';
 import{assertWireBudget}from'../../context/wire-budget.js';
+import { renderTimedModelContent } from '../../context/message-time.js';
 import { deepSeekSupportsImages } from './capabilities.js';
 import { ulid } from '../../types/ulid.js';
 import { ChatRuntimeError, mapProviderError } from '../errors.js';
@@ -308,9 +309,10 @@ export class DeepSeekRuntime implements ChatRuntime {
 
   /** Keep text wire unchanged; only documented Flash user images use image_url. */
   private buildWireMessage(m: NormalizedInputMessage, model: string | undefined): Record<string, unknown> {
-    if (!m.parts?.length) return {role:m.role,content:m.content};
+    const timedContent = renderTimedModelContent(m.content, m.timeContext);
+    if (!m.parts?.length) return {role:m.role,content:timedContent};
     const parts:Record<string,unknown>[]=[],texts:string[]=[];
-    if(m.content!==''){parts.push({type:'text',text:m.content});texts.push(m.content);}
+    if(timedContent!==''){parts.push({type:'text',text:timedContent});texts.push(timedContent);}
     let images=false;
     for(const p of m.parts){
       if(p.type==='derived_text'||p.type==='text'){

@@ -324,7 +324,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -1624,6 +1624,7 @@
         row("设备与登录", "", "explain-account") +
         row("本机文件", "", "local-files") +
         row("消息通知", "", "message-notifications") +
+        (window.YanlanNative?row("原生功能授权", "", "native-permissions"):"") +
         (window.YanlanNative?row("隐私与安全", "", "privacy-security"):"") +
         row("功能模型", "", "function-models") +
         row("模型与连接", "", "providers") +
@@ -1865,6 +1866,7 @@
       tools,
       memory,
       settings,
+      "native-permissions": () => page("原生功能授权", "", '<div class="paper-settings" data-native-permissions></div>'),
       "memory-todos":()=>page("记忆待办","",'<div data-memory-todos></div>'),
       "memory-retrieval":()=>page("记忆设置","",'<div data-memory-retrieval></div>'),
       "function-models":()=>page("功能模型","",'<div data-function-models></div>'),
@@ -2351,6 +2353,7 @@
         "storage",
         "info",
         "settings",
+        "native-permissions",
         "function-models",
         "partners",
         "home",

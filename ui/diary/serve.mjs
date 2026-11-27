@@ -108,6 +108,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       if (Number(req.headers["content-length"]) > limit) { tooLarge();req.resume();return; }
       const forward = { host: req.headers.host };
       for (const key of [
+        "authorization",
         "cookie",
         "content-type",
         "content-length",

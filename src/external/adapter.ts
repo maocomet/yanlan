@@ -21,6 +21,7 @@ import type {
 } from './protocol.js';
 import { SseStreamParser, type ParsedSseFrame } from './sse-parser.js';
 import { messageTextContent } from './types.js';
+import { renderTimedModelContent } from '../context/message-time.js';
 import type {
   AdapterEventSink,
   NormalizedGenerateRequest,
@@ -155,7 +156,7 @@ function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): Ext
   const messages: ExternalInputMessage[] = req.messages.flatMap((m) => [{
     role: m.role,
     // Text derivatives remain text; only the trusted Claude adapter receives native images.
-    content: messageTextContent(m),
+    content: renderTimedModelContent(messageTextContent(m), m.timeContext),
     ...(req.params?.adapter === 'claude-code' &&
       (!['resume', 'fork'].includes(String((req.params.cc_session as {mode?:string} | undefined)?.mode)) || m.isTrigger === true)
       ? { images: ccMessageImages(m) } : {}),
