@@ -124,12 +124,19 @@ export async function validateAuto(service:RotationService,id:string){
   if(res?.ok===false)return false;
   return true;
  };
+ const isReadResolve=(c:Record<string,unknown>,next:Record<string,unknown>)=>{
+  const res=c.result&&typeof c.result==='object'&&!Array.isArray(c.result)?c.result as Record<string,unknown>:null;
+  const status=typeof res?.status==='string'?res.status:'';
+  if(!['needs_read','conflict'].includes(status))return false;
+  const nn=name(next.tool_name);
+  return (nn==='memory_get'||nn==='social_person_get')&&next.status==='completed';
+ };
  for(const c of calls){
   if(['pending','running','cancelled'].includes(String(c.status)))throw new AppError('tool_error',{message:'后台仍有未完成或已取消工具，未执行轮换'});
   const n=name(c.tool_name);
   if((nativeWrite(n)||!reads.has(n))&&!isResolvedWrite(c)){
    const tgt=targetOf(c);
-   const laterResolved=calls.some(next=>Number(next.call_seq)>Number(c.call_seq)&&(nativeWrite(name(next.tool_name))||!reads.has(name(next.tool_name)))&&isResolvedWrite(next)&&targetOf(next)===tgt);
+   const laterResolved=calls.some(next=>Number(next.call_seq)>Number(c.call_seq)&&targetOf(next)===tgt&&(((nativeWrite(name(next.tool_name))||!reads.has(name(next.tool_name)))&&isResolvedWrite(next))||isReadResolve(c,next)));
    if(!laterResolved)throw new AppError('tool_error',{message:'后台存在未解决的记忆写入或待核对错误，草稿未发布，未执行轮换'});
   }
  }

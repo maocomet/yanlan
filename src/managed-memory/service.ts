@@ -73,11 +73,21 @@ const text = (v: unknown, max = 20000): string =>
   typeof v === "string" && v.trim().length > 0 && v.length <= max
     ? v.trim()
     : fail("文本为空或超出长度限制");
+const bodyText = (v: unknown, max = 20000): string =>
+  typeof v === "string" && v.trim().length > 0 && v.length <= max
+    ? v
+    : fail("文本为空或超出长度限制");
 const optionalText = (v: unknown, max = 2000): string =>
   v === undefined
     ? ""
     : typeof v === "string" && v.length <= max
       ? v.trim()
+      : fail("文本参数类型或长度非法");
+const optionalBody = (v: unknown, max = 20000): string =>
+  v === undefined
+    ? ""
+    : typeof v === "string" && v.length <= max
+      ? v
       : fail("文本参数类型或长度非法");
 const object = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v)
@@ -470,7 +480,7 @@ export class ManagedMemoryService {
     if(action==='create'){
       const section=String(o.section??'DAILY');
       if(!SECTIONS.includes(section as typeof SECTIONS[number])||FIXED.includes(section))fail('只能创建非固定分类记忆');
-      const policy=String(o.read_policy??'RECALL'),keys=keywords(o.keywords??[]),content=text(o.content),title=text(o.title,200);
+      const policy=String(o.read_policy??'RECALL'),keys=keywords(o.keywords??[]),content=bodyText(o.content),title=text(o.title,200);
       if(keys.some(k=>k.startsWith('__yanlan_')))fail('系统资料标记不能用于新建普通记忆');
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
       const id=ulid();
@@ -538,7 +548,7 @@ export class ManagedMemoryService {
         content=editRes.nextBody;
         appendChanges=editRes.appendChanges;
       }else{
-        content=kind==='withdrawal'?optionalText(o.new_content,20000):text(o.new_content);
+        content=kind==='withdrawal'?optionalBody(o.new_content,20000):bodyText(o.new_content);
       }
       const changed=content!==old.content||appendChanges.length>0||title!==old.title||policy!==old.read_policy||JSON.stringify(keys)!==JSON.stringify(old.keywords)||kind==='withdrawal';
       if(assistantMode&&!changed){
@@ -574,7 +584,7 @@ export class ManagedMemoryService {
         content=editRes.nextBody;
         appendChanges=editRes.appendChanges;
       }else{
-        content=o.content===undefined?old.content:optionalText(o.content,20000);
+        content=o.content===undefined?old.content:optionalBody(o.content,20000);
       }
       const changed=content!==old.content||appendChanges.length>0||title!==old.title||section!==old.section||policy!==old.read_policy||JSON.stringify(keys)!==JSON.stringify(old.keywords);
       if(assistantMode&&!changed){
