@@ -103,10 +103,23 @@ it('converts multiple native writes and CAS/opinion/social changes to independen
 it.each(['length','tool_calls','network_error'])('abnormal final reason %s fails without publishing drafts, epoch, or same-epoch paid retry',async reason=>{
  stopReason=reason;const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();const calls=maintenanceCalls;await chat('失败后的正常新消息仍可继续');await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect(maintenanceCalls).toBe(calls);
 });
-it.each(['memory_delete','memory_append'])('fixed-card %s and unresolved native write errors fail safely; rejects stale binding save',async tool=>{
- const anchor=(await memory.anchors(agent))[0]!;plans=[async()=>({name:tool,args:{id:anchor.id,expected_version:anchor.version,...(tool==='memory_append'?{content:'not allowed'}:{})}})];const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();expect(await memory.get(agent,anchor.id)).toBeTruthy();
+it.each(['memory_delete','unresolved_no_match'])('fixed-card %s and unresolved native write errors fail safely; rejects stale binding save',async kind=>{
+ const anchor=(await memory.anchors(agent))[0]!;
+ plans=kind==='memory_delete'
+  ?[async()=>({name:'memory_delete',args:{id:anchor.id,expected_version:anchor.version}})]
+  :[async()=>({name:'memory_get',args:{id:anchor.id}}),async()=>({name:'memory_update',args:{id:anchor.id,edits:[{old_text:'missing-fictional-anchor-string',new_text:'x'}]}})];
+ const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();expect(await memory.get(agent,anchor.id)).toBeTruthy();
  const revision=(await service.config(agent)).binding_revision;await service.save(agent,{conversation_id:otherCid});await expect(service.save(agent,{conversation_id:cid,expected_binding_revision:revision})).rejects.toMatchObject({code:'version_conflict'});
  const r=await app.inject({method:'POST',url:'/api/v1/agents/'+agent+'/rotation/run',headers:{cookie},payload:{confirm_cost:true}});expect(r.statusCode).toBe(409);
+});
+it('fixed-card memory_append stages modify proposal in auto rotation without mutating live card until approved',async()=>{
+ const anchor=(await memory.anchors(agent))[0]!;const originalContent=anchor.content;
+ plans=[async()=>({name:'memory_get',args:{id:anchor.id}}),async()=>({name:'memory_append',args:{id:anchor.id,content:'虚构固定卡追加一行'}})];
+ const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();
+ expect((await task()).status).toBe('completed');expect((await memory.get(agent,anchor.id)).content).toBe(originalContent);
+ const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(1);expect(pending[0]!.kind).toBe('modify');
+ await review.decide(agent,String(pending[0]!.id),{expected_version:1},uid,true);
+ expect((await memory.get(agent,anchor.id)).content).toContain('虚构固定卡追加一行');
 });
 it('ordinary chat native writing stays direct with no review entry',async()=>{
  normalWrite=true;await service.save(agent,{auto_enabled:false});await chat('请记住虚构内容');expect(await memory.search(agent,{query:'虚构日常直接写入'})).toHaveLength(1);expect((await review.list(agent)).proposals).toHaveLength(0);
