@@ -176,6 +176,7 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
         const toolCall: NormalizedToolCall = {
           toolCallId: localToolCallId,
           externalToolCallId: call.id,
+          idempotencyKey: call.id || localToolCallId,
           toolName: call.name,
           arguments: call.arguments,
           ...(toolKind !== undefined ? { toolKind } : {}),

@@ -1,5 +1,19 @@
 import {MemoryRelationService} from './relations.js';
 import { buildAlwaysMemoryPrompt, buildRecallMemoryPrompt, type RecallPromptEntry } from "./prompts.js";
+import { appendToBody, applyPartialEdits } from './partial-edit.js';
+import {
+  checkToolIdempotency,
+  deriveOperationKey,
+  getReadBasis,
+  hashJson,
+  latestMemoryChangeMeta,
+  recordReadBasis,
+  resolveToolScope,
+  sanitizeMemoryForModel,
+  sanitizeSocialForModel,
+  saveToolIdempotency,
+  type TrustedToolScope,
+} from './read-basis.js';
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { DbClient } from "../db/db.js";
@@ -114,8 +128,8 @@ function memoryView(row:MemoryRecord):MemoryRecord {
 }
 // Pre-epoch clear operations still have dated audits. Respect that recorded boundary
 // without deleting or rewriting their append rows; ambiguous legacy histories remain labelled.
-const legacyAppendLive=sql`(a.append_epoch>0 OR NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.memory_id=a.memory_id AND c.action='clear'
-  AND c.before_state->>'format' IS DISTINCT FROM '2' AND c.created_at>=a.created_at))`;
+const legacyAppendLive=sql`(a.deleted_at IS NULL AND (a.append_epoch>0 OR NOT EXISTS(SELECT 1 FROM memory_mutation_v03 c WHERE c.memory_id=a.memory_id AND c.action='clear'
+  AND c.before_state->>'format' IS DISTINCT FROM '2' AND c.created_at>=a.created_at)))`;
 const legacyRevisions=sql`(SELECT jsonb_agg(jsonb_build_object('old_content',r.old_content,'new_content',r.new_content,'reason',r.reason,'source',r.source))
   FROM memory_revision_v03 r WHERE r.memory_id=memory_mutation_v03.memory_id AND r.created_at=memory_mutation_v03.created_at
   AND memory_mutation_v03.before_state->>'format' IS DISTINCT FROM '2')`;
@@ -123,7 +137,7 @@ const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 
 /** Independent PostgreSQL implementation of the documented memory behavior; no Android code or data is copied. */
 export class ManagedMemoryService {
-  constructor(private readonly db: DbClient,private readonly readOnlyReads=false) {}
+  constructor(readonly db: DbClient,private readonly readOnlyReads=false) {}
   async authorizeUser(userId:string):Promise<void> {
     // Yanlan currently has a single owner account. Reject secondary/injected accounts
     // rather than treating a valid device session as ownership of every assistant.
@@ -221,30 +235,48 @@ export class ManagedMemoryService {
     if(typeof v!=='number'||!Number.isInteger(v)||v<1||v>50)fail('limit必须为1到50');
     return v as number;
   }
-  async socialTool(agentId:string,action:string,raw:Record<string,unknown>,source='tool'):Promise<unknown> {
-    if(!['person_search','event_search','person_get'].includes(action))return this.social(agentId,action,raw,source);
+  async socialTool(agentId:string,action:string,raw:Record<string,unknown>,source='tool',scope?:TrustedToolScope|null):Promise<unknown> {
+    if(!['person_search','event_search','person_get'].includes(action))return this.social(agentId,action,raw,source,scope);
     await this.agent(agentId);
     const limit=this.resultLimit(raw.limit),q=optionalText(raw.query,200).toLowerCase();
-    if(action==='person_search')return (await this.db.execute(sql`SELECT id,version,owner,data->>'name' AS name,data->'aliases' AS aliases,
+    if(action==='person_search')return (await this.db.execute(sql`SELECT id,owner,data->>'name' AS name,data->'aliases' AS aliases,
       left(coalesce(nullif(data->>'opinion',''),nullif(data->>'first_impression',''),data->>'met_how',''),180) AS summary
       FROM social_person_v03 WHERE agent_id=${agentId} AND deleted_at IS NULL
       AND (${raw.owner===undefined} OR owner=${String(raw.owner??'')})
       AND (${q}='' OR position(${q} in lower((data->>'name')||' '||coalesce((data->'aliases')::text,'')))>0)
       ORDER BY id DESC LIMIT ${limit}`)).rows;
-    if(action==='event_search')return (await this.db.execute(sql`SELECT e.id,e.version,e.person_id,e.title,left(e.content,180) AS snippet,e.occurred_at
+    if(action==='event_search')return (await this.db.execute(sql`SELECT e.id,e.person_id,e.title,left(e.content,180) AS snippet,e.occurred_at
       FROM social_event_v03 e JOIN social_person_v03 p ON p.id=e.person_id AND p.agent_id=e.agent_id
       WHERE e.agent_id=${agentId} AND e.deleted_at IS NULL AND p.deleted_at IS NULL
       AND (${raw.person_id===undefined} OR e.person_id=${String(raw.person_id??'')})
       AND (${q}='' OR position(${q} in lower(e.title||' '||e.content||' '||e.keywords::text))>0)
       ORDER BY e.id DESC LIMIT ${limit}`)).rows;
     const id=text(raw.id,100);
-    const person=(await this.db.execute(sql`SELECT * FROM social_person_v03 WHERE id=${id} AND agent_id=${agentId} AND deleted_at IS NULL`)).rows[0];
+    const person=(await this.db.execute(sql`SELECT * FROM social_person_v03 WHERE id=${id} AND agent_id=${agentId} AND deleted_at IS NULL`)).rows[0] as Record<string,unknown>|undefined;
     if(!person)throw new AppError('not_found',{message:'人物不属于当前助手'});
-    const events=(await this.db.execute(sql`SELECT id,version,title,${raw.event_id?sql`content`:sql`left(content,180) AS snippet`},occurred_at
+    const events=(await this.db.execute(sql`SELECT id,version,person_id,title,${raw.event_id?sql`content,keywords`:sql`left(content,180) AS snippet`},occurred_at,created_at,updated_at
       FROM social_event_v03 WHERE person_id=${id} AND agent_id=${agentId} AND deleted_at IS NULL
       AND (${!raw.event_id} OR id=${String(raw.event_id??'')}) AND (${!raw.before} OR id<${String(raw.before??'')})
-      ORDER BY id DESC LIMIT ${raw.event_id?1:limit+1}`)).rows;
-    return {...person,events:events.slice(0,limit),has_more:events.length>limit,next_cursor:events.length>limit?events[limit-1]?.id:null};
+      ORDER BY id DESC LIMIT ${raw.event_id?1:limit+1}`)).rows as Record<string,unknown>[];
+    const sliced=events.slice(0,limit);
+    if(scope){
+      await recordReadBasis(this.db,scope,'social_person',id,{
+        version:Number(person.version??1),
+        contentHash:hashJson(person),
+        snapshot:person,
+        complete:true,
+      });
+      if(raw.event_id&&sliced.length===1){
+        const ev=sliced[0]!;
+        await recordReadBasis(this.db,scope,'social_event',String(ev.id),{
+          version:Number(ev.version??1),
+          contentHash:hashJson(ev),
+          snapshot:ev,
+          complete:true,
+        });
+      }
+    }
+    return sanitizeSocialForModel({...person,events:sliced,has_more:events.length>limit,next_cursor:events.length>limit?events[limit-1]?.id:null});
   }
 
   async get(
@@ -291,7 +323,7 @@ export class ManagedMemoryService {
 
   async appendHistory(agentId:string,id:string,before?:string,limit=20) {
     const current=await this.get(agentId,id,this.db,true,true);this.resultLimit(limit);
-    const rows=(await this.db.execute(sql`SELECT a.id,a.content,a.append_epoch,a.created_at,(a.append_epoch=${current.append_epoch} AND ${legacyAppendLive}) AS currently_active
+    const rows=(await this.db.execute(sql`SELECT a.id,a.content,a.append_epoch,a.created_at,a.deleted_at,a.superseded_by,a.original_append_id,(a.append_epoch=${current.append_epoch} AND ${legacyAppendLive}) AS currently_active
       FROM memory_append_v03 a WHERE memory_id=${id} AND (${!before} OR a.id<${before??''}) ORDER BY a.id DESC LIMIT ${limit+1}`)).rows;
     return {items:rows.slice(0,limit),next_cursor:rows.length>limit?String(rows[limit-1]!.id):null};
   }
@@ -319,7 +351,21 @@ export class ManagedMemoryService {
     if(!r)throw new AppError('not_found',{message:'历史版本不存在'});
     return this.historyEntry(r);
   }
-  async toolGet(agentId:string,o:Record<string,unknown>) {
+  async toolCardPayload(agentId:string,id:string,db:DbClient=this.db){
+    const current=await this.get(agentId,id,db,false,false,false);
+    return {
+      ...modelMemoryResult(current) as object,
+      related_memories:(await new MemoryRelationService(db).list(agentId,[id])).map(r=>({
+        id:r.from_memory_id===id?r.to_memory_id:r.from_memory_id,
+        title:r.from_memory_id===id?r.to_title:r.from_title,
+        kind:r.kind,
+        relation_id:r.id,
+        direction:r.from_memory_id===id?'outgoing':'incoming',
+        lifecycle_state:r.from_memory_id===id?r.to_state:r.from_state,
+      })),
+    };
+  }
+  async toolGet(agentId:string,o:Record<string,unknown>,scope?:TrustedToolScope|null) {
     const id=text(o.id,100);
     const current=await this.get(agentId,id,this.db,false,false,false);
     if(!OPINIONS.includes(current.section)&&(o.history_id||(o.view&&o.view!=='current')))
@@ -327,14 +373,47 @@ export class ManagedMemoryService {
     if(o.history_id){
       const revision=current.revisions?.find(r=>(r as {id?:unknown}).id===text(o.history_id,100));
       if(!revision)fail('模型仅可读取最近三次正文修订；更早历史由用户查看');
-      return revision;
+      return sanitizeMemoryForModel(revision);
     }
     if(o.view==='append_history')return this.appendHistory(agentId,id,o.before?text(o.before,100):undefined,this.resultLimit(o.limit));
     if(o.view==='history'){
       if(o.before)fail('模型仅可读取最近三次正文修订；更早历史由用户查看');
-      return {current_version:current.version,items:(current.revisions??[]).slice(0,Math.min(3,this.resultLimit(o.limit))),next_cursor:null};
+      return {items:(current.revisions??[]).slice(0,Math.min(3,this.resultLimit(o.limit))).map(r=>sanitizeMemoryForModel(r)),next_cursor:null};
     }
-    return {...modelMemoryResult(current) as object,related_memories:(await this.relations(agentId,[id])).map(r=>({id:r.from_memory_id===id?r.to_memory_id:r.from_memory_id,title:r.from_memory_id===id?r.to_title:r.from_title,kind:r.kind,memory_version:r.from_memory_id===id?r.to_current_version:r.from_current_version,relation_id:r.id,relation_version:r.version,direction:r.from_memory_id===id?'outgoing':'incoming',lifecycle_state:r.from_memory_id===id?r.to_state:r.from_state}))};
+    const fullCard=await this.toolCardPayload(agentId,id);
+    const offset=o.offset===undefined?0:Number(o.offset);
+    const maxChars=o.max_chars===undefined?48000:Number(o.max_chars);
+    const totalChars=current.content.length;
+    const isSliced=offset>0||totalChars>maxChars;
+    const endOffset=Math.min(totalChars,offset+maxChars);
+    let complete=!isSliced||(offset===0&&endOffset>=totalChars);
+    if(scope&&isSliced&&offset>0&&endOffset>=totalChars){
+      const prior=await getReadBasis(this.db,scope,'memory',id);
+      if(prior&&prior.read_version===current.version&&Number(prior.snapshot?.delivered_up_to??0)>=offset){
+        complete=true;
+      }
+    }
+    if(scope){
+      await recordReadBasis(this.db,scope,'memory',id,{
+        version:current.version,
+        appendEpoch:current.append_epoch,
+        contentHash:hashJson({content:current.content,appends:current.appends??[]}),
+        snapshot:{...(fullCard as Record<string,unknown>),version:current.version,append_epoch:current.append_epoch,delivered_up_to:endOffset},
+        complete,
+      });
+    }
+    const output:Record<string,unknown>={
+      ...(sanitizeMemoryForModel(fullCard) as Record<string,unknown>),
+      ...(isSliced?{
+        content:current.content.slice(offset,endOffset),
+        truncated:endOffset<totalChars,
+        complete,
+        offset,
+        total_chars:totalChars,
+        ...(endOffset<totalChars?{next_offset:endOffset}:{}),
+      }:{}),
+    };
+    return output;
   }
   private async checkpoint(agentId:string,id:string,db:DbClient,includeDeleted=false) {
     const memory=await this.get(agentId,id,db,true,includeDeleted);
@@ -368,19 +447,26 @@ export class ManagedMemoryService {
       if(!p)throw new AppError('not_found',{message:'待确认观点不存在或已过期'});
       const approved=(await db.execute(sql`SELECT id FROM memory_mutation_v03 WHERE action='user_opinion_confirmed' AND agent_id=${agentId} AND before_state->>'proposal_id'=${id}`)).rows;
       if(approved.length)return {already_confirmed:true};
-      const payload=object(p.before_state),result=await this.mutateLocked(db,agentId,String(payload.action),object(payload.request),'user:'+userId);
+      const payload=object(p.before_state),result=await this.mutateInTransaction(db,agentId,String(payload.action),object(payload.request),'user:'+userId);
       await db.execute(sql`INSERT INTO memory_mutation_v03(id,agent_id,memory_id,action,before_state) VALUES(${ulid()},${agentId},${String(p.memory_id)},'user_opinion_confirmed',${JSON.stringify({proposal_id:id,user_id:userId})}::jsonb)`);
       return result;
     });
   }
-  async mutate(agentId:string,action:string,raw:unknown,source='tool'):Promise<unknown> {
+  async mutate(agentId:string,action:string,raw:unknown,source='tool',scope?:TrustedToolScope|null):Promise<unknown> {
     await this.agent(agentId);
     const o=object(raw);
-    if(['link','split','merge'].includes(action)||action==='create'&&Object.hasOwn(o,'related_to'))return new MemoryRelationService(this.db).mutate(agentId,action==='create'?'create_related':action,o,source);
-    const result=await this.db.transaction(db=>this.mutateLocked(db,agentId,action,o,source));
+    if(['link','split','merge'].includes(action)||action==='create'&&Object.hasOwn(o,'related_to'))return new MemoryRelationService(this.db).mutate(agentId,action==='create'?'create_related':action,o,source,scope);
+    const result=await this.db.transaction(db=>this.mutateInTransaction(db,agentId,action,o,source,scope));
     return source.startsWith('user:')?result:modelMemoryResult(result);
   }
-  private async mutateLocked(db:DbClient,agentId:string,action:string,o:Record<string,unknown>,source:string):Promise<unknown> {
+  async mutateInTransaction(db:DbClient,agentId:string,action:string,o:Record<string,unknown>,source:string,scope?:TrustedToolScope|null):Promise<unknown> {
+    const assistantMode=!source.startsWith('user:')&&o.expected_version===undefined&&!!scope;
+    const opKey=source.startsWith('user:')?undefined:deriveOperationKey(scope,o.operation_key);
+    const reqHash=opKey?hashJson(['memory_'+action,o]):undefined;
+    if(opKey&&reqHash&&o.no_change!==true){
+      const prior=await checkToolIdempotency(db,agentId,opKey,reqHash);
+      if(prior!==undefined)return prior;
+    }
     if(action==='create'){
       const section=String(o.section??'DAILY');
       if(!SECTIONS.includes(section as typeof SECTIONS[number])||FIXED.includes(section))fail('只能创建非固定分类记忆');
@@ -390,24 +476,86 @@ export class ManagedMemoryService {
       const id=ulid();
       await db.execute(sql`INSERT INTO managed_memory(id,agent_id,space,section,type,title,content,keywords,read_policy) VALUES(${id},${agentId},${space(section)},${section},${OPINIONS.includes(section)?'OPINION':'NORMAL'},${title},${content},${JSON.stringify(keys)}::jsonb,${policy})`);
       await this.recordChange(db,agentId,id,action,null,await this.checkpoint(agentId,id,db),source);
-      return this.get(agentId,id,db);
+      const created=await this.get(agentId,id,db);
+      if(scope){
+        const card=await this.toolCardPayload(agentId,id,db);
+        await recordReadBasis(db,scope,'memory',id,{version:created.version,appendEpoch:created.append_epoch,contentHash:hashJson({content:created.content,appends:created.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:created.version,append_epoch:created.append_epoch,delivered_up_to:created.content.length},complete:true});
+        const response=assistantMode?{ok:true,status:'applied',memory:sanitizeMemoryForModel(card)}:created;
+        if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'memory_create',reqHash,response);
+        return response;
+      }
+      return created;
     }
     const id=text(o.id,100),old=await this.checkpoint(agentId,id,db,action==='restore');
-    if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
+    if(o.expected_version!==undefined){
+      if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==old.version)this.conflict();
+    }else{
+      if(!scope)throw new AppError('validation_error',{message:'缺少可信执行范围或显式版本号'});
+      if(o.no_change===true&&(action==='update'||action==='change_opinion')){
+        assertActiveMemory(old);
+        const card=await this.toolCardPayload(agentId,id,db);
+        await recordReadBasis(db,scope,'memory',id,{version:old.version,appendEpoch:old.append_epoch,contentHash:hashJson({content:old.content,appends:old.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:old.version,append_epoch:old.append_epoch,delivered_up_to:old.content.length},complete:true});
+        return {ok:true,status:'skipped',changed:false,id,reason:typeof o.reason==='string'?o.reason:''};
+      }
+      const basis=await getReadBasis(db,scope,'memory',id);
+      if(!basis||!basis.complete){
+        const card=await this.toolCardPayload(agentId,id,db);
+        await recordReadBasis(db,scope,'memory',id,{version:old.version,appendEpoch:old.append_epoch,contentHash:hashJson({content:old.content,appends:old.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:old.version,append_epoch:old.append_epoch,delivered_up_to:old.content.length},complete:true});
+        return {ok:false,status:'needs_read',reason:'修改前尚未读取该记忆的最新完整内容，已为你返回当前最新卡片，请查看后再决定修改或传入 no_change:true 放弃。',next_step:'请查看返回的 memory 后重新调用工具，无需填写版本号。',memory:sanitizeMemoryForModel(card)};
+      }
+      if(basis.read_version!==old.version){
+        const card=await this.toolCardPayload(agentId,id,db),meta=await latestMemoryChangeMeta(db,agentId,id);
+        await recordReadBasis(db,scope,'memory',id,{version:old.version,appendEpoch:old.append_epoch,contentHash:hashJson({content:old.content,appends:old.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:old.version,append_epoch:old.append_epoch,delivered_up_to:old.content.length},complete:true});
+        return {ok:false,status:'conflict',reason:'目标记忆在读取后已被更新，已为你返回当前最新卡片，请核对变化后重新决定或传入 no_change:true 放弃。',...(meta?{changes:meta}:{}),next_step:'请查看返回的最新 memory 后重新调用工具，无需填写版本号。',memory:sanitizeMemoryForModel(card)};
+      }
+    }
     if(!['append','update','change_opinion','clear','delete','restore'].includes(action))fail('未知记忆操作');
     if(action!=='restore')assertActiveMemory(old);
     else if(!source.startsWith('user:'))throw new AppError('forbidden',{message:'历史恢复需要用户明确操作'});
     let reason=typeof o.reason==='string'?o.reason:'';
     if(action==='append'){
-      if(isImportantMemory(old))fail('固定资料不支持追加记录，请使用 memory_update 编辑完整原文');
-      await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch) VALUES(${ulid()},${id},${text(o.content)},${old.append_epoch})`);
+      if(typeof o.content!=='string'||o.content.trim().length===0||o.content.length>20000)fail('补充正文为空或超出长度限制');
+      const rawContent=o.content as string;
+      if(isImportantMemory(old)){
+        const nextContent=appendToBody(old.content,rawContent);
+        const maxLen=Math.max(20000,old.content.length);
+        if(nextContent.length>maxLen)fail(`补充后正文超出长度限制（${nextContent.length}/${maxLen}）`);
+        await db.execute(sql`UPDATE managed_memory SET content=${nextContent} WHERE id=${id} AND agent_id=${agentId}`);
+      }else{
+        await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch) VALUES(${ulid()},${id},${rawContent},${old.append_epoch})`);
+      }
     }else if(action==='change_opinion'){
       if(!OPINIONS.includes(old.section)||old.type!=='OPINION')fail('观点修订仅支持AI_OPINIONS和USER_OPINIONS');
       const kind=String(o.change_kind??'');if(!['fact_update','correction','change','withdrawal'].includes(kind))fail('必须区分事实更新、文字修正、观点改变和撤回');
       reason=text(o.reason,2000);
-      const content=kind==='withdrawal'?optionalText(o.new_content,20000):text(o.new_content);
       const title=text(o.title??old.title,200),keys=keywords(o.keywords??old.keywords),policy=String(o.read_policy??old.read_policy);
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
+      let content=old.content;
+      let appendChanges:Array<{append_id:string;action:'edit'|'delete';before:string;after?:string}>=[];
+      if(o.edits!==undefined){
+        const editRes=applyPartialEdits({body:old.content,appends:(old.appends??[]) as Array<{id:string;content:string}>,edits:o.edits as unknown[],allowEmptyBody:kind==='withdrawal'});
+        if(!editRes.ok)return {ok:false,status:editRes.status,reason:editRes.message,...(editRes.anchor?{anchor:editRes.anchor}:{}),...(editRes.match_count?{match_count:editRes.match_count}:{}),...(editRes.candidates?{candidates:editRes.candidates}:{})};
+        content=editRes.nextBody;
+        appendChanges=editRes.appendChanges;
+      }else{
+        content=kind==='withdrawal'?optionalText(o.new_content,20000):text(o.new_content);
+      }
+      const changed=content!==old.content||appendChanges.length>0||title!==old.title||policy!==old.read_policy||JSON.stringify(keys)!==JSON.stringify(old.keywords)||kind==='withdrawal';
+      if(assistantMode&&!changed){
+        const card=await this.toolCardPayload(agentId,id,db);
+        await recordReadBasis(db,scope!,'memory',id,{version:old.version,appendEpoch:old.append_epoch,contentHash:hashJson({content:old.content,appends:old.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:old.version,append_epoch:old.append_epoch,delivered_up_to:old.content.length},complete:true});
+        return {ok:true,status:'no_change',changed:false,memory:sanitizeMemoryForModel(card)};
+      }
+      for(const ac of appendChanges){
+        if(ac.action==='delete'){
+          await db.execute(sql`UPDATE memory_append_v03 SET deleted_at=now() WHERE id=${ac.append_id} AND memory_id=${id} AND deleted_at IS NULL`);
+        }else{
+          const orig=(old.appends as Array<{id:string;content:string;created_at:Date;original_append_id?:string|null}>).find(a=>a.id===ac.append_id)!;
+          const nextAppendId=ulid();
+          await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at,original_append_id) VALUES(${nextAppendId},${id},${ac.after!},${old.append_epoch},${new Date(String(orig.created_at))},${orig.original_append_id??orig.id})`);
+          await db.execute(sql`UPDATE memory_append_v03 SET deleted_at=now(),superseded_by=${nextAppendId} WHERE id=${ac.append_id} AND memory_id=${id} AND deleted_at IS NULL`);
+        }
+      }
       if(content!==old.content)await db.execute(sql`INSERT INTO memory_revision_v03(id,memory_id,old_content,new_content,reason,source) VALUES(${ulid()},${id},${old.content},${content},${reason},${source+':'+kind})`);
       await db.execute(sql`UPDATE managed_memory SET content=${content},title=${title},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},append_epoch=append_epoch+${kind==='withdrawal'?1:0} WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='update'){
@@ -417,8 +565,34 @@ export class ManagedMemoryService {
       const keys=isImportantMemory(old)?old.keywords:keywords(o.keywords??old.keywords),policy=isImportantMemory(old)?'ALWAYS':String(o.read_policy??old.read_policy);
       if(!['ALWAYS','RECALL','MANUAL'].includes(policy)||(policy==='RECALL'&&!keys.length))fail('读取规则或关键词非法');
       if(!isImportantMemory(old)&&keys.some(k=>k.startsWith('__yanlan_')))fail('普通记忆不能伪装为固定资料');
-      const content=o.content===undefined?old.content:optionalText(o.content,20000);
-      await db.execute(sql`UPDATE managed_memory SET content=${content},title=${isImportantMemory(old)?old.title:text(o.title??old.title,200)},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},section=${section},space=${space(section)} WHERE id=${id} AND agent_id=${agentId}`);
+      const title=isImportantMemory(old)?old.title:text(o.title??old.title,200);
+      let content=old.content;
+      let appendChanges:Array<{append_id:string;action:'edit'|'delete';before:string;after?:string}>=[];
+      if(o.edits!==undefined){
+        const editRes=applyPartialEdits({body:old.content,appends:(old.appends??[]) as Array<{id:string;content:string}>,edits:o.edits as unknown[],allowEmptyBody:false});
+        if(!editRes.ok)return {ok:false,status:editRes.status,reason:editRes.message,...(editRes.anchor?{anchor:editRes.anchor}:{}),...(editRes.match_count?{match_count:editRes.match_count}:{}),...(editRes.candidates?{candidates:editRes.candidates}:{})};
+        content=editRes.nextBody;
+        appendChanges=editRes.appendChanges;
+      }else{
+        content=o.content===undefined?old.content:optionalText(o.content,20000);
+      }
+      const changed=content!==old.content||appendChanges.length>0||title!==old.title||section!==old.section||policy!==old.read_policy||JSON.stringify(keys)!==JSON.stringify(old.keywords);
+      if(assistantMode&&!changed){
+        const card=await this.toolCardPayload(agentId,id,db);
+        await recordReadBasis(db,scope!,'memory',id,{version:old.version,appendEpoch:old.append_epoch,contentHash:hashJson({content:old.content,appends:old.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:old.version,append_epoch:old.append_epoch,delivered_up_to:old.content.length},complete:true});
+        return {ok:true,status:'no_change',changed:false,memory:sanitizeMemoryForModel(card)};
+      }
+      for(const ac of appendChanges){
+        if(ac.action==='delete'){
+          await db.execute(sql`UPDATE memory_append_v03 SET deleted_at=now() WHERE id=${ac.append_id} AND memory_id=${id} AND deleted_at IS NULL`);
+        }else{
+          const orig=(old.appends as Array<{id:string;content:string;created_at:Date;original_append_id?:string|null}>).find(a=>a.id===ac.append_id)!;
+          const nextAppendId=ulid();
+          await db.execute(sql`INSERT INTO memory_append_v03(id,memory_id,content,append_epoch,created_at,original_append_id) VALUES(${nextAppendId},${id},${ac.after!},${old.append_epoch},${new Date(String(orig.created_at))},${orig.original_append_id??orig.id})`);
+          await db.execute(sql`UPDATE memory_append_v03 SET deleted_at=now(),superseded_by=${nextAppendId} WHERE id=${ac.append_id} AND memory_id=${id} AND deleted_at IS NULL`);
+        }
+      }
+      await db.execute(sql`UPDATE managed_memory SET content=${content},title=${title},keywords=${JSON.stringify(keys)}::jsonb,read_policy=${policy},section=${section},space=${space(section)} WHERE id=${id} AND agent_id=${agentId}`);
     }else if(action==='clear'){
       if(!isImportantMemory(old))fail('仅重要资料可清空');
       await db.execute(sql`UPDATE managed_memory SET content='',append_epoch=append_epoch+1 WHERE id=${id} AND agent_id=${agentId}`);
@@ -442,13 +616,27 @@ export class ManagedMemoryService {
     if(bumped.rows.length!==1)this.conflict();
     const after=action==='delete'?{...old,deleted_at:new Date().toISOString(),version:old.version+1}:await this.checkpoint(agentId,id,db);
     await this.recordChange(db,agentId,id,action,old,after,source,reason,{change_kind:o.change_kind,restored_from:o.history_id});
-    return action==='delete'?{deleted:true,version:old.version+1}:this.get(agentId,id,db);
+    if(action==='delete'){
+      const response=assistantMode?{ok:true,status:'applied',deleted:true,id}:{deleted:true,version:old.version+1};
+      if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'memory_delete',reqHash,response);
+      return response;
+    }
+    const updated=await this.get(agentId,id,db);
+    if(scope){
+      const card=await this.toolCardPayload(agentId,id,db);
+      await recordReadBasis(db,scope,'memory',id,{version:updated.version,appendEpoch:updated.append_epoch,contentHash:hashJson({content:updated.content,appends:updated.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:updated.version,append_epoch:updated.append_epoch,delivered_up_to:updated.content.length},complete:true});
+      const response=assistantMode?{ok:true,status:'applied',memory:sanitizeMemoryForModel(card)}:updated;
+      if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'memory_'+action,reqHash,response);
+      return response;
+    }
+    return updated;
   }
   async social(
     agentId: string,
     action: string,
     raw: unknown,
     source='tool',
+    scope?:TrustedToolScope|null,
   ): Promise<unknown> {
     await this.agent(agentId);
     const o = object(raw);
@@ -466,6 +654,13 @@ export class ManagedMemoryService {
         return r.rows;
       }
       const event = action.startsWith("event_");
+      const assistantMode=!source.startsWith('user:')&&o.expected_version===undefined&&!!scope;
+      const opKey=source.startsWith('user:')?undefined:deriveOperationKey(scope,o.operation_key);
+      const reqHash=opKey?hashJson(['social_'+action,o]):undefined;
+      if(opKey&&reqHash&&o.no_change!==true){
+        const prior=await checkToolIdempotency(db,agentId,opKey,reqHash);
+        if(prior!==undefined)return prior;
+      }
       if (action === "person_create") {
         const id = ulid();
         const owner = String(o.owner ?? "ASSISTANT");
@@ -481,7 +676,14 @@ export class ManagedMemoryService {
         const r = await db.execute(
           sql`INSERT INTO social_person_v03(id,agent_id,owner,data) VALUES(${id},${agentId},${owner},${JSON.stringify(data)}::jsonb) RETURNING *`,
         );
-        return r.rows[0];
+        const created=r.rows[0] as Record<string,unknown>;
+        if(scope){
+          await recordReadBasis(db,scope,'social_person',id,{version:Number(created.version??1),contentHash:hashJson(created),snapshot:created,complete:true});
+          const res=assistantMode?{ok:true,status:'applied',person:sanitizeSocialForModel(created)}:created;
+          if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'social_person_create',reqHash,res);
+          return res;
+        }
+        return created;
       }
       if (action === "event_create") {
         const personId = text(o.person_id, 100);
@@ -496,7 +698,14 @@ export class ManagedMemoryService {
         const r = await db.execute(
           sql`INSERT INTO social_event_v03(id,agent_id,person_id,title,content,keywords,occurred_at) VALUES(${ulid()},${agentId},${personId},${text(o.title, 200)},${text(o.content)},${JSON.stringify(keywords(o.keywords ?? []))}::jsonb,${occurred}) RETURNING *`,
         );
-        return r.rows[0];
+        const created=r.rows[0] as Record<string,unknown>;
+        if(scope){
+          await recordReadBasis(db,scope,'social_event',String(created.id),{version:Number(created.version??1),contentHash:hashJson(created),snapshot:created,complete:true});
+          const res=assistantMode?{ok:true,status:'applied',event:sanitizeSocialForModel(created)}:created;
+          if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'social_event_create',reqHash,res);
+          return res;
+        }
+        return created;
       }
       const id = text(o.id, 100);
       const table = event ? sql`social_event_v03` : sql`social_person_v03`;
@@ -514,17 +723,44 @@ export class ManagedMemoryService {
             )
           ).rows,
         };
-      if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==r.rows[0]!.version)this.conflict();
+      const curRow=r.rows[0] as Record<string,unknown>;
+      const entityKind=event?'social_event':'social_person';
+      if(o.expected_version!==undefined){
+        if(!Number.isSafeInteger(o.expected_version)||o.expected_version!==curRow.version)this.conflict();
+      }else{
+        if(!scope)throw new AppError('validation_error',{message:'缺少可信执行范围或显式版本号'});
+        if(o.no_change===true&&action.endsWith('_update')){
+          await recordReadBasis(db,scope,entityKind,id,{version:Number(curRow.version??1),contentHash:hashJson(curRow),snapshot:curRow,complete:true});
+          return {ok:true,status:'skipped',changed:false,id,reason:typeof o.reason==='string'?o.reason:''};
+        }
+        const basis=await getReadBasis(db,scope,entityKind,id);
+        if(!basis||!basis.complete){
+          await recordReadBasis(db,scope,entityKind,id,{version:Number(curRow.version??1),contentHash:hashJson(curRow),snapshot:curRow,complete:true});
+          return {ok:false,status:'needs_read',reason:'修改前尚未读取该社交记录的最新内容，已返回当前最新记录，请确认后再提交或传入 no_change:true 放弃。',...(event?{event:sanitizeSocialForModel(curRow)}:{person:sanitizeSocialForModel(curRow)})};
+        }
+        if(basis.read_version!==curRow.version){
+          await recordReadBasis(db,scope,entityKind,id,{version:Number(curRow.version??1),contentHash:hashJson(curRow),snapshot:curRow,complete:true});
+          return {ok:false,status:'conflict',reason:'该社交记录自读取后已被更新，已返回最新内容，请核对后再决定。',...(event?{event:sanitizeSocialForModel(curRow)}:{person:sanitizeSocialForModel(curRow)})};
+        }
+      }
+      let nextData=curRow.data;
       if (action.endsWith("_delete"))
         await db.execute(
           sql`UPDATE ${table} SET deleted_at=now(),updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
         );
-      else if (action === "event_update")
+      else if (action === "event_update"){
+        const nextOccurred=o.occurred_at===undefined?curRow.occurred_at:Number.isSafeInteger(o.occurred_at)?o.occurred_at as number:fail('事件时间须为Unix毫秒');
+        const nextTitle=text(o.title ?? curRow.title, 200);
+        const nextContent=text(o.content ?? curRow.content);
+        const nextKeys=keywords(o.keywords ?? curRow.keywords);
+        if(assistantMode&&nextOccurred===curRow.occurred_at&&nextTitle===curRow.title&&nextContent===curRow.content&&JSON.stringify(nextKeys)===JSON.stringify(curRow.keywords)){
+          return {ok:true,status:'no_change',changed:false,event:sanitizeSocialForModel(curRow)};
+        }
         await db.execute(
-          sql`UPDATE social_event_v03 SET occurred_at=${o.occurred_at===undefined?r.rows[0]!.occurred_at:Number.isSafeInteger(o.occurred_at)?o.occurred_at as number:fail('事件时间须为Unix毫秒')},title=${text(o.title ?? r.rows[0]!.title, 200)},content=${text(o.content ?? r.rows[0]!.content)},keywords=${JSON.stringify(keywords(o.keywords ?? r.rows[0]!.keywords))}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
+          sql`UPDATE social_event_v03 SET occurred_at=${nextOccurred},title=${nextTitle},content=${nextContent},keywords=${JSON.stringify(nextKeys)}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
         );
-      else if (action === "person_update") {
-        const data = { ...object(r.rows[0]!.data) };
+      }else if (action === "person_update") {
+        const data = { ...object(curRow.data) };
         for (const k of [
           "name",
           "first_impression",
@@ -535,14 +771,26 @@ export class ManagedMemoryService {
           if (o[k] !== undefined)
             data[k] = k === "name" ? text(o[k], 100) : optionalText(o[k]);
         if (o.aliases !== undefined) data.aliases = keywords(o.aliases);
+        nextData=data;
+        if(assistantMode&&JSON.stringify(nextData)===JSON.stringify(curRow.data)){
+          return {ok:true,status:'no_change',changed:false,person:sanitizeSocialForModel(curRow)};
+        }
         await db.execute(
           sql`UPDATE social_person_v03 SET data=${JSON.stringify(data)}::jsonb,updated_at=now() WHERE id=${id} AND agent_id=${agentId}`,
         );
       } else fail("未知社交操作");
-      const bumped=await db.execute(sql`UPDATE ${table} SET version=version+1 WHERE id=${id} AND agent_id=${agentId} AND version=${Number(o.expected_version)} RETURNING *`);
+      const bumped=await db.execute(sql`UPDATE ${table} SET version=version+1 WHERE id=${id} AND agent_id=${agentId} AND version=${Number(curRow.version)} RETURNING *`);
       if(bumped.rows.length!==1)this.conflict();
-      await this.recordChange(db,agentId,id,'social_'+action,r.rows[0],bumped.rows[0],source);
-      return { success: true, id };
+      const afterRow=bumped.rows[0] as Record<string,unknown>;
+      await this.recordChange(db,agentId,id,'social_'+action,curRow,afterRow,source);
+      if(scope&&!action.endsWith('_delete')){
+        await recordReadBasis(db,scope,entityKind,id,{version:Number(afterRow.version??1),contentHash:hashJson(afterRow),snapshot:afterRow,complete:true});
+      }
+      const res=assistantMode
+        ? (action.endsWith('_delete')?{ok:true,status:'applied',deleted:true,id}:{ok:true,status:'applied',id,...(event?{event:sanitizeSocialForModel(afterRow)}:{person:sanitizeSocialForModel(afterRow)})})
+        : { success: true, id };
+      if(opKey&&reqHash)await saveToolIdempotency(db,agentId,opKey,'social_'+action,reqHash,res);
+      return res;
     });
   }
   async recall(req: MemoryRecallRequest,v2?:{query:string;vectorIds:string[]}): Promise<MemoryRecallSnapshot> {
@@ -808,14 +1056,15 @@ export function registerMemoryTools(
           message: "当前助手未启用新记忆系统",
         });
       const o = validateMemoryArguments(name,req.arguments ?? {});
+      const scope = await resolveToolScope(service.db, ctx.toolCallId);
       const result =
         name === "memory_search"
           ? await service.search(id, o)
           : name === "memory_get"
-            ? await service.toolGet(id, o)
+            ? await service.toolGet(id, o, scope)
             : name.startsWith("social_")
-              ? await service.socialTool(id, name.slice(7), o,"tool:"+ctx.toolCallId)
-              : await service.mutate(id, name.slice(7), o,"tool:"+ctx.toolCallId);
+              ? await service.socialTool(id, name.slice(7), o,"tool:"+ctx.toolCallId, scope)
+              : await service.mutate(id, name.slice(7), o,"tool:"+ctx.toolCallId, scope);
       return { status: "completed", result };
     });
 }

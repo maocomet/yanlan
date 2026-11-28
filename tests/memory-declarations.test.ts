@@ -7,7 +7,20 @@ it('declares the existing 8 memory and 9 social tools plus three relation tools 
  expect(new Set(schemas.map(s=>s.properties)).size).toBe(20);
  for(const s of schemas)expect(s.additionalProperties).toBe(false);
  expect(()=>validateMemoryArguments('memory_get',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'wrong tool'})).toThrow();
- expect(()=>validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'missing version'})).toThrow();
+ const updateDecl=MEMORY_DECLARATIONS.find(t=>t.name==='memory_update')!.parameters as {properties:Record<string,unknown>};
+ expect(updateDecl.properties).not.toHaveProperty('expected_version');
+ expect(updateDecl.properties).not.toHaveProperty('operation_key');
+ for(const s of schemas){
+  expect(s.properties).not.toHaveProperty('expected_version');
+  expect(s.properties).not.toHaveProperty('from_version');
+  expect(s.properties).not.toHaveProperty('to_version');
+  expect(s.properties).not.toHaveProperty('relation_version');
+  expect(s.properties).not.toHaveProperty('operation_key');
+ }
+ expect(validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'updated content'})).toEqual({id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'updated content'});
+ expect(validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',edits:[{old_text:'a',new_text:'b'}]})).toEqual({id:'01AAAAAAAAAAAAAAAAAAAAAAAA',edits:[{old_text:'a',new_text:'b'}]});
+ expect(()=>validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',content:'both',edits:[{old_text:'a',new_text:'b'}]})).toThrow();
+ expect(validateMemoryArguments('memory_update',{id:'01AAAAAAAAAAAAAAAAAAAAAAAA',expected_version:1,content:'legacy ok'})).toEqual({id:'01AAAAAAAAAAAAAAAAAAAAAAAA',expected_version:1,content:'legacy ok'});
  expect(()=>validateMemoryArguments('social_person_create',{name:'fixture',owner:'OTHER'})).toThrow();
  expect(()=>validateMemoryArguments('memory_search',{limit:51})).toThrow();
  expect(validateMemoryArguments('memory_search',{limit:20,space:'LINK'})).toEqual({limit:20,space:'LINK'});

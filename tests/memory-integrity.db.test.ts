@@ -68,13 +68,15 @@ it('ordinary USER_OPINIONS writes apply directly, retain CAS/revisions and do no
  await expect(s.mutate(a,'change_opinion',{id:made.id,expected_version:2,new_content:'missing reason',reason:'',change_kind:'change'})).rejects.toThrow();
  expect((await s.history(a,made.id)).items[0]).toMatchObject({source:'tool:fictional-update',operation:'change_opinion'});
 });
-it('all four important cards preserve identity, reject deletion and duplicate creation, and allow whole-body editing and clear but reject append',async()=>{
+it('all four important cards preserve identity, reject deletion and duplicate creation, and allow whole-body editing, append-to-body and clear',async()=>{
  const cards=await s.anchors(a);expect(cards).toHaveLength(4);
  for(const m of cards){
   await expect(s.mutate(a,'delete',{id:m.id,expected_version:m.version})).rejects.toThrow();
   await write(a,'update',{id:m.id,content:'protected fixture',section:'DAILY',read_policy:'MANUAL',keywords:['other'],title:'wrong title'});
   const saved=await s.get(a,m.id);expect(saved.section).toBe(m.section);expect(saved.read_policy).toBe('ALWAYS');expect(saved.title).toBe(m.title);
-  await expect(write(a,'append',{id:m.id,content:'extra fixture'})).rejects.toThrow('固定资料不支持追加');await write(a,'clear',{id:m.id});expect((await s.get(a,m.id)).appends).toEqual([]);
+  await write(a,'append',{id:m.id,content:'extra fixture'});
+  const appended=await s.get(a,m.id);expect(appended.content).toBe('protected fixture\nextra fixture');expect(appended.appends).toEqual([]);
+  await write(a,'clear',{id:m.id});expect((await s.get(a,m.id)).appends).toEqual([]);
  }
  await expect(write(a,'create',{section:'INTIMACY',title:'duplicate',content:'x',read_policy:'ALWAYS',keywords:['__yanlan_intimacy_preferences']})).rejects.toThrow();
  await s.ensureFixed(a);expect(await s.anchors(a)).toHaveLength(4);
