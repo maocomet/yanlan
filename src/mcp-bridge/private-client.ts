@@ -41,7 +41,7 @@ export class PrivateToolRuntimeClient {
         let size = 0;
         res.on('data', (chunk: Buffer) => {
           size += chunk.byteLength;
-          if (size > (this.options.maxResponseBytes ?? 256 * 1024)) req.destroy(new Error('response too large'));
+          if (size > (this.options.maxResponseBytes ?? 512 * 1024)) req.destroy(new Error('response too large'));
           else chunks.push(chunk);
         });
         res.on('end', () => {

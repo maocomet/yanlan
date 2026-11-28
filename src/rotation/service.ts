@@ -1,7 +1,7 @@
 import{hasPendingUserSend}from'../chat/pending-send.js';
 import{conversationTitles}from'../chat/conversation-title.js';
 import{MAINTENANCE_MESSAGES,AUTO_FAILURE_MESSAGES}from'./diagnostics.js';
-import{sql}from'drizzle-orm';
+import {sql} from 'drizzle-orm';
 import type{Database,DbClient}from'../db/db.js';
 import{AppError}from'../errors/AppError.js';
 import{ManagedMemoryService}from'../managed-memory/service.js';
@@ -15,6 +15,9 @@ import{currentEpoch,epochTriggerIds}from'./epoch.js';
 import{measureContext,DEFAULT_MESSAGE_INTERVAL}from'./auto-trigger.js';
 import{beijingDay,dayBounds,shiftDay,DEFAULT_MANUAL_PROMPT,DEFAULT_MIDNIGHT_PROMPT}from'./time.js';
 import{record,boundedText}from'./review.js';
+export function isAutoV1Task(t:Pick<RotationTask,'mode'|'snapshot'>):boolean{
+ return t.mode==='auto'||Boolean(t.snapshot&&typeof t.snapshot==='object'&&(t.snapshot as Record<string,unknown>).auto_v1===true);
+}
 export interface RotationConfig extends Record<string,unknown>{agent_id:string;conversation_id:string|null;skill_id:string|null;enabled:boolean;auto_enabled?:boolean;message_interval?:number;auto_observation?:unknown;binding_revision:number;midnight_prompt:string;manual_prompt:string;next_target_day:string|null}
 export interface RotationTask extends Record<string,unknown>{id:string;agent_id:string;conversation_id:string;mode:'midnight'|'manual'|'auto';target_day:string|null;status:string;stage:string;attempts:number;retry_count:number;lease_token:string|null;snapshot:Record<string,unknown>;range_snapshot:RangeSnapshot|null;cancel_requested:boolean;epoch_id:string|null}
 export interface RangeSnapshot{rounds:Array<HistoryRound&{triggerCreatedAt?:string}>;source_ids:string[];boundary_user_seq:number;frozen_at:string;date_start?:string;date_end?:string;version:string}
@@ -75,6 +78,60 @@ export class RotationService{
    return(await db.execute<RotationTask>(sql`INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,target_day,snapshot) VALUES(${id},${agent},${conv.id},${mode},${targetDay??null}::date,${JSON.stringify(snapshot)}::jsonb) RETURNING *,target_day::text`)).rows[0]!;
   });
  }
+ async enqueueManual(agent:string,rawBody?:unknown,now=new Date()):Promise<{ok:boolean;deduplicated?:boolean;no_new_chat?:boolean;message:string;task?:ReturnType<RotationService['dto']>}>{
+  const body=rawBody&&typeof rawBody==='object'&&!Array.isArray(rawBody)?rawBody as Record<string,unknown>:{};
+  const allowed=new Set(['retry_task_id','confirm_cost','expected_conversation_id','expected_binding_revision']);
+  for(const k of Object.keys(body))if(!allowed.has(k))throw new AppError('validation_error',{message:'未知手动轮换参数'});
+  const retryTaskId=typeof body.retry_task_id==='string'&&body.retry_task_id.trim()?body.retry_task_id.trim():undefined;
+  const observationPre=await (async()=>{const c=await this.config(agent);return c.conversation_id?measureContext(this,c.conversation_id).catch(()=>null):null;})();
+  return this.db.transaction(async db=>{
+   await db.execute(sql`SELECT id FROM ai_actor WHERE id=${agent} FOR UPDATE`);
+   const c=await this.config(agent,db);
+   if((body.expected_conversation_id!==undefined&&c.conversation_id!==body.expected_conversation_id)||(body.expected_binding_revision!==undefined&&c.binding_revision!==body.expected_binding_revision)){
+    throw new AppError('version_conflict',{message:'已保存的绑定已变化，请刷新后再试'});
+   }
+   const {conv,skill,runtime}=await this.validate(agent,c,db);
+   await new ConversationRepository(db).lockById(conv.id);
+   const active=(await db.execute<RotationTask>(sql`SELECT *,target_day::text FROM rotation_task_v1 WHERE conversation_id=${conv.id} AND agent_id=${agent} AND status IN ('queued','waiting','running','retry_wait') ORDER BY created_at LIMIT 1`)).rows[0];
+   if(active){
+    return{ok:true,deduplicated:true,task:this.dto(active),message:active.status==='waiting'?'已有上下文轮换等待安全边界中，无需重复发起':'已有上下文轮换任务进行中，无需重复发起'};
+   }
+   let retryFrom:RotationTask|undefined;
+   if(retryTaskId){
+    retryFrom=(await db.execute<RotationTask>(sql`SELECT *,target_day::text FROM rotation_task_v1 WHERE id=${retryTaskId} AND agent_id=${agent}`)).rows[0];
+    if(!retryFrom)throw new AppError('not_found',{message:'原轮换记录不存在'});
+    if(!['failed','cancelled'].includes(retryFrom.status))throw new AppError('invalid_state',{message:'只有失败或已取消的轮换记录才可重新发起'});
+   }
+   const epoch=await currentEpoch(db,conv.id);
+   const triggerRows=(await db.execute<{id:string;conversation_seq:number}>(sql`SELECT m.id,m.conversation_seq FROM message m WHERE m.conversation_id=${conv.id} AND m.role='user' AND m.deleted_at IS NULL AND NOT m.hidden AND EXISTS(SELECT 1 FROM generation_message_link l WHERE l.message_id=m.id AND l.is_trigger) ORDER BY m.conversation_seq`)).rows;
+   const upper=triggerRows.length?Math.max(...triggerRows.map(r=>r.conversation_seq)):0;
+   const hasNewTrigger=upper>Number(epoch?.boundary_user_seq??0);
+   let hasNewSpecial=false;
+   if(!hasNewTrigger){
+    const known=await history(db).build(conv.id,undefined,await epochTriggerIds(db,conv.id));
+    hasNewSpecial=known.some(r=>r.status==='completed'&&(Boolean(r.readingSummary&&(r.visibleMessageIds??[]).some(id=>!epoch?.basis_message_ids.includes(id)))||Boolean(r.wakeup&&(r.contextEpochId??null)===(epoch?.id??null)&&(r.visibleMessageIds??[]).some(id=>!epoch?.basis_message_ids.includes(id)))));
+   }
+   const activeGen=(await db.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows[0]?.id;
+   const pendingSend=await hasPendingUserSend(db,conv.id);
+   let callBusy=false;
+   try{
+    callBusy=(await db.execute(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${conv.id} AND (status='active' OR (status='ended' AND rotation_deferred AND post_call_text_rounds_completed<post_call_text_rounds_required)) LIMIT 1`)).rows.length>0;
+   }catch{/* optional in minimal schema */}
+   if(!hasNewTrigger&&!hasNewSpecial&&!activeGen&&!pendingSend){
+    return{ok:false,no_new_chat:true,message:'当前周期暂无新的聊天内容，无需轮换'};
+   }
+   const latestCompletedGen=(await db.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status='completed' ORDER BY created_at DESC,id DESC LIMIT 1`)).rows[0]?.id??null;
+   const title=(await conversationTitles(db,(await new UserAccountRepository(db).getPrimary())?.id,[conv]))[0]!.title||'新的一页';
+   const shouldWait=Boolean(activeGen||pendingSend||callBusy);
+   const status=shouldWait?'waiting':'queued';
+   const stage=shouldWait?'waiting_chat_submission':'queued';
+   const obs=observationPre&&observationPre.epoch_key===(epoch?.id??'initial')?observationPre:null;
+   const id=ulid();
+   const snapshot={auto_v1:true,trigger_source:'manual',retried_from_task_id:retryFrom?.id??null,manual_requested_at:now.toISOString(),binding_revision:c.binding_revision,skill,conversation_title:title,runtime_identity:runtimeIdentity(runtime),model:runtime.model,upper_user_seq:upper,previous_boundary:epoch?.boundary_user_seq??0,created_epoch:epoch?.id??null,trigger_generation_id:latestCompletedGen,observation:obs};
+   const inserted=(await db.execute<RotationTask>(sql`INSERT INTO rotation_task_v1(id,agent_id,conversation_id,mode,status,stage,trigger_epoch_key,snapshot) VALUES(${id},${agent},${conv.id},'manual',${status},${stage},${epoch?.id??'initial'},${JSON.stringify(snapshot)}::jsonb) RETURNING *,target_day::text`)).rows[0]!;
+   return{ok:true,deduplicated:false,task:this.dto(inserted),message:shouldWait?'已发起手动轮换，将等待当前聊天或通话结束后执行':'已发起手动上下文轮换'};
+  });
+ }
  async task(id:string,client:DbClient=this.db):Promise<RotationTask>{const r=(await client.execute<RotationTask>(sql`SELECT *,target_day::text FROM rotation_task_v1 WHERE id=${id}`)).rows[0];if(!r)throw new AppError('not_found',{message:'整理记录不存在'});return r;}
  async freeze(t:RotationTask):Promise<RangeSnapshot|null>{
   return this.db.transaction(async db=>{
@@ -89,7 +146,7 @@ export class RotationService{
    const ids=source.map(m=>m.id);const inScope=ids.length?sql`m.id IN (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`:sql`false`;
    const active=await db.execute(sql`SELECT g.id FROM generation g JOIN generation_message_link l ON l.generation_id=g.id JOIN message m ON m.id=l.message_id WHERE g.conversation_id=${conv.id} AND g.status IN ('pending','running','streaming') AND l.is_trigger AND ${inScope} LIMIT 1`);
    if(active.rows.length)return null;
-   let scopeIds=ids;if(t.mode==='auto'){const epochIds=await epochTriggerIds(db,conv.id);const eligible=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${Number(t.snapshot.upper_user_seq)} ${epochIds?sql`AND id IN (${epochIds.length?sql.join(epochIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})`:sql``}`)).rows;scopeIds=eligible.map(r=>r.id);}
+   let scopeIds=ids;if(isAutoV1Task(t)){const epochIds=await epochTriggerIds(db,conv.id);const eligible=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${Number(t.snapshot.upper_user_seq)} ${epochIds?sql`AND id IN (${epochIds.length?sql.join(epochIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})`:sql``}`)).rows;scopeIds=eligible.map(r=>r.id);}
    const known=await history(db).build(conv.id,undefined,scopeIds);const scope=new Set(scopeIds);
    const rounds=known.filter(r=>{const first=r.messages.find(m=>m.isTrigger);return (r.readingSummary||r.sharedReading)&&!!r.createdAt&&new Date(r.createdAt)<=new Date(String(t.created_at))||first&&(scope.has(first.messageId)||r.wakeup&&!!r.wakeupAt&&new Date(r.wakeupAt)<=new Date(String(t.created_at)));}).map(r=>({...r,triggerCreatedAt:new Date(r.wakeupAt??source.find(m=>m.id===r.messages.find(v=>v.isTrigger)?.messageId)?.created_at??String(t.snapshot.requested_at??new Date().toISOString())).toISOString()}));
    const sourceIds=[...new Set(rounds.flatMap(r=>r.visibleMessageIds??r.messages.map(m=>m.messageId)))];
@@ -100,13 +157,13 @@ export class RotationService{
  }
  async assertValid(t:RotationTask){const c=await this.config(t.agent_id);if(c.binding_revision!==t.snapshot.binding_revision||c.conversation_id!==t.conversation_id)throw new AppError('invalid_state',{message:'整理绑定已变化'});const v=await this.validate(t.agent_id,c);if(v.skill.version!==record(t.snapshot.skill).version||runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'整理 Skill、记忆或模型配置已变化'});return v;}
  async assertAutoRangeCurrent(t:RotationTask,db:DbClient){
-  if(t.mode!=='auto'||!t.range_snapshot)return;
+  if(!isAutoV1Task(t)||!t.range_snapshot)return;
   const frozen=t.range_snapshot.rounds,ids=frozen.flatMap(r=>r.messages.filter(m=>m.isTrigger).map(m=>m.messageId));
   const current=(await history(db).build(t.conversation_id,undefined,ids)).filter(r=>!(r.readingSummary||r.sharedReading||r.wakeup)||!!r.createdAt&&new Date(r.createdAt)<=new Date(String(t.created_at)));
   const signature=(rounds:HistoryRound[])=>computeCcConfigHash(rounds.map(r=>({generationId:r.generationId,status:r.status,visibleMessageIds:r.visibleMessageIds,messages:r.messages})));
   if(signature(current)!==signature(frozen))throw new AppError('version_conflict',{message:'冻结范围内消息已编辑、删除或切换回复版本；草稿未发布，原周期保留'});
  }
- dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;return{...safe,conversation_title:t.snapshot.conversation_title??null,model:t.snapshot.model??null,observation:t.snapshot.observation??null,execution_mode:t.snapshot.execution_mode??null,fallback_reason:t.snapshot.fallback_reason??null,proposal_count:t.proposal_count??0,...(typeof t.error_code==='string'&&(MAINTENANCE_MESSAGES[t.error_code]||(t.mode==='auto'&&AUTO_FAILURE_MESSAGES[t.error_code]))?{error_message:MAINTENANCE_MESSAGES[t.error_code]??AUTO_FAILURE_MESSAGES[t.error_code]}:{})};}
+ dto(t:RotationTask){const{snapshot:_,range_snapshot:__,finish_snapshot:___,lease_until:____,lease_token:_____,...safe}=t;void _;void __;void ___;void ____;void _____;const autoV1=isAutoV1Task(t);return{...safe,auto_v1:autoV1,trigger_source:t.snapshot.trigger_source??t.mode,retried_from_task_id:t.snapshot.retried_from_task_id??null,conversation_title:t.snapshot.conversation_title??null,model:t.snapshot.model??null,observation:t.snapshot.observation??null,execution_mode:t.snapshot.execution_mode??null,fallback_reason:t.snapshot.fallback_reason??null,proposal_count:t.proposal_count??0,...(typeof t.error_code==='string'&&(MAINTENANCE_MESSAGES[t.error_code]||(autoV1&&AUTO_FAILURE_MESSAGES[t.error_code]))?{error_message:MAINTENANCE_MESSAGES[t.error_code]??AUTO_FAILURE_MESSAGES[t.error_code]}:{})};}
  async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT *, (SELECT count(*)::int FROM memory_review_v1 r WHERE r.task_id=rotation_task_v1.id) AS proposal_count FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
  async cancel(agent:string,id:string){const t=await this.task(id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});await this.db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,updated_at=now() WHERE id=${id} AND status IN ('queued','waiting','running','retry_wait')`);}
  async complete(t:RotationTask){
@@ -122,15 +179,15 @@ export class RotationService{
    await db.execute(sql`SELECT agent_id FROM agent_skill_v1 WHERE agent_id=${t.agent_id} AND skill_id=${c.skill_id} FOR SHARE`);
    const v=await this.validate(t.agent_id,c,db);if(runtimeIdentity(v.runtime)!==t.snapshot.runtime_identity)throw new AppError('version_conflict',{message:'模型配置已变化'});
    const range=locked.range_snapshot!;
-   const activeEpoch=await currentEpoch(db,conv.id),boundary=Math.max(activeEpoch?.boundary_user_seq??0,range.boundary_user_seq);
-   if(t.mode==='auto'&&(activeEpoch?.id??null)!==(t.snapshot.created_epoch??null))throw new AppError('version_conflict',{message:'原聊天周期已变化，草稿未发布且未重复轮换'});
+   const activeEpoch=await currentEpoch(db,conv.id),boundary=Math.max(activeEpoch?.boundary_user_seq??0,range.boundary_user_seq),autoV1=isAutoV1Task(t);
+   if(autoV1&&(activeEpoch?.id??null)!==(t.snapshot.created_epoch??null))throw new AppError('version_conflict',{message:'原聊天周期已变化，草稿未发布且未重复轮换'});
    await this.assertAutoRangeCurrent(t,db);
    let epochId:string|null=null;
-   const hasNew=range.source_ids.length>0&&(range.boundary_user_seq>(activeEpoch?.boundary_user_seq??0)||t.mode==='auto'&&range.rounds.some(r=>r.readingSummary&&(r.visibleMessageIds??[]).some(id=>!activeEpoch?.basis_message_ids.includes(id))||r.wakeup&&(r.contextEpochId??null)===(activeEpoch?.id??null)&&(r.visibleMessageIds??[]).some(id=>!activeEpoch?.basis_message_ids.includes(id))));
+   const hasNew=range.source_ids.length>0&&(range.boundary_user_seq>(activeEpoch?.boundary_user_seq??0)||autoV1&&range.rounds.some(r=>r.readingSummary&&(r.visibleMessageIds??[]).some(id=>!activeEpoch?.basis_message_ids.includes(id))||r.wakeup&&(r.contextEpochId??null)===(activeEpoch?.id??null)&&(r.visibleMessageIds??[]).some(id=>!activeEpoch?.basis_message_ids.includes(id))));
    await db.execute(sql`UPDATE memory_review_v1 SET status='pending' WHERE task_id=${t.id} AND status='draft'`);
    if(hasNew){
     const recent=(await db.execute<{id:string}>(sql`SELECT id FROM message WHERE conversation_id=${conv.id} AND role='user' AND deleted_at IS NULL AND conversation_seq<=${boundary} ORDER BY conversation_seq DESC LIMIT 60`)).rows.map(r=>r.id);
-    const candidates=(t.mode==='auto'?range.rounds:await history(db).build(conv.id,undefined,recent)).filter(r=>r.status==='completed');const selectedIds=candidates.flatMap(r=>r.visibleMessageIds??r.messages.map(m=>m.messageId)).slice(-30),selected=new Set(selectedIds);
+    const candidates=(autoV1?range.rounds:await history(db).build(conv.id,undefined,recent)).filter(r=>r.status==='completed');const selectedIds=candidates.flatMap(r=>r.visibleMessageIds??r.messages.map(m=>m.messageId)).slice(-30),selected=new Set(selectedIds);
     const retainedReadingTasks=new Set(candidates.filter(r=>r.readingSummary&&selected.has(r.readingSummary.messageId)).map(r=>r.readingTaskId));
     const gens=candidates.filter(r=>(r.visibleMessageIds??r.messages.map(m=>m.messageId)).some(id=>selected.has(id))||r.sharedReading&&retainedReadingTasks.has(r.readingTaskId)).map(r=>r.generationId);
     epochId=ulid();await db.execute(sql`INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES(${epochId},${conv.id},${(activeEpoch as unknown as {ordinal?:number})?.ordinal?Number((activeEpoch as unknown as {ordinal:number}).ordinal)+1:1},${boundary},${JSON.stringify(gens)}::jsonb,${JSON.stringify(selectedIds)}::jsonb,${t.id})`);

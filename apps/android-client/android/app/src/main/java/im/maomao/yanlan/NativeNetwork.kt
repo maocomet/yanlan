@@ -44,18 +44,18 @@ class NativeNetwork(private val vault: LocalVault) {
                 if(p=="/api/v1/auth/login" && r.isSuccessful){
                     val user=JSONObject(text).getJSONObject("user").getString("id")
                     val previous=vault.get("auth.owner")
-                    if(previous!=null && previous!=user){vault.put("auth.cookies","[]");error("ACCOUNT_MISMATCH_LOCAL_DATA_RETAINED")}
+                    if(previous!=null && previous!=user){vault.clearRecallCache();vault.put("auth.cookies","[]");error("ACCOUNT_MISMATCH_LOCAL_DATA_RETAINED")}
                     vault.put("auth.owner",user);vault.put("auth.loggedout","false")
                 }
-                if(method=="GET" && r.isSuccessful && NetworkPolicy.cacheable(p)){
-                    if(p.contains("/memories") || p.contains("/memory/")){
+                if(method=="GET" && r.isSuccessful && NetworkPolicy.cacheable(p) && !NetworkPolicy.isNoStore(r.header("Cache-Control"))){
+                    if((p.contains("/memories") || p.contains("/memory/")) && !p.contains("/memory-compare") && !p.contains("/memory-snapshot")){
                         vault.getCached("http:$p")?.let{vault.rememberVersion(p,it)};vault.rememberVersion(p,text)
                     }
                     vault.put("http:$p",text)
                 }
                 if(operationKey!=null)vault.operation(operationKey,operation.put("status",if(r.isSuccessful)"confirmed" else "rejected").put("http_status",r.code).toString())
-                if(p=="/api/v1/auth/logout" && r.isSuccessful){vault.put("auth.cookies","[]");vault.put("auth.loggedout","true");vault.lock()}
-                if(r.code==401 && !p.startsWith("/api/v1/auth/"))vault.put("auth.cookies","[]")
+                if(p=="/api/v1/auth/logout" && r.isSuccessful){vault.clearRecallCache();vault.put("auth.cookies","[]");vault.put("auth.loggedout","true");vault.lock()}
+                if(r.code==401 && !p.startsWith("/api/v1/auth/")){vault.clearRecallCache();vault.put("auth.cookies","[]")}
                 return JSONObject().put("status",r.code).put("body",text)
             }
         } catch(e: java.io.IOException) {
@@ -66,6 +66,20 @@ class NativeNetwork(private val vault: LocalVault) {
             }
             throw e
         } finally { calls.remove(id);cancellations.finish(id) }
+    }
+    fun getRecall(id: String, path: String): JSONObject {
+        vault.requireUnlocked()
+        val p=NetworkPolicy.path(path)
+        val req=Request.Builder().url(NetworkPolicy.ORIGIN+p).header("Accept","application/json").get().build()
+        val call=client.newCall(req); calls[id]=call; cancellations.track(id){call.cancel()}
+        try {
+            call.execute().use { r ->
+                require(r.code !in 300..399) { "REDIRECT_REJECTED" }
+                val text=r.body?.byteStream()?.use { String(YanlanNativePlugin.readLimited(it,4*1024*1024)) }?:""
+                if(r.code==401){vault.clearRecallCache();vault.put("auth.cookies","[]")}
+                return JSONObject().put("status",r.code).put("body",text)
+            }
+        } finally { calls.remove(id); cancellations.finish(id) }
     }
     fun cancelAll(){cancellations.clear();calls.values.forEach{it.cancel()};calls.clear()}
 }

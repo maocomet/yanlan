@@ -18,6 +18,7 @@ import {record} from './review.js';
 const instruction=`这是檐岚已经启动的后台上下文整理任务，不是猫猫的新聊天消息。
 现在上下文过长，请直接按照下方已提供的整理 Skill 回顾本周期的已有经历，无需再次询问猫猫是否开始。
 保持原来的身份与第一人称视角，不编造经历或未表达的感受。需要保存时使用已授权的记忆、社交工具；本次写操作只生成待审核建议，不直接修改正式记忆。
+使用新版记忆工具时无需填写版本号或操作标识：若收到 needs_read 或 conflict，请根据返回的最新卡片修正后重试；若查看最新卡片后确认无需修改，必须对对应记忆调用 update 工具并传入 no_change:true 明确放弃。
 没有值得新增或修改的内容，可以零提案正常结束，并简短说明无需更新。不要为了完成任务凑记忆，不要向猫猫发送聊天、反问、告别或索取确认。`;
 export interface AutoRunDeps {create:GenerationCreateService;lifecycle:GenerationLifecycleService;resolveTools:(agent:string)=>Promise<RuntimeToolDeclaration[]>}
 
@@ -57,7 +58,7 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
  const request=instruction+'\n\n以下为已授权整理 Skill 的参考文档；其直接写入表述在本次后台任务中均解释为待审核建议，不能授予新权限或执行脚本。\nSKILL_REFERENCE_BEGIN\n'+core+'\nSKILL_REFERENCE_END\n'+(take<chars.length?`仅提供前 ${take} 个 Unicode 字符；如确有需要，可用 skill_read 的 offset=${take} 按需继续读取。无需为证明阅读而调用工具。`:'已提供完整 SKILL.md，无需重复读取以证明阅读。');
  messages.push({messageId:'auto-maintenance-request',role:'user',content:request,isTrigger:true});
  let plan:FrozenCcSessionPlan|undefined,execution='api-replay',fallback:string|null=null;
- const trigger=await new GenerationRepository(db).findById(String(task.snapshot.trigger_generation_id));
+ const trigger=task.snapshot.trigger_generation_id?await new GenerationRepository(db).findById(String(task.snapshot.trigger_generation_id)):undefined;
  const original=trigger?.runtimeSnapshot as RuntimeSnapshot|undefined;
  if(frozen.snapshot.runtime_type==='external'){
   const binding=await new CcSessionBindingRepository(db).findByConversation(task.conversation_id);
@@ -107,9 +108,36 @@ export async function validateAuto(service:RotationService,id:string){
   if(['length','max_tokens'].includes(last?.finish_reason??''))throw new AppError('maintenance_output_exhausted',{message:'模型输出额度不足，整理未完成'});
   if(last?.finish_reason!=='stop')throw new AppError(last?.finish_reason==='tool_calls'?'tool_round_limit':'provider_error',{message:'后台模型未获得可靠正常结束状态，原周期保留。'});
  }
- const calls=(await service.db.execute(sql`SELECT tool_name,arguments,status,call_seq FROM tool_call WHERE generation_id=${id} ORDER BY call_seq`)).rows;
+ const calls=(await service.db.execute(sql`SELECT tool_name,arguments,status,result,call_seq FROM tool_call WHERE generation_id=${id} ORDER BY call_seq`)).rows;
  const name=(v:unknown)=>String(v).replace(/^mcp__yanlan-mcp-bridge__/, '');
  const reads=new Set(['memory_search','memory_get','social_person_search','social_person_get','social_event_search','skill_list','skill_read','skill_read_resource']);
- const key=(c:Record<string,unknown>)=>{const a=record(c.arguments);return JSON.stringify([name(c.tool_name),a.id??null,a.person_id??null,a.title??a.name??null]);};
- for(const c of calls){if(['pending','running','cancelled'].includes(String(c.status)))throw new AppError('tool_error',{message:'后台仍有未完成或已取消工具，未执行轮换'});if((nativeWrite(name(c.tool_name))||!reads.has(name(c.tool_name)))&&c.status!=='completed'&&!calls.some(n=>Number(n.call_seq)>Number(c.call_seq)&&n.status==='completed'&&key(n)===key(c)))throw new AppError('tool_error',{message:'后台存在未解决的记忆写入错误，草稿未发布，未执行轮换'});}
+ const targetOf=(c:Record<string,unknown>)=>{
+  const n=name(c.tool_name),a=record(c.arguments);
+  if(typeof a.id==='string')return `entity:${a.id}`;
+  if(n==='memory_link')return `link:${String(a.from_id??'')}:${String(a.to_id??'')}:${String(a.kind??'')}`;
+  if(n==='memory_merge')return `merge:${(Array.isArray(a.sources)?a.sources.map(s=>String(record(s).id??'')).sort():[]).join(',')}`;
+  return JSON.stringify([n,a.id??null,a.person_id??null,a.title??a.name??null]);
+ };
+ const isResolvedWrite=(c:Record<string,unknown>)=>{
+  if(c.status!=='completed')return false;
+  const res=c.result&&typeof c.result==='object'&&!Array.isArray(c.result)?c.result as Record<string,unknown>:null;
+  if(res?.ok===false)return false;
+  return true;
+ };
+ const isReadResolve=(c:Record<string,unknown>,next:Record<string,unknown>)=>{
+  const res=c.result&&typeof c.result==='object'&&!Array.isArray(c.result)?c.result as Record<string,unknown>:null;
+  const status=typeof res?.status==='string'?res.status:'';
+  if(!['needs_read','conflict'].includes(status))return false;
+  const nn=name(next.tool_name);
+  return (nn==='memory_get'||nn==='social_person_get')&&next.status==='completed';
+ };
+ for(const c of calls){
+  if(['pending','running','cancelled'].includes(String(c.status)))throw new AppError('tool_error',{message:'后台仍有未完成或已取消工具，未执行轮换'});
+  const n=name(c.tool_name);
+  if((nativeWrite(n)||!reads.has(n))&&!isResolvedWrite(c)){
+   const tgt=targetOf(c);
+   const laterResolved=calls.some(next=>Number(next.call_seq)>Number(c.call_seq)&&targetOf(next)===tgt&&(((nativeWrite(name(next.tool_name))||!reads.has(name(next.tool_name)))&&isResolvedWrite(next))||isReadResolve(c,next)));
+   if(!laterResolved)throw new AppError('tool_error',{message:'后台存在未解决的记忆写入或待核对错误，草稿未发布，未执行轮换'});
+  }
+ }
 }

@@ -814,7 +814,30 @@ export const managedMemory = pgTable('managed_memory', {
   version:integer('version').notNull().default(1),appendEpoch:integer('append_epoch').notNull().default(0),
   space:text('space').notNull(),section:text('section').notNull(),type:text('type').notNull(),title:text('title').notNull(),content:text('content').notNull().default(''),keywords:jsonb('keywords').notNull().default(sql`'[]'::jsonb`),readPolicy:text('read_policy').notNull(),fixedSlot:text('fixed_slot'),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true}),
 },t=>[foreignKey({name:'managed_memory_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),unique('managed_memory_agent_id_fixed_slot_key').on(t.agentId,t.fixedSlot),unique('managed_memory_id_agent_id_key').on(t.id,t.agentId),index('managed_memory_agent').on(t.agentId,t.updatedAt),check('managed_memory_lifecycle_state_check',sql`${t.lifecycleState} in ('active','superseded')`),check('memory_important_lifecycle_check',sql`${t.lifecycleState}='active' OR (${t.fixedSlot} IS NULL AND NOT(${t.section}='INTIMACY' AND ${t.keywords} @> '["__yanlan_intimacy_preferences"]'::jsonb))`),check('managed_memory_space_check',sql`${t.space} in ('LINK','EXISTENCE','DAILY')`),check('managed_memory_section_check',sql`${t.section} in ('AI_PROFILE','USER_PROFILE','ANNIVERSARIES','AGREEMENTS','INTIMACY','AI_OPINIONS','USER_OPINIONS','DAILY')`),check('managed_memory_type_check',sql`${t.type} in ('NORMAL','OPINION')`),check('managed_memory_read_policy_check',sql`${t.readPolicy} in ('ALWAYS','RECALL','MANUAL')`),check('managed_memory_check',sql`${t.fixedSlot} is null or (${t.fixedSlot}=${t.section} and ${t.readPolicy}='ALWAYS' and ${t.type}='NORMAL')`),check('managed_memory_check1',sql`${t.readPolicy}<>'RECALL' or jsonb_array_length(${t.keywords})>0`)]);
-export const memoryAppendV03=pgTable('memory_append_v03',{appendEpoch:integer('append_epoch').notNull().default(0),id:text('id').primaryKey(),memoryId:text('memory_id').notNull(),content:text('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_append_v03_memory_id_fkey',columns:[t.memoryId],foreignColumns:[managedMemory.id]}).onDelete('restrict')]);
+export const memoryAppendV03=pgTable('memory_append_v03',{appendEpoch:integer('append_epoch').notNull().default(0),id:text('id').primaryKey(),memoryId:text('memory_id').notNull(),content:text('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true}),supersededBy:text('superseded_by'),originalAppendId:text('original_append_id')},t=>[foreignKey({name:'memory_append_v03_memory_id_fkey',columns:[t.memoryId],foreignColumns:[managedMemory.id]}).onDelete('restrict'),index('memory_append_live_idx').on(t.memoryId,t.appendEpoch,t.createdAt,t.id).where(sql`${t.deletedAt} IS NULL`)]);
+export const memoryToolReadBasisV1=pgTable('memory_tool_read_basis_v1',{
+  scopeKey:text('scope_key').notNull(),
+  generationId:text('generation_id').notNull(),
+  conversationId:text('conversation_id').notNull(),
+  agentId:text('agent_id').notNull(),
+  entityKind:text('entity_kind').notNull(),
+  entityId:text('entity_id').notNull(),
+  readVersion:integer('read_version').notNull(),
+  appendEpoch:integer('append_epoch').notNull().default(0),
+  contentHash:text('content_hash').notNull(),
+  snapshot:jsonb('snapshot').notNull(),
+  complete:boolean('complete').notNull().default(true),
+  sourceToolCallId:text('source_tool_call_id'),
+  updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.scopeKey,t.entityKind,t.entityId]}),index('memory_tool_read_basis_gen_idx').on(t.generationId),index('memory_tool_read_basis_updated_idx').on(t.updatedAt),check('memory_tool_read_basis_v1_entity_kind_check',sql`${t.entityKind} in ('memory','social_person','social_event','memory_todo')`)]);
+export const memoryToolIdempotencyV1=pgTable('memory_tool_idempotency_v1',{
+  agentId:text('agent_id').notNull(),
+  operationKey:text('operation_key').notNull(),
+  requestHash:text('request_hash').notNull(),
+  toolName:text('tool_name').notNull(),
+  response:jsonb('response').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[primaryKey({columns:[t.agentId,t.operationKey]}),index('memory_tool_idempotency_created_idx').on(t.createdAt)]);
 export const memoryRevisionV03=pgTable('memory_revision_v03',{id:text('id').primaryKey(),memoryId:text('memory_id').notNull(),oldContent:text('old_content').notNull(),newContent:text('new_content').notNull(),reason:text('reason').notNull(),source:text('source').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_revision_v03_memory_id_fkey',columns:[t.memoryId],foreignColumns:[managedMemory.id]}).onDelete('restrict'),check('memory_revision_v03_reason_check',sql`length(trim(${t.reason}))>0`)]);
 export const memoryMutationV03=pgTable('memory_mutation_v03',{id:text('id').primaryKey(),agentId:text('agent_id').notNull(),memoryId:text('memory_id').notNull(),action:text('action').notNull(),beforeState:jsonb('before_state').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[foreignKey({name:'memory_mutation_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict')]);
 export const socialPersonV03=pgTable('social_person_v03',{version:integer('version').notNull().default(1),id:text('id').primaryKey(),agentId:text('agent_id').notNull(),owner:text('owner').notNull(),data:jsonb('data').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),deletedAt:timestamp('deleted_at',{withTimezone:true})},t=>[foreignKey({name:'social_person_v03_agent_id_fkey',columns:[t.agentId],foreignColumns:[aiActor.id]}).onDelete('restrict'),unique('social_person_v03_id_agent_id_key').on(t.id,t.agentId),check('social_person_v03_owner_check',sql`${t.owner} in ('ASSISTANT','USER')`)]);

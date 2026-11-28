@@ -98,7 +98,7 @@ export async function runMcpBridge(bridge: McpStdioBridge, options: RunMcpBridge
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const errorOutput = options.errorOutput ?? process.stderr;
-  const max = options.maxLineBytes ?? 256 * 1024;
+  const max = options.maxLineBytes ?? 512 * 1024;
   let buffered = Buffer.alloc(0);
   const pending = new Set<Promise<void>>();
   const dispatch = (request: unknown): void => {

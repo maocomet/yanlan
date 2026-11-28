@@ -33,8 +33,9 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（原有 56 表清单加三张通知表；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 88;
+const TABLE_COUNT = 90;
 const KEY_TABLES = [
+  'memory_tool_read_basis_v1','memory_tool_idempotency_v1',
   'screen_usage_device_v1','screen_usage_daily_v1',
   'artifact_grant_v1','artifact_draft_v1','artifact_chunk_v1',
   'memory_reviewer_config_v1','memory_reviewer_run_v1','memory_reviewer_usage_v1','memory_recall_legacy_settings_v1',
@@ -65,6 +66,7 @@ const KEY_TABLES = [
   'agent_settings_v03', 'managed_memory', 'memory_append_v03', 'memory_revision_v03', 'memory_mutation_v03', 'social_person_v03', 'social_event_v03', 'mcp_headers_v03',
 ];
 const KEY_INDEXES = [
+  'memory_append_live_idx','memory_tool_read_basis_gen_idx','memory_tool_idempotency_created_idx',
   'memory_relation_live_uq','memory_relation_agent_to_idx','memory_relation_operation_uq',
   'memory_embedding_job_pending_v2','memory_shadow_pending_v2',
   'reading_work_task_active_v1','reading_work_due_v1','reading_room_expiry_v1','reading_events_room_v1',
@@ -265,7 +267,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 49) throw new Error(`migration journal 应有 49 项（0000~0048），实际 ${entries.length}`);
+  if (entries.length !== 50) throw new Error(`migration journal 应有 50 项（0000~0049），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -273,8 +275,8 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[48]?.tag.startsWith('0048_')) throw new Error('migration journal 最后一项必须是 0048');
-  console.log('[journal] 0000~0048 连续，SQL 文件均存在');
+  if (!entries[49]?.tag.startsWith('0049_')) throw new Error('migration journal 最后一项必须是 0049');
+  console.log('[journal] 0000~0049 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
