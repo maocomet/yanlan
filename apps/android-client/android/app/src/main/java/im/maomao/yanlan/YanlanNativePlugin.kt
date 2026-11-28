@@ -170,8 +170,79 @@ class YanlanNativePlugin: Plugin() {
         if((r.optInt("status")==401)||(call.getString("path")=="/api/v1/auth/logout"&&r.optInt("status")in 200..299)){
             push.stop()
             usage.stopOnLogout()
+            vault.clearRecallCache()
         }
         call.resolve(JSObject(r.toString()))
+    }
+    @PluginMethod fun recallCompare(call: PluginCall)=task(call){
+        vault.requireUnlocked()
+        if(vault.getCached("auth.loggedout")=="true"){call.resolve(JSObject().put("ok",false).put("status",401));return@task}
+        val cid=call.getString("conversationId")?:error("conversationId")
+        val gid=call.getString("generationId")?:error("generationId")
+        require(NetworkPolicy.validUlid(cid) && NetworkPolicy.validUlid(gid))
+        val id=call.getString("id")?:UUID.randomUUID().toString()
+        val owner=vault.getCached("auth.owner").orEmpty()
+        val path="/api/v1/conversations/$cid/generations/$gid/memory-compare"
+        try {
+            val r=network.getRecall(id,path)
+            val status=r.optInt("status")
+            val body=r.optString("body","")
+            if(status==200){
+                val obj=JSONObject(body)
+                require(obj.optString("conversation_id")==cid && obj.optString("generation_id")==gid){"RECALL_OWNER_MISMATCH"}
+                val memStatus=obj.optJSONObject("memory")?.optString("status")
+                val shadowStatus=obj.optJSONObject("shadow")?.optString("status")
+                if(owner.isNotBlank() && memStatus!="loading" && shadowStatus !in setOf("not_ready","queued","running")){
+                    vault.putRecallCache("cmp",owner,"$cid:$gid",body)
+                }
+                call.resolve(JSObject().put("ok",true).put("status",200).put("data",JSObject(body)).put("offlineCached",false))
+            } else {
+                call.resolve(JSObject().put("ok",false).put("status",status))
+            }
+        } catch(e: java.io.IOException) {
+            if(e.message=="Canceled" || !NetworkPolicy.validUlid(cid)) throw e
+            val cached=if(owner.isNotBlank())vault.getRecallCache("cmp",owner,"$cid:$gid") else null
+            if(cached!=null){
+                call.resolve(JSObject().put("ok",true).put("status",200).put("data",JSObject(cached)).put("offlineCached",true))
+            } else {
+                call.resolve(JSObject().put("ok",false).put("offline",true).put("found",false))
+            }
+        }
+    }
+    @PluginMethod fun recallDetail(call: PluginCall)=task(call){
+        vault.requireUnlocked()
+        if(vault.getCached("auth.loggedout")=="true"){call.resolve(JSObject().put("ok",false).put("status",401));return@task}
+        val cid=call.getString("conversationId")?:error("conversationId")
+        val gid=call.getString("generationId")?:error("generationId")
+        val mid=call.getString("memoryId")?:error("memoryId")
+        val side=call.getString("side")?:error("side")
+        require(NetworkPolicy.validUlid(cid) && NetworkPolicy.validUlid(gid) && NetworkPolicy.validUlid(mid) && NetworkPolicy.validRecallSide(side))
+        val id=call.getString("id")?:UUID.randomUUID().toString()
+        val owner=vault.getCached("auth.owner").orEmpty()
+        val path="/api/v1/conversations/$cid/generations/$gid/memory-compare/$side/$mid"
+        try {
+            val r=network.getRecall(id,path)
+            val status=r.optInt("status")
+            val body=r.optString("body","")
+            if(status==200){
+                val obj=JSONObject(body)
+                require(obj.optJSONObject("memory")?.optString("id")==mid){"RECALL_DETAIL_MISMATCH"}
+                if(owner.isNotBlank()){
+                    vault.putRecallCache("dtl",owner,"$cid:$gid:$side:$mid",body)
+                }
+                call.resolve(JSObject().put("ok",true).put("status",200).put("data",JSObject(body)).put("offlineCached",false))
+            } else {
+                call.resolve(JSObject().put("ok",false).put("status",status))
+            }
+        } catch(e: java.io.IOException) {
+            if(e.message=="Canceled") throw e
+            val cached=if(owner.isNotBlank())vault.getRecallCache("dtl",owner,"$cid:$gid:$side:$mid") else null
+            if(cached!=null){
+                call.resolve(JSObject().put("ok",true).put("status",200).put("data",JSObject(cached)).put("offlineCached",true))
+            } else {
+                call.resolve(JSObject().put("ok",false).put("offline",true).put("found",false))
+            }
+        }
     }
     @PluginMethod fun cancel(call: PluginCall){call.getString("id")?.let{network.cancellations.cancel(it)};call.resolve()}
     @PluginMethod fun stream(call: PluginCall)=task(call,streams){
@@ -310,7 +381,7 @@ class YanlanNativePlugin: Plugin() {
     @com.getcapacitor.annotation.PermissionCallback private fun pushPermissionResult(call:PluginCall){call.resolve(JSObject().put("granted",androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()))}
     @PluginMethod fun pendingOperations(call: PluginCall)=task(call){call.resolve(JSObject().put("operations",vault.journal("operations")))}
     @PluginMethod fun storageInfo(call: PluginCall)=task(call){vault.requireUnlocked();call.resolve(JSObject().put("databaseBytes",vault.privateBytes()).put("cacheBytes",File(context.cacheDir,"media").walkTopDown().filter{it.isFile}.sumOf{it.length()}).put("pendingFileBytes",File(context.filesDir,"pending-files").walkTopDown().filter{it.isFile}.sumOf{it.length()}))}
-    @PluginMethod fun clearCache(call: PluginCall)=task(call){vault.requireUnlocked();File(context.cacheDir,"media").deleteRecursively();call.resolve()}
+    @PluginMethod fun clearCache(call: PluginCall)=task(call){vault.requireUnlocked();File(context.cacheDir,"media").deleteRecursively();vault.clearRecallCache();call.resolve()}
     @PluginMethod fun exportData(call: PluginCall){startActivityForResult(call,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"yanlan-local-export.json"),"exportResult")}
     @ActivityCallback private fun exportResult(call: PluginCall?,result: ActivityResult){if(call==null)return;val uri=result.data?.data;if(result.resultCode!=Activity.RESULT_OK||uri==null){call.reject("导出已取消");return};task(call){
         val data=JSONObject().put("format",1).put("snapshot",vault.snapshotWithDrafts()).put("pending",vault.get("send.pending")).put("operations",vault.journal("operations")).put("memory_versions",vault.journal("memory_versions"))

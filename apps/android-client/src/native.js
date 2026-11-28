@@ -129,6 +129,22 @@ if (window.Capacitor?.isNativePlatform()) {
   async privacy(){const d=document.getElementById('sheet'),body=document.getElementById('sheet-body');document.getElementById('sheet-title').textContent='隐私与安全';body.innerHTML='<label class="switch">禁止截图与录屏<input type="checkbox"></label><p class="fineprint">锁定时始终保护内容。</p>';const input=body.querySelector('input');input.checked=(await plugin.capturePolicy()).blocked;input.onchange=async()=>{try{await plugin.capturePolicy({blocked:input.checked});}catch{input.checked=!input.checked;message('截图偏好未保存');}window.YanlanPencilSwitch?.sync(input);};window.YanlanPencilSwitch?.enhance(body);d.showModal();},
   onRendered(route){window.YanlanStatus?.paint();void plugin.pushContext({conversationId:route.page==='chat'?route.cid:null}).catch(()=>undefined);},
   isReady:()=>ready,
+  recall:{
+   async compare({conversationId,generationId,signal}){
+    const id=crypto.randomUUID();
+    const abort=()=>{void plugin.cancel({id});};
+    signal?.addEventListener('abort',abort,{once:true});
+    try{return await plugin.recallCompare({id,conversationId,generationId});}
+    finally{signal?.removeEventListener('abort',abort);}
+   },
+   async detail({conversationId,generationId,side,memoryId,signal}){
+    const id=crypto.randomUUID();
+    const abort=()=>{void plugin.cancel({id});};
+    signal?.addEventListener('abort',abort,{once:true});
+    try{return await plugin.recallDetail({id,conversationId,generationId,side,memoryId});}
+    finally{signal?.removeEventListener('abort',abort);}
+   },
+  },
   audioCall:{permission:async()=>{await plugin.callPermission();await plugin.pushPermission().catch(()=>{});},start:options=>plugin.startAudioCall(options),state:()=>plugin.audioCallState(),onState:fn=>plugin.addListener('callState',fn),end:callId=>plugin.endAudioCall({callId})},
   markRead:(conversationId,seq)=>void plugin.pushRead({conversationId,seq}).catch(()=>undefined),
   async storage(){const s=await plugin.storageInfo();const d=document.getElementById('sheet');document.getElementById('sheet-title').textContent='本地存储';const body=document.getElementById('sheet-body');body.replaceChildren();const p=document.createElement('p');p.textContent=`加密数据库 ${s.databaseBytes} 字节，媒体缓存 ${s.cacheBytes} 字节，已选文件 ${s.pendingFileBytes} 字节。草稿和待核对发送不随缓存清除。`;body.append(p);for(const [label,run]of [['查看待核对发送记录',async()=>{const r=await plugin.pendingOperations();const pre=document.createElement('pre');pre.textContent=r.operations.map(o=>{const d=JSON.parse(o.data);return `${d.method} ${d.path} · ${d.status}`;}).join('\n')||'暂无记录';body.append(pre);}],['清除可重新下载的媒体缓存',()=>plugin.clearCache()],['导出本地资料（系统选择位置，明文文件）',()=>plugin.exportData()]]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>run().catch(()=>message('操作未完成，资料保持原样'));body.append(b);}d.showModal();},
@@ -138,7 +154,7 @@ if (window.Capacitor?.isNativePlatform()) {
   async sync(){if(!online)return;let cursor=await get('sync.cursor');const r=await fetch('/api/v1/sync/'+(cursor?'changes?since='+encodeURIComponent(cursor):'bootstrap'));if(!r.ok)throw new Error('同步未完成');const {sync}=await r.json();return sync;},
  };
  void plugin.addListener('transfer',e=>{if(e.total>0)message(`附件上传 ${Math.min(100,Math.floor(e.sent*100/e.total))}% · 上传完成仍需服务器确认`);});
- void plugin.addListener('locked',()=>{window.YanlanMemoryChecks?.clearPrivateState();document.querySelectorAll('dialog[open]').forEach(d=>d.close());window.YanlanStatus?.set('locked');ready=false;online=false;document.body.dataset.nativeLocked='true';message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
+ void plugin.addListener('locked',()=>{window.YanlanMemoryChecks?.clearPrivateState();window.YanlanRecallPanels?.clearPrivateState?.();document.querySelectorAll('dialog[open]').forEach(d=>d.close());window.YanlanStatus?.set('locked');ready=false;online=false;document.body.dataset.nativeLocked='true';message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
  void plugin.addListener('push',e=>void push.handle(e.eventId));
  void plugin.addListener('resumed',()=>{if(!ready)message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
  document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const url=new URL(a.href,location.href);if(url.origin!==location.origin||!/^\/api\/v1\/attachments\/[A-Za-z0-9_-]+\/content$/.test(url.pathname))return;e.preventDefault();e.stopImmediatePropagation();void plugin.downloadFile({path:url.pathname}).then(()=>showFiles()).catch(()=>message('下载未完成；已保存的文件和云端原件不变'));},true);

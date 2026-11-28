@@ -246,6 +246,55 @@ class LocalVault(
         return String(plain)
     }
 
+    @Synchronized
+    fun removeKey(k: String) {
+        writableDatabase.execSQL("DELETE FROM records WHERE id=?", arrayOf(id(k)))
+    }
+
+    @Synchronized
+    fun putRecallCache(kind: String, scopeOwner: String, cacheKey: String, json: String, maxEntries: Int = 30) {
+        requireUnlocked()
+        if (getCached("auth.loggedout") == "true" || scopeOwner.isBlank()) return
+        val fullKey = "recall:$kind:${id(scopeOwner)}:$cacheKey"
+        val indexKey = "recall:idx:$kind"
+        val existing = getCached(indexKey)?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: org.json.JSONArray()
+        val list = mutableListOf<String>()
+        for (i in 0 until existing.length()) {
+            val item = existing.optString(i)
+            if (item.isNotBlank() && item != fullKey) list.add(item)
+        }
+        list.add(fullKey)
+        while (list.size > maxEntries) {
+            removeKey(list.removeAt(0))
+        }
+        put(fullKey, json)
+        put(indexKey, org.json.JSONArray(list).toString())
+    }
+
+    @Synchronized
+    fun getRecallCache(kind: String, scopeOwner: String, cacheKey: String): String? {
+        requireUnlocked()
+        if (getCached("auth.loggedout") == "true" || scopeOwner.isBlank()) return null
+        return getCached("recall:$kind:${id(scopeOwner)}:$cacheKey")
+    }
+
+    @Synchronized
+    fun clearRecallCache() {
+        for (kind in listOf("cmp", "dtl")) {
+            val indexKey = "recall:idx:$kind"
+            if (unlocked) {
+                val arr = getCached(indexKey)?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val k = arr.optString(i)
+                        if (k.isNotBlank()) removeKey(k)
+                    }
+                }
+            }
+            removeKey(indexKey)
+        }
+    }
+
     // Overlay per-chat edits on the legacy compact snapshot, including an explicitly cleared draft.
     @Synchronized
     fun snapshotWithDrafts(): String? {

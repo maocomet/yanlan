@@ -3,7 +3,7 @@
   'use strict';
   let host,epoch=0;
   const labels={AI_PROFILE:'AI档案',USER_PROFILE:'猫猫档案',ANNIVERSARIES:'纪念日',AGREEMENTS:'约定',INTIMACY:'亲密关系',AI_OPINIONS:'AI观点',USER_OPINIONS:'用户观点',DAILY:'日常事件',SOCIAL_PERSON:'人物资料',SOCIAL_EVENT:'人物事件'};
-  const modes=new Map(),cache=new Map(),pending=new Set();
+  const modes=new Map(),cache=new Map(),inflight=new Map(),pending=new Set();
   const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches||document.documentElement.dataset.reduced==='true';
   function scope(article){return host?.scope(article);}
   function key(s){return s.gid?[s.cid,s.gid].join(':'):[s.cid,'waiting',s.mid].join(':');}
@@ -92,11 +92,28 @@
     if(test.partial_source_evidence)shadow.append(element('small','部分早期上下文已安全忽略'));
     for(const item of test.selected)row(shadow,item,'shadow');
   }
+  function decorateCacheNote(root,view){
+    if(!view._offlineCached)return;
+    const note=element('small','离线缓存');note.className='fineprint recall-cache-note';root.prepend(note);
+  }
   async function detail(item,side,s){
-    if(!s?.gid||window.YanlanNative)return;
-    const ticket=epoch,controller=new AbortController();pending.add(controller);
+    if(!s?.gid)return;
+    const nativeRecall=window.YanlanNative?.recall;
+    if(window.YanlanNative&&!nativeRecall?.detail){host.notice?.('当前原生客户端尚未提供安全的回忆读取能力，请使用网页版查看。');return;}
+    const dk=[s.cid,s.gid,side,item.id].join(':'),ticket=epoch,controller=new AbortController();pending.add(controller);
+    const run=nativeRecall?.detail
+      ? (async()=>{
+          const res=await nativeRecall.detail({conversationId:s.cid,generationId:s.gid,side,memoryId:item.id,signal:controller.signal});
+          if(!res?.ok){
+            if(res?.offline)throw new Error('当前离线，这条记忆详情尚未保存在本机加密缓存中');
+            if(res?.status===401||res?.status===403)throw new Error('会话已失效，请重新验证后查看');
+            throw new Error('记忆已变更 / 不可查看');
+          }
+          return res.data;
+        })()
+      : host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare/'+side+'/'+encodeURIComponent(item.id),{signal:controller.signal});
     try{
-      const result=await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare/'+side+'/'+encodeURIComponent(item.id),{signal:controller.signal});
+      const result=await run;
       if(ticket!==epoch||!host||host.isCurrent&&!host.isCurrent(s.cid))return;
       const mask=element('section');mask.className='recall-detail-mask';const card=element('article');card.className='memory-card recall-detail-card';card.tabIndex=-1;card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');card.setAttribute('aria-label','记忆详情');
       card.append(element('h3',result.memory.title||labels[result.memory.section]||'记忆'),element('p',result.memory.content||''));
@@ -107,32 +124,49 @@
       }
       mask.append(card);document.body.append(mask);const previous=document.activeElement;
       const close=()=>{mask.remove();previous?.focus?.({preventScroll:true});};mask.onclick=e=>{if(e.target===mask)close();};mask.onkeydown=e=>{if(e.key==='Escape')close();if(e.key==='Tab'){e.preventDefault();card.focus();}};card.focus();
-    }catch(error){if(ticket===epoch&&!controller.signal.aborted)host.notice?.(error.message||'记忆已变更 / 不可查看');}
-    finally{pending.delete(controller);}
+    }catch(error){if(ticket===epoch&&!controller.signal.aborted)host.notice?.(error?.code==='LOCAL_LOCKED'?'本地资料已锁定，请解锁后查看':error.message||'记忆已变更 / 不可查看');}
+    finally{pending.delete(controller);void dk;}
   }
   async function load(article,s,parts){
-    const root=parts.body._memoryElement,ticket=epoch;
+    const root=parts.body._memoryElement,ticket=epoch,k=key(s);
+    if(!s.gid){root.replaceChildren(element('p',s.pending?'该轮生成尚未建立，请稍后重试':'这条历史回复没有可关联的 Generation'));return;}
+    const nativeRecall=window.YanlanNative?.recall;
+    if(window.YanlanNative&&!nativeRecall?.compare){root.replaceChildren(element('p','当前原生客户端尚未提供安全的回忆读取能力，请使用网页版查看。'));return;}
     article._recallController?.abort();const controller=new AbortController();article._recallController=controller;pending.add(controller);
     if(!root._cached)root.replaceChildren(element('p','正在读取该轮回忆…'));root.setAttribute('aria-busy','true');
-    if(modes.get(key(s))==='recall')host.animate(parts.shell,true,false);
+    if(modes.get(k)==='recall')host.animate(parts.shell,true,false);
     try{
-      if(!s.gid){root.replaceChildren(element('p',s.pending?'该轮生成尚未建立，请稍后重试':'这条历史回复没有可关联的 Generation'));return;}
-      // Older installed APKs cache GET responses without respecting no-store. Do not
-      // place private snapshots into that path; the web app remains fully supported.
-      if(window.YanlanNative) {root.replaceChildren(element('p','当前原生客户端尚未提供安全的回忆读取能力，请使用网页版查看。'));return;}
-      const result=await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare',{signal:controller.signal});
+      let promise=inflight.get(k);
+      if(!promise){
+        promise=(async()=>{
+          if(nativeRecall?.compare){
+            const res=await nativeRecall.compare({conversationId:s.cid,generationId:s.gid,signal:controller.signal});
+            if(!res?.ok){
+              if(res?.offline)throw Object.assign(new Error('当前离线，这轮回忆尚未保存在本机加密缓存中'),{kind:'offline'});
+              if(res?.status===401||res?.status===403)throw Object.assign(new Error('会话已失效，请重新验证后查看'),{kind:'auth'});
+              throw new Error('回忆读取失败');
+            }
+            return {...res.data,_offlineCached:!!res.offlineCached};
+          }
+          return await host.api('/conversations/'+encodeURIComponent(s.cid)+'/generations/'+encodeURIComponent(s.gid)+'/memory-compare',{signal:controller.signal});
+        })().finally(()=>{if(inflight.get(k)===promise)inflight.delete(k);});
+        inflight.set(k,promise);
+      }
+      const result=await promise;
       if(ticket!==epoch)return;
       if(result.generation_id!==s.gid||result.conversation_id!==s.cid||result.agent_id!==s.agentId)throw new Error('快照归属不匹配');
-      if(cache.size>=20)cache.delete(cache.keys().next().value);cache.set(key(s),result);
+      if(cache.size>=20)cache.delete(cache.keys().next().value);cache.set(k,result);
       if(!article.isConnected){refresh();return;}
-      parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result,s);root._cached=result;
-      if(result.memory?.status==='loading'||['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(key(s))==='recall')void load(article,s,parts);},2500);}
-    }catch{
+      parts.shell.style.height=parts.shell.getBoundingClientRect().height+'px';memoryContent(root,result,s);decorateCacheNote(root,result);root._cached=result;
+      if(result.memory?.status==='loading'||['not_ready','queued','running'].includes(result.shadow?.status)){clearTimeout(article._recallTimer);article._recallTimer=setTimeout(()=>{if(ticket===epoch&&article.isConnected&&modes.get(k)==='recall')void load(article,s,parts);},2500);}
+    }catch(error){
       if(ticket!==epoch||!article.isConnected||controller.signal.aborted)return;
-      root.replaceChildren(element('p',navigator.onLine?'回忆读取失败，请重试':'网络已断开，暂时无法读取这轮回忆'));
-      const retry=element('button','重试');retry.type='button';retry.className='quiet';retry.onclick=()=>load(article,s,parts);root.append(retry);
+      const locked=error?.code==='LOCAL_LOCKED'||error?.message==='LOCAL_LOCKED';
+      const msg=locked?'本地资料已锁定，请解锁后查看这轮回忆':error?.kind==='offline'?error.message:error?.kind==='auth'?error.message:navigator.onLine?'回忆读取失败，请重试':'网络已断开，暂时无法读取这轮回忆';
+      root.replaceChildren(element('p',msg));
+      if(!locked&&error?.kind!=='auth'){const retry=element('button','重试');retry.type='button';retry.className='quiet';retry.onclick=()=>load(article,s,parts);root.append(retry);}
     }finally{
-      pending.delete(controller);if(ticket===epoch&&article.isConnected){root.setAttribute('aria-busy','false');if(modes.get(key(s))==='recall')host.animate(parts.shell,true,false);}
+      pending.delete(controller);if(ticket===epoch&&article.isConnected){root.setAttribute('aria-busy','false');if(modes.get(k)==='recall')host.animate(parts.shell,true,false);}
     }
   }
   document.addEventListener('click',event=>{
@@ -145,6 +179,6 @@
   },true);
   window.YanlanRecallPanels={
     get active(){return !!host;},configure(value){host=value;refresh();},refresh,refreshArticles,
-    clearPrivateState(){epoch++;document.querySelectorAll('.recall-detail-mask').forEach(n=>n.remove());document.querySelectorAll('article').forEach(n=>clearTimeout(n._recallTimer));for(const c of pending)c.abort();pending.clear();modes.clear();cache.clear();for(const el of document.querySelectorAll('.recall-content'))el.replaceChildren();host=null;},
+    clearPrivateState(){epoch++;document.querySelectorAll('.recall-detail-mask').forEach(n=>n.remove());document.querySelectorAll('article').forEach(n=>clearTimeout(n._recallTimer));for(const c of pending)c.abort();pending.clear();inflight.clear();modes.clear();cache.clear();for(const el of document.querySelectorAll('.recall-content'))el.replaceChildren();host=null;},
   };
 })();
