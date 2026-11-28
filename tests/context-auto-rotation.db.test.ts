@@ -110,7 +110,7 @@ it.each(['memory_delete','unresolved_no_match'])('fixed-card %s and unresolved n
   :[async()=>({name:'memory_get',args:{id:anchor.id}}),async()=>({name:'memory_update',args:{id:anchor.id,edits:[{old_text:'missing-fictional-anchor-string',new_text:'x'}]}})];
  const gen=await triggerRound();await observeCompleted(service,gen);await getRotationRunner(app)!.tick();expect((await task()).status).toBe('failed');expect(await currentEpoch(t.db,cid)).toBeUndefined();expect(await memory.get(agent,anchor.id)).toBeTruthy();
  const revision=(await service.config(agent)).binding_revision;await service.save(agent,{conversation_id:otherCid});await expect(service.save(agent,{conversation_id:cid,expected_binding_revision:revision})).rejects.toMatchObject({code:'version_conflict'});
- const r=await app.inject({method:'POST',url:'/api/v1/agents/'+agent+'/rotation/run',headers:{cookie},payload:{confirm_cost:true}});expect(r.statusCode).toBe(409);
+ const r=await app.inject({method:'POST',url:'/api/v1/agents/'+agent+'/rotation/run',headers:{cookie},payload:{confirm_cost:true}});expect(r.statusCode).toBe(200);expect(r.json()).toMatchObject({ok:false,no_new_chat:true});
 });
 it('fixed-card memory_append stages modify proposal in auto rotation without mutating live card until approved',async()=>{
  const anchor=(await memory.anchors(agent))[0]!;const originalContent=anchor.content;

@@ -15,13 +15,14 @@ import{estimateTokens,estimateMessageTokens}from'../context/truncation.js';
 import{ERROR_CODES,type ErrorCode}from'../errors/codes.js';
 import{AppError}from'../errors/AppError.js';
 import{MAINTENANCE_TOOLS}from'./tools.js';
-import{RotationService,runtimeIdentity,type RotationTask}from'./service.js';
+import{RotationService,isAutoV1Task,runtimeIdentity,type RotationTask}from'./service.js';
 import{record}from'./review.js';
 interface Part extends Record<string,unknown>{id:string;ordinal:number;phase:'chunk'|'final';input_snapshot:NormalizedInputMessage[];source_ids:string[];generation_id:string|null;status:string;result:Record<string,unknown>|null}
 export class RotationRunner{
- private timer?:ReturnType<typeof setInterval>;private ticking=false;private work?:Promise<void>;private stopping=false;private currentTask?:string;private foregroundRequested=false;private normalReservations=0;
+ private timer?:ReturnType<typeof setInterval>;private ticking=false;private kickQueued=false;private work?:Promise<void>;private stopping=false;private currentTask?:string;private foregroundRequested=false;private normalReservations=0;
  constructor(private service:RotationService,private deps:{create:GenerationCreateService;lifecycle:GenerationLifecycleService;abort:GenerationAbortService;resolveTools:(id:string)=>Promise<RuntimeToolDeclaration[]>}){}
  start(){if(this.timer)return;this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},15000);this.timer.unref();void this.tick().catch(()=>undefined);}
+ kick(){if(this.stopping)return;if(this.ticking){this.kickQueued=true;return;}void this.tick().catch(()=>undefined);}
  async close(){this.stopping=true;if(this.timer)clearInterval(this.timer);if(this.work)await this.work;}
  async cancelCurrent(){
   if(!this.currentTask)return;const task=await this.service.task(this.currentTask);if(!task.cancel_requested)return;
@@ -52,7 +53,7 @@ export class RotationRunner{
  }
  private async waitForForkBoundary(conversationId:string){
   if(!this.currentTask)return;
-  const task=await this.service.task(this.currentTask);if(task.mode!=='auto'||task.conversation_id!==conversationId)return;
+  const task=await this.service.task(this.currentTask);if(!isAutoV1Task(task)||task.conversation_id!==conversationId)return;
   const deadline=Date.now()+5000;
   while(this.currentTask===task.id){
    const p=(await this.parts(task.id))[0];if(!p?.generation_id)return;
@@ -63,8 +64,9 @@ export class RotationRunner{
   }
  }
  async tick(now=new Date()){
-  if(this.ticking||this.stopping)return;this.ticking=true;
-  try{void now;await scanAuto(this.service);this.work=this.runOne();await this.work;}finally{this.currentTask=undefined;this.work=undefined;this.ticking=false;}
+  if(this.ticking||this.stopping){if(this.ticking)this.kickQueued=true;return;}
+  this.ticking=true;this.kickQueued=false;
+  try{void now;await scanAuto(this.service);this.work=this.runOne();await this.work;}finally{this.currentTask=undefined;this.work=undefined;this.ticking=false;if(this.kickQueued&&!this.stopping){this.kickQueued=false;void this.tick().catch(()=>undefined);}}
  }
  private async event(task:RotationTask,stage:string,details:Record<string,unknown>={}){await this.service.db.execute(sql`UPDATE rotation_task_v1 SET stage=${stage},updated_at=now(),events=events||${JSON.stringify([{stage,at:new Date().toISOString(),...details}])}::jsonb WHERE id=${task.id} AND lease_token=${task.lease_token}`);}
  private async claim():Promise<RotationTask|undefined>{
@@ -72,7 +74,7 @@ export class RotationRunner{
    await db.execute(sql`SELECT pg_advisory_xact_lock(20261023,1)`);
    const next=(await db.execute<RotationTask>(sql`SELECT t.* FROM rotation_task_v1 t WHERE t.status IN ('queued','waiting','retry_wait','running') AND NOT t.cancel_requested AND (t.retry_at IS NULL OR t.retry_at<=now()) AND (t.lease_until IS NULL OR t.lease_until<now())
     AND NOT EXISTS(SELECT 1 FROM rotation_task_v1 other WHERE other.conversation_id=t.conversation_id AND other.id<>t.id AND other.status='running')
-    AND (t.mode<>'auto' OR NOT EXISTS(SELECT 1 FROM call_session_v1 cs WHERE cs.conversation_id=t.conversation_id AND (cs.status='active' OR (cs.status='ended' AND cs.rotation_deferred AND cs.post_call_text_rounds_completed<cs.post_call_text_rounds_required))))
+    AND ((t.mode<>'auto' AND coalesce(t.snapshot->>'auto_v1','')<>'true') OR NOT EXISTS(SELECT 1 FROM call_session_v1 cs WHERE cs.conversation_id=t.conversation_id AND (cs.status='active' OR (cs.status='ended' AND cs.rotation_deferred AND cs.post_call_text_rounds_completed<cs.post_call_text_rounds_required))))
     ORDER BY t.created_at,t.id FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];
    if(!next)return;
    const token=ulid();
@@ -82,14 +84,15 @@ export class RotationRunner{
  private async runOne(){
   const s=this.service,db=s.db;
   const task=await this.claim();if(!task)return;this.currentTask=task.id;
+  const autoV1=isAutoV1Task(task);
   const heartbeat=setInterval(()=>{void this.cancelCurrent().catch(()=>undefined);void db.execute(sql`UPDATE rotation_task_v1 SET lease_until=now()+interval '90 seconds' WHERE id=${task.id} AND status='running' AND lease_token=${task.lease_token}`).catch(()=>undefined);},20000);heartbeat.unref();
   try{
    await s.assertValid(task);
    if(this.normalReservations+await this.foregroundCount()>=2){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage='waiting_provider_capacity',lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id} AND lease_token=${task.lease_token}`);return;}
    if(!task.range_snapshot){await this.event(task,'freezing');const range=await s.freeze(task);
-    if(!range){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage=CASE WHEN mode='auto' THEN 'waiting_chat_submission' ELSE 'waiting_cross_midnight_round' END,lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id}`);return;}task.range_snapshot=range;
+    if(!range){await db.execute(sql`UPDATE rotation_task_v1 SET status='waiting',stage=${autoV1?'waiting_chat_submission':'waiting_cross_midnight_round'},lease_until=NULL,retry_at=now()+interval '15 seconds' WHERE id=${task.id}`);return;}task.range_snapshot=range;
    }
-   if(task.mode==='auto'){await runAuto(s,task,this.deps,()=>this.foregroundRequested||this.normalReservations>0);return;}
+   if(autoV1){await runAuto(s,task,this.deps,()=>this.foregroundRequested||this.normalReservations>0);return;}
    if(task.mode==='manual'&&!task.range_snapshot.source_ids.length){await s.complete(task);return;}
    let parts=await this.parts(task.id);
    if(!parts.length){await this.prepare(task);parts=await this.parts(task.id);}
@@ -124,11 +127,11 @@ export class RotationRunner{
    const latest=await s.task(task.id);if(!['queued','waiting','running','retry_wait'].includes(latest.status)||latest.lease_token!==task.lease_token)return;
    const cancel=latest.cancel_requested;
    const priority=this.foregroundRequested;
-   const retry=task.mode!=='auto'&&!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['context_budget_exceeded','version_conflict','unsupported_attachment','validation_error','maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code));
+   const retry=!autoV1&&!cancel&&(priority||latest.attempts>0)&&latest.attempts<3&&latest.retry_count<2&&!(error instanceof AppError&&['context_budget_exceeded','version_conflict','unsupported_attachment','validation_error','maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code));
    const failing=(await this.parts(task.id)).find(p=>p.status==='running');
    const diagnostic=await maintenanceDiagnostics(db,failing?.generation_id??null);
    const failureStage=error instanceof AppError&&['maintenance_output_exhausted','maintenance_finish_missing','maintenance_skill_unread'].includes(error.code)?'validating_completion':latest.stage;
-   const toolFailures=task.mode==='auto'&&failing?.generation_id?(await db.execute(sql`SELECT tool_name,status,error_code FROM tool_call WHERE generation_id=${failing.generation_id} AND status<>'completed' ORDER BY call_seq LIMIT 20`)).rows.map(r=>({tool_name:/^(?:mcp__yanlan-mcp-bridge__)?(?:memory_|social_|skill_)[a-z_]+$/.test(String(r.tool_name))?String(r.tool_name):'unauthorized_tool',status:String(r.status),error_code:r.error_code??null})):[];
+   const toolFailures=autoV1&&failing?.generation_id?(await db.execute(sql`SELECT tool_name,status,error_code FROM tool_call WHERE generation_id=${failing.generation_id} AND status<>'completed' ORDER BY call_seq LIMIT 20`)).rows.map(r=>({tool_name:/^(?:mcp__yanlan-mcp-bridge__)?(?:memory_|social_|skill_)[a-z_]+$/.test(String(r.tool_name))?String(r.tool_name):'unauthorized_tool',status:String(r.status),error_code:r.error_code??null})):[];
    const failureEvent={diagnostic:captureDiagnostic(error),stage:'attempt_failed',at:new Date().toISOString(),failure_stage:failureStage,attempt:latest.attempts,generation_id:failing?.generation_id??null,part:failing?.ordinal??null,error_code:error instanceof AppError?error.code:'internal_error',retry_scheduled:retry,tools:toolFailures,diagnostics:diagnostic};
    await db.transaction(async tx=>{
     await tx.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${task.id} FOR UPDATE`);

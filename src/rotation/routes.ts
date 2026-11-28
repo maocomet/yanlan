@@ -10,7 +10,12 @@ export function registerRotationRoutes(app:FastifyInstance,service:RotationServi
  async function auth(req:FastifyRequest,reply:FastifyReply){const user=requireSession(req).userId,agent=(req.params as {agentId:string}).agentId;await service.authorize(agent,user);reply.header('cache-control','private, no-store').header('pragma','no-cache').header('vary','Cookie');return{agent,user};}
  app.get(base+'/rotation',async(req,reply)=>{const{agent,user}=await auth(req,reply);return service.settings(agent,user);});
  app.put(base+'/rotation',async(req,reply)=>{const{agent,user}=await auth(req,reply);await service.save(agent,req.body);await getRunner()?.cancelCurrent();return service.settings(agent,user);});
- app.post(base+'/rotation/run',async(req,reply)=>{await auth(req,reply);throw new AppError('invalid_state',{message:'Manual rotation retired',userMessage:'上下文轮换现为自动触发，请在详情中保存绑定并开启自动轮换。'});});
+ app.post(base+'/rotation/run',async(req,reply)=>{
+  const{agent}=await auth(req,reply);
+  const res=await service.enqueueManual(agent,req.body);
+  if(res.ok&&!res.deduplicated)getRunner()?.kick();
+  return res;
+ });
  app.get(base+'/rotation/runs',async(req,reply)=>{const{agent}=await auth(req,reply);return service.runs(agent,(req.query as {before?:string}).before);});
  app.get(base+'/rotation/runs/:id',async(req,reply)=>{const{agent}=await auth(req,reply),t=await service.task((req.params as {id:string}).id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});return{task:service.dto(t)};});
  app.post(base+'/rotation/runs/:id/cancel',async(req,reply)=>{const{agent}=await auth(req,reply);await service.cancel(agent,(req.params as {id:string}).id);void getRunner()?.cancelCurrent().catch(()=>undefined);return{cancel_requested:true};});
