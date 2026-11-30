@@ -8,17 +8,26 @@ import {
   type OAuthClientMode,
   type OAuthProviderProfile,
 } from './oauth-config.js';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { AppError } from '../errors/AppError.js';
 import type { MCPServerRepository, MCPServerRow } from '../repository/mcp-server.js';
 import type { SecretStore } from '../secret/SecretStore.js';
+import {
+  InMemoryMcpOAuthStateStore,
+  type McpOAuthStateStore,
+  type OAuthTokenEndpointAuthMethod,
+  type PendingAuthorization,
+} from './oauth-state.js';
 
 const STATE_TTL_MS = 10 * 60_000;
+const DUPLICATE_CALLBACK_WINDOW_MS = 60_000;
+const DUPLICATE_WAIT_MAX_MS = 5_000;
+const DUPLICATE_POLL_INTERVAL_MS = 100;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 const REFRESH_EARLY_MS = 60_000;
 
-type TokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+type TokenEndpointAuthMethod = OAuthTokenEndpointAuthMethod;
 
 type TokenBundle = {
   access_token: string;
@@ -36,25 +45,14 @@ type TokenBundle = {
   revocation_endpoint?: string;
 };
 
-type PendingAuthorization = {
-  serverId: string;
-  userKey: string;
-  redirectUri: string;
-  verifier: string;
-  clientId: string;
-  authMode: OAuthClientMode;
-  providerProfile: OAuthProviderProfile;
-  tokenEndpointAuthMethod: TokenEndpointAuthMethod;
-  tokenEndpoint: string;
-  revocationEndpoint?: string;
-  issuer: string;
-  resource: string;
-  scope?: string;
-  enabledAtStart: number;
-  createdAt: number;
+export type OAuthMutationContext = {
+  requestId?: string;
+  ip?: string;
+  expectedResource?: string;
+  expectedEnabled?: number;
+  allowCompletedDuplicate?: boolean;
+  stateHash?: string;
 };
-
-export type OAuthMutationContext = { requestId?: string; ip?: string; expectedResource?: string; expectedEnabled?: number };
 export type OAuthCredentialPatch = { authTokenRef: string | null; authTokenCiphertext: Buffer | null; status: 'connected' | 'disconnected' | 'error' };
 export type McpOAuthPersister = {
   authorized: (serverId: string, patch: OAuthCredentialPatch, context: OAuthMutationContext) => Promise<void>;
@@ -149,8 +147,8 @@ function basicClientAuthHeader(clientId: string, clientSecret: string): string {
 }
 
 export class McpOAuthService {
-  private readonly pending = new Map<string, PendingAuthorization>();
   private readonly refreshes = new Map<string, Promise<string>>();
+  private readonly stateStore: McpOAuthStateStore;
 
   constructor(
     private readonly repo: Pick<MCPServerRepository, 'findById' | 'update'>,
@@ -161,7 +159,10 @@ export class McpOAuthService {
     private readonly now: () => number = Date.now,
     private readonly persister?: McpOAuthPersister,
     private readonly oauthConfig?: McpOAuthClientConfigService,
-  ) {}
+    stateStore?: McpOAuthStateStore,
+  ) {
+    this.stateStore = stateStore ?? new InMemoryMcpOAuthStateStore(this.now);
+  }
 
   getRedirectMeta(): { redirect_uri: string | null; callback_configured: boolean } {
     if (!this.redirectUri) return { redirect_uri: null, callback_configured: false };
@@ -264,8 +265,6 @@ export class McpOAuthService {
     const server = await this.oauthServer(serverId);
     this.validateConfiguration(server);
     const callback = fixedRedirectUrl(this.redirectUri!);
-    for (const [state, pending] of this.pending) if (this.now() - pending.createdAt > STATE_TTL_MS) this.pending.delete(state);
-    if (this.pending.size >= 100) throw new AppError('rate_limit', { message: 'too many pending OAuth requests' });
     const discovered = await discoverOAuth(server.url, this.allowedOrigins, this.fetchImpl, url => fetchJson(this.fetchImpl, url, undefined, 4000));
 
     const pre = await this.oauthConfig?.get(serverId);
@@ -339,27 +338,32 @@ export class McpOAuthService {
       }
     }
 
-    this.invalidateServer(serverId);
+    const createdAt = this.now();
+    const expiresAt = new Date(createdAt + STATE_TTL_MS);
     const state = base64Url(randomBytes(32));
     const verifier = base64Url(randomBytes(32));
     const challenge = base64Url(createHash('sha256').update(verifier).digest());
-    this.pending.set(state, {
-      serverId,
-      userKey,
-      redirectUri: callback,
-      verifier,
-      clientId,
-      authMode,
-      providerProfile: discovered.providerProfile,
-      tokenEndpointAuthMethod,
-      tokenEndpoint: discovered.tokenEndpoint.href,
-      ...(discovered.revocationEndpoint ? { revocationEndpoint: discovered.revocationEndpoint.href } : {}),
-      issuer: discovered.issuer.href,
-      resource: discovered.resource.href,
-      ...(scope ? { scope } : {}),
-      enabledAtStart: server.enabled,
-      createdAt: this.now(),
-    });
+    await this.stateStore.create(
+      state,
+      {
+        serverId,
+        userKey,
+        redirectUri: callback,
+        verifier,
+        clientId,
+        authMode,
+        providerProfile: discovered.providerProfile,
+        tokenEndpointAuthMethod,
+        tokenEndpoint: discovered.tokenEndpoint.href,
+        ...(discovered.revocationEndpoint ? { revocationEndpoint: discovered.revocationEndpoint.href } : {}),
+        issuer: discovered.issuer.href,
+        resource: discovered.resource.href,
+        ...(scope ? { scope } : {}),
+        enabledAtStart: server.enabled,
+        createdAt,
+      },
+      expiresAt,
+    );
     const authorizationUrl = new URL(discovered.authorizationEndpoint);
     authorizationUrl.searchParams.set('response_type', 'code');
     authorizationUrl.searchParams.set('client_id', clientId);
@@ -377,78 +381,135 @@ export class McpOAuthService {
       }
     }
     if (scope) authorizationUrl.searchParams.set('scope', scope);
-    return { authorizationUrl: authorizationUrl.href, expiresAt: new Date(this.now() + STATE_TTL_MS) };
+    return { authorizationUrl: authorizationUrl.href, expiresAt };
   }
 
-  async callback(input: { state: string; code?: string; error?: string }, context: OAuthMutationContext = {}): Promise<{ serverId: string }> {
-    const pending = this.pending.get(input.state);
-    this.pending.delete(input.state);
-    if (pending === undefined || this.now() - pending.createdAt > STATE_TTL_MS) throw new AppError('forbidden', { message: 'OAuth state 无效、已使用或已过期' });
-    if (input.error !== undefined || input.code === undefined || input.code === '') throw new AppError('provider_unconfigured', { message: 'OAuth authorization_failed' });
-    const current = await this.repo.findById(pending.serverId);
-    let currentResource: string | undefined;
-    try { currentResource = current === undefined ? undefined : strictHttpsUrl(current.url).href; }
-    catch { currentResource = undefined; }
-    if (current === undefined || current.authType !== 'oauth' || current.enabled !== pending.enabledAtStart || currentResource !== pending.resource) {
-      throw new AppError('forbidden', { message: 'OAuth state 对应的 server 已删除、变更或停用' });
-    }
-
-    let clientSecret: string | undefined;
-    if (pending.authMode !== 'dcr') {
-      const currentPre = await this.oauthConfig?.get(pending.serverId);
-      if (currentPre === undefined || currentPre.clientId !== pending.clientId || currentPre.mode !== pending.authMode) {
-        throw new AppError('forbidden', { message: 'OAuth 客户端配置已变更，请重新发起认证' });
-      }
-      if (pending.authMode === 'preregistered_confidential') {
-        clientSecret = await this.oauthConfig?.getDecryptedSecret(currentPre);
-        if (!clientSecret) {
-          throw new AppError('provider_unconfigured', { message: 'OAuth Client Secret 不可用，请重新保存凭据' });
+  async callback(
+    input: { state: string; code?: string; error?: string },
+    context: OAuthMutationContext = {},
+  ): Promise<{ serverId: string; duplicateCompleted?: boolean }> {
+    const claimed = await this.stateStore.consume(input.state, input.code);
+    if (claimed.kind === 'not_claimed') {
+      if (
+        context.allowCompletedDuplicate === true &&
+        input.error === undefined &&
+        typeof input.code === 'string' &&
+        input.code !== '' &&
+        claimed.codeHash !== null
+      ) {
+        const duplicate = await this.resolveDuplicateCompletedCallback(claimed.stateHash, claimed.codeHash);
+        if (duplicate !== undefined) {
+          return duplicate;
         }
       }
+      throw new AppError('forbidden', { message: 'OAuth state 无效、已使用或已过期' });
     }
 
-    let fallbackRefreshToken: string | undefined;
-    if (current.authTokenCiphertext !== null) {
-      try {
-        const previous = await this.read(current);
-        if (previous.client_id === pending.clientId && previous.issuer === pending.issuer && previous.resource === pending.resource) {
-          fallbackRefreshToken = previous.refresh_token;
+    const { pending, stateHash } = claimed;
+    try {
+      if (this.now() - pending.createdAt > STATE_TTL_MS) {
+        throw new AppError('forbidden', { message: 'OAuth state 无效、已使用或已过期' });
+      }
+      if (input.error !== undefined || input.code === undefined || input.code === '') {
+        throw new AppError('provider_unconfigured', { message: 'OAuth authorization_failed' });
+      }
+      const current = await this.repo.findById(pending.serverId);
+      let currentResource: string | undefined;
+      try { currentResource = current === undefined ? undefined : strictHttpsUrl(current.url).href; }
+      catch { currentResource = undefined; }
+      if (current === undefined || current.authType !== 'oauth' || current.enabled !== pending.enabledAtStart || currentResource !== pending.resource) {
+        throw new AppError('forbidden', { message: 'OAuth state 对应的 server 已删除、变更或停用' });
+      }
+
+      let clientSecret: string | undefined;
+      if (pending.authMode !== 'dcr') {
+        const currentPre = await this.oauthConfig?.get(pending.serverId);
+        if (currentPre === undefined || currentPre.clientId !== pending.clientId || currentPre.mode !== pending.authMode) {
+          throw new AppError('forbidden', { message: 'OAuth 客户端配置已变更，请重新发起认证' });
         }
-      } catch {
-        fallbackRefreshToken = undefined;
+        if (pending.authMode === 'preregistered_confidential') {
+          clientSecret = await this.oauthConfig?.getDecryptedSecret(currentPre);
+          if (!clientSecret) {
+            throw new AppError('provider_unconfigured', { message: 'OAuth Client Secret 不可用，请重新保存凭据' });
+          }
+        }
       }
-    }
 
-    const tokenParams: Record<string, string> = {
-      grant_type: 'authorization_code',
-      code: input.code,
-      redirect_uri: pending.redirectUri,
-      code_verifier: pending.verifier,
-    };
-    if (pending.providerProfile !== 'google_workspace') {
-      tokenParams.resource = pending.resource;
-    }
-    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
-    if (pending.tokenEndpointAuthMethod === 'client_secret_basic' && clientSecret !== undefined) {
-      headers.authorization = basicClientAuthHeader(pending.clientId, clientSecret);
-    } else {
-      tokenParams.client_id = pending.clientId;
-      if (pending.tokenEndpointAuthMethod === 'client_secret_post' && clientSecret !== undefined) {
-        tokenParams.client_secret = clientSecret;
+      let fallbackRefreshToken: string | undefined;
+      if (current.authTokenCiphertext !== null) {
+        try {
+          const previous = await this.read(current);
+          if (previous.client_id === pending.clientId && previous.issuer === pending.issuer && previous.resource === pending.resource) {
+            fallbackRefreshToken = previous.refresh_token;
+          }
+        } catch {
+          fallbackRefreshToken = undefined;
+        }
       }
-    }
 
-    const raw = await this.requestJson(new URL(pending.tokenEndpoint), {
-      method: 'POST',
-      headers,
-      body: formBody(tokenParams),
-    });
-    await this.persist(
-      pending.serverId,
-      this.tokenBundle(raw, pending, fallbackRefreshToken),
-      { ...context, expectedResource: pending.resource, expectedEnabled: pending.enabledAtStart },
-    );
-    return { serverId: pending.serverId };
+      const tokenParams: Record<string, string> = {
+        grant_type: 'authorization_code',
+        code: input.code,
+        redirect_uri: pending.redirectUri,
+        code_verifier: pending.verifier,
+      };
+      if (pending.providerProfile !== 'google_workspace') {
+        tokenParams.resource = pending.resource;
+      }
+      const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+      if (pending.tokenEndpointAuthMethod === 'client_secret_basic' && clientSecret !== undefined) {
+        headers.authorization = basicClientAuthHeader(pending.clientId, clientSecret);
+      } else {
+        tokenParams.client_id = pending.clientId;
+        if (pending.tokenEndpointAuthMethod === 'client_secret_post' && clientSecret !== undefined) {
+          tokenParams.client_secret = clientSecret;
+        }
+      }
+
+      const raw = await this.requestJson(new URL(pending.tokenEndpoint), {
+        method: 'POST',
+        headers,
+        body: formBody(tokenParams),
+      });
+      await this.persist(
+        pending.serverId,
+        this.tokenBundle(raw, pending, fallbackRefreshToken),
+        { ...context, stateHash, expectedResource: pending.resource, expectedEnabled: pending.enabledAtStart },
+      );
+      return { serverId: pending.serverId };
+    } catch (error) {
+      await this.stateStore.markFailed(stateHash);
+      throw error;
+    }
+  }
+
+  private async resolveDuplicateCompletedCallback(
+    stateHash: string,
+    codeHash: string,
+  ): Promise<{ serverId: string; duplicateCompleted: true } | undefined> {
+    const deadline = Date.now() + DUPLICATE_WAIT_MAX_MS;
+    const expectedCodeBuf = Buffer.from(codeHash, 'utf8');
+    for (;;) {
+      const rec = await this.stateStore.inspectConsumed(stateHash);
+      if (rec === undefined) return undefined;
+      if (rec.expiresAt.getTime() <= this.now()) return undefined;
+      if (rec.codeHash === null || rec.consumedAt === null) return undefined;
+      if (this.now() - rec.consumedAt.getTime() > DUPLICATE_CALLBACK_WINDOW_MS) return undefined;
+      const recordedBuf = Buffer.from(rec.codeHash, 'utf8');
+      if (recordedBuf.length !== expectedCodeBuf.length || !timingSafeEqual(recordedBuf, expectedCodeBuf)) {
+        return undefined;
+      }
+      if (rec.status === 'failed' || rec.status === 'pending') return undefined;
+      if (rec.status === 'completed') {
+        const current = await this.repo.findById(rec.serverId);
+        if (current === undefined || current.authType !== 'oauth' || current.authTokenCiphertext === null) {
+          return undefined;
+        }
+        return { serverId: rec.serverId, duplicateCompleted: true };
+      }
+      if (Date.now() >= deadline) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, DUPLICATE_POLL_INTERVAL_MS));
+    }
   }
 
   async status(server: MCPServerRow): Promise<OAuthStatus> {
@@ -507,7 +568,7 @@ export class McpOAuthService {
   }
 
   async revoke(serverId: string, context: OAuthMutationContext = {}): Promise<OAuthRevokeResult> {
-    this.invalidateServer(serverId);
+    await this.invalidateServer(serverId);
     const server = await this.oauthServer(serverId);
     const profile = detectOAuthProviderProfile(server.url);
     let remoteRevoked = false;
@@ -564,8 +625,8 @@ export class McpOAuthService {
     return { local_revoked: true, remote_revoked: remoteRevoked, ...(remoteRevokeUrl ? { remote_revoke_url: remoteRevokeUrl } : {}) };
   }
 
-  invalidateServer(serverId: string): void {
-    for (const [state, pending] of this.pending) if (pending.serverId === serverId) this.pending.delete(state);
+  async invalidateServer(serverId: string): Promise<void> {
+    await this.stateStore.invalidateServer(serverId);
   }
 
   private async requestJson(url: URL, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, unknown>> {
@@ -633,7 +694,7 @@ export class McpOAuthService {
       return next.access_token;
     } catch (error) {
       if (error instanceof OAuthHttpError && (error.category === 'invalid_grant' || error.category === 'unauthorized_client')) {
-        this.invalidateServer(server.id);
+        await this.invalidateServer(server.id);
         if (this.persister !== undefined) await this.persister.invalidGrant(server.id);
         else await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'error' });
       }
@@ -679,6 +740,7 @@ export class McpOAuthService {
       else await this.persister.authorized(id, patch, context);
     } else {
       await this.repo.update(id, patch);
+      if (kind === 'authorized' && context.stateHash) await this.stateStore.markCompleted(context.stateHash);
     }
   }
 

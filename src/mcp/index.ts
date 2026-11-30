@@ -49,6 +49,17 @@ export type { McpDiscoveryResult, McpHydrationResult } from './types.js';
 export { McpOAuthService } from './oauth.js';
 export type { OAuthStatus, OAuthDiscoverySummary, OAuthRevokeResult } from './oauth.js';
 export {
+  InMemoryMcpOAuthStateStore,
+  PostgresMcpOAuthStateStore,
+} from './oauth-state.js';
+export type {
+  PendingAuthorization,
+  OAuthStateStatus,
+  ConsumedStateInspection,
+  ConsumeStateResult,
+  McpOAuthStateStore,
+} from './oauth-state.js';
+export {
   McpOAuthClientConfigService,
   detectOAuthProviderProfile,
   isGmailMcpUrl,

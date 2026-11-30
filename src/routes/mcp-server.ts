@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
 import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { AppError } from '../errors/AppError.js';
+import { httpStatusForCode } from '../errors/codes.js';
+import { redactSensitiveText } from '../log/redact.js';
 import {
   AuditLogRepository,
   MCPServerRepository,
@@ -37,6 +39,24 @@ export interface McpServerRouteDeps {
 
 const STATUSES = ['disconnected', 'connected', 'error'] as const;
 const MCP_SERVER_NAME_UQ = 'mcp_server_name_uq';
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function renderOAuthCompleteHtml(): string {
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>认证完成 · 檐岚</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f5f5f2;color:#393d42;padding:36px 24px;text-align:center;line-height:1.6"><main style="max-width:420px;margin:24px auto;padding:28px 22px;background:#fafbf8;border:1px solid #d9ddd6;border-radius:12px"><h1 style="margin:0 0 10px;font-size:20px;font-weight:600;color:#393d42">OAuth 认证已完成</h1><p style="margin:0;font-size:14px;color:#5f665d">凭据已安全保存。请关闭此页面，返回檐岚继续。</p></main></body></html>';
+}
+
+function renderOAuthErrorHtml(message: string): string {
+  const safeMessage = escapeHtmlText(redactSensitiveText(message));
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权未完成 · 檐岚</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f5f5f2;color:#393d42;padding:36px 24px;text-align:center;line-height:1.6"><main style="max-width:420px;margin:24px auto;padding:28px 22px;background:#fafbf8;border:1px solid #e2d5ce;border-radius:12px"><h1 style="margin:0 0 10px;font-size:20px;font-weight:600;color:#7a3e2e">OAuth 授权未完成</h1><p style="margin:0 0 10px;font-size:14px;color:#393d42">${safeMessage}</p><p style="margin:0;font-size:13px;color:#747971">请关闭此页面，返回檐岚后重新发起 OAuth 认证。</p></main></body></html>`;
+}
 
 export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRouteDeps): void {
   app.get('/api/v1/mcp-servers/oauth-meta', async () => {
@@ -155,7 +175,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
         return { server: nextServer, record: saved.record };
       });
       if (authInvalidated) {
-        deps.oauth?.invalidateServer(id);
+        await deps.oauth?.invalidateServer(id);
         deps.clearClientSession?.(id);
       }
       deps.syncNotifier?.bump();
@@ -472,7 +492,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
 
       if (shouldClearSession) deps.clearClientSession?.(id);
       if (shouldInvalidateAuth) {
-        deps.oauth?.invalidateServer(id);
+        await deps.oauth?.invalidateServer(id);
       }
       deps.syncNotifier?.bump();
       const redirectUri = deps.oauth?.getRedirectMeta().redirect_uri ?? undefined;
@@ -549,16 +569,44 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
     return { authorization: { url: result.authorizationUrl, expires_at: result.expiresAt.toISOString() } };
   });
 
-  app.get('/api/v1/mcp-oauth/callback', async (req, reply) => {
-    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
-    const query = req.query as { state?: string; code?: string; error?: string };
-    if (typeof query.state !== 'string' || query.state === '') throw new AppError('forbidden', { message: 'OAuth state 缺失' });
-    await deps.oauth.callback({ state: query.state, code: query.code, error: query.error }, { requestId: req.id, ip: req.ip });
+  app.head('/api/v1/mcp-oauth/callback', async (_req, reply) => {
+    reply.header('allow', 'GET');
     reply.header('cache-control', 'no-store');
     reply.header('referrer-policy', 'no-referrer');
-    if (!req.headers.accept?.includes('text/html')) return { authorization: { status: 'connected' } };
+    reply.code(405);
+    return reply.send();
+  });
+
+  app.get('/api/v1/mcp-oauth/callback', { exposeHeadRoute: false }, async (req, reply) => {
+    if (deps.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
+    const query = req.query as { state?: string; code?: string; error?: string };
+    const wantsHtml = Boolean(req.headers.accept?.includes('text/html'));
+    reply.header('cache-control', 'no-store');
+    reply.header('referrer-policy', 'no-referrer');
+    try {
+      if (typeof query.state !== 'string' || query.state === '') throw new AppError('forbidden', { message: 'OAuth state 缺失' });
+      await deps.oauth.callback(
+        { state: query.state, code: query.code, error: query.error },
+        { requestId: req.id, ip: req.ip, allowCompletedDuplicate: wantsHtml },
+      );
+      if (!wantsHtml) return { authorization: { status: 'connected' } };
+      return reply.redirect('/api/v1/mcp-oauth/complete', 303);
+    } catch (error) {
+      if (wantsHtml && error instanceof AppError) {
+        req.log.warn({ code: error.code }, 'mcp oauth callback rejected');
+        reply.code(httpStatusForCode(error.code));
+        reply.type('text/html; charset=utf-8');
+        return renderOAuthErrorHtml(error.userMessage ?? error.message);
+      }
+      throw error;
+    }
+  });
+
+  app.get('/api/v1/mcp-oauth/complete', { exposeHeadRoute: false }, async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    reply.header('referrer-policy', 'no-referrer');
     reply.type('text/html; charset=utf-8');
-    return '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><title>认证完成</title><body style="font-family:system-ui,sans-serif;background:#f5f5f2;color:#393d42;padding:32px;text-align:center"><h1 style="font-size:20px;font-weight:500">OAuth 认证已完成</h1><p style="font-size:14px;color:#747971">请关闭此页面，返回檐岚继续。</p></body></html>';
+    return renderOAuthCompleteHtml();
   });
 
   app.get('/api/v1/mcp-servers/:id/oauth/status', async (req) => {
@@ -697,7 +745,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
       }
       const enabled =
         typeof body.enabled === 'boolean' ? body.enabled : body.enabled === undefined ? undefined : body.enabled === 1;
-      if (enabled === false) deps.oauth?.invalidateServer(id);
+      if (enabled === false) await deps.oauth?.invalidateServer(id);
       const row = await deps.service.update(id, {
         name: body.name,
         description: body.description,
@@ -738,7 +786,7 @@ export function registerMcpServerRoutes(app: FastifyInstance, deps: McpServerRou
 
   app.delete('/api/v1/mcp-servers/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    deps.oauth?.invalidateServer(id);
+    await deps.oauth?.invalidateServer(id);
     await deps.tx.tx(async (client) => {
       const mcpRepo = new MCPServerRepository(client);
       const existing = await mcpRepo.findById(id);

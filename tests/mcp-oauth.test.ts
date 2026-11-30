@@ -90,3 +90,26 @@ it('allows a separately allowlisted authorization origin and still binds the res
  const started=await service.start('s1','u1');expect(new URL(started.authorizationUrl).origin).toBe('https://auth.example');expect(new URL(started.authorizationUrl).searchParams.get('resource')).toBe(h.row.url);
 });
 it('never returns an OAuth access token after the MCP resource URL changes',async()=>{const h=harness(),started=await h.service.start('s1','u1');await h.service.callback({state:new URL(started.authorizationUrl).searchParams.get('state')!,code:'fictional-code'});h.row.url='https://brain.example/other-resource';await expect(h.service.accessToken(h.row)).rejects.toThrow(/resource changed/);expect(await h.service.status(h.row)).toMatchObject({needsAuthorization:true,connected:false});});
+
+it('allows idempotent duplicate HTML callback only within 60s for exact same code without extra token exchange, and rejects different code or expired window',async()=>{
+ const h=harness();let now=1_000_000;
+ const repo=h.repo as any;
+ const svc=new McpOAuthService(repo,new InMemorySecretStore(key),'http://127.0.0.1:4400/api/v1/mcp-oauth/callback',['https://brain.example'],(h.service as any).fetchImpl,()=>now);
+ const started=await svc.start('s1','u1');
+ const state=new URL(started.authorizationUrl).searchParams.get('state')!;
+ const tokenCallsBefore=h.requests.filter(x=>x.url.endsWith('/token')).length;
+ await expect(svc.callback({state,code:'same-code'},{allowCompletedDuplicate:true})).resolves.toMatchObject({serverId:'s1'});
+ expect(h.requests.filter(x=>x.url.endsWith('/token')).length-tokenCallsBefore).toBe(1);
+
+ // Same code within 60s for HTML duplicate delivery resolves cleanly with 0 extra token calls.
+ now+=500;
+ await expect(svc.callback({state,code:'same-code'},{allowCompletedDuplicate:true})).resolves.toMatchObject({serverId:'s1',duplicateCompleted:true});
+ expect(h.requests.filter(x=>x.url.endsWith('/token')).length-tokenCallsBefore).toBe(1);
+
+ // Different code is rejected immediately even inside 60s window.
+ await expect(svc.callback({state,code:'other-code'},{allowCompletedDuplicate:true})).rejects.toThrow(/state/u);
+
+ // Past 60s duplicate window is rejected.
+ now+=61_000;
+ await expect(svc.callback({state,code:'same-code'},{allowCompletedDuplicate:true})).rejects.toThrow(/state/u);
+});

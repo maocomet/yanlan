@@ -32,7 +32,9 @@ function isExempt(path: string): boolean {
     EXEMPT_PATHS.has(path) ||
     path === '/app' ||
     path.startsWith('/app/') ||
-    PUBLIC_AUTH_PATHS.has(path) || path === '/api/v1/mcp-oauth/callback'
+    PUBLIC_AUTH_PATHS.has(path) ||
+    path === '/api/v1/mcp-oauth/callback' ||
+    path === '/api/v1/mcp-oauth/complete'
   );
 }
 

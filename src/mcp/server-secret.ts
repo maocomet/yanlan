@@ -167,7 +167,7 @@ export class McpServerSecretService {
       upd.url = patch.url.trim();
       const existing = await this.repo.findById(id);
       if (existing?.authType === 'oauth' && new URL(existing.url).href !== new URL(upd.url).href) {
-        this.oauth?.invalidateServer(id);
+        await this.oauth?.invalidateServer(id);
         upd.authTokenRef = null;
         upd.authTokenCiphertext = null;
         upd.status = 'disconnected';
