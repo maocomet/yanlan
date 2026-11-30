@@ -29,6 +29,20 @@ export interface RegisterOptions {
 export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
 
+  private readonly discovered = new Map<string, Map<string, RegisteredTool>>();
+
+  registerDiscovered(toolName: string, serverId: string, handler: ToolHandler): void {
+    const owners = this.discovered.get(toolName) ?? new Map<string, RegisteredTool>();
+    owners.set(serverId, { toolName, kind: 'mcp', mcpServerId: serverId, handler });
+    this.discovered.set(toolName, owners);
+  }
+
+  removeDiscovered(toolName: string, serverId: string): void {
+    const owners = this.discovered.get(toolName);
+    owners?.delete(serverId);
+    if (owners?.size === 0) this.discovered.delete(toolName);
+  }
+
   register(toolName: string, kind: ToolKind, handler: ToolHandler, opts: RegisterOptions = {}): this {
     this.tools.set(toolName, { toolName, kind, handler, mcpServerId: opts.mcpServerId });
     return this;
@@ -45,17 +59,22 @@ export class ToolRegistry {
   }
 
   /** 按 tool_name 解析已注册 handler；未注册 → undefined（executor 映射 tool_not_found）。 */
-  resolve(toolName: string): RegisteredTool | undefined {
-    return this.tools.get(toolName);
+  resolve(toolName: string, serverId?: string): RegisteredTool | undefined {
+    const explicit = this.tools.get(toolName);
+    if (explicit) return explicit;
+    const owners = this.discovered.get(toolName);
+    if (serverId !== undefined) return owners?.get(serverId);
+    return owners?.size === 1 ? owners.values().next().value : undefined;
   }
 
   has(toolName: string): boolean {
-    return this.tools.has(toolName);
+    return this.resolve(toolName) !== undefined;
   }
 
   /** 全部已注册工具（按 tool_name 字典序，稳定输出）。 */
   list(): RegisteredTool[] {
-    return [...this.tools.values()].sort((a, b) => a.toolName.localeCompare(b.toolName));
+    const names = new Set([...this.tools.keys(), ...this.discovered.keys()]);
+    return [...names].map(name => this.resolve(name)).filter((entry): entry is RegisteredTool => entry !== undefined).sort((a, b) => a.toolName.localeCompare(b.toolName));
   }
 
   /**
@@ -63,6 +82,7 @@ export class ToolRegistry {
    * 内置工具不注销（web_search 常驻）。
    */
   unregister(toolName: string): boolean {
-    return this.tools.delete(toolName);
+    const discovered = this.discovered.delete(toolName);
+    return this.tools.delete(toolName) || discovered;
   }
 }

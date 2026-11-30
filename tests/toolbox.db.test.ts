@@ -1,3 +1,4 @@
+import { MEMORY_TODO_TOOLS } from '../src/memory-checkup/tools.js';
 import {beforeAll,beforeEach,afterAll,afterEach,it,expect,vi} from 'vitest';
 import {randomBytes} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -97,6 +98,24 @@ it('malformed/foreign search choices fail closed, never silently substitute cand
  const h=await direct();h.runner.mockResolvedValueOnce('{"status":"found","tool_ids":["not_authorized"]}');expect((await h.run(SEARCH.name,{query:'fictional'})).status).toBe('failed');
  h.runner.mockResolvedValueOnce('not json');expect((await h.run(SEARCH.name,{query:'fictional'})).status).toBe('failed');expect(h.delegate.execute).not.toHaveBeenCalled();
 });
+it('binds each assistant catalog and frozen toolbox to its own MCP account', async () => {
+ const accounts = [];
+ for (const agent of [aid, bid]) {
+  const server = await new MCPServerRepository(t.db).create({ name: agent, url: 'https://fixture.example/mcp', cachedTools: [{ name: 'list_labels' }] });
+  accounts.push(server.id);
+  await new AgentMCPLinkRepository(t.db).create({ agentId: agent, mcpServerId: server.id });
+ }
+ for (const [index, agent] of [aid, bid].entries()) {
+  const catalog = await api('GET', '/agents/' + agent + '/tool-catalog');
+  expect(catalog.tools.filter((tool: {name:string;effective:boolean}) => tool.name === 'list_labels' && tool.effective))
+    .toMatchObject([{ server_id: accounts[index] }]);
+ }
+ useTools = false;
+ const generation = await new GenerationRepository(t.db).findById(await start());
+ const snapshot = generation!.runtimeSnapshot as RuntimeSnapshot;
+ expect(snapshot.tools?.find(tool => tool.name === SEARCH.name)?.toolbox_catalog?.filter(tool => tool.name === 'list_labels'))
+   .toMatchObject([{ mcp_server_id: accounts[0] }]);
+});
 it('mobile shared UI saves accordion model choice, yellow tool mode, disabled grants, and restores after re-entry',async()=>{
  const prior=await api('GET','/function-models');await api('PUT','/function-models',{selection:null,version:prior.version});
  const mobileServer=await new MCPServerRepository(t.db).create({name:'fictional Github',url:'https://fixture.example/mobile-mcp',cachedTools:[{name:'fixture_code_read',inputSchema:{type:'object'}},{name:'fixture_code_list',inputSchema:{type:'object'}}]});await new AgentMCPLinkRepository(t.db).create({agentId:aid,mcpServerId:mobileServer.id});
@@ -124,7 +143,7 @@ it('mobile shared UI saves accordion model choice, yellow tool mode, disabled gr
   await p.locator('[data-function-models] .paper-choice summary').first().tap();await p.getByRole('radio',{name:'fictional provider',exact:true}).tap();
   await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radio',{name:'fictional-model',exact:true}).tap();
   await expect.poll(async()=>(await api('GET','/function-models')).selection?.model).toBe('fictional-model');
-  expect(await p.locator('[data-function-models] > details').first().locator('[data-save-state], .fineprint').count()).toBe(0);expect(await p.locator('[data-function-models] > details').nth(1).textContent()).toContain('语音识别尚未接线');expect(await p.getByRole('button',{name:'保存',exact:true}).count()).toBe(0);
+  expect(await p.locator('[data-function-models] details.paper-fold').filter({has:p.getByText('工具搜索模型',{exact:true})}).first().locator('[data-save-state], .fineprint').count()).toBe(0);expect(await p.locator('[data-function-models] details.paper-fold').filter({has:p.getByText('语音转文字模型',{exact:true})}).first().textContent()).toContain('语音识别尚未接线');expect(await p.getByRole('button',{name:'保存',exact:true}).count()).toBe(0);
   await p.route('**/api/v1/function-models',async route=>{if(route.request().method()==='PUT')return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:{code:'database_error',user_message:'fictional save failure'}})});return route.fallback();});
   await p.locator('[data-function-models] .paper-choice summary').nth(1).tap();await p.getByRole('radiogroup',{name:'模型',exact:true}).getByRole('radio',{name:'未选择',exact:true}).tap();
   await expect.poll(()=>p.locator('[data-function-models] .paper-choice summary').nth(1).innerText()).toContain('fictional-model');
@@ -133,7 +152,7 @@ it('mobile shared UI saves accordion model choice, yellow tool mode, disabled gr
   await p.locator(`[data-action="partner"][data-id="${aid}"]`).first().tap();await p.locator('[data-action="local-tools"]').tap();
   expect(await p.locator('[data-action="local-tool-card"][data-id="memory_search"]').count()).toBe(0);
   await p.locator('[data-action="local-tool-card"][data-id="memory"]').tap();
-  expect(await p.locator('dialog[data-kind="tool-card"] .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(MEMORY_DECLARATIONS.length+3);
+  expect(await p.locator('dialog[data-kind="tool-card"] .sheet-head').isVisible()).toBe(false);expect(await p.locator('dialog [data-toolbox]').count()).toBe(MEMORY_DECLARATIONS.length+MEMORY_TODO_TOOLS.length);
   const yellow=p.locator('[data-toolbox="memory_search"]');await yellow.waitFor();expect(await yellow.isChecked()).toBe(true);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(false);
   await yellow.tap();await expect.poll(async()=>(await new ManagedMemoryService(t.db).settings(aid)).toolbox?.memory_search).toBe(true);

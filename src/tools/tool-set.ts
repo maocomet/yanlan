@@ -87,14 +87,7 @@ export function extractCachedTools(cachedTools: unknown, mcpServerId?: string): 
   return out;
 }
 
-/**
- * 6.5 全局同名工具冲突集（确认 2 跨 Server fail-closed + **B1 Review 修复：内置保留名**）：
- * 对**全部 enabled** `mcp_server` 的 `cached_tools` 统计 tool_name 出现次数，以下两类名字视为
- * 冲突，**从 snapshot.tools / Registry 可调用集合双端排除**（Agent 工具集解析与 discovery registry
- * 同步共用同一规则，保证声明与可调用集一致）：
- * - 出现 ≥2 次（跨 MCP Server 同名）；
- * - 命中**内置保留名**（`BUILTIN_RESERVED_TOOL_NAMES`，如 web_search）——MCP 不得占用内置名。
- */
+/** Exclude ambiguous and reserved names from the supplied set of linked servers. */
 export function computeConflictedToolNames(enabledServers: ReadonlyArray<{ cachedTools: unknown }>): Set<string> {
   const counts = new Map<string, number>();
   for (const server of enabledServers) {
@@ -120,7 +113,7 @@ export function isReservedBuiltinName(name: string): boolean {
  * MCP 工具来自启用的 `agent_mcp_link` → `mcp_server.cached_tools`，并做三层过滤：
  * - `agent_mcp_link.enabled=1`（Agent 绑定开关）；
  * - `mcp_server.enabled=1`（服务器级撤销门禁，fail-closed 于工具集之外）；
- * - **6.5 全局同名冲突（确认 2）**：对全部 enabled server 统计 tool_name，出现 ≥2 次的名字
+ * - **助手同名冲突**：对该助手绑定的 enabled server 统计 tool_name，出现 ≥2 次的名字
  *   从本 Agent 工具集排除（fail-closed；与 discovery registry 同步同规则）。
  * link 指向已删除 server（理论上 FK cascade 已清 link）→ 防御性跳过。
  */
@@ -135,14 +128,10 @@ export async function resolveAgentTools(agentId: string, deps: AgentToolSetResol
     if (enabled.length > 0) out.push(WEB_SEARCH_TOOL_DECLARATION);
   }
 
-  // 6.5：一次拉取全部 enabled server，计算全局同名冲突集（声明端与 registry 端同规则）。
-  const enabledServers = await deps.mcpServerRepo.listEnabled();
-  const conflicted = computeConflictedToolNames(enabledServers);
-
-  const serverIds = await deps.mcpLinkRepo.listEnabledServerIds(agentId);
-  for (const serverId of serverIds) {
-    const server = enabledServers.find((s) => s.id === serverId);
-    if (server === undefined) continue; // 防御：link 指向已删除/已停用 server（跳过不 fail-closed）
+  const serverIds = new Set(await deps.mcpLinkRepo.listEnabledServerIds(agentId));
+  const servers = (await deps.mcpServerRepo.listEnabled()).filter(server => serverIds.has(server.id));
+  const conflicted = computeConflictedToolNames(servers);
+  for (const server of servers) {
     const decls = extractCachedTools(server.cachedTools, server.id).filter((d) => !conflicted.has(d.name));
     out.push(...decls);
   }

@@ -56,7 +56,7 @@ export class UnifiedToolExecutor implements ToolExecutor {
   }
 
   async execute(toolCall: NormalizedToolCall, ctx?: ToolExecContext): Promise<NormalizedToolResult> {
-    const entry = this.registry.resolve(toolCall.toolName);
+    const entry = this.registry.resolve(toolCall.toolName, toolCall.mcpServerId);
     if (entry === undefined) {
       // 6.5（确认 7）：MCP 工具未注册（server 已删除 / 未水合 / 同名冲突 fail-closed / 停用后未保留）
       // → mcp_error（6-5 工具级错误），不得暴露为普通 tool_not_found。内置/未知工具保持 tool_not_found。

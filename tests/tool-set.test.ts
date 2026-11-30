@@ -231,7 +231,7 @@ describe('6.0 · resolveAgentTools', () => {
     expect(decls[3]).toEqual({ name: 'read_memory', tool_kind: 'mcp', mcp_server_id: 'agent_a:s1' });
   });
 
-  it('J1. 6.5 全局同名冲突 fail-closed：两个 enabled server 都暴露同名工具 → 均不暴露到工具集', async () => {
+  it('J1. 6.5 同一助手绑定的同名工具 fail-closed：两个 enabled server 都暴露同名工具 → 均不暴露到工具集', async () => {
     const servers = [
       makeServer({ id: 'agent_a:s1', name: 's1', url: 'http://mcp:1', cachedTools: [{ name: 't_dup' }, { name: 'only_a' }] }),
       makeServer({ id: 'agent_a:s2', name: 's2', url: 'http://mcp:2', cachedTools: [{ name: 't_dup' }] }),
@@ -241,14 +241,15 @@ describe('6.0 · resolveAgentTools', () => {
     expect(decls.map((d) => d.name)).toEqual(['list_avatar_gallery', 'set_my_avatar', 'only_a']);
   });
 
-  it('J2. 冲突为全局判定：即使本 Agent 只 link 其中一个 server，同名也被排除（与 Registry 可调用集一致）', async () => {
-    // agent_a 只 link s1；s2 属于另一 Agent。s2 与 s1 共享 t_dup → 全局冲突 → agent_a 也拿不到 t_dup
+  it('J2. 不同助手各绑定一个同名工具时，各自得到绑定的 server', async () => {
     const servers = [
       makeServer({ id: 'agent_a:s1', name: 's1', url: 'http://mcp:1', cachedTools: [{ name: 't_dup' }] }),
       makeServer({ id: 'agent_b:s2', name: 's2', url: 'http://mcp:2', cachedTools: [{ name: 't_dup' }] }),
     ];
     const decls = await resolveAgentTools('agent_a', makeDeps(servers));
-    expect(decls).toEqual(AVATAR_DECLS); // 全局同名冲突排除 t_dup；avatar 前缀保留
+    expect(decls.find(t => t.name === 't_dup')?.mcp_server_id).toBe('agent_a:s1');
+    const other = await resolveAgentTools('agent_b', makeDeps(servers));
+    expect(other.find(t => t.name === 't_dup')?.mcp_server_id).toBe('agent_b:s2');
   });
 
   it('J3. 6.5 B1 内置保留名：MCP server 暴露 web_search → MCP 声明不进工具集（builtin 保留）', async () => {
