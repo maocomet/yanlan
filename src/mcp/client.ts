@@ -174,6 +174,17 @@ export async function mcpRequest(params: McpRequestParams): Promise<McpRequestRe
     Accept: 'application/json, text/event-stream',
     'MCP-Protocol-Version': protocolVersion,
   };
+  if (protocolVersion === MCP_STATELESS_PROTOCOL_VERSION) {
+    // Routing headers describe this RPC, including continuation requests.
+    for (const key of Object.keys(headers)) {
+      if (['mcp-method', 'mcp-name'].includes(key.toLowerCase())) delete headers[key];
+    }
+    headers['Mcp-Method'] = params.method;
+    if (params.method === 'tools/call' && params.params && typeof params.params === 'object' &&
+        'name' in params.params && typeof params.params.name === 'string') {
+      headers['Mcp-Name'] = params.params.name;
+    }
+  }
   if (params.authToken !== undefined && params.authToken !== '') {
     headers.Authorization = `Bearer ${params.authToken}`;
   }
