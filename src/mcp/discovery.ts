@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AppError } from '../errors/AppError.js';
 import type { MCPServerRepository, MCPServerRow } from '../repository/mcp-server.js';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
@@ -5,6 +6,7 @@ import { redactSecretText } from '../secret/redact.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import { extractCachedTools, isReservedBuiltinName } from '../tools/tool-set.js';
 import type { ToolHandler, ToolResult } from '../tools/types.js';
+import { ToolApprovalError } from '../mcp-bridge/avatar-approval.js';
 import {
   McpClientService,
   McpError,
@@ -12,8 +14,11 @@ import {
   type McpCallResult,
   type McpToolDefinition,
 } from './client.js';
+import { parseMcpElicitation, type McpElicitationApprovalService } from './elicitation.js';
 import type { McpServerSecretService } from './server-secret.js';
 import type { McpDiscoveryResult, McpHydrationResult } from './types.js';
+
+const MAX_ELICITATION_ROUNDS = 3;
 
 /**
  * 6.5 MCP Tool 发现与统一映射服务（顺序书 §6.5 执行面）。
@@ -53,6 +58,8 @@ export interface MCPToolDiscoveryDeps {
   log?: McpDiscoveryLogger;
   /** 真实 OB 专属策略：匹配 server+origin 后只缓存严格 schema 的 breath_search。 */
   memoryRecallPolicy?: { serverName: string; origin: string };
+  /** 2026-07-28 stateless MRTR form elicitation interactive approval owner. */
+  elicitationApprovals?: McpElicitationApprovalService;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -340,18 +347,101 @@ export class MCPToolDiscoveryService {
         }
       }
       const endpoint = { id: serverId, url: server.url };
+      const supportsElicitation = Boolean(this.deps.elicitationApprovals && ctx.generationId && ctx.interactive !== false);
       try {
         let result: McpCallResult;
         try {
-          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal, { supportsElicitation });
         } catch (error) {
           if (server.authType !== 'oauth' || !(error instanceof McpError) || ![401, 403].includes(error.status ?? 0)) {
             throw error;
           }
           this.deps.client.clearSession(serverId);
           authToken = await this.deps.secretService.refreshOAuthAccessToken(server);
-          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal);
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal, { supportsElicitation });
         }
+
+        const argumentsHash = createHash('sha256')
+          .update(JSON.stringify({ serverId, toolName: req.toolName, arguments: req.arguments ?? null }))
+          .digest('hex');
+
+        for (let round = 0; round < MAX_ELICITATION_ROUNDS && result.resultType === 'input_required'; round += 1) {
+          if (!this.deps.elicitationApprovals || !ctx.generationId || ctx.interactive === false) {
+            return {
+              status: 'failed',
+              error: { code: 'mcp_error', message: '此 MCP 工具需要用户实时确认，当前执行环境不支持交互审批，已安全拒绝' },
+            };
+          }
+          const parsed = parseMcpElicitation(
+            result as Record<string, unknown>,
+            server.url,
+            server.name,
+            req.toolName,
+            this.deps.client.getServerInfo(serverId),
+          );
+          if (!parsed.ok) {
+            return {
+              status: 'failed',
+              error: { code: 'mcp_error', message: `MCP 审批表单不受支持或校验失败（${parsed.reason}），已安全拒绝` },
+            };
+          }
+          const pause = ctx.pauseTimeout ?? (<T>(fn: () => Promise<T>): Promise<T> => fn());
+          let decision;
+          try {
+            decision = await pause(() =>
+              this.deps.elicitationApprovals!.requestApproval({
+                generationId: ctx.generationId!,
+                conversationId: ctx.conversationId,
+                agentId: ctx.agentId ?? '',
+                serverId,
+                toolCallId: ctx.toolCallId,
+                argumentsHash,
+                parsed: parsed.value,
+                signal: ctx.signal,
+              }),
+            );
+          } catch (err) {
+            // Best-effort cancel to server with bounded 4s timeout (does not block return on failure).
+            await this.deps.client.callTool(
+              endpoint,
+              authToken,
+              req.toolName,
+              req.arguments,
+              AbortSignal.timeout(4000),
+              {
+                supportsElicitation: true,
+                requestState: parsed.value.requestState,
+                inputResponses: { [parsed.value.requestKey]: { action: 'cancel' } },
+              },
+            ).catch(() => undefined);
+            const expired = err instanceof ToolApprovalError && err.code === 'approval_expired';
+            return {
+              status: 'failed',
+              error: {
+                code: 'mcp_error',
+                message: expired ? '用户操作确认已超时，已安全取消本次工具执行' : '用户已取消或中断本次操作确认',
+              },
+            };
+          }
+
+          // Refresh token if needed right before replay (in case user took >50s and token rotated/expired).
+          if (server.authType === 'oauth') {
+            try { authToken = await this.deps.secretService.getDecryptedAuthToken(server); } catch { /* keep prior */ }
+          }
+          result = await this.deps.client.callTool(endpoint, authToken, req.toolName, req.arguments, ctx.signal, {
+            supportsElicitation: true,
+            requestState: parsed.value.requestState,
+            inputResponses: { [parsed.value.requestKey]: decision },
+          });
+        }
+
+        if (result.resultType === 'input_required') {
+          return {
+            status: 'failed',
+            error: { code: 'mcp_error', message: 'MCP 交互确认轮次超过上限，已安全中止（未返回半完成确认给模型）' },
+          };
+        }
+
         if (result.isError === true) {
           const content = this.extractTextContent(result);
           return {

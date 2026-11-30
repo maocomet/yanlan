@@ -324,7 +324,7 @@
   function page(title, sub, body) {
     return (
       header(title) +
-      `<main class="page ${["sessions", "partners", "settings", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
+      `<main class="page ${["sessions", "partners", "settings", "servers", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "quiet-page" : ""}">${["sessions", "partners", "settings", "servers", "native-permissions", "basic", "prompt", "tools", "local-tools", "memory", "memory-todos", "memory-retrieval", "model", "history", "appearance", "gallery", "storage", "account", "function-models", "skills", "skill-detail", "partner-skills", "rotation-tasks", "rotation-detail", "rotation-runs", "memory-lake", "wakeups", "wakeup-detail", "wakeup-history", "wakeup-run", "reading", "reading-settings", "reading-bindings", "reading-select", "reading-reader"].includes(route.page) ? "" : `<div class="page-intro"><h1 data-annotate>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>`}${body}</main>`
     );
   }
   let navigationEpoch = 0;
@@ -612,7 +612,10 @@
   const reduced = () =>
     state.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
   function showSheet(title, html, kind = "") {
-    if (sheet.open) sheet.close();
+    if (sheet.open) {
+      window.YanlanDiaryResources?.clearPrivateState?.({ keepDraft: true });
+      sheet.close();
+    }
     sheetOpener = document.activeElement;
     sheet.dataset.kind = kind;
     document.getElementById("sheet-title").textContent = title;
@@ -633,10 +636,19 @@
       await new Promise((r) => setTimeout(r, 180));
     }
     sheet.close();
+    sheet.dataset.kind = "";
     document.body.append(floatingSpark);
     sheet.classList.remove("closing");
     sheetOpener?.focus();
   }
+  sheet.addEventListener("close", () => {
+    if (!sheet.open) {
+      sheet.dataset.kind = "";
+      document.body.append(floatingSpark);
+      sheet.classList.remove("closing");
+      window.YanlanDiaryResources?.clearPrivateState?.({ keepDraft: true });
+    }
+  });
   sheet.addEventListener("cancel", (e) => {
     e.preventDefault();
     void closeSheet();
@@ -1655,7 +1667,7 @@
     return page(
       "MCP 连接",
       "管理共享连接，伙伴授权在伙伴工具页。",
-      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-server">＋ 添加连接</button></div>${state.servers.map((s) => `<div class="mcp-connection-row" data-mcp-row="${esc(s.id)}">${row(s.name, s.enabled ? "共享连接 · 已启用" : "共享连接 · 已停用", "server", `data-id="${esc(s.id)}"`)}<div class="mcp-connection-actions">${live && s._raw?.auth_type !== "bearer" ? `<button type="button" class="quiet" data-mcp-oauth ${s._raw?.auth_type === "oauth" && s._raw?.needs_authorization ? "" : "hidden"}>${s._raw?.auth_type === "oauth" && !s._raw?.needs_authorization ? "重新认证" : "OAuth 认证"}</button><small class="fineprint" data-oauth-discovery role="status"></small><button type="button" class="quiet" data-mcp-check hidden>重新检查认证</button>` : ""}<span data-mcp-toggle ${live && s._raw?.auth_type !== "bearer" && !(s._raw?.auth_type === "oauth" && !s._raw?.needs_authorization) ? "hidden" : ""}><label class="switch">启用<input type="checkbox" name="enabled" ${s.enabled ? "checked" : ""}></label></span></div></div>`).join("")}`,
+      `<div class="tools"><span class="scope">全局配置</span><button class="quiet" data-action="new-server">＋ 添加连接</button></div>${state.servers.map((s) => `<div class="mcp-connection-row" data-mcp-row="${esc(s.id)}"><div class="mcp-connection-main">${row(s.name, s.enabled ? "共享连接 · 已启用" : "共享连接 · 已停用", "server", `data-id="${esc(s.id)}"`)}<div class="mcp-connection-actions">${live && s._raw?.auth_type !== "bearer" ? `<button type="button" class="quiet mcp-oauth-btn" data-mcp-oauth ${s._raw?.auth_type === "oauth" && s._raw?.needs_authorization ? "" : "hidden"}>${s._raw?.auth_type === "oauth" && !s._raw?.needs_authorization ? "重新认证" : "OAuth 认证"}</button>` : ""}<span data-mcp-toggle ${live && s._raw?.auth_type !== "bearer" && !(s._raw?.auth_type === "oauth" && !s._raw?.needs_authorization) ? "hidden" : ""}><label class="switch">启用<input type="checkbox" name="enabled" ${s.enabled ? "checked" : ""}></label></span></div></div><div class="mcp-connection-subrow" hidden><small class="fineprint mcp-subrow-note" data-oauth-discovery role="status"></small><button type="button" class="quiet mcp-check-btn" data-mcp-check hidden>重新检查认证</button></div></div>`).join("")}`,
     );
   }
   function server() {

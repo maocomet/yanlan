@@ -15,5 +15,5 @@ object NetworkPolicy {
     fun validUlid(value: String?): Boolean=!value.isNullOrEmpty() && ulidRegex.matches(value)
     fun validRecallSide(side: String?): Boolean=side=="actual" || side=="shadow"
     fun isNoStore(cacheControl: String?): Boolean=cacheControl?.lowercase()?.contains("no-store")==true
-    fun cacheable(path: String)=!Regex("/agents/[^/]+/artifacts($|\\?)").containsMatchIn(path) && !Regex("/(calls|auth|devices|secrets|voice-input|skills|rotation|memory-todos|memory-checks|memory-review|memory-compare|memory-snapshot|wakeups|wakeup-runs|android-push|android-screen-usage)(/|$)|/headers(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
+    fun cacheable(path: String)=!Regex("/agents/[^/]+/artifacts($|\\?)").containsMatchIn(path) && !Regex("/(calls|auth|devices|secrets|voice-input|skills|rotation|memory-todos|memory-checks|memory-review|memory-compare|memory-snapshot|wakeups|wakeup-runs|android-push|android-screen-usage|oauth|oauth-meta|tool-approvals)(/|$)|/(headers|config)(\\?|$)|/stream(\\?|$)").containsMatchIn(path.substringBefore('?'))
 }

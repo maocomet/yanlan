@@ -4,7 +4,7 @@ import { isPgUniqueViolation } from '../db/pg-errors.js';
 import { MCPServerRepository, type MCPServerRow } from '../repository/index.js';
 import { parseKeyRef, SECRET_VERSION_PREFIX, type SecretStore } from '../secret/index.js';
 import { ulid } from '../types/ulid.js';
-import { mcpInitialize, McpError, MCP_INITIALIZE_TIMEOUT_MS } from './client.js';
+import { mcpProbe, McpError, MCP_INITIALIZE_TIMEOUT_MS, type McpClientService, type McpProbeResult } from './client.js';
 import type { McpOAuthService } from './oauth.js';
 
 /** MCP auth_type 白名单；OAuth 凭证只能经 Backend start/callback 流程建立。 */
@@ -20,7 +20,6 @@ type McpStatus = (typeof MCP_STATUSES)[number];
 
 const MCP_SERVER_NAME_UQ = 'mcp_server_name_uq';
 
-/** 创建 MCP server 的服务层输入（auth_token 仅写不返；auth_type=bearer 时必填）。 */
 export interface McpServerCreateInput {
   name: string;
   description?: string | null;
@@ -31,7 +30,6 @@ export interface McpServerCreateInput {
   enabled?: boolean;
 }
 
-/** 更新 MCP server（管理操作；**不含 auth_token / auth_type**——Secret version 不可变，换 token=新建 server）。 */
 export interface McpServerUpdateInput {
   name?: string;
   description?: string | null;
@@ -41,13 +39,25 @@ export interface McpServerUpdateInput {
   enabled?: boolean;
 }
 
-/** 连接测试结果（MCP initialize 握手；无工具调用成本）。 */
 export interface McpConnectionTestResult {
   status: 'connected' | 'error';
   detail?: string;
+  handshake?: {
+    ok: boolean;
+    protocol?: string;
+    protocol_mode?: 'stateful' | 'stateless';
+    server_info?: { name?: string; version?: string };
+    detail?: string;
+  };
+  tools?: {
+    ok: boolean;
+    tool_count?: number;
+    detail?: string;
+  };
+  enabled?: boolean;
 }
 
-function isHttpUrl(value: string): boolean {
+export function isHttpUrl(value: string): boolean {
   try {
     const u = new URL(value);
     return u.protocol === 'http:' || u.protocol === 'https:';
@@ -56,26 +66,20 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-/**
- * 6.4 `mcp_server` auth token Secret persistence adapter（严格镜像 5.7/6.3 模式）：
- * - 创建：`auth_type=bearer` 时 `SecretStore.encrypt(authToken)` → `mcp_server.auth_token_ciphertext`（BYTEA）
- *   落库；`auth_token_ref = mcp:sk_<server_id>`（唯一 + 指向本行不可变 Secret version）；`auth_type=none` 时
- *   无 token（ref / ciphertext 为 null）；**auth_token 明文只在请求体内瞬时存在，绝不落库 / 日志 / 返回 / 审计**；
- * - 读取：`auth_token_ciphertext` → `SecretStore.decrypt` 供连接测试 / 6.5 工具调用；
- * - bearer Secret version 不可变；OAuth token bundle 只由 OAuth service 原子轮换，管理 PATCH 不接触凭证；
- * - **enabled=0 = 凭证已撤销（Final Review 授权门禁）**：`resolveAuthTokenByRef` 对 enabled=0 fail-closed，
- *   `resolveAuthTokenByRefOrThrow` 抛 provider_unconfigured；连接测试对 enabled=0 **不发连接**（fail-closed）；
- * - **连接测试**（确认 2）：MCP initialize 握手（只读、无工具调用成本）；fake 端点先行；真实端点人工门禁。
- */
 export class McpServerSecretService {
   constructor(
     private readonly repo: MCPServerRepository,
     private readonly secretStore: SecretStore,
-    private readonly clientDeps: { fetchImpl?: typeof fetch; timeoutMs?: number; resolveHeaders?: (serverId:string)=>Promise<Record<string,string>> } = {},
+    private readonly clientDeps: {
+      fetchImpl?: typeof fetch;
+      timeoutMs?: number;
+      resolveHeaders?: (serverId: string) => Promise<Record<string, string>>;
+      resolveHeadersForProbe?: (serverId: string) => Promise<Record<string, string>>;
+      probeClient?: McpClientService;
+    } = {},
     private readonly oauth?: McpOAuthService,
   ) {}
 
-  /** 创建 MCP server：加密落库（status='disconnected'，enabled 默认 1）；返回行（不含明文 token）。 */
   async create(input: McpServerCreateInput): Promise<MCPServerRow> {
     const name = input.name.trim();
     if (name === '') throw new AppError('validation_error', { message: 'name 不能为空' });
@@ -90,7 +94,6 @@ export class McpServerSecretService {
     if (!MCP_AUTH_TYPES.includes(authType)) {
       throw new AppError('validation_error', { message: `auth_type 仅支持 ${MCP_AUTH_TYPES.join(' / ')}` });
     }
-    // name 唯一预检 + DB unique 兜底（409 conflict）
     if ((await this.repo.countByName(name)) > 0) {
       throw new AppError('conflict', { message: `MCP server name 已存在: ${name}` });
     }
@@ -165,7 +168,9 @@ export class McpServerSecretService {
       const existing = await this.repo.findById(id);
       if (existing?.authType === 'oauth' && new URL(existing.url).href !== new URL(upd.url).href) {
         this.oauth?.invalidateServer(id);
-        upd.authTokenRef = null;upd.authTokenCiphertext = null;upd.status = 'disconnected';
+        upd.authTokenRef = null;
+        upd.authTokenCiphertext = null;
+        upd.status = 'disconnected';
       }
     }
     if (patch.transport !== undefined) {
@@ -184,7 +189,6 @@ export class McpServerSecretService {
     return this.repo.update(id, upd);
   }
 
-  /** 解密 auth_token_ciphertext → 明文（仅供连接测试 / 6.5 工具调用内部使用，不透出）；无 token → undefined。 */
   async getDecryptedAuthToken(server: MCPServerRow): Promise<string | undefined> {
     if (server.authType === 'oauth') {
       if (this.oauth === undefined) throw new AppError('provider_unconfigured', { message: 'MCP OAuth 未配置' });
@@ -193,6 +197,7 @@ export class McpServerSecretService {
     if (server.authTokenCiphertext === null) return undefined;
     return this.secretStore.decrypt(server.authTokenCiphertext.toString('utf8'));
   }
+
   async refreshOAuthAccessToken(server: MCPServerRow): Promise<string> {
     if (server.authType !== 'oauth' || this.oauth === undefined) {
       throw new AppError('provider_unconfigured', { message: 'MCP OAuth refresh 不可用' });
@@ -202,14 +207,12 @@ export class McpServerSecretService {
     return token;
   }
 
-  /** 按 secret_ref 解析明文 token（镜像 5.7/6.3）：非法 / 不存在 / enabled=0 → undefined。 */
   async resolveAuthTokenByRef(ref: string): Promise<string | undefined> {
     const server = await this.findByRef(ref);
     if (server === undefined || server.enabled === 0) return undefined;
     return this.getDecryptedAuthToken(server);
   }
 
-  /** 6.5 工具调用执行解析：ref → 不可变密文 → decrypt；失败（非法 / 不存在 / 已撤销）→ 抛 provider_unconfigured。 */
   async resolveAuthTokenByRefOrThrow(ref: string): Promise<string | undefined> {
     const server = await this.findByRef(ref);
     if (server === undefined) {
@@ -224,54 +227,157 @@ export class McpServerSecretService {
     return this.getDecryptedAuthToken(server);
   }
 
-  /** 按 ref 解析 server 行（共用：非法格式 / 不存在 → undefined）。 */
   private async findByRef(ref: string): Promise<MCPServerRow | undefined> {
     const parsed = parseKeyRef(ref);
     if (parsed === undefined) return undefined;
     return this.repo.findById(parsed.connectionId);
   }
 
-  /** 硬删除（确认 4：明确的配置清理操作，非 revoke 路径）：级联清 agent_mcp_link，tool_call.mcp_server_id SET NULL。 */
   async delete(id: string): Promise<boolean> {
     return this.repo.delete(id);
   }
 
   /**
-   * 连接测试（确认 2：MCP initialize 握手，只读无工具成本）：
-   * - enabled=0 → **fail-closed 不发连接**（返回 error，不发起任何出站）；
-   * - auth_type=bearer → 解密 token（解密失败 → error，不外泄）；
-   * - `mcpInitialize` 成功 → status 'connected'；失败 → status 'error' + detail（映射 McpError，不泄漏 token）。
+   * 连接测试（默认保持 enabled=0 fail-closed；显式 allowDisabledProbe 时执行只读握手与工具目录探测而不启用连接）。
    */
-  async testConnection(id: string): Promise<{ server: MCPServerRow; result: McpConnectionTestResult }> {
+  async testConnection(
+    id: string,
+    opts?: { allowDisabledProbe?: boolean },
+  ): Promise<{ server: MCPServerRow; result: McpConnectionTestResult }> {
     const server = await this.repo.findById(id);
     if (server === undefined) {
       throw new AppError('not_found', { message: `mcp_server not found: ${id}` });
     }
-    if (server.enabled === 0) {
+    const allowDisabledProbe = opts?.allowDisabledProbe === true;
+    if (server.enabled === 0 && !allowDisabledProbe) {
       const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
       return { server: updated, result: { status: 'error', detail: '配置已禁用（凭证已撤销，fail-closed，未发起连接）' } };
     }
+
     let authToken: string | undefined;
     try {
       authToken = await this.getDecryptedAuthToken(server);
     } catch {
       const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
-      return { server: updated, result: { status: 'error', detail: server.authType === 'oauth' ? 'OAuth 尚未完成、已失效或地址已变更，请重新认证' : '存储的 auth_token 解密失败' } };
+      const detail = server.authType === 'oauth'
+        ? 'OAuth 尚未完成、已失效或地址已变更，请重新认证'
+        : '存储的 auth_token 解密失败';
+      return {
+        server: updated,
+        result: {
+          status: 'error',
+          detail,
+          handshake: { ok: false, detail },
+          enabled: server.enabled === 1,
+        },
+      };
     }
+
+    const headers = server.enabled === 1
+      ? await this.clientDeps.resolveHeaders?.(id)
+      : await (this.clientDeps.resolveHeadersForProbe ?? this.clientDeps.resolveHeaders)?.(id);
+
+    let probe: McpProbeResult;
     try {
-      await mcpInitialize({
-        headers: await this.clientDeps.resolveHeaders?.(id),
+      probe = await mcpProbe({
+        headers,
         url: server.url,
         authToken: server.authType === 'none' ? undefined : authToken,
         timeoutMs: this.clientDeps.timeoutMs ?? MCP_INITIALIZE_TIMEOUT_MS,
         fetchImpl: this.clientDeps.fetchImpl,
       });
     } catch (err) {
-      const detail = err instanceof McpError ? redactSensitiveText(err.message) : 'MCP 连接测试失败';
-      const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
-      return { server: updated, result: { status: 'error', detail } };
+      if (server.authType === 'oauth' && err instanceof McpError && [401, 403].includes(err.status ?? 0)) {
+        try {
+          authToken = await this.refreshOAuthAccessToken(server);
+          probe = await mcpProbe({
+            headers,
+            url: server.url,
+            authToken,
+            timeoutMs: this.clientDeps.timeoutMs ?? MCP_INITIALIZE_TIMEOUT_MS,
+            fetchImpl: this.clientDeps.fetchImpl,
+          });
+        } catch (retryErr) {
+          const detail = retryErr instanceof McpError ? redactSensitiveText(retryErr.message) : 'OAuth 凭证已失效，请重新认证';
+          const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
+          return {
+            server: updated,
+            result: {
+              status: 'error',
+              detail,
+              handshake: { ok: false, detail },
+              enabled: server.enabled === 1,
+            },
+          };
+        }
+      } else {
+        const detail = err instanceof McpError ? redactSensitiveText(err.message) : 'MCP 连接测试失败';
+        const updated = (await this.repo.update(id, { status: 'error' })) ?? server;
+        return {
+          server: updated,
+          result: {
+            status: 'error',
+            detail,
+            handshake: { ok: false, detail },
+            enabled: server.enabled === 1,
+          },
+        };
+      }
     }
+
+    const handshake = {
+      ok: true,
+      protocol: probe.protocolVersion,
+      protocol_mode: probe.protocolMode,
+      ...(probe.serverInfo ? { server_info: probe.serverInfo } : {}),
+    };
+
+    if (!allowDisabledProbe) {
+      const updated = (await this.repo.update(id, { status: 'connected' })) ?? server;
+      return { server: updated, result: { status: 'connected', handshake, enabled: server.enabled === 1 } };
+    }
+
+    // Controlled read-only probe of tools/list (does NOT enable a disabled server or alter cached_tools when disabled).
+    let toolsProbe: McpConnectionTestResult['tools'];
+    if (this.clientDeps.probeClient !== undefined) {
+      try {
+        this.clientDeps.probeClient.clearSession(id);
+        const list = await this.clientDeps.probeClient.listTools(
+          { id, url: server.url },
+          server.authType === 'none' ? undefined : authToken,
+        );
+        toolsProbe = { ok: true, tool_count: list.length };
+      } catch (err) {
+        if (server.authType === 'oauth' && err instanceof McpError && [401, 403].includes(err.status ?? 0)) {
+          try {
+            this.clientDeps.probeClient.clearSession(id);
+            authToken = await this.refreshOAuthAccessToken(server);
+            const list = await this.clientDeps.probeClient.listTools({ id, url: server.url }, authToken);
+            toolsProbe = { ok: true, tool_count: list.length };
+          } catch (retryErr) {
+            toolsProbe = {
+              ok: false,
+              detail: retryErr instanceof Error ? redactSensitiveText(retryErr.message) : '工具目录读取失败',
+            };
+          }
+        } else {
+          toolsProbe = {
+            ok: false,
+            detail: err instanceof Error ? redactSensitiveText(err.message) : '工具目录读取失败',
+          };
+        }
+      }
+    }
+
     const updated = (await this.repo.update(id, { status: 'connected' })) ?? server;
-    return { server: updated, result: { status: 'connected' } };
+    return {
+      server: updated,
+      result: {
+        status: 'connected',
+        handshake,
+        ...(toolsProbe !== undefined ? { tools: toolsProbe } : {}),
+        enabled: server.enabled === 1,
+      },
+    };
   }
 }

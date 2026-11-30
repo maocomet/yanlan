@@ -159,7 +159,15 @@ import { SlidingWindowRateLimiter } from '../rate-limit/index.js';
 import type { SecretStore } from '../secret/SecretStore.js';
 import { parseKeyRef, ProviderConnectionSecretService } from '../secret/index.js';
 import { SearchProviderSecretService, TavilySearchProvider } from '../search/index.js';
-import { McpClientService, McpOAuthService, McpServerSecretService, MCPToolDiscoveryService } from '../mcp/index.js';
+import {
+  McpClientService,
+  McpElicitationApprovalService,
+  McpOAuthClientConfigService,
+  McpOAuthService,
+  McpServerSecretService,
+  MCPToolDiscoveryService,
+  type McpElicitationAudit,
+} from '../mcp/index.js';
 import { EXTERNAL_RUNTIME_REF_PREFIX, ExternalRuntimeSecretService } from '../external-runtime/index.js';
 import {
   createListAvatarGalleryHandler,
@@ -176,8 +184,8 @@ import {
 import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES, type AvatarMutationTestHooks } from '../avatar/index.js';
 import {
   AvatarToolApprovalService,
+  BridgeGenerationRegistry,
   type AvatarApprovalAudit,
-  type BridgeGenerationRegistry,
 } from '../mcp-bridge/index.js';
 import { AttachmentService, AttachmentStorage, type AttachmentMutationTestHooks } from '../attachment/index.js';
 import type { AttachmentLimits } from '../attachment/types.js';
@@ -907,6 +915,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     let mcpServerService: McpServerSecretService | undefined;
     let mcpDiscovery: MCPToolDiscoveryService | undefined;
     let mcpOauth: McpOAuthService | undefined;
+    let mcpOauthConfig: McpOAuthClientConfigService | undefined;
+    let mcpCustomHeaders: McpCustomHeaderService | undefined;
+    let clearMcpClientSession: ((serverId: string) => void) | undefined;
+    let mcpElicitationApprovals: McpElicitationApprovalService | undefined;
+    const bridgeRegistry = opts.bridgeRegistry ?? new BridgeGenerationRegistry();
     // 7.3 External Runtime Secret persistence service（配置管理 API + external runtime 解析 token）。
     let externalRuntimeService: ExternalRuntimeSecretService | undefined;
     if (opts.secretStore !== undefined) {
@@ -1037,8 +1050,13 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // 6.4/6.5：MCP Server Secret persistence service（连接测试 + 工具执行 fail-closed 解析 token）+
       // McpClientService（tools/list / tools/call + session）+ MCPToolDiscoveryService（发现 / 缓存 /
       // Registry 映射 / 同名冲突 fail-closed / 启动水合）。
-      const customHeaders = new McpCustomHeaderService(opts.db, opts.secretStore, id => mcpClientService.clearSession(id));
+      const customHeaders = new McpCustomHeaderService(opts.db, opts.secretStore, id => {
+        mcpClientService.clearSession(id);
+        mcpProbeClientService.clearSession(id);
+      });
+      mcpCustomHeaders = customHeaders;
       registerCustomHeaderRoutes(app, customHeaders);
+      mcpOauthConfig = new McpOAuthClientConfigService(opts.db, opts.secretStore);
       mcpOauth = new McpOAuthService(
         mcpServerRepo,
         opts.secretStore,
@@ -1096,23 +1114,62 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             if (changed) syncNotifier.bump();
           },
         },
+        mcpOauthConfig,
       );
-      mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
-        resolveHeaders: id => customHeaders.resolve(id),
-        fetchImpl: opts.mcpServerFetch,
-        timeoutMs: opts.mcpServerTestTimeoutMs,
-      }, mcpOauth);
       const mcpClientService = new McpClientService({
         resolveHeaders: id => customHeaders.resolve(id),
         fetchImpl: opts.mcpServerFetch,
         timeoutMs: opts.mcpServerTestTimeoutMs,
       });
+      const mcpProbeClientService = new McpClientService({
+        resolveHeaders: id => customHeaders.resolveForProbe(id),
+        fetchImpl: opts.mcpServerFetch,
+        timeoutMs: opts.mcpServerTestTimeoutMs,
+      });
+      clearMcpClientSession = (id: string) => {
+        mcpClientService.clearSession(id);
+        mcpProbeClientService.clearSession(id);
+      };
+      mcpServerService = new McpServerSecretService(mcpServerRepo, opts.secretStore, {
+        resolveHeaders: id => customHeaders.resolve(id),
+        resolveHeadersForProbe: id => customHeaders.resolveForProbe(id),
+        probeClient: mcpProbeClientService,
+        fetchImpl: opts.mcpServerFetch,
+        timeoutMs: opts.mcpServerTestTimeoutMs,
+      }, mcpOauth);
+      mcpElicitationApprovals = accountRepo !== undefined
+        ? new McpElicitationApprovalService({
+          registry: bridgeRegistry,
+          getPrimaryUserId: async () => (await accountRepo.getPrimary())?.id,
+          audit: async (record: McpElicitationAudit) => {
+            await auditRepo.create({
+              actor: record.action === 'approved' || record.action === 'denied' ? 'user' : 'system',
+              action: `tool_approval.${record.action}`,
+              targetType: 'tool_approval',
+              targetId: record.approvalId,
+              after: {
+                kind: 'mcp_elicitation',
+                generation_id: record.generationId,
+                agent_id: record.agentId,
+                server_id: record.serverId,
+                tool_call_id: record.toolCallId,
+                tool_name: record.toolName,
+                arguments_hash: record.argumentsHash,
+                ...(record.choice !== undefined ? { choice: record.choice } : {}),
+              },
+              requestId: record.requestId,
+              ip: record.ip,
+            });
+          },
+        })
+        : undefined;
       mcpDiscovery = new MCPToolDiscoveryService({
         serverRepo: mcpServerRepo,
         secretService: mcpServerService,
         registry: toolRegistry,
         client: mcpClientService,
         log: app.log,
+        ...(mcpElicitationApprovals !== undefined ? { elicitationApprovals: mcpElicitationApprovals } : {}),
         ...(config.memoryRecallMcpServerName !== undefined && config.memoryRecallMcpOrigin !== undefined
           ? { memoryRecallPolicy: { serverName: config.memoryRecallMcpServerName, origin: config.memoryRecallMcpOrigin } }
           : {}),
@@ -1165,7 +1222,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         },
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
-        bridgeRegistry: opts.bridgeRegistry,
+        bridgeRegistry,
         // Gate 4a/4b：附件快照重建（generation_attachment_link）+ 完整性校验（asset 存在）+
         // 出站 wire 内容（image/file/audio → base64 data URL，仅内存瞬态）。
         attachmentLinkRepo: generationAttachmentLinkRepo,
@@ -1334,6 +1391,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         discovery: mcpDiscovery,
         syncNotifier,
         oauth: mcpOauth,
+        oauthConfig: mcpOauthConfig,
+        customHeaders: mcpCustomHeaders,
+        clearClientSession: clearMcpClientSession,
         // R3-1：DELETE 事务内 commit 前测试钩子（失败注入验证 delete+tombstone+audit 原子回滚）。
         testHooks: opts.mcpRouteTestHooks,
       });
@@ -1370,9 +1430,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     });
     registerAvatarRoutes(app, { service: avatarService, auditRepo, accountRepo: new UserAccountRepository(opts.db) });
 
-    if (opts.bridgeRegistry !== undefined && accountRepo !== undefined) {
+    if (accountRepo !== undefined) {
       const avatarToolApprovals = new AvatarToolApprovalService({
-        registry: opts.bridgeRegistry,
+        registry: bridgeRegistry,
         getPrimaryUserId: async () => (await accountRepo.getPrimary())?.id,
         findAvatar: (id) => avatarService.findAssetById(id),
         audit: async (record: AvatarApprovalAudit) => {
@@ -1396,9 +1456,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           });
         },
       });
-      registerToolApprovalRoutes(app, { service: avatarToolApprovals });
+      registerToolApprovalRoutes(app, { service: avatarToolApprovals, elicitation: mcpElicitationApprovals });
       (app as unknown as Record<symbol, unknown>)[APP_AVATAR_TOOL_APPROVALS] = avatarToolApprovals;
-      app.addHook('onClose', async () => { avatarToolApprovals.shutdown(); });
+      app.addHook('onClose', async () => {
+        avatarToolApprovals.shutdown();
+        mcpElicitationApprovals?.shutdown();
+      });
     }
 
     // v0.2 Gate 3b：附件 API（上传 / 元数据 / content+Range / thumbnail / delete）。

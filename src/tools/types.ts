@@ -73,6 +73,10 @@ export interface ToolHandlerContext {
   agentId?: string;
   mcpServerId?: string;
   timeoutMs?: number;
+  generationId?: string;
+  conversationId?: string;
+  interactive?: boolean;
+  pauseTimeout?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 /** ToolRegistry handler：`(req, ctx) => ToolResult`（同步/异步均可）。 */

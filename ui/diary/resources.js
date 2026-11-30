@@ -218,64 +218,169 @@
       });
     });
   }
+  const GOOGLE_WORKSPACE_HOSTS = new Set([
+    "gmailmcp.googleapis.com",
+    "workspace-developer.googleapis.com",
+    "calendar-mcp.googleapis.com",
+    "drive-mcp.googleapis.com",
+    "docs-mcp.googleapis.com",
+    "sheets-mcp.googleapis.com",
+    "chat-mcp.googleapis.com",
+  ]);
+  const GMAIL_SCOPES = [
+    { id: "gmail.readonly", scope: "https://www.googleapis.com/auth/gmail.readonly", label: "只读邮件 (gmail.readonly)", risk: false },
+    { id: "gmail.labels", scope: "https://www.googleapis.com/auth/gmail.labels", label: "标签管理 (gmail.labels)", risk: false },
+    { id: "gmail.modify", scope: "https://www.googleapis.com/auth/gmail.modify", label: "读写与标记 (gmail.modify)", risk: true },
+    { id: "gmail.send", scope: "https://www.googleapis.com/auth/gmail.send", label: "发送邮件 (gmail.send)", risk: true },
+  ];
+  const SECRET_EYE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.8"/></svg>';
+  const SECRET_EYE_OFF_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a16.8 16.8 0 0 1-4 4.5"/><path d="M6.6 6.6C4 8.5 2 12 2 12s3.5 6 10 6a10 10 0 0 0 4.3-.9"/></svg>';
+  function parseHostLower(raw) {
+    try { return new URL(String(raw || "").trim()).hostname.toLowerCase(); } catch { return ""; }
+  }
+  function isGoogleWorkspaceUrl(raw) {
+    const host = parseHostLower(raw);
+    return !!host && (GOOGLE_WORKSPACE_HOSTS.has(host) || host.endsWith("mcp.googleapis.com"));
+  }
+  function isGmailMcpUrl(raw) {
+    return parseHostLower(raw) === "gmailmcp.googleapis.com";
+  }
+  function sanitizeMcpError(msg) {
+    return String(msg || "")
+      .replace(/(Bearer\s+)[^\s,;]+/gi, "$1[已隐藏]")
+      .replace(/((?:api[_-]?key|token|secret|password|authorization|code|refresh_token)\s*[:=]\s*)[^\s,;&]+/gi, "$1[已隐藏]")
+      .slice(0, 240);
+  }
   const oauthStarting = new Set(), oauthTimers = new Map();
-  async function authorize(item, host) {
-    if (oauthStarting.has(item.id)) return;
-    clearInterval(oauthTimers.get(item.id));oauthTimers.delete(item.id);
-    const popup = window.open("about:blank", "_blank");
-    if (!popup) { host.ui.notice("请允许打开认证网页后重试");return; }
-    popup.opener = null;oauthStarting.add(item.id);
+  const oauthDiscoveryCache = new Map();
+  const mcpNonSecretDrafts = new Map();
+  let activeMcpSheet = null;
+  function clearPrivateState(opts = {}) {
+    if (activeMcpSheet) {
+      activeMcpSheet.clearSecrets();
+    }
+    if (!opts.keepDraft) {
+      mcpNonSecretDrafts.clear();
+      for (const timer of oauthTimers.values()) clearInterval(timer);
+      oauthTimers.clear();
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", () => clearPrivateState({ keepDraft: false }));
+  }
+  function findMcpRow(id) {
+    return [...document.querySelectorAll("[data-mcp-row]")].find(row => row.dataset.mcpRow === id) || null;
+  }
+  async function authorize(item, host, options = {}) {
+    if (!item?.id || oauthStarting.has(item.id)) return;
+    clearInterval(oauthTimers.get(item.id)?.timer);
+    oauthTimers.get(item.id)?.stop?.();
+    oauthTimers.delete(item.id);
+    const useNative = typeof window.YanlanNative?.openExternalUrl === "function";
+    const popup = useNative ? null : window.open("about:blank", "_blank");
+    if (!useNative && !popup) { host.ui.notice("请允许打开认证网页后重试");return; }
+    if (popup) popup.opener = null;
+    oauthStarting.add(item.id);
     try {
       const path = "/mcp-servers/" + enc(item.id);
-      if (item._raw.auth_type !== "oauth") {
+      if (item._raw?.auth_type !== "oauth") {
         await host.api(path + "/oauth/configure", { method: "POST", body: {} });
-        item._raw.auth_type = "oauth";
+        if (item._raw) item._raw.auth_type = "oauth";
       }
-      const result = await host.api(path + "/oauth/start", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
+      const result = await host.api(path + "/oauth/start", { method: "POST", body: options.forceConsent ? { force_consent: true } : {}, signal: AbortSignal.timeout(45000) });
       const url = new URL(result.authorization.url);
       if (url.protocol !== "https:" || url.username || url.password) throw new Error("认证地址无效");
-      popup.location.replace(url.href);
+      if (useNative) {
+        await window.YanlanNative.openExternalUrl(url.href);
+      } else {
+        popup.location.replace(url.href);
+      }
       host.ui.notice("请在认证网页完成授权，然后返回檐岚");
       const began = Date.now();let reading = false;
-      const timer = setInterval(async () => {
-        const row = [...document.querySelectorAll("[data-mcp-row]")].find(row => row.dataset.mcpRow === item.id);
-        if (!row || Date.now() - began > 10 * 60 * 1000) { clearInterval(timer);oauthTimers.delete(item.id);return; }
-        if (document.hidden || reading) return;reading = true;
+      const pollOnce = async () => {
+        const entry = oauthTimers.get(item.id);
+        if (!entry) return;
+        const row = findMcpRow(item.id);
+        const sheetAlive = activeMcpSheet?.itemId === item.id;
+        if ((!row && !sheetAlive) || Date.now() - began > 10 * 60 * 1000) { entry.stop(); return; }
+        if (reading) return;
+        reading = true;
         try {
           const state = await host.api(path + "/oauth/status");
           if (state.authorization?.connected) {
-            clearInterval(timer);oauthTimers.delete(item.id);item._raw.needs_authorization = false;
-            paintMcpAuth(row, { state: "oauth", authenticated: true });
+            entry.stop();
+            if (item._raw) item._raw.needs_authorization = false;
+            oauthDiscoveryCache.delete(item.id + "|" + item.url);
+            if (row) paintMcpAuth(row, { state: "oauth", authenticated: true, provider_profile: state.authorization.provider_profile });
+            options.onAuthorized?.(state.authorization);
+            activeMcpSheet?.onAuthorized?.(item.id, state.authorization);
             host.ui.notice("OAuth 认证已完成；可以测试连接");
           }
-        } catch { clearInterval(timer);oauthTimers.delete(item.id); } finally { reading = false; }
-      }, 2000);oauthTimers.set(item.id, timer);
-    } catch (error) { popup.close();host.ui.notice(error.message); } finally { oauthStarting.delete(item.id); }
+        } catch {
+          entry.stop();
+        } finally {
+          reading = false;
+        }
+      };
+      const onResume = () => { if (!document.hidden) void pollOnce(); };
+      const timer = setInterval(() => { if (!document.hidden) void pollOnce(); }, 2000);
+      const stop = () => {
+        clearInterval(timer);
+        document.removeEventListener("visibilitychange", onResume);
+        window.removeEventListener("yanlan:native-resumed", onResume);
+        oauthTimers.delete(item.id);
+      };
+      document.addEventListener("visibilitychange", onResume);
+      window.addEventListener("yanlan:native-resumed", onResume);
+      oauthTimers.set(item.id, { timer, stop });
+    } catch (error) {
+      popup?.close();
+      host.ui.notice(error.message);
+    } finally {
+      oauthStarting.delete(item.id);
+    }
   }
-  const oauthDiscoveryCache = new Map();
   function paintMcpAuth(row, state) {
-    const button = row.querySelector("[data-mcp-oauth]"), toggle = row.querySelector("[data-mcp-toggle]"), note = row.querySelector("[data-oauth-discovery]"), retry = row.querySelector("[data-mcp-check]");
+    const button = row.querySelector("[data-mcp-oauth]"), toggle = row.querySelector("[data-mcp-toggle]"), note = row.querySelector("[data-oauth-discovery]"), retry = row.querySelector("[data-mcp-check]"), subrow = row.querySelector(".mcp-connection-subrow");
+    row._lastDiscovery = state;
     if (!button) return;
-    const ready = state.state === "none" || state.state === "manual" || state.authenticated;
-    toggle.hidden = !(ready || (state.state === "unknown" && state.keep_switch !== false));button.hidden = state.state !== "oauth" || !!state.authenticated;
-    button.disabled = state.can_authorize === false;button.textContent = "OAuth 认证";
-    note.textContent = ready || (state.state === "oauth" && state.can_authorize !== false) ? "" : state.message || "认证状态未确认";
-    retry.hidden = ready || (state.state === "oauth" && state.can_authorize !== false);
+    const ready = state.state === "none" || state.state === "manual" || !!state.authenticated;
+    const needsConfig = state.state === "oauth" && !state.authenticated && !!state.needs_client_config;
+    const blocked = state.state === "oauth" && !state.authenticated && !needsConfig && state.can_authorize === false;
+    toggle.hidden = !(ready || (state.state === "unknown" && state.keep_switch !== false));
+    button.hidden = state.state !== "oauth" || !!state.authenticated;
+    button.disabled = blocked;
+    button.textContent = needsConfig ? "配置 OAuth" : "OAuth 认证";
+    let noteText = "";
+    if (blocked) noteText = state.message || "需管理员一次性配置檐岚回调地址";
+    else if (needsConfig) noteText = state.message || "需要先配置 OAuth Client ID";
+    else if (!ready && state.state !== "oauth") noteText = state.message || "认证状态未确认";
+    note.textContent = noteText;
+    retry.hidden = ready || (state.state === "oauth" && state.can_authorize !== false && !needsConfig);
+    if (subrow) subrow.hidden = !noteText && retry.hidden;
   }
   async function checkOAuth(row, item, host, force = false) {
-    const button = row.querySelector("[data-mcp-oauth]"), note = row.querySelector("[data-oauth-discovery]");
+    const button = row.querySelector("[data-mcp-oauth]"), note = row.querySelector("[data-oauth-discovery]"), subrow = row.querySelector(".mcp-connection-subrow");
     if (!button || row.dataset.oauthChecking === "true") return;
     row.dataset.oauthChecking = "true";
     const key = item.id + "|" + item.url;
     try {
-      if (item._raw.auth_type === "oauth") {
+      if (item._raw?.auth_type === "oauth") {
         const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/status");
         if (!row.isConnected) return;
-        item._raw.needs_authorization = !result.authorization?.connected;
-        paintMcpAuth(row, { state: "oauth", authenticated: !!result.authorization?.connected, can_authorize: result.authorization?.can_authorize, message: "需管理员一次性配置檐岚回调地址" });
+        const auth = result.authorization || {};
+        item._raw.needs_authorization = !auth.connected;
+        paintMcpAuth(row, {
+          state: "oauth",
+          authenticated: !!auth.connected,
+          can_authorize: auth.can_authorize,
+          needs_client_config: !!auth.needs_client_config,
+          message: auth.needs_client_config ? "需要先配置 OAuth Client ID" : "需管理员一次性配置檐岚回调地址",
+        });
         return;
       }
       note.textContent = "检查认证…";
+      if (subrow) subrow.hidden = false;
       let cached = oauthDiscoveryCache.get(key);
       if (force || !cached || Date.now() - cached.at > 60000) {
         const result = await host.api("/mcp-servers/" + enc(item.id) + "/oauth/discover", { method: "POST", body: {}, signal: AbortSignal.timeout(45000) });
@@ -285,16 +390,23 @@
       }
       if (row.isConnected) paintMcpAuth(row, cached.data);
     } catch {
-      if (row.isConnected) paintMcpAuth(row, { state: "unknown", keep_switch: item._raw.auth_type !== "oauth", message: "认证状态未确认，连接设置未改变" });
+      if (row.isConnected) paintMcpAuth(row, { state: "unknown", keep_switch: item._raw?.auth_type !== "oauth", message: "认证状态未确认，连接设置未改变" });
     } finally { row.dataset.oauthChecking = "false"; }
   }
   function servers(root, items, host) {
     const pending = [];
     for (const row of root.querySelectorAll("[data-mcp-row]")) {
       const item = items.find(s => s.id === row.dataset.mcpRow);
+      if (!item) continue;
       const { toggle } = context(row, host);
       toggle(item, "/mcp-servers/" + enc(item.id));
-      row.querySelector("[data-mcp-oauth]")?.addEventListener("click", () => void authorize(item, host));
+      row.querySelector("[data-mcp-oauth]")?.addEventListener("click", () => {
+        if (row._lastDiscovery?.needs_client_config) {
+          void openServerSheet({ mode: "edit", item, host, expandOAuth: true });
+          return;
+        }
+        void authorize(item, host);
+      });
       row.querySelector("[data-mcp-check]")?.addEventListener("click", () => void checkOAuth(row, item, host, true));
       row.addEventListener("mcp-enabled", () => void checkOAuth(row, item, host, true));
       pending.push(() => row.isConnected && checkOAuth(row, item, host));
@@ -307,63 +419,630 @@
       if (document.hidden) return;
       for (const row of root.querySelectorAll("[data-mcp-row]")) {
         const item = items.find(s => s.id === row.dataset.mcpRow);
-        if (item?._raw.auth_type === "oauth") void checkOAuth(row, item, host);
+        if (item?._raw?.auth_type === "oauth") void checkOAuth(row, item, host);
       }
     }, 30000);
   }
-  async function server(root, item, host) {
-    const { api } = host, path = "/mcp-servers/" + enc(item.id);
-    root.innerHTML = `<form class="form" data-edit-mcp data-header-editor>${field("名称", "name", item.name)}${field("服务器 URL", "url", item.url, "url")}<fieldset disabled data-header-fields><div data-rows></div><button class="quiet" type="button" data-add>＋ 添加请求头</button></fieldset><p class="inline-status" data-header-status role="status"></p><button class="quiet" type="button" data-retry-headers hidden>重试读取请求头</button><button class="primary" type="submit">保存连接</button></form><button type="button" class="mcp-test-button" data-test aria-label="测试连接">测试连接</button><p class="inline-status mcp-test-error" role="status" data-test-error></p>${status}`;
-    const { bind } = context(root, host), rows = root.querySelector("[data-rows]"), fields = root.querySelector("[data-header-fields]"), note = root.querySelector("[data-header-status]"), retry = root.querySelector("[data-retry-headers]");
-    let loaded = false;
-    const add = (h = {}) => {
-      const row = document.createElement("div");row.className = "header-pair";row.dataset.configured = String(!!h.configured);row.dataset.originalName = h.name || "";
-      row.innerHTML = field("Header Name", "header-name", h.name) + `<label>Header Value<input name="header-value" type="password" autocomplete="new-password" placeholder="${h.configured ? "已保存；留空保留原值" : "输入请求头值"}"></label><button type="button" class="quiet" data-remove>移除</button>`;
-      row.querySelector("[name=header-name]").required = false;
-      row.querySelector("[data-remove]").onclick = () => row.remove();rows.append(row);
-    };
-    async function loadHeaders() {
-      fields.disabled = true;retry.hidden = true;
-      try {
-        const data = await api(path + "/headers");if (!root.isConnected) return;
-        rows.replaceChildren();(data.headers?.length ? data.headers : [{}]).forEach(add);loaded = true;fields.disabled = false;note.textContent = "";
-      } catch (error) { loaded = false;note.textContent = "请求头未读取：" + error.message;retry.hidden = false; }
+  async function openServerSheet({ mode = "edit", item = null, host, expandOAuth = false, targetEl = null } = {}) {
+    const { api, ui } = host;
+    let current = mode === "edit" && item ? item : null;
+    const isCreate = () => !current;
+    const titleText = current ? "编辑 MCP 连接" : "添加 MCP 连接";
+    const markup = `
+      <form class="form mcp-sheet-shell" data-edit-mcp data-header-editor novalidate>
+        <div class="mcp-sheet-scroll">
+          <div class="mcp-load-banner" data-load-banner hidden>
+            <p class="inline-status" data-header-status role="status"></p>
+            <button class="quiet" type="button" data-retry-headers hidden>重试读取配置</button>
+          </div>
+          <label class="mcp-field"><span>名称</span><input name="name" type="text" required placeholder="例如 github 或 gmail kebao" autocomplete="off"></label>
+          <label class="mcp-field"><span>服务器 URL</span><input name="url" type="url" required placeholder="https://example.com/mcp" autocomplete="off"></label>
+          <fieldset class="mcp-header-fieldset" data-header-fields disabled>
+            <div data-rows></div>
+          </fieldset>
+          <details class="mcp-oauth-details" data-oauth-details>
+            <summary class="mcp-oauth-summary">
+              <span>OAuth（可选）</span>
+              <span class="mcp-oauth-badge" data-oauth-badge>未配置</span>
+            </summary>
+            <div class="mcp-oauth-body">
+              <p class="fineprint mcp-oauth-hint" data-oauth-profile-hint></p>
+              <label class="mcp-field"><span>Client ID</span><input name="oauth-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="填入预注册 Client ID（可选）"></label>
+              <label class="mcp-field"><span>Client Secret</span>
+                <div class="mcp-input-row">
+                  <input name="oauth-client-secret" type="password" autocomplete="new-password" placeholder="Public 客户端可留空；Confidential 填写">
+                  <button type="button" class="mcp-icon-btn" data-toggle-oauth-secret aria-label="显示 Client Secret" aria-pressed="false">${SECRET_EYE_SVG}</button>
+                </div>
+              </label>
+              <div class="mcp-secret-clear-row" data-clear-secret-wrap hidden>
+                <button type="button" class="quiet danger" data-clear-oauth-secret>清除已存 Secret</button>
+              </div>
+              <label class="mcp-field"><span>Scopes（空格或逗号分隔）</span><input name="oauth-scopes" type="text" autocomplete="off" placeholder="https://www.googleapis.com/auth/gmail.readonly"></label>
+              <div class="mcp-gmail-chips" data-gmail-scope-chips hidden>
+                <span class="fineprint">Google Gmail 常用权限（默认最小权限只读）</span>
+                <div class="mcp-chip-list">
+                  ${GMAIL_SCOPES.map(s => `<button type="button" class="mcp-chip" data-scope-chip="${esc(s.scope)}" data-risk="${s.risk ? "1" : "0"}">${esc(s.label)}</button>`).join("")}
+                </div>
+                <p class="fineprint mcp-scope-warn" data-gmail-scope-warn hidden>已勾选修改或发送权限，建议仅在明确需要时开启。</p>
+              </div>
+              <div class="mcp-redirect-box">
+                <span class="fineprint">回调地址（Redirect URI · 只读）</span>
+                <div class="mcp-input-row">
+                  <input type="text" readonly data-oauth-redirect-uri value="">
+                  <button type="button" class="quiet mcp-copy-btn" data-copy-redirect>复制</button>
+                </div>
+                <p class="fineprint" data-oauth-callback-warn hidden>服务端未配置 MCP_OAUTH_REDIRECT_URI，暂无法完成 OAuth 授权</p>
+              </div>
+              <div class="mcp-oauth-actions">
+                <button type="button" class="quiet" data-sheet-oauth-start hidden>OAuth 认证</button>
+                <button type="button" class="quiet danger" data-sheet-oauth-revoke hidden>清除本地授权</button>
+              </div>
+              <p class="fineprint" data-sheet-oauth-status role="status"></p>
+              <p class="fineprint" data-sheet-oauth-remote hidden></p>
+            </div>
+          </details>
+          <div class="mcp-danger-zone" data-delete-wrap hidden>
+            <button type="button" class="quiet danger mcp-delete-btn" data-delete-mcp>删除连接</button>
+          </div>
+        </div>
+        <p class="inline-status mcp-sheet-status" role="status" data-test-error data-resource-status></p>
+        <div class="mcp-sheet-footer">
+          <button type="submit" class="mcp-btn-save" data-save-mcp>保存连接</button>
+          <button type="button" class="mcp-btn-test" data-test aria-label="测试连接">测试连接</button>
+        </div>
+      </form>`;
+    let root;
+    if (targetEl) {
+      targetEl.innerHTML = markup;
+      root = targetEl;
+    } else {
+      ui.showSheet(titleText, markup, "mcp-editor");
+      root = document.getElementById("sheet-body");
     }
-    retry.onclick = () => void loadHeaders();root.querySelector("[data-add]").onclick = () => add();
-    bind(root.querySelector("form"), "submit", async (_, fd) => {
-      if (!loaded) throw new Error("请求头尚未读取，请重试，避免覆盖已有配置");
-      const headers = [...rows.children].map(row => {
-        const name = row.querySelector("[name=header-name]").value.trim(), value = row.querySelector("[name=header-value]").value;
-        if (!name && !value && row.dataset.configured !== "true") return null;
-        if (!value && name.toLowerCase() !== row.dataset.originalName.toLowerCase() && row.dataset.configured === "true") throw new Error("修改请求头名称后，需要重新填写它的值");
-        return { name, ...(value || row.dataset.configured !== "true" ? { value } : {}) };
-      }).filter(Boolean);
-      oauthDiscoveryCache.delete(item.id + "|" + item.url);
-      try { await api(path + "/headers", { method: "PUT", body: { headers } }); }
-      finally { rows.querySelectorAll("[name=header-value]").forEach(input => input.value = ""); }
+    const form = root.querySelector("form[data-edit-mcp]");
+    const nameInput = form.querySelector("[name=name]");
+    const urlInput = form.querySelector("[name=url]");
+    const rows = form.querySelector("[data-rows]");
+    const fields = form.querySelector("[data-header-fields]");
+    const loadBanner = form.querySelector("[data-load-banner]");
+    const headerNote = form.querySelector("[data-header-status]");
+    const retry = form.querySelector("[data-retry-headers]");
+    const oauthDetails = form.querySelector("[data-oauth-details]");
+    const oauthBadge = form.querySelector("[data-oauth-badge]");
+    const oauthHint = form.querySelector("[data-oauth-profile-hint]");
+    const clientIdInput = form.querySelector("[name=oauth-client-id]");
+    const clientSecretInput = form.querySelector("[name=oauth-client-secret]");
+    const toggleOauthSecretBtn = form.querySelector("[data-toggle-oauth-secret]");
+    const clearSecretWrap = form.querySelector("[data-clear-secret-wrap]");
+    const clearSecretBtn = form.querySelector("[data-clear-oauth-secret]");
+    const scopesInput = form.querySelector("[name=oauth-scopes]");
+    const gmailChipsBox = form.querySelector("[data-gmail-scope-chips]");
+    const gmailWarn = form.querySelector("[data-gmail-scope-warn]");
+    const redirectInput = form.querySelector("[data-oauth-redirect-uri]");
+    const copyRedirectBtn = form.querySelector("[data-copy-redirect]");
+    const callbackWarn = form.querySelector("[data-oauth-callback-warn]");
+    const sheetOauthStart = form.querySelector("[data-sheet-oauth-start]");
+    const sheetOauthRevoke = form.querySelector("[data-sheet-oauth-revoke]");
+    const sheetOauthStatus = form.querySelector("[data-sheet-oauth-status]");
+    const sheetOauthRemote = form.querySelector("[data-sheet-oauth-remote]");
+    const deleteWrap = form.querySelector("[data-delete-wrap]");
+    const deleteBtn = form.querySelector("[data-delete-mcp]");
+    const statusLine = form.querySelector("[data-resource-status]");
+    const saveBtn = form.querySelector("[data-save-mcp]");
+    const testBtn = form.querySelector("[data-test]");
+
+    let loaded = isCreate();
+    let busy = false;
+    let testing = false;
+    let dirty = false;
+    let clearClientSecret = false;
+    let oauthConfigState = { configured: false, has_client_secret: false, mode: "none", callback_configured: true, redirect_uri: "" };
+    let oauthConnected = !!(current?._raw?.auth_type === "oauth" && !current?._raw?.needs_authorization);
+    let testResetTimer = null;
+
+    function toggleEyeButton(btn, input) {
+      const reveal = input.type === "password";
+      input.type = reveal ? "text" : "password";
+      btn.setAttribute("aria-pressed", reveal ? "true" : "false");
+      btn.setAttribute("aria-label", reveal ? "隐藏内容" : "显示内容");
+      btn.innerHTML = reveal ? SECRET_EYE_OFF_SVG : SECRET_EYE_SVG;
+    }
+    function wipeSecretInputs() {
+      if (!form.isConnected) return;
+      form.querySelectorAll("[name=header-value], [name=oauth-client-secret]").forEach((input) => {
+        input.value = "";
+        input.type = "password";
+      });
+      form.querySelectorAll("[data-toggle-secret], [data-toggle-oauth-secret]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", "false");
+        btn.innerHTML = SECRET_EYE_SVG;
+      });
+    }
+    const sessionToken = {
+      get itemId() { return current?.id || null; },
+      clearSecrets() {
+        wipeSecretInputs();
+        clearTimeout(testResetTimer);
+      },
+      onAuthorized(id, auth) {
+        if (current?.id !== id || !form.isConnected) return;
+        oauthConnected = true;
+        if (current._raw) {
+          current._raw.auth_type = "oauth";
+          current._raw.needs_authorization = false;
+        }
+        syncOAuthUi();
+        if (auth) setStatus("OAuth 认证已完成；可点击「测试连接」验证");
+      },
+    };
+    activeMcpSheet = sessionToken;
+
+    function setStatus(msg) {
+      if (form.isConnected && statusLine) statusLine.textContent = msg || "";
+    }
+    function syncHeaderControls() {
+      const pairs = [...rows.children];
+      pairs.forEach((pair, idx) => {
+        const addBtn = pair.querySelector("[data-add]");
+        const remBtn = pair.querySelector("[data-remove]");
+        if (addBtn) addBtn.hidden = idx !== 0;
+        const hasContent = pair.dataset.configured === "true" || pair.querySelector("[name=header-name]")?.value.trim() || pair.querySelector("[name=header-value]")?.value;
+        if (remBtn) remBtn.hidden = pairs.length <= 1 && !hasContent;
+      });
+    }
+    function addHeaderRow(h = {}) {
+      const row = document.createElement("div");
+      row.className = "header-pair mcp-header-row";
+      row.dataset.configured = String(!!h.configured);
+      row.dataset.originalName = h.name || "";
+      row.innerHTML = `
+        <label class="mcp-field"><span>Header Name</span>
+          <div class="mcp-input-row">
+            <input name="header-name" type="text" value="${esc(h.name || "")}" placeholder="Authorization" autocomplete="off">
+            <button type="button" class="mcp-icon-btn" data-add aria-label="添加请求头" title="添加请求头">＋</button>
+            <button type="button" class="mcp-icon-btn danger" data-remove aria-label="移除请求头" title="移除请求头" hidden>×</button>
+          </div>
+        </label>
+        <label class="mcp-field"><span>Header Value</span>
+          <div class="mcp-input-row">
+            <input name="header-value" type="password" autocomplete="new-password" placeholder="${h.configured ? "已保存（********）；留空保留原值" : "输入请求头值"}">
+            <button type="button" class="mcp-icon-btn" data-toggle-secret aria-label="显示请求头值" aria-pressed="false">${SECRET_EYE_SVG}</button>
+          </div>
+        </label>`;
+      const nameEl = row.querySelector("[name=header-name]");
+      const valueEl = row.querySelector("[name=header-value]");
+      const toggleBtn = row.querySelector("[data-toggle-secret]");
+      row.querySelector("[data-add]").onclick = () => { addHeaderRow(); dirty = true; saveDraft(); };
+      row.querySelector("[data-remove]").onclick = () => {
+        if (rows.children.length <= 1) {
+          row.dataset.configured = "false";
+          row.dataset.originalName = "";
+          nameEl.value = "";
+          valueEl.value = "";
+          valueEl.placeholder = "输入请求头值";
+        } else {
+          row.remove();
+        }
+        dirty = true;
+        saveDraft();
+        syncHeaderControls();
+      };
+      toggleBtn.onclick = () => toggleEyeButton(toggleBtn, valueEl);
+      rows.append(row);
+      syncHeaderControls();
+    }
+    function parseScopes(raw) {
+      return [...new Set(String(raw || "").split(/[\s,]+/u).map(s => s.trim()).filter(Boolean))];
+    }
+    function syncGmailChips() {
+      const gmail = isGmailMcpUrl(urlInput.value);
+      gmailChipsBox.hidden = !gmail;
+      if (gmail && !scopesInput.value.trim() && !isGoogleWorkspaceUrl(current?.url) && !oauthConfigState.configured) {
+        scopesInput.value = "https://www.googleapis.com/auth/gmail.readonly";
+      }
+      const active = new Set(parseScopes(scopesInput.value));
+      let hasRisk = false;
+      gmailChipsBox.querySelectorAll("[data-scope-chip]").forEach((btn) => {
+        const on = active.has(btn.dataset.scopeChip);
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        if (on && btn.dataset.risk === "1") hasRisk = true;
+      });
+      gmailWarn.hidden = !hasRisk;
+    }
+    function syncOAuthUi() {
+      const url = urlInput.value.trim();
+      const google = isGoogleWorkspaceUrl(url);
+      const clientId = clientIdInput.value.trim();
+      const hasSecretInput = clientSecretInput.value !== "";
+      const effectiveHasSecret = !clearClientSecret && (hasSecretInput || oauthConfigState.has_client_secret);
+      let badge = "未配置";
+      if (oauthConnected) badge = "已授权";
+      else if (clientId) badge = effectiveHasSecret ? "Confidential" : "Public";
+      else if (current?._raw?.auth_type === "oauth") badge = "待授权";
+      oauthBadge.textContent = badge;
+      oauthHint.textContent = google
+        ? "检测到 Google Workspace MCP 端点：请先在 Google Cloud Console 创建 OAuth 客户端并将下方回调地址加入 Authorized redirect URIs，默认仅勾选只读范围 gmail.readonly。"
+        : "如果目标 MCP 服务需要预注册 OAuth（无动态注册 DCR），可在此填写 Client ID；通用匿名或仅 Header 连接可保持收起。";
+      clearSecretWrap.hidden = !(oauthConfigState.has_client_secret && !clearClientSecret);
+      if (clearClientSecret) {
+        clientSecretInput.placeholder = "保存后将清除已存 Client Secret";
+      } else if (oauthConfigState.has_client_secret) {
+        clientSecretInput.placeholder = "已保存（********）；留空保留原值";
+      } else {
+        clientSecretInput.placeholder = "Public 客户端可留空；Confidential 填写";
+      }
+      syncGmailChips();
+      const showOAuthBtn = !isCreate() && (!!oauthConfigState.configured || !!clientId || current?._raw?.auth_type === "oauth");
+      sheetOauthStart.hidden = !showOAuthBtn;
+      sheetOauthStart.textContent = oauthConnected ? "重新认证" : "OAuth 认证";
+      sheetOauthStart.disabled = oauthConfigState.callback_configured === false;
+      sheetOauthRevoke.hidden = isCreate() || (!oauthConnected && current?._raw?.auth_type !== "oauth");
+      if (!isCreate() && oauthConnected) {
+        sheetOauthStatus.textContent = "已授权（Refresh / Access 凭据已安全存于服务端）";
+      } else if (!isCreate() && current?._raw?.auth_type === "oauth") {
+        sheetOauthStatus.textContent = clientId || oauthConfigState.configured
+          ? "已保存 OAuth 客户端配置，尚未完成用户授权"
+          : "需要完成 OAuth 授权";
+      } else {
+        sheetOauthStatus.textContent = "";
+      }
+      callbackWarn.hidden = oauthConfigState.callback_configured !== false;
+    }
+    function saveDraft() {
+      const headerNames = [...rows.children].map(r => r.querySelector("[name=header-name]")?.value.trim() || "").filter(Boolean);
+      mcpNonSecretDrafts.set(current?.id || "__create__", {
+        name: nameInput.value,
+        url: urlInput.value,
+        headerNames,
+        clientId: clientIdInput.value,
+        scopes: scopesInput.value,
+      });
+    }
+    function applyCreateDefaults() {
+      const draft = mcpNonSecretDrafts.get("__create__");
+      nameInput.value = draft?.name || "";
+      urlInput.value = draft?.url || "";
+      clientIdInput.value = draft?.clientId || "";
+      scopesInput.value = draft?.scopes || "";
+      rows.replaceChildren();
+      const names = draft?.headerNames?.length ? draft.headerNames : [""];
+      names.forEach(n => addHeaderRow({ name: n, configured: false }));
+      fields.disabled = false;
+      loadBanner.hidden = true;
+      retry.hidden = true;
+      deleteWrap.hidden = true;
+      if (expandOAuth || isGoogleWorkspaceUrl(urlInput.value) || draft?.clientId) oauthDetails.open = true;
+      syncOAuthUi();
+    }
+    async function loadExistingConfig() {
+      const path = "/mcp-servers/" + enc(current.id);
+      fields.disabled = true;
+      saveBtn.disabled = true;
+      loadBanner.hidden = false;
+      headerNote.textContent = "正在读取配置…";
+      retry.hidden = true;
       try {
-        await api(path, { method: "PATCH", body: { name: String(fd.get("name")).trim(), url: String(fd.get("url")).trim() } });
-      } catch { await loadHeaders();throw new Error("请求头已保存；名称或 URL 未保存，请检查后重试"); }
-      item.name = String(fd.get("name")).trim();item.url = String(fd.get("url")).trim();await loadHeaders();return "连接已保存";
-    });
-    const test = root.querySelector("[data-test]"), errorLine = root.querySelector("[data-test-error]");let testing = false, timer;
-    test.onclick = async () => {
-      if (testing) return;testing = true;const controls = [...root.querySelectorAll("input,button")].filter(n=>!n.disabled);controls.forEach(n=>n.disabled=true);test.disabled = true;clearTimeout(timer);test.textContent = "测试中…";errorLine.textContent = "";
-      try {
-        const result = await api(path + "/test", { method: "POST" });
-        if (result.test?.status !== "connected") throw new Error(result.test?.detail || "MCP initialize 未完成");
-        try { const refreshed = await api(path + "/tools/refresh", { method: "POST" });if (refreshed.refresh?.status === "error") throw new Error("tool discovery failed"); }
-        catch { errorLine.textContent = "连接成功，但工具目录尚未刷新；请稍后重试测试连接"; }
-        test.textContent = "✓";test.setAttribute("aria-label", "测试连接成功");
+        const [hdrRes, oauthRes] = await Promise.all([
+          api(path + "/headers"),
+          api(path + "/oauth/config").catch(() => null),
+        ]);
+        if (!form.isConnected) return;
+        rows.replaceChildren();
+        (hdrRes.headers?.length ? hdrRes.headers : [{}]).forEach(addHeaderRow);
+        const cfg = oauthRes?.oauth_config || current._raw?.oauth_config || {};
+        oauthConfigState = {
+          configured: !!cfg.configured,
+          has_client_secret: !!cfg.has_client_secret,
+          mode: cfg.mode || "none",
+          callback_configured: cfg.callback_configured !== false,
+          redirect_uri: cfg.redirect_uri || redirectInput.value || "",
+          client_id: cfg.client_id || "",
+          scopes: Array.isArray(cfg.scopes) ? cfg.scopes : [],
+        };
+        if (oauthConfigState.redirect_uri) redirectInput.value = oauthConfigState.redirect_uri;
+        clientIdInput.value = oauthConfigState.client_id || "";
+        scopesInput.value = oauthConfigState.scopes.join(" ");
+        clearClientSecret = false;
+        wipeSecretInputs();
+        loaded = true;
+        dirty = false;
+        fields.disabled = false;
+        saveBtn.disabled = false;
+        loadBanner.hidden = true;
+        headerNote.textContent = "";
+        deleteWrap.hidden = false;
+        if (expandOAuth || oauthConfigState.configured || current._raw?.auth_type === "oauth" || isGoogleWorkspaceUrl(current.url)) {
+          oauthDetails.open = true;
+        }
+        syncOAuthUi();
       } catch (error) {
-        test.textContent = "×";test.setAttribute("aria-label", "测试连接失败");
-        errorLine.textContent = String(error.message).replace(/(Bearer\s+)[^\s,;]+/gi, "$1[已隐藏]").replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)[^\s,;&]+/gi,"$1[已隐藏]").slice(0, 240);
-      } finally {
-        testing = false;controls.forEach(n=>{if(n.isConnected)n.disabled=false;});test.disabled = false;
-        timer = setTimeout(() => { if (root.isConnected) { test.textContent = "测试连接";test.setAttribute("aria-label", "测试连接");errorLine.textContent = ""; } }, 5000);
+        if (!form.isConnected) return;
+        loaded = false;
+        fields.disabled = true;
+        saveBtn.disabled = true;
+        loadBanner.hidden = false;
+        headerNote.textContent = "配置未读取：" + error.message;
+        retry.hidden = false;
+      }
+    }
+    async function loadOAuthMeta() {
+      try {
+        const meta = await api("/mcp-servers/oauth-meta");
+        if (!form.isConnected) return;
+        if (meta.redirect_uri) redirectInput.value = meta.redirect_uri;
+        oauthConfigState.callback_configured = meta.callback_configured !== false;
+        syncOAuthUi();
+      } catch {
+        // Older mocks without /oauth-meta remain functional.
+      }
+    }
+
+    retry.onclick = () => void loadExistingConfig();
+    toggleOauthSecretBtn.onclick = () => toggleEyeButton(toggleOauthSecretBtn, clientSecretInput);
+    clearSecretBtn.onclick = () => {
+      clearClientSecret = true;
+      clientSecretInput.value = "";
+      dirty = true;
+      syncOAuthUi();
+    };
+    gmailChipsBox.querySelectorAll("[data-scope-chip]").forEach((btn) => {
+      btn.onclick = () => {
+        const list = parseScopes(scopesInput.value);
+        const scopeVal = btn.dataset.scopeChip;
+        const next = list.includes(scopeVal) ? list.filter(s => s !== scopeVal) : [...list, scopeVal];
+        scopesInput.value = next.join(" ");
+        dirty = true;
+        saveDraft();
+        syncOAuthUi();
+      };
+    });
+    copyRedirectBtn.onclick = async () => {
+      const val = redirectInput.value.trim();
+      if (!val) return;
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(val);
+        else {
+          redirectInput.select();
+          document.execCommand?.("copy");
+        }
+        copyRedirectBtn.textContent = "已复制";
+        setTimeout(() => { if (copyRedirectBtn.isConnected) copyRedirectBtn.textContent = "复制"; }, 1800);
+      } catch {
+        setStatus("请长按或手动复制上方回调地址");
       }
     };
-    await loadHeaders();
+    sheetOauthStart.onclick = () => {
+      if (isCreate() || dirty) {
+        setStatus("请先点击「保存连接」，再发起 OAuth 认证");
+        saveBtn.focus();
+        return;
+      }
+      void authorize(current, host, {
+        forceConsent: oauthConnected,
+        onAuthorized: () => { oauthConnected = true; syncOAuthUi(); },
+      });
+    };
+    sheetOauthRevoke.onclick = async () => {
+      if (isCreate() || busy) return;
+      busy = true;
+      sheetOauthRevoke.disabled = true;
+      try {
+        const res = await api("/mcp-servers/" + enc(current.id) + "/oauth/revoke", { method: "POST", body: {} });
+        oauthConnected = false;
+        if (current._raw) current._raw.needs_authorization = !!oauthConfigState.configured;
+        oauthDiscoveryCache.delete(current.id + "|" + current.url);
+        const row = findMcpRow(current.id);
+        if (row) void checkOAuth(row, current, host, true);
+        if (res.authorization?.remote_revoke_url) {
+          sheetOauthRemote.hidden = false;
+          sheetOauthRemote.innerHTML = `已清除本地授权（保留 Client 配置）。若需彻底撤销云端权限，请打开 <a href="${esc(res.authorization.remote_revoke_url)}" target="_blank" rel="noopener noreferrer">Google 账号权限管理页</a>。`;
+        } else {
+          sheetOauthRemote.hidden = true;
+        }
+        syncOAuthUi();
+        setStatus("已清除本地授权，已保留 Client ID/Secret 配置");
+      } catch (error) {
+        setStatus(sanitizeMcpError(error.message));
+      } finally {
+        busy = false;
+        if (sheetOauthRevoke.isConnected) sheetOauthRevoke.disabled = false;
+      }
+    };
+    deleteBtn.onclick = async () => {
+      if (isCreate() || busy) return;
+      if (!confirm("确认删除该 MCP 连接？此操作会同时删除该连接的凭据与助手授权。")) return;
+      busy = true;
+      deleteBtn.disabled = true;
+      try {
+        const deletedId = current.id;
+        await api("/mcp-servers/" + enc(deletedId), { method: "DELETE" });
+        oauthDiscoveryCache.clear();
+        mcpNonSecretDrafts.delete(deletedId);
+        if (Array.isArray(host.servers)) {
+          const idx = host.servers.findIndex(s => s.id === deletedId);
+          if (idx >= 0) host.servers.splice(idx, 1);
+        }
+        wipeSecretInputs();
+        await ui.closeSheet?.();
+        host.onServersChanged?.();
+        ui.notice("连接已删除");
+      } catch (error) {
+        setStatus(sanitizeMcpError(error.message));
+      } finally {
+        busy = false;
+        if (deleteBtn.isConnected) deleteBtn.disabled = false;
+      }
+    };
+
+    form.addEventListener("input", () => {
+      dirty = true;
+      if (clientSecretInput.value !== "") clearClientSecret = false;
+      saveDraft();
+      syncHeaderControls();
+      syncOAuthUi();
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busy) return;
+      if (!isCreate() && !loaded) {
+        setStatus("配置尚未读取，请先重试读取，避免覆盖已有凭据");
+        return;
+      }
+      const nextName = nameInput.value.trim();
+      const nextUrl = urlInput.value.trim();
+      if (!nextName) { setStatus("请填写名称"); nameInput.focus(); return; }
+      try { const u = new URL(nextUrl); if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(); }
+      catch { setStatus("请填写有效的 http:// 或 https:// URL"); urlInput.focus(); return; }
+
+      const headers = [];
+      for (const row of [...rows.children]) {
+        const hName = row.querySelector("[name=header-name]").value.trim();
+        const hVal = row.querySelector("[name=header-value]").value;
+        if (!hName && !hVal && row.dataset.configured !== "true") continue;
+        if (!hName && hVal) { setStatus("请为请求头填写 Header Name"); return; }
+        if (!hVal && hName.toLowerCase() !== row.dataset.originalName.toLowerCase() && row.dataset.configured === "true") {
+          setStatus("修改请求头名称后，需要重新填写它的值");
+          return;
+        }
+        headers.push({ name: hName, ...(hVal || row.dataset.configured !== "true" ? { value: hVal } : {}) });
+      }
+
+      const clientId = clientIdInput.value.trim();
+      const clientSecret = clientSecretInput.value;
+      const scopes = parseScopes(scopesInput.value);
+      let oauthClientPayload;
+      if (clientId) {
+        oauthClientPayload = {
+          client_id: clientId,
+          ...(clientSecret ? { client_secret: clientSecret } : clearClientSecret ? { clear_client_secret: true } : {}),
+          ...(scopes.length ? { scopes } : {}),
+        };
+      } else if (oauthConfigState.configured) {
+        oauthClientPayload = { clear: true };
+      }
+
+      busy = true;
+      saveBtn.disabled = true;
+      testBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+      setStatus("正在加密保存到服务器…");
+      try {
+        const payload = { name: nextName, url: nextUrl, headers, ...(oauthClientPayload ? { oauth_client: oauthClientPayload } : {}) };
+        let res;
+        if (isCreate()) {
+          res = await api("/mcp-servers/config", { method: "POST", body: payload });
+          const created = res.mcp_server;
+          const wrapped = {
+            id: created.id,
+            name: created.name,
+            url: created.url,
+            enabled: created.enabled === 1 || created.enabled === true,
+            _raw: created,
+          };
+          current = wrapped;
+          mcpNonSecretDrafts.delete("__create__");
+          if (Array.isArray(host.servers)) host.servers.unshift(wrapped);
+          const heading = document.getElementById("sheet-title");
+          if (heading && !targetEl) heading.textContent = "编辑 MCP 连接";
+          deleteWrap.hidden = false;
+        } else {
+          res = await api("/mcp-servers/" + enc(current.id) + "/config", { method: "PUT", body: payload });
+          const updated = res.mcp_server;
+          current.name = updated.name;
+          current.url = updated.url;
+          current.enabled = updated.enabled === 1 || updated.enabled === true;
+          current._raw = updated;
+          oauthDiscoveryCache.delete(current.id + "|" + current.url);
+          mcpNonSecretDrafts.delete(current.id);
+        }
+        oauthConnected = !!(current._raw?.auth_type === "oauth" && !current._raw?.needs_authorization);
+        wipeSecretInputs();
+        dirty = false;
+        await loadExistingConfig();
+        host.onServersChanged?.();
+        setStatus("连接已安全保存");
+      } catch (error) {
+        setStatus(sanitizeMcpError(error.message));
+        ui.notice?.(error.message);
+      } finally {
+        busy = false;
+        if (saveBtn.isConnected) {
+          saveBtn.disabled = !isCreate() && !loaded;
+          saveBtn.textContent = "保存连接";
+        }
+        if (testBtn.isConnected) testBtn.disabled = false;
+      }
+    });
+
+    testBtn.onclick = async () => {
+      if (testing || busy) return;
+      if (isCreate() || dirty) {
+        setStatus("请先点击「保存连接」，再测试连接");
+        saveBtn.focus();
+        return;
+      }
+      testing = true;
+      clearTimeout(testResetTimer);
+      testBtn.disabled = true;
+      saveBtn.disabled = true;
+      testBtn.textContent = "测试中…";
+      setStatus("正在测试连接与发现工具…");
+      try {
+        const result = await api("/mcp-servers/" + enc(current.id) + "/test", {
+          method: "POST",
+          body: { allow_disabled_probe: true },
+        });
+        if (result.test?.status !== "connected") {
+          throw new Error(result.test?.detail || result.test?.status || "MCP initialize 未完成");
+        }
+        const toolCount = result.test?.tools?.tool_count ?? result.test?.tools?.toolCount;
+        const protoVal = result.test?.handshake?.protocol ?? result.test?.handshake?.protocolVersion;
+        const proto = protoVal ? `协议 ${protoVal} · ` : "";
+        let note = `连接成功 · ${proto}${typeof toolCount === "number" ? `发现 ${toolCount} 个工具` : "握手完成"}`;
+        if (!current.enabled) {
+          note += "（当前已停用；可随时开启）";
+        } else {
+          try {
+            const refreshed = await api("/mcp-servers/" + enc(current.id) + "/tools/refresh", { method: "POST" });
+            if (refreshed.refresh?.status === "error") note = "连接成功，但工具目录尚未刷新；请稍后重试测试连接";
+          } catch {
+            note = "连接成功，但工具目录尚未刷新；请稍后重试测试连接";
+          }
+        }
+        testBtn.textContent = "✓";
+        testBtn.setAttribute("aria-label", "测试连接成功");
+        setStatus(note);
+      } catch (error) {
+        testBtn.textContent = "×";
+        testBtn.setAttribute("aria-label", "测试连接失败");
+        setStatus(sanitizeMcpError(error.message));
+      } finally {
+        testing = false;
+        if (testBtn.isConnected) testBtn.disabled = false;
+        if (saveBtn.isConnected) saveBtn.disabled = !isCreate() && !loaded;
+        testResetTimer = setTimeout(() => {
+          if (testBtn.isConnected) {
+            testBtn.textContent = "测试连接";
+            testBtn.setAttribute("aria-label", "测试连接");
+          }
+        }, 5000);
+      }
+    };
+
+    if (isCreate()) {
+      applyCreateDefaults();
+      void loadOAuthMeta();
+    } else {
+      nameInput.value = current.name || "";
+      urlInput.value = current.url || "";
+      await Promise.all([loadExistingConfig(), loadOAuthMeta()]);
+    }
+  }
+  async function server(root, item, host) {
+    return openServerSheet({ mode: "edit", item, host, targetEl: root });
   }
   async function storage(root, host) {
     const bytes = n => Number(n) >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : Number(n) >= 1048576 ? (n / 1048576).toFixed(2) + " MiB" : (n / 1024).toFixed(1) + " KiB";
@@ -566,5 +1245,5 @@
     async function action(save){if(busy)return;busy=true;const controls=[...form.querySelectorAll('button,input')];controls.forEach(n=>n.disabled=true);note.textContent=save?'保存中…':'读取中…';try{data=save?await host.api(path,{method:'PUT',body:{version:data.config.version,mode:toggle.checked?'shadow':'off',formal_mode:mode.value,retrieval_version:data.retrieval_version}}):await host.api(path);if(root.isConnected){paint();if(save)note.textContent=data.state==='off'||data.state==='ready'&&data.embedding_state!=='model_unconfigured'?'已保存':note.textContent+' · 已保存';}}catch(e){note.textContent=e.message;}finally{busy=false;controls.forEach(n=>n.disabled=false);}}
     form.onsubmit=e=>{e.preventDefault();void action(true);};refresh.onclick=()=>void action(false);paint();
   }
-  window.YanlanDiaryResources = { provider, server, servers, authorize, storage, functionModels, memoryModels, memorySettings };
+  window.YanlanDiaryResources = { provider, server, servers, authorize, openServerSheet, clearPrivateState, storage, functionModels, memoryModels, memorySettings };
 })();

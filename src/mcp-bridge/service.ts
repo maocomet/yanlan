@@ -151,7 +151,13 @@ export class PrivateToolRuntimeService {
     };
     let result: BridgeToolCallResult;
     try {
-      const executed = await context.executor.execute(toolCall, { signal, agentId: context.agentId });
+      const executed = await context.executor.execute(toolCall, {
+        signal,
+        agentId: context.agentId,
+        generationId: context.generationId,
+        conversationId: context.conversationId,
+        interactive: context.interactive,
+      });
       result = executed.status === 'completed'
         ? { status: 'completed', result: redactDeep(executed.result) }
         : { status: 'failed', error: safeError(executed.error) };

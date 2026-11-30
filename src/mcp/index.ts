@@ -1,24 +1,30 @@
 /**
- * 6.4 / 6.5 MCP 领域层统一出口：streamable-http 协议客户端（initialize / tools/list / tools/call
- * + 会话 + cursor 分页）+ Server auth Secret persistence adapter + 工具发现与统一映射服务。
- * 依赖方向：本层可 import repository / secret（SecretStore 边界）；被 routes（管理 API）与 server
- * （composition root）消费；**不反向依赖 Runtime / Provider 协议 / External**。
+ * 6.4 / 6.5 / 2026-07-28 MCP 领域层统一出口。
  */
 export {
   MCP_PROTOCOL_VERSION,
+  MCP_STATELESS_PROTOCOL_VERSION,
+  YANLAN_MCP_CLIENT_INFO,
   MCP_INITIALIZE_TIMEOUT_MS,
   MCP_TOOL_TIMEOUT_MS,
   McpError,
   mcpInitialize,
+  mcpDiscover,
+  mcpProbe,
   mcpRequest,
+  buildStatelessMeta,
   McpClientService,
 } from './client.js';
 export type {
+  McpProtocolMode,
   McpInitializeResult,
+  McpDiscoverResult,
+  McpProbeResult,
   McpInitializeParams,
   McpToolDefinition,
   McpListToolsResult,
   McpCallResult,
+  McpCallToolOptions,
   McpRequestParams,
   McpRequestResult,
   McpServerEndpoint,
@@ -28,6 +34,7 @@ export {
   McpServerSecretService,
   MCP_AUTH_TYPES,
   MCP_TRANSPORTS,
+  isHttpUrl,
 } from './server-secret.js';
 export type {
   McpAuthType,
@@ -40,4 +47,33 @@ export { MCPToolDiscoveryService } from './discovery.js';
 export type { MCPToolDiscoveryDeps, McpDiscoveryLogger } from './discovery.js';
 export type { McpDiscoveryResult, McpHydrationResult } from './types.js';
 export { McpOAuthService } from './oauth.js';
-export type { OAuthStatus } from './oauth.js';
+export type { OAuthStatus, OAuthDiscoverySummary, OAuthRevokeResult } from './oauth.js';
+export {
+  McpOAuthClientConfigService,
+  detectOAuthProviderProfile,
+  isGmailMcpUrl,
+  normalizeOAuthScopes,
+  GOOGLE_WORKSPACE_MCP_HOSTS,
+  GOOGLE_GMAIL_DEFAULT_SCOPES,
+  GOOGLE_GMAIL_OPTIONAL_SCOPES,
+} from './oauth-config.js';
+export type {
+  OAuthClientMode,
+  OAuthProviderProfile,
+  McpOAuthClientRecord,
+  McpOAuthClientDto,
+  McpOAuthClientSaveInput,
+} from './oauth-config.js';
+export {
+  parseMcpElicitation,
+  McpElicitationApprovalService,
+  DEFAULT_MCP_ELICITATION_TTL_MS,
+} from './elicitation.js';
+export type {
+  McpElicitationOption,
+  ParsedMcpElicitation,
+  McpElicitationApprovalDto,
+  McpElicitationDecisionInput,
+  McpElicitationAudit,
+  McpElicitationApprovalServiceOptions,
+} from './elicitation.js';

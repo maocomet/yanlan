@@ -761,7 +761,12 @@ export class ExternalRuntimeAdapter {
           arguments: call.args,
           toolKind: declaration?.tool_kind,
           mcpServerId: declaration?.mcp_server_id,
-        }, { agentId: ctx.req.agentId });
+        }, {
+          agentId: ctx.req.agentId,
+          generationId: g,
+          conversationId: ctx.req.conversationId,
+          interactive: true,
+        });
       } catch {
         result = { status: 'failed', error: { code: 'tool_error', message: 'tool executor threw' } };
       }

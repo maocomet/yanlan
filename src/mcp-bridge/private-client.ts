@@ -25,10 +25,10 @@ export class PrivateToolRuntimeClient {
   }
 
   call(toolCallId: string, toolName: string, args: unknown, signal?: AbortSignal): Promise<BridgeToolCallResult> {
-    return this.post('/v1/tools/call', { tool_call_id: toolCallId, tool_name: toolName, arguments: args }, signal) as Promise<BridgeToolCallResult>;
+    return this.post('/v1/tools/call', { tool_call_id: toolCallId, tool_name: toolName, arguments: args }, signal, this.options.timeoutMs ?? 180_000) as Promise<BridgeToolCallResult>;
   }
 
-  private post(path: string, extra: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  private post(path: string, extra: Record<string, unknown>, signal?: AbortSignal, timeoutMs = this.options.timeoutMs ?? 30_000): Promise<unknown> {
     const body = Buffer.from(JSON.stringify({
       generation_id: this.options.generationId, agent_id: this.options.agentId, ...extra,
     }));
@@ -58,7 +58,7 @@ export class PrivateToolRuntimeClient {
           resolve(parsed);
         });
       });
-      req.setTimeout(this.options.timeoutMs ?? 30_000, () => req.destroy(new Error('tool runtime timeout')));
+      req.setTimeout(timeoutMs, () => req.destroy(new Error('tool runtime timeout')));
       req.on('error', (error) => reject(error instanceof PrivateToolRuntimeClientError ? error : new PrivateToolRuntimeClientError('backend_unavailable', 'tool runtime unavailable')));
       req.end(body);
     });

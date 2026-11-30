@@ -3,6 +3,8 @@ import type { AdapterEventSink, RuntimeToolDeclaration, ToolExecutor } from '../
 export interface BridgeGenerationContext {
   generationId: string;
   agentId: string;
+  conversationId?: string;
+  interactive?: boolean;
   tools: readonly RuntimeToolDeclaration[];
   executor: ToolExecutor;
   sink: AdapterEventSink;

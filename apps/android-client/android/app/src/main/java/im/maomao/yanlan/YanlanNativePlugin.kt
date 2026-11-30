@@ -436,6 +436,21 @@ class YanlanNativePlugin: Plugin() {
         }
         call.resolve()
     }
+    @PluginMethod fun openExternalUrl(call: PluginCall){
+        val raw=call.getString("url")?.trim()?:""
+        val uri=runCatching{android.net.Uri.parse(raw)}.getOrNull()
+        val scheme=uri?.scheme?.lowercase()
+        val host=uri?.host
+        if(uri==null || scheme!="https" || host.isNullOrBlank() || !uri.userInfo.isNullOrEmpty()){
+            call.reject("仅支持安全 HTTPS 外部授权链接","INVALID_EXTERNAL_URL")
+            return
+        }
+        val intent=Intent(Intent.ACTION_VIEW,uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity.runOnUiThread{
+            runCatching{activity.startActivity(intent);call.resolve()}
+                .onFailure{call.reject("无法打开外部浏览器完成授权","OPEN_EXTERNAL_FAILED")}
+        }
+    }
     override fun handleOnStart(){
         pendingLockTask?.cancel(false)
         pendingLockTask=null

@@ -351,6 +351,13 @@
       "when": 1795608000000,
       "tag": "0049_memory_edit_usability_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1795694400000,
+      "tag": "0050_mcp_oauth_client_v1",
+      "breakpoints": true
     }
   ]
 }

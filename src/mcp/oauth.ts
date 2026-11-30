@@ -1,5 +1,13 @@
 import { publicProviderFetch } from '../network/public-fetch.js';
 import { discoverOAuth, publicOAuthUrl, OAuthNotRequired } from './oauth-discovery.js';
+import {
+  detectOAuthProviderProfile,
+  GOOGLE_GMAIL_DEFAULT_SCOPES,
+  isGmailMcpUrl,
+  McpOAuthClientConfigService,
+  type OAuthClientMode,
+  type OAuthProviderProfile,
+} from './oauth-config.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { AppError } from '../errors/AppError.js';
 import type { MCPServerRepository, MCPServerRow } from '../repository/mcp-server.js';
@@ -10,8 +18,42 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 const REFRESH_EARLY_MS = 60_000;
 
-type TokenBundle = { access_token: string; refresh_token?: string; token_type: 'Bearer'; expires_at?: number; client_id: string; token_endpoint: string; issuer: string; resource: string; scope?: string };
-type PendingAuthorization = { serverId: string; userKey: string; redirectUri: string; verifier: string; clientId: string; tokenEndpoint: string; issuer: string; resource: string; enabledAtStart: number; createdAt: number };
+type TokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+
+type TokenBundle = {
+  access_token: string;
+  refresh_token?: string;
+  token_type: 'Bearer';
+  expires_at?: number;
+  client_id: string;
+  token_endpoint: string;
+  issuer: string;
+  resource: string;
+  scope?: string;
+  auth_mode?: OAuthClientMode;
+  provider_profile?: OAuthProviderProfile;
+  token_endpoint_auth_method?: TokenEndpointAuthMethod;
+  revocation_endpoint?: string;
+};
+
+type PendingAuthorization = {
+  serverId: string;
+  userKey: string;
+  redirectUri: string;
+  verifier: string;
+  clientId: string;
+  authMode: OAuthClientMode;
+  providerProfile: OAuthProviderProfile;
+  tokenEndpointAuthMethod: TokenEndpointAuthMethod;
+  tokenEndpoint: string;
+  revocationEndpoint?: string;
+  issuer: string;
+  resource: string;
+  scope?: string;
+  enabledAtStart: number;
+  createdAt: number;
+};
+
 export type OAuthMutationContext = { requestId?: string; ip?: string; expectedResource?: string; expectedEnabled?: number };
 export type OAuthCredentialPatch = { authTokenRef: string | null; authTokenCiphertext: Buffer | null; status: 'connected' | 'disconnected' | 'error' };
 export type McpOAuthPersister = {
@@ -20,7 +62,33 @@ export type McpOAuthPersister = {
   revoked: (serverId: string, context: OAuthMutationContext) => Promise<void>;
   invalidGrant: (serverId: string) => Promise<void>;
 };
-export type OAuthStatus = { needsAuthorization: boolean; connected: boolean; expiryAvailable: boolean; errorCategory?: 'authorization_failed' };
+export type OAuthStatus = {
+  needsAuthorization: boolean;
+  connected: boolean;
+  expiryAvailable: boolean;
+  hasRefreshToken?: boolean;
+  providerProfile?: OAuthProviderProfile;
+  mode?: OAuthClientMode;
+  errorCategory?: 'authorization_failed';
+};
+export type OAuthDiscoverySummary = {
+  state: 'oauth' | 'unknown' | 'manual' | 'none';
+  mode: 'dcr' | 'preregistered' | 'none' | 'manual' | 'unknown';
+  supports_dcr: boolean;
+  needs_client_config: boolean;
+  can_authorize: boolean;
+  callback_configured: boolean;
+  redirect_uri: string | null;
+  provider_profile: OAuthProviderProfile;
+  scopes_supported: string[];
+  recommended_scopes: string[];
+  message: string;
+};
+export type OAuthRevokeResult = {
+  local_revoked: true;
+  remote_revoked: boolean;
+  remote_revoke_url?: string;
+};
 type SafeHttpError = 'invalid_grant' | 'unauthorized_client' | 'temporarily_unavailable' | 'unknown';
 
 class OAuthHttpError extends Error {
@@ -51,8 +119,13 @@ async function readBoundedJson(response: Response): Promise<Record<string, unkno
     if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new OAuthHttpError('unknown'); }
     chunks.push(part.value);
   }
-  try { const value: unknown = JSON.parse(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8'));if (!value || typeof value !== 'object' || Array.isArray(value)) throw new OAuthHttpError('unknown');return value as Record<string, unknown>; }
-  catch { throw new OAuthHttpError('unknown'); }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new OAuthHttpError('unknown');
+    return value as Record<string, unknown>;
+  } catch {
+    throw new OAuthHttpError('unknown');
+  }
 }
 async function fetchJson(fetchImpl: typeof fetch, url: URL, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Record<string, unknown>> {
   const controller = new AbortController();
@@ -60,9 +133,9 @@ async function fetchJson(fetchImpl: typeof fetch, url: URL, init?: RequestInit, 
   try {
     const response = await fetchImpl(url, { ...init, redirect: 'manual', signal: controller.signal });
     if (response.status >= 300 && response.status < 400) throw new OAuthHttpError('unknown');
-    if (response.status === 404 || response.status === 410) { await response.body?.cancel();throw new OAuthHttpError('unknown', response.status); }
+    if (response.status === 404 || response.status === 410) { await response.body?.cancel(); throw new OAuthHttpError('unknown', response.status); }
     const body = await readBoundedJson(response);
-    if (!response.ok) throw new OAuthHttpError(safeOAuthError(body.error));
+    if (!response.ok) throw new OAuthHttpError(safeOAuthError(body.error), response.status);
     return body;
   } catch (error) {
     if (error instanceof OAuthHttpError) throw error;
@@ -70,6 +143,10 @@ async function fetchJson(fetchImpl: typeof fetch, url: URL, init?: RequestInit, 
   } finally { clearTimeout(timeout); }
 }
 function formBody(value: Record<string, string>): string { return new URLSearchParams(value).toString(); }
+function basicClientAuthHeader(clientId: string, clientSecret: string): string {
+  const credentials = `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`;
+  return `Basic ${Buffer.from(credentials, 'utf8').toString('base64')}`;
+}
 
 export class McpOAuthService {
   private readonly pending = new Map<string, PendingAuthorization>();
@@ -83,7 +160,17 @@ export class McpOAuthService {
     private readonly fetchImpl: typeof fetch = publicProviderFetch,
     private readonly now: () => number = Date.now,
     private readonly persister?: McpOAuthPersister,
+    private readonly oauthConfig?: McpOAuthClientConfigService,
   ) {}
+
+  getRedirectMeta(): { redirect_uri: string | null; callback_configured: boolean } {
+    if (!this.redirectUri) return { redirect_uri: null, callback_configured: false };
+    try {
+      return { redirect_uri: fixedRedirectUrl(this.redirectUri), callback_configured: true };
+    } catch {
+      return { redirect_uri: null, callback_configured: false };
+    }
+  }
 
   validateConfiguration(server: Pick<MCPServerRow, 'url' | 'enabled'>): void {
     if (!this.redirectUri) throw new AppError('provider_unconfigured', { message: 'MCP_OAUTH_REDIRECT_URI 未配置' });
@@ -93,40 +180,202 @@ export class McpOAuthService {
   }
 
   configurationReady(server: MCPServerRow): boolean {
-    try { this.validateConfiguration(server);return true; } catch { return false; }
+    try { this.validateConfiguration(server); return true; } catch { return false; }
   }
 
   /** Discovery never changes auth type, credentials or connection state. */
-  async discover(server: MCPServerRow): Promise<{ state: 'oauth' | 'unknown' | 'manual' | 'none'; can_authorize: boolean; callback_configured: boolean; message: string }> {
-    const callbackConfigured = !!this.redirectUri;
-    if (server.authType === 'bearer') return { state: 'manual', can_authorize: false, callback_configured: callbackConfigured, message: '保留现有 Token 认证' };
+  async discover(server: MCPServerRow): Promise<OAuthDiscoverySummary> {
+    const { redirect_uri: redirectUri, callback_configured: callbackConfigured } = this.getRedirectMeta();
+    const profile = detectOAuthProviderProfile(server.url);
+    if (server.authType === 'bearer') {
+      return {
+        state: 'manual',
+        mode: 'manual',
+        supports_dcr: false,
+        needs_client_config: false,
+        can_authorize: false,
+        callback_configured: callbackConfigured,
+        redirect_uri: redirectUri,
+        provider_profile: profile,
+        scopes_supported: [],
+        recommended_scopes: [],
+        message: '保留现有 Token 认证',
+      };
+    }
+    const pre = await this.oauthConfig?.get(server.id);
     try {
-      await discoverOAuth(server.url, this.allowedOrigins, this.fetchImpl, url => fetchJson(this.fetchImpl, url, undefined, 4000));
+      const discovered = await discoverOAuth(server.url, this.allowedOrigins, this.fetchImpl, url => fetchJson(this.fetchImpl, url, undefined, 4000));
       if (this.redirectUri) fixedRedirectUrl(this.redirectUri);
-      return { state: 'oauth', can_authorize: callbackConfigured, callback_configured: callbackConfigured, message: callbackConfigured ? '已发现 OAuth，点击认证' : '已发现 OAuth，管理员需一次性配置檐岚回调地址' };
+      const scopesSupported = discovered.scopesSupported ?? (discovered.scope ? discovered.scope.split(/\s+/).filter(Boolean) : []);
+      const recommendedScopes = isGmailMcpUrl(server.url) ? [...GOOGLE_GMAIL_DEFAULT_SCOPES] : scopesSupported;
+      const needsClientConfig = pre === undefined && !discovered.supportsDcr;
+      const canAuthorize = callbackConfigured && !needsClientConfig;
+      const mode: OAuthDiscoverySummary['mode'] = pre !== undefined ? 'preregistered' : discovered.supportsDcr ? 'dcr' : 'preregistered';
+      let message: string;
+      if (!callbackConfigured) message = '已发现 OAuth，管理员需一次性配置檐岚回调地址';
+      else if (needsClientConfig) message = '此服务需要预注册 OAuth 客户端，请在连接设置中填写 Client ID';
+      else message = '已发现 OAuth，点击认证';
+      return {
+        state: 'oauth',
+        mode,
+        supports_dcr: discovered.supportsDcr,
+        needs_client_config: needsClientConfig,
+        can_authorize: canAuthorize,
+        callback_configured: callbackConfigured,
+        redirect_uri: redirectUri,
+        provider_profile: discovered.providerProfile,
+        scopes_supported: scopesSupported,
+        recommended_scopes: recommendedScopes,
+        message,
+      };
     } catch (error) {
-      if (error instanceof OAuthNotRequired) return { state: 'none', can_authorize: false, callback_configured: callbackConfigured, message: '匿名 MCP 握手成功，无需 OAuth' };
-      return { state: 'unknown', can_authorize: false, callback_configured: callbackConfigured, message: '未能确认可用的一键认证；可重试检查，或使用服务要求的 Token/Header' };
+      if (error instanceof OAuthNotRequired) {
+        return {
+          state: 'none',
+          mode: 'none',
+          supports_dcr: false,
+          needs_client_config: false,
+          can_authorize: false,
+          callback_configured: callbackConfigured,
+          redirect_uri: redirectUri,
+          provider_profile: profile,
+          scopes_supported: [],
+          recommended_scopes: [],
+          message: '匿名 MCP 握手成功，无需 OAuth',
+        };
+      }
+      return {
+        state: 'unknown',
+        mode: pre !== undefined ? 'preregistered' : 'unknown',
+        supports_dcr: false,
+        needs_client_config: false,
+        can_authorize: false,
+        callback_configured: callbackConfigured,
+        redirect_uri: redirectUri,
+        provider_profile: profile,
+        scopes_supported: [],
+        recommended_scopes: isGmailMcpUrl(server.url) ? [...GOOGLE_GMAIL_DEFAULT_SCOPES] : [],
+        message: '未能确认可用的一键认证；可重试检查，或使用服务要求的 Token/Header',
+      };
     }
   }
 
-  async start(serverId: string, userKey: string): Promise<{ authorizationUrl: string; expiresAt: Date }> {
+  async start(serverId: string, userKey: string, opts?: { forceConsent?: boolean }): Promise<{ authorizationUrl: string; expiresAt: Date }> {
     const server = await this.oauthServer(serverId);
     this.validateConfiguration(server);
     const callback = fixedRedirectUrl(this.redirectUri!);
     for (const [state, pending] of this.pending) if (this.now() - pending.createdAt > STATE_TTL_MS) this.pending.delete(state);
     if (this.pending.size >= 100) throw new AppError('rate_limit', { message: 'too many pending OAuth requests' });
-    const { resource, issuer, authorizationEndpoint, tokenEndpoint, registrationEndpoint, scope } = await discoverOAuth(server.url, this.allowedOrigins, this.fetchImpl, url => fetchJson(this.fetchImpl, url, undefined, 4000));
-    const registered = await this.requestJson(registrationEndpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Yanlan Backend', redirect_uris: [callback], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
-    if (typeof registered.client_id !== 'string' || registered.client_id === '') throw new AppError('provider_unconfigured', { message: '动态客户端注册未返回 client_id' });
-    if (typeof registered.client_secret === 'string') throw new AppError('provider_unconfigured', { message: '服务端返回未预期 client_secret，需独立机密客户端设计' });
+    const discovered = await discoverOAuth(server.url, this.allowedOrigins, this.fetchImpl, url => fetchJson(this.fetchImpl, url, undefined, 4000));
+
+    const pre = await this.oauthConfig?.get(serverId);
+    let clientId: string;
+    let authMode: OAuthClientMode;
+    let tokenEndpointAuthMethod: TokenEndpointAuthMethod;
+    let scope: string | undefined;
+
+    if (pre !== undefined) {
+      clientId = pre.clientId;
+      authMode = pre.mode;
+      if (pre.mode === 'preregistered_confidential') {
+        if (discovered.tokenEndpointAuthMethodsSupported.includes('client_secret_post')) {
+          tokenEndpointAuthMethod = 'client_secret_post';
+        } else if (discovered.tokenEndpointAuthMethodsSupported.includes('client_secret_basic')) {
+          tokenEndpointAuthMethod = 'client_secret_basic';
+        } else {
+          tokenEndpointAuthMethod = 'client_secret_post';
+        }
+      } else {
+        tokenEndpointAuthMethod = 'none';
+      }
+      if (pre.scopes.length > 0) {
+        scope = pre.scopes.join(' ');
+      } else if (isGmailMcpUrl(server.url)) {
+        scope = GOOGLE_GMAIL_DEFAULT_SCOPES.join(' ');
+      } else {
+        scope = discovered.scope;
+      }
+    } else {
+      if (discovered.registrationEndpoint === undefined) {
+        throw new AppError('provider_unconfigured', {
+          message: '此认证服务需要预注册客户端，请在连接设置中填写 Client ID',
+          userMessage: '此服务未提供动态客户端注册，请在连接设置中填写 OAuth Client ID',
+        });
+      }
+      const registered = await this.requestJson(discovered.registrationEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Yanlan Backend',
+          redirect_uris: [callback],
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+        }),
+      });
+      if (typeof registered.client_id !== 'string' || registered.client_id === '') {
+        throw new AppError('provider_unconfigured', { message: '动态客户端注册未返回 client_id' });
+      }
+      if (typeof registered.client_secret === 'string') {
+        throw new AppError('provider_unconfigured', { message: '服务端返回未预期 client_secret，需独立机密客户端设计' });
+      }
+      clientId = registered.client_id;
+      authMode = 'dcr';
+      tokenEndpointAuthMethod = 'none';
+      scope = discovered.scope;
+    }
+
+    let hasExistingRefreshToken = false;
+    if (server.authTokenCiphertext !== null) {
+      try {
+        const existingBundle = await this.read(server);
+        hasExistingRefreshToken =
+          typeof existingBundle.refresh_token === 'string' &&
+          existingBundle.refresh_token !== '' &&
+          existingBundle.client_id === clientId &&
+          existingBundle.issuer === discovered.issuer.href;
+      } catch {
+        hasExistingRefreshToken = false;
+      }
+    }
+
     this.invalidateServer(serverId);
     const state = base64Url(randomBytes(32));
     const verifier = base64Url(randomBytes(32));
     const challenge = base64Url(createHash('sha256').update(verifier).digest());
-    this.pending.set(state, { serverId, userKey, redirectUri: callback, verifier, clientId: registered.client_id, tokenEndpoint: tokenEndpoint.href, issuer: issuer.href, resource: resource.href, enabledAtStart: server.enabled, createdAt: this.now() });
-    const authorizationUrl = new URL(authorizationEndpoint);
-    for (const [key, value] of Object.entries({ response_type: 'code', client_id: registered.client_id, redirect_uri: callback, state, code_challenge: challenge, code_challenge_method: 'S256', resource: resource.href })) authorizationUrl.searchParams.set(key, value);
+    this.pending.set(state, {
+      serverId,
+      userKey,
+      redirectUri: callback,
+      verifier,
+      clientId,
+      authMode,
+      providerProfile: discovered.providerProfile,
+      tokenEndpointAuthMethod,
+      tokenEndpoint: discovered.tokenEndpoint.href,
+      ...(discovered.revocationEndpoint ? { revocationEndpoint: discovered.revocationEndpoint.href } : {}),
+      issuer: discovered.issuer.href,
+      resource: discovered.resource.href,
+      ...(scope ? { scope } : {}),
+      enabledAtStart: server.enabled,
+      createdAt: this.now(),
+    });
+    const authorizationUrl = new URL(discovered.authorizationEndpoint);
+    authorizationUrl.searchParams.set('response_type', 'code');
+    authorizationUrl.searchParams.set('client_id', clientId);
+    authorizationUrl.searchParams.set('redirect_uri', callback);
+    authorizationUrl.searchParams.set('state', state);
+    authorizationUrl.searchParams.set('code_challenge', challenge);
+    authorizationUrl.searchParams.set('code_challenge_method', 'S256');
+    if (discovered.providerProfile !== 'google_workspace') {
+      authorizationUrl.searchParams.set('resource', discovered.resource.href);
+    } else {
+      authorizationUrl.searchParams.set('access_type', 'offline');
+      authorizationUrl.searchParams.set('include_granted_scopes', 'true');
+      if (!hasExistingRefreshToken || opts?.forceConsent === true) {
+        authorizationUrl.searchParams.set('prompt', 'consent');
+      }
+    }
     if (scope) authorizationUrl.searchParams.set('scope', scope);
     return { authorizationUrl: authorizationUrl.href, expiresAt: new Date(this.now() + STATE_TTL_MS) };
   }
@@ -143,16 +392,106 @@ export class McpOAuthService {
     if (current === undefined || current.authType !== 'oauth' || current.enabled !== pending.enabledAtStart || currentResource !== pending.resource) {
       throw new AppError('forbidden', { message: 'OAuth state 对应的 server 已删除、变更或停用' });
     }
-    const raw = await this.requestJson(new URL(pending.tokenEndpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'authorization_code', code: input.code, client_id: pending.clientId, redirect_uri: pending.redirectUri, code_verifier: pending.verifier, resource: pending.resource }) });
-    await this.persist(pending.serverId, this.tokenBundle(raw, pending), { ...context, expectedResource: pending.resource, expectedEnabled: pending.enabledAtStart });
+
+    let clientSecret: string | undefined;
+    if (pending.authMode !== 'dcr') {
+      const currentPre = await this.oauthConfig?.get(pending.serverId);
+      if (currentPre === undefined || currentPre.clientId !== pending.clientId || currentPre.mode !== pending.authMode) {
+        throw new AppError('forbidden', { message: 'OAuth 客户端配置已变更，请重新发起认证' });
+      }
+      if (pending.authMode === 'preregistered_confidential') {
+        clientSecret = await this.oauthConfig?.getDecryptedSecret(currentPre);
+        if (!clientSecret) {
+          throw new AppError('provider_unconfigured', { message: 'OAuth Client Secret 不可用，请重新保存凭据' });
+        }
+      }
+    }
+
+    let fallbackRefreshToken: string | undefined;
+    if (current.authTokenCiphertext !== null) {
+      try {
+        const previous = await this.read(current);
+        if (previous.client_id === pending.clientId && previous.issuer === pending.issuer && previous.resource === pending.resource) {
+          fallbackRefreshToken = previous.refresh_token;
+        }
+      } catch {
+        fallbackRefreshToken = undefined;
+      }
+    }
+
+    const tokenParams: Record<string, string> = {
+      grant_type: 'authorization_code',
+      code: input.code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier,
+    };
+    if (pending.providerProfile !== 'google_workspace') {
+      tokenParams.resource = pending.resource;
+    }
+    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+    if (pending.tokenEndpointAuthMethod === 'client_secret_basic' && clientSecret !== undefined) {
+      headers.authorization = basicClientAuthHeader(pending.clientId, clientSecret);
+    } else {
+      tokenParams.client_id = pending.clientId;
+      if (pending.tokenEndpointAuthMethod === 'client_secret_post' && clientSecret !== undefined) {
+        tokenParams.client_secret = clientSecret;
+      }
+    }
+
+    const raw = await this.requestJson(new URL(pending.tokenEndpoint), {
+      method: 'POST',
+      headers,
+      body: formBody(tokenParams),
+    });
+    await this.persist(
+      pending.serverId,
+      this.tokenBundle(raw, pending, fallbackRefreshToken),
+      { ...context, expectedResource: pending.resource, expectedEnabled: pending.enabledAtStart },
+    );
     return { serverId: pending.serverId };
   }
 
   async status(server: MCPServerRow): Promise<OAuthStatus> {
-    if (server.authType !== 'oauth') return { needsAuthorization: false, connected: server.authType === 'none' || server.authTokenRef !== null, expiryAvailable: false };
-    if (server.authTokenCiphertext === null || server.authTokenRef === null) return { needsAuthorization: true, connected: false, expiryAvailable: false };
-    try { const bundle = await this.read(server);const expired = bundle.expires_at !== undefined && bundle.expires_at <= this.now() && !bundle.refresh_token;return { needsAuthorization: expired, connected: !expired, expiryAvailable: bundle.expires_at !== undefined }; }
-    catch { return { needsAuthorization: true, connected: false, expiryAvailable: false, errorCategory: 'authorization_failed' }; }
+    const profile = detectOAuthProviderProfile(server.url);
+    const pre = await this.oauthConfig?.get(server.id);
+    if (server.authType !== 'oauth') {
+      return {
+        needsAuthorization: false,
+        connected: server.authType === 'none' || server.authTokenRef !== null,
+        expiryAvailable: false,
+        providerProfile: profile,
+      };
+    }
+    if (server.authTokenCiphertext === null || server.authTokenRef === null) {
+      return {
+        needsAuthorization: true,
+        connected: false,
+        expiryAvailable: false,
+        providerProfile: profile,
+        mode: pre?.mode ?? 'dcr',
+      };
+    }
+    try {
+      const bundle = await this.read(server);
+      const expired = bundle.expires_at !== undefined && bundle.expires_at <= this.now() && !bundle.refresh_token;
+      return {
+        needsAuthorization: expired,
+        connected: !expired,
+        expiryAvailable: bundle.expires_at !== undefined,
+        hasRefreshToken: typeof bundle.refresh_token === 'string' && bundle.refresh_token !== '',
+        providerProfile: bundle.provider_profile ?? profile,
+        mode: bundle.auth_mode ?? pre?.mode ?? 'dcr',
+      };
+    } catch {
+      return {
+        needsAuthorization: true,
+        connected: false,
+        expiryAvailable: false,
+        providerProfile: profile,
+        mode: pre?.mode ?? 'dcr',
+        errorCategory: 'authorization_failed',
+      };
+    }
   }
 
   async accessToken(server: MCPServerRow, force = false): Promise<string | undefined> {
@@ -167,11 +506,62 @@ export class McpOAuthService {
     return refresh;
   }
 
-  async revoke(serverId: string, context: OAuthMutationContext = {}): Promise<void> {
+  async revoke(serverId: string, context: OAuthMutationContext = {}): Promise<OAuthRevokeResult> {
     this.invalidateServer(serverId);
     const server = await this.oauthServer(serverId);
+    const profile = detectOAuthProviderProfile(server.url);
+    let remoteRevoked = false;
+    let remoteRevokeUrl: string | undefined =
+      profile === 'google_workspace' ? 'https://myaccount.google.com/permissions' : undefined;
+    if (server.authTokenCiphertext !== null) {
+      try {
+        const bundle = await this.read(server);
+        if (bundle.revocation_endpoint) {
+          if (!remoteRevokeUrl && (bundle.provider_profile ?? profile) === 'google_workspace') {
+            remoteRevokeUrl = 'https://myaccount.google.com/permissions';
+          }
+          const tokenToRevoke = bundle.refresh_token || bundle.access_token;
+          if (tokenToRevoke) {
+            const params: Record<string, string> = { token: tokenToRevoke };
+            if (bundle.refresh_token) params.token_type_hint = 'refresh_token';
+            const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+            let clientSecret: string | undefined;
+            if (bundle.auth_mode === 'preregistered_confidential') {
+              const pre = await this.oauthConfig?.get(server.id);
+              if (pre && pre.clientId === bundle.client_id) {
+                clientSecret = await this.oauthConfig?.getDecryptedSecret(pre);
+              }
+            }
+            if (bundle.token_endpoint_auth_method === 'client_secret_basic' && clientSecret !== undefined) {
+              headers.authorization = basicClientAuthHeader(bundle.client_id, clientSecret);
+            } else {
+              params.client_id = bundle.client_id;
+              if (clientSecret !== undefined) params.client_secret = clientSecret;
+            }
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4000);
+            try {
+              const res = await this.fetchImpl(new URL(bundle.revocation_endpoint), {
+                method: 'POST',
+                headers,
+                body: formBody(params),
+                redirect: 'manual',
+                signal: controller.signal,
+              });
+              await res.body?.cancel();
+              remoteRevoked = res.ok;
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+        }
+      } catch {
+        remoteRevoked = false;
+      }
+    }
     if (this.persister !== undefined) await this.persister.revoked(server.id, context);
     else await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'disconnected' });
+    return { local_revoked: true, remote_revoked: remoteRevoked, ...(remoteRevokeUrl ? { remote_revoke_url: remoteRevokeUrl } : {}) };
   }
 
   invalidateServer(serverId: string): void {
@@ -185,12 +575,64 @@ export class McpOAuthService {
 
   private async refresh(server: MCPServerRow, bundle: TokenBundle): Promise<string> {
     try {
-      const raw = await fetchJson(this.fetchImpl, new URL(bundle.token_endpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: formBody({ grant_type: 'refresh_token', refresh_token: bundle.refresh_token!, client_id: bundle.client_id, resource: bundle.resource }) });
-      const next = this.tokenBundle(raw, { clientId: bundle.client_id, tokenEndpoint: bundle.token_endpoint, issuer: bundle.issuer, resource: bundle.resource }, bundle.refresh_token);
+      const authMode: OAuthClientMode = bundle.auth_mode ?? 'dcr';
+      const profile: OAuthProviderProfile = bundle.provider_profile ?? detectOAuthProviderProfile(server.url);
+      let authMethod: TokenEndpointAuthMethod = bundle.token_endpoint_auth_method ?? 'none';
+      let clientSecret: string | undefined;
+
+      if (authMode === 'preregistered_confidential') {
+        const pre = await this.oauthConfig?.get(server.id);
+        if (pre === undefined || pre.clientId !== bundle.client_id || pre.mode !== 'preregistered_confidential') {
+          throw new OAuthHttpError('unauthorized_client');
+        }
+        clientSecret = await this.oauthConfig?.getDecryptedSecret(pre);
+        if (!clientSecret) {
+          throw new OAuthHttpError('unauthorized_client');
+        }
+        if (authMethod === 'none') authMethod = 'client_secret_post';
+      }
+
+      const params: Record<string, string> = {
+        grant_type: 'refresh_token',
+        refresh_token: bundle.refresh_token!,
+      };
+      if (profile !== 'google_workspace') {
+        params.resource = bundle.resource;
+      }
+      const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+      if (authMethod === 'client_secret_basic' && clientSecret !== undefined) {
+        headers.authorization = basicClientAuthHeader(bundle.client_id, clientSecret);
+      } else {
+        params.client_id = bundle.client_id;
+        if (authMethod === 'client_secret_post' && clientSecret !== undefined) {
+          params.client_secret = clientSecret;
+        }
+      }
+
+      const raw = await fetchJson(this.fetchImpl, new URL(bundle.token_endpoint), {
+        method: 'POST',
+        headers,
+        body: formBody(params),
+      });
+      const next = this.tokenBundle(
+        raw,
+        {
+          clientId: bundle.client_id,
+          tokenEndpoint: bundle.token_endpoint,
+          revocationEndpoint: bundle.revocation_endpoint,
+          issuer: bundle.issuer,
+          resource: bundle.resource,
+          authMode,
+          providerProfile: profile,
+          tokenEndpointAuthMethod: authMethod,
+          scope: bundle.scope,
+        },
+        bundle.refresh_token,
+      );
       await this.persist(server.id, next, {}, 'rotated');
       return next.access_token;
     } catch (error) {
-      if (error instanceof OAuthHttpError && error.category === 'invalid_grant') {
+      if (error instanceof OAuthHttpError && (error.category === 'invalid_grant' || error.category === 'unauthorized_client')) {
         this.invalidateServer(server.id);
         if (this.persister !== undefined) await this.persister.invalidGrant(server.id);
         else await this.repo.update(server.id, { authTokenRef: null, authTokenCiphertext: null, status: 'error' });
@@ -199,25 +641,54 @@ export class McpOAuthService {
     }
   }
 
-  private tokenBundle(raw: Record<string, unknown>, source: Pick<PendingAuthorization, 'clientId' | 'tokenEndpoint' | 'issuer' | 'resource'>, fallbackRefreshToken?: string): TokenBundle {
-    if (typeof raw.access_token !== 'string' || raw.access_token === '' || (raw.token_type !== undefined && String(raw.token_type).toLowerCase() !== 'bearer')) throw new AppError('provider_unconfigured', { message: 'OAuth token response 非法' });
-    return { access_token: raw.access_token, token_type: 'Bearer', client_id: source.clientId, token_endpoint: source.tokenEndpoint, issuer: source.issuer, resource: source.resource, ...(typeof raw.refresh_token === 'string' ? { refresh_token: raw.refresh_token } : fallbackRefreshToken !== undefined ? { refresh_token: fallbackRefreshToken } : {}), ...(typeof raw.expires_in === 'number' && raw.expires_in > 0 ? { expires_at: this.now() + raw.expires_in * 1000 } : {}), ...(typeof raw.scope === 'string' ? { scope: raw.scope } : {}) };
+  private tokenBundle(
+    raw: Record<string, unknown>,
+    source: Pick<PendingAuthorization, 'clientId' | 'tokenEndpoint' | 'revocationEndpoint' | 'issuer' | 'resource' | 'authMode' | 'providerProfile' | 'tokenEndpointAuthMethod' | 'scope'>,
+    fallbackRefreshToken?: string,
+  ): TokenBundle {
+    if (typeof raw.access_token !== 'string' || raw.access_token === '' || (raw.token_type !== undefined && String(raw.token_type).toLowerCase() !== 'bearer')) {
+      throw new AppError('provider_unconfigured', { message: 'OAuth token response 非法' });
+    }
+    const scope = typeof raw.scope === 'string' && raw.scope !== '' ? raw.scope : source.scope;
+    return {
+      access_token: raw.access_token,
+      token_type: 'Bearer',
+      client_id: source.clientId,
+      token_endpoint: source.tokenEndpoint,
+      ...(source.revocationEndpoint ? { revocation_endpoint: source.revocationEndpoint } : {}),
+      issuer: source.issuer,
+      resource: source.resource,
+      auth_mode: source.authMode,
+      provider_profile: source.providerProfile,
+      token_endpoint_auth_method: source.tokenEndpointAuthMethod,
+      ...(typeof raw.refresh_token === 'string' && raw.refresh_token !== ''
+        ? { refresh_token: raw.refresh_token }
+        : fallbackRefreshToken !== undefined
+          ? { refresh_token: fallbackRefreshToken }
+          : {}),
+      ...(typeof raw.expires_in === 'number' && raw.expires_in > 0 ? { expires_at: this.now() + raw.expires_in * 1000 } : {}),
+      ...(scope ? { scope } : {}),
+    };
   }
+
   private async persist(id: string, bundle: TokenBundle, context: OAuthMutationContext, kind: 'authorized' | 'rotated' = 'authorized'): Promise<void> {
     const ciphertext = await this.secrets.encrypt(JSON.stringify(bundle));
     const patch: OAuthCredentialPatch = { authTokenRef: `mcp:sk_${id}`, authTokenCiphertext: Buffer.from(ciphertext), status: 'connected' };
     if (this.persister !== undefined) {
       if (kind === 'rotated') await this.persister.rotated(id, patch);
       else await this.persister.authorized(id, patch, context);
+    } else {
+      await this.repo.update(id, patch);
     }
-    else await this.repo.update(id, patch);
   }
+
   private async read(server: MCPServerRow): Promise<TokenBundle> {
     const plaintext = await this.secrets.decrypt(server.authTokenCiphertext!.toString('utf8'));
     const bundle = JSON.parse(plaintext) as TokenBundle;
     if (bundle.resource !== strictHttpsUrl(server.url).href) throw new AppError('provider_unconfigured', { message: 'OAuth resource changed; reauthorization required' });
     return bundle;
   }
+
   private async oauthServer(id: string): Promise<MCPServerRow> {
     const server = await this.repo.findById(id);
     if (server === undefined) throw new AppError('not_found', { message: 'mcp_server not found' });

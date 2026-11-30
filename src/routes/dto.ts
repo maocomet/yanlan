@@ -1,5 +1,6 @@
 import { AppError } from '../errors/AppError.js';
 import { readAgentConfigurationState } from '../agent/configuration-state.js';
+import { detectOAuthProviderProfile, type McpOAuthClientRecord } from '../mcp/oauth-config.js';
 import type {
   ActorRow,
   AgentAvatarStateRow,
@@ -199,7 +200,7 @@ export function toProviderConnectionDto(row: ProviderConnectionRow, endpointVali
 /**
  * MCPServer DTO（6.4；**永不包含 auth_token / auth_token_ref / auth_token_ciphertext**）。
  */
-export function toMcpServerDto(row: MCPServerRow) {
+export function toMcpServerDto(row: MCPServerRow, oauthClient?: McpOAuthClientRecord) {
   const cachedTools = typeof row.cachedTools === 'object' && row.cachedTools !== null && !Array.isArray(row.cachedTools)
     && Array.isArray((row.cachedTools as { tools?: unknown }).tools)
     ? (row.cachedTools as { tools: unknown[] }).tools
@@ -213,6 +214,12 @@ export function toMcpServerDto(row: MCPServerRow) {
     auth_type: row.authType,
     needs_authorization: row.authType === 'oauth' && row.authTokenRef === null,
     credential_available: row.authType === 'none' || row.authTokenRef !== null,
+    oauth_configured: oauthClient !== undefined,
+    oauth_mode: oauthClient?.mode ?? (row.authType === 'oauth' ? 'dcr' : null),
+    oauth_provider_profile: oauthClient?.providerProfile ?? detectOAuthProviderProfile(row.url),
+    oauth_client_id: oauthClient?.clientId ?? null,
+    oauth_has_client_secret: oauthClient?.hasClientSecret ?? false,
+    oauth_scopes: oauthClient?.scopes ?? [],
     // Gate 7.5 only exposes an aggregate capability. Tool names and cached schemas stay server-side.
     read_only: cachedTools.length > 0 && cachedTools.every((tool) => {
       if (typeof tool !== 'object' || tool === null || Array.isArray(tool)) return false;
