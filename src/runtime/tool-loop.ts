@@ -182,7 +182,12 @@ export async function runToolRound(calls: AccumulatedToolCall[], deps: ToolRound
           ...(toolKind !== undefined ? { toolKind } : {}),
           ...(mcpServerId !== undefined ? { mcpServerId } : {}),
         };
-        result = await deps.toolExecutor.execute(toolCall, { signal: deps.signal, agentId: deps.agentId });
+        result = await deps.toolExecutor.execute(toolCall, {
+          signal: deps.signal,
+          agentId: deps.agentId,
+          generationId: deps.generationId,
+          interactive: !deps.maintenanceTask,
+        });
       } catch {
         result = { status: 'failed', error: { code: 'tool_error', message: 'tool executor threw' } };
       }

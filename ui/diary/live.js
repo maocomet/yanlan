@@ -91,7 +91,98 @@
     return Promise.all(results);
   }
   const turns = new Map();
+  const pendingApprovals = new Map();
+  const surfacedApprovalIds = new Set();
+  function clearMcpApprovals() {
+    pendingApprovals.clear();
+    surfacedApprovalIds.clear();
+    if (typeof document !== "undefined") {
+      document.querySelectorAll(".mcp-approval-banner").forEach((n) => n.remove());
+    }
+  }
+  function serverSheetHost() {
+    return {
+      api,
+      ui,
+      servers: state.servers,
+      onServersChanged() {
+        if (ui.route().page === "servers") ui.render();
+      },
+    };
+  }
+  function renderMcpApprovalBanner(cid) {
+    if (typeof document === "undefined" || !cid) return;
+    if (ui.route().page !== "chat" || ui.route().cid !== cid) return;
+    document.querySelectorAll(".mcp-approval-banner").forEach((n) => n.remove());
+    const f = flows.get(cid);
+    const ap = [...pendingApprovals.values()].find(
+      (a) => a.conversation_id === cid || (f?.id && a.generation_id === f.id),
+    );
+    if (!ap) return;
+    const convEl = document.querySelector(".conversation");
+    const composer = convEl?.querySelector(".composer");
+    if (!convEl || !composer) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mcp-approval-banner";
+    btn.dataset.action = "reopen-mcp-approval";
+    btn.dataset.id = ap.approval_id;
+    btn.textContent = `待确认 MCP 操作：${ap.server_title || "MCP"} · ${ap.tool_name || "工具"}（点击继续确认）`;
+    convEl.insertBefore(btn, composer);
+  }
+  function showMcpApprovalSheet(ap, cid) {
+    if (!ap?.approval_id) return;
+    const entry = { ...ap, conversation_id: cid || ap.conversation_id || ui.route().cid };
+    pendingApprovals.set(ap.approval_id, entry);
+    surfacedApprovalIds.add(ap.approval_id);
+    const opts = Array.isArray(ap.options) ? ap.options : [];
+    const allowOnce = opts.find((o) => o.kind === "allow_once") || opts.find((o) => o.value === "ALLOW_ONCE");
+    const persistent = opts.filter((o) => o.kind === "persistent");
+    const safeMsg = esc(ap.message || ap.question || "MCP 工具需要你的确认后才能继续。").replace(/\n/g, "<br>");
+    const moreHtml = persistent.length
+      ? `<details class="mcp-approval-more"><summary>更多选项（持久化授权）</summary><p class="fineprint">持久化授权将在后续调用中记住选择，请谨慎使用。</p><div class="mcp-approval-more-list">${persistent
+          .map(
+            (o) =>
+              `<button type="button" class="quiet" data-action="live-approve-mcp" data-id="${esc(ap.approval_id)}" data-mcp-action="accept" data-choice="${esc(o.value)}">${esc(o.label)}</button>`,
+          )
+          .join("")}</div></details>`
+      : "";
+    const html = `
+      <div class="mcp-approval-card" data-mcp-approval-id="${esc(ap.approval_id)}">
+        <div class="mcp-approval-meta"><span class="mcp-approval-server">${esc(ap.server_title || "MCP 连接")}</span><code class="mcp-approval-tool">${esc(ap.tool_name || "")}</code></div>
+        <div class="mcp-approval-message">${safeMsg}</div>
+        <p class="inline-status mcp-approval-status" role="status"></p>
+        <div class="mcp-approval-actions">
+          ${allowOnce ? `<button type="button" class="mcp-approval-allow" data-action="live-approve-mcp" data-id="${esc(ap.approval_id)}" data-mcp-action="accept" data-choice="${esc(allowOnce.value)}">${esc(allowOnce.label || "允许一次")}</button>` : ""}
+          <button type="button" class="quiet" data-action="live-approve-mcp" data-id="${esc(ap.approval_id)}" data-mcp-action="decline">拒绝</button>
+          <button type="button" class="quiet" data-action="live-approve-mcp" data-id="${esc(ap.approval_id)}" data-mcp-action="cancel">取消</button>
+        </div>
+        ${moreHtml}
+      </div>`;
+    ui.showSheet("MCP 操作确认", html, "mcp-approval");
+    renderMcpApprovalBanner(entry.conversation_id);
+  }
+  async function recoverPendingApprovals(cid, generationId) {
+    if (!authenticated || !cid || !generationId) return;
+    try {
+      const res = await api("/tool-approvals?generation_id=" + enc(generationId));
+      if (!authenticated) return;
+      for (const ap of res.approvals || []) {
+        if (ap.kind !== "mcp_elicitation") continue;
+        pendingApprovals.set(ap.approval_id, { ...ap, conversation_id: cid });
+        if (!surfacedApprovalIds.has(ap.approval_id) && ui.route().page === "chat" && ui.route().cid === cid) {
+          showMcpApprovalSheet(ap, cid);
+        } else {
+          renderMcpApprovalBanner(cid);
+        }
+      }
+    } catch {
+      // Transient recovery failure is harmless; next SSE or manual retry picks up.
+    }
+  }
   function privateClear() {
+    clearMcpApprovals();
+    window.YanlanDiaryResources?.clearPrivateState?.({ keepDraft: false });
     cachedFunctionModels = null;
     pendingStreamPaints.clear();
     if (streamPaintRaf) cancelAnimationFrame(streamPaintRaf);
@@ -943,7 +1034,7 @@
       ]);
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
       setProviders(connections, externals);
-    } else if (page === "servers") {
+    } else if (page === "servers" || page === "server") {
       const servers = await api("/mcp-servers");
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
       setServers(servers);
@@ -1496,13 +1587,22 @@
       return handled(async () => {
         await ui.go("provider", { rid: id });
       });
-    if (a === "server") return handled(() => ui.go("server", { sid: id }));
+    if (a === "server")
+      return handled(() => {
+        const target = state.servers.find((s) => s.id === id);
+        if (!target) return;
+        return window.YanlanDiaryResources.openServerSheet({
+          mode: "edit",
+          item: target,
+          host: serverSheetHost(),
+        });
+      });
     if (a === "new-server")
       return handled(() =>
-        ui.showSheet(
-          "添加 MCP 连接",
-          '<form class="form" data-form="live-new-mcp"><label>名称<input name="name" required></label><label>服务器 URL<input name="url" type="url" required></label><button class="primary">创建连接</button></form>',
-        ),
+        window.YanlanDiaryResources.openServerSheet({
+          mode: "create",
+          host: serverSheetHost(),
+        }),
       );
     if (a === "new-provider")
       return handled(() => {
@@ -1616,6 +1716,43 @@
           body: { decision: b.dataset.decision },
         });
         await ui.closeSheet();
+      });
+    if (a === "reopen-mcp-approval")
+      return handled(() => {
+        const ap = pendingApprovals.get(id);
+        if (ap) showMcpApprovalSheet(ap, ui.route().cid);
+      });
+    if (a === "live-approve-mcp")
+      return handled(async () => {
+        const card = b.closest(".mcp-approval-card");
+        const statusEl = card?.querySelector(".mcp-approval-status");
+        const buttons = card ? [...card.querySelectorAll("[data-action='live-approve-mcp']")] : [b];
+        if (b.disabled) return;
+        buttons.forEach((btn) => (btn.disabled = true));
+        if (statusEl) statusEl.textContent = "提交中…";
+        try {
+          const actionName = b.dataset.mcpAction || "accept";
+          const choice = b.dataset.choice;
+          await api("/tool-approvals/" + enc(id) + "/decision", {
+            method: "POST",
+            body: actionName === "accept" ? { action: "accept", choice } : { action: actionName },
+          });
+          const entry = pendingApprovals.get(id);
+          pendingApprovals.delete(id);
+          renderMcpApprovalBanner(entry?.conversation_id || ui.route().cid);
+          await ui.closeSheet();
+        } catch (err) {
+          if (err.status === 409 || err.status === 410 || err.status === 404 || err.code === "approval_already_resolved" || err.code === "approval_expired") {
+            const entry = pendingApprovals.get(id);
+            pendingApprovals.delete(id);
+            renderMcpApprovalBanner(entry?.conversation_id || ui.route().cid);
+            ui.notice("该确认已处理或已过期");
+            await ui.closeSheet();
+            return;
+          }
+          if (statusEl) statusEl.textContent = err.message || "确认提交失败";
+          buttons.forEach((btn) => (btn.disabled = false));
+        }
       });
     if (a === "live-resume") return handled(() => follow(flows.get(id)));
     if(a==='local-files')return handled(()=>window.YanlanNative?window.YanlanNative.files():ui.showSheet('本机文件','<p>网页版没有原生本机文件库。</p><button class="quiet" data-action="storage">查看云端文件存储</button>'));
@@ -2224,6 +2361,12 @@
       }
       if (visible) decorateChat(f.cid, message.id);
     }
+    for (const [apId, ap] of pendingApprovals) {
+      if (ap.generation_id === f.id || ap.generation_id === snapshot.generation_id) {
+        pendingApprovals.delete(apId);
+      }
+    }
+    if (visible) renderMcpApprovalBanner(f.cid);
     const turn = turns.get(f.cid);
     const version = turn?.versions?.find(v => v.generation_id === f.id);
     if (version && turn.selected_generation_id === f.id) {
@@ -2357,11 +2500,16 @@
     }
     if (event === "generation.started" && data.input_attachments?.some(a=>a.processing_mode==='placeholder') && ui.route().cid===f.cid)
       ui.notice("部分附件未提供给模型读取，已用附件占位信息继续对话");
-    if (event === "tool.approval_required")
-      ui.showSheet(
-        "助手申请更换头像",
-        `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow_once">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
-      );
+    if (event === "tool.approval_required") {
+      if (data.kind === "mcp_elicitation") {
+        showMcpApprovalSheet(data, f.cid);
+      } else {
+        ui.showSheet(
+          "助手申请更换头像",
+          `<p>是否允许本次头像更换？此许可只作用于这一次调用。</p><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="allow_once">允许一次</button><button data-action="live-approve" data-id="${esc(data.approval_id)}" data-decision="deny">拒绝</button>`,
+        );
+      }
+    }
   }
   async function pollEvents(f) {
     let failures = 0;
@@ -2453,7 +2601,10 @@
           readStream: while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (!received) diag?.event(tries ? "sse.recovered" : "sse.connected", { category: "sse", generationId: f.id, seq: f.lastSeq });
+            if (!received) {
+              diag?.event(tries ? "sse.recovered" : "sse.connected", { category: "sse", generationId: f.id, seq: f.lastSeq });
+              void recoverPendingApprovals(f.cid, f.id);
+            }
             received = true;
             lastReceived = Date.now();
             buffer += decoder.decode(value, { stream: true });
@@ -2672,7 +2823,7 @@
       window.YanlanPencilSwitch.enhance(f);
     }
     if (route.page === "servers") {
-      window.YanlanDiaryResources.servers(root, state.servers, { api, ui });
+      window.YanlanDiaryResources.servers(root, state.servers, serverSheetHost());
       root
         .querySelectorAll(".row small")
         .forEach(
@@ -2680,11 +2831,20 @@
             (n.textContent = n.textContent.replace("示例连接", "共享连接")),
         );
     }
-    if (route.page === "provider" || route.page === "server") {
-      const item =
-        route.page === "provider"
-          ? state.providers.find((r) => r.id === route.rid)
-          : state.servers.find((s) => s.id === route.sid);
+    if (route.page === "server") {
+      const target = state.servers.find((s) => s.id === route.sid);
+      await ui.go("servers");
+      if (target) {
+        await window.YanlanDiaryResources.openServerSheet({
+          mode: "edit",
+          item: target,
+          host: serverSheetHost(),
+        });
+      }
+      return;
+    }
+    if (route.page === "provider") {
+      const item = state.providers.find((r) => r.id === route.rid);
       // Replace the prototype's form with the same diary page, never mount the old workbench.
       root.innerHTML = '<div class="diary-resource-editor"></div>';
       const editor = root.firstElementChild;
@@ -2711,7 +2871,11 @@
       void api('/reading/parent/'+enc(route.cid)).then(data=>{if(!root.isConnected||!data.tasks?.length)return;root.querySelectorAll('.reading-main-card').forEach(n=>n.remove());const card=document.createElement('aside');card.className='reading-main-card';for(const task of data.tasks){const b=document.createElement('button');b.type='button';b.className='quiet reading-summary-link';b.textContent='共读 · '+task.title+' · '+({active:'进行中',queued:'等待阅读',closing:'正在收尾',summary_ready:'摘要待投递',error:'需要查看'}[task.status]||task.status);b.onclick=()=>ui.go('reading');card.append(b);}root.querySelector('.conversation')?.insertBefore(card,root.querySelector('.composer'));}).catch(()=>{});
       if(route.mid){const target=[...root.querySelectorAll('[data-message]')].find(n=>n.dataset.message===route.mid);if(target)requestAnimationFrame(()=>{target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});target.tabIndex=-1;target.focus({preventScroll:true});});}
       const f = flows.get(route.cid);
-      if (f) ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
+      if (f) {
+        ui.setGeneration({ cid: f.cid, id: f.id, phase: f.phase });
+        if (f.id) void recoverPendingApprovals(route.cid, f.id);
+      }
+      renderMcpApprovalBanner(route.cid);
       const note = document.querySelector(".composer-note");
       if (note)
         note.textContent = f

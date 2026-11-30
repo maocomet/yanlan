@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import type { Database } from "../db/db.js";
+import type { Database, DbClient } from "../db/db.js";
 import type { SecretStore } from "../secret/SecretStore.js";
 import { AppError } from "../errors/AppError.js";
 import { requireSession } from "../routes/session-guard.js";
@@ -86,14 +86,56 @@ export class McpCustomHeaderService {
       String(r.rows[0]!.auth_type),
     );
   }
-  async list(id: string): Promise<{ name: string; configured: boolean }[]> {
+  async resolveForProbe(id: string): Promise<Record<string, string>> {
     const r = await this.db.execute(
+      sql`SELECT h.ciphertext,s.auth_type FROM mcp_headers_v03 h JOIN mcp_server s ON s.id=h.server_id WHERE h.server_id=${id}`,
+    );
+    if (!r.rows.length) return {};
+    const headers = JSON.parse(
+      await this.secrets.decrypt(String(r.rows[0]!.ciphertext)),
+    ) as Record<string, string>;
+    return validateHeaders(
+      Object.entries(headers).map(([name, value]) => ({ name, value })),
+      String(r.rows[0]!.auth_type),
+    );
+  }
+  async list(id: string, client: DbClient = this.db): Promise<{ name: string; configured: boolean }[]> {
+    const r = await client.execute(
       sql`SELECT names FROM mcp_headers_v03 WHERE server_id=${id}`,
     );
     return ((r.rows[0]?.names ?? []) as string[]).map((name) => ({
       name,
       configured: true,
     }));
+  }
+  async hasAuthorizationHeader(id: string, client: DbClient = this.db): Promise<boolean> {
+    const items = await this.list(id, client);
+    return items.some((h) => h.name.toLowerCase() === "authorization");
+  }
+  async saveInTx(
+    tx: DbClient,
+    id: string,
+    authType: string,
+    raw: unknown,
+  ): Promise<{ names: string[]; hasAuthorizationHeader: boolean }> {
+    const existing = await tx.execute(
+      sql`SELECT ciphertext FROM mcp_headers_v03 WHERE server_id=${id}`,
+    );
+    const previous = existing.rows.length
+      ? (JSON.parse(
+          await this.secrets.decrypt(String(existing.rows[0]!.ciphertext)),
+        ) as Record<string, string>)
+      : {};
+    const headers = validateHeaders(raw, authType, previous);
+    const names = Object.keys(headers);
+    const encrypted = await this.secrets.encrypt(JSON.stringify(headers));
+    await tx.execute(
+      sql`INSERT INTO mcp_headers_v03(server_id,ciphertext,names) VALUES(${id},${encrypted},${JSON.stringify(names)}::jsonb) ON CONFLICT(server_id) DO UPDATE SET ciphertext=excluded.ciphertext,names=excluded.names,updated_at=now()`,
+    );
+    return {
+      names,
+      hasAuthorizationHeader: names.some((n) => n.toLowerCase() === "authorization"),
+    };
   }
   async save(id: string, raw: unknown): Promise<void> {
     await this.db.transaction(async (tx) => {
@@ -102,23 +144,7 @@ export class McpCustomHeaderService {
       );
       if (!r.rows.length)
         throw new AppError("not_found", { message: "MCP Server 不存在" });
-      const existing = await tx.execute(
-        sql`SELECT ciphertext FROM mcp_headers_v03 WHERE server_id=${id}`,
-      );
-      const previous = existing.rows.length
-        ? (JSON.parse(
-            await this.secrets.decrypt(String(existing.rows[0]!.ciphertext)),
-          ) as Record<string, string>)
-        : {};
-      const headers = validateHeaders(
-        raw,
-        String(r.rows[0]!.auth_type),
-        previous,
-      );
-      const encrypted = await this.secrets.encrypt(JSON.stringify(headers));
-      await tx.execute(
-        sql`INSERT INTO mcp_headers_v03(server_id,ciphertext,names) VALUES(${id},${encrypted},${JSON.stringify(Object.keys(headers))}::jsonb) ON CONFLICT(server_id) DO UPDATE SET ciphertext=excluded.ciphertext,names=excluded.names,updated_at=now()`,
-      );
+      await this.saveInTx(tx, id, String(r.rows[0]!.auth_type), raw);
       await tx.execute(
         sql`UPDATE mcp_server SET status='disconnected',updated_at=now() WHERE id=${id}`,
       );

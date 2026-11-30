@@ -988,6 +988,8 @@ export class GenerationLifecycleService {
         this.deps.bridgeRegistry.register({
           generationId,
           agentId: request.agentId,
+          conversationId: gen.conversationId,
+          interactive: !(snapshot.wakeup || snapshot.maintenance_task_id || snapshot.reading),
           tools: request.tools ?? [],
           executor: this.deps.toolExecutor,
           sink: sink.handle,

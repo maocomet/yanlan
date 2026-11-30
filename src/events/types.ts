@@ -116,19 +116,35 @@ export interface ToolCompletedPayload {
   error?: unknown;
 }
 
-/** Gate 7.5: safe, generation-scoped prompt for one-shot set_my_avatar approval. */
-export interface ToolApprovalRequiredPayload {
-  generation_id: string;
-  agent_id: string;
-  approval_id: string;
-  tool_name: 'set_my_avatar';
-  expires_at: string;
-  avatar: {
-    avatar_asset_id: string;
-    original_name: string;
-    content_url: string;
-  };
-}
+/** Gate 7.5 + MCP Form Elicitation: safe, generation-scoped prompt for one-shot approval. */
+export type ToolApprovalRequiredPayload =
+  | {
+      kind?: 'avatar';
+      generation_id: string;
+      agent_id: string;
+      approval_id: string;
+      tool_name: 'set_my_avatar';
+      expires_at: string;
+      avatar: {
+        avatar_asset_id: string;
+        original_name: string;
+        content_url: string;
+      };
+    }
+  | {
+      kind: 'mcp_elicitation';
+      generation_id: string;
+      conversation_id?: string;
+      agent_id: string;
+      approval_id: string;
+      server_id: string;
+      server_title: string;
+      tool_name: string;
+      message: string;
+      question: string;
+      options: Array<{ value: string; label: string; kind: 'allow_once' | 'deny' | 'persistent' }>;
+      expires_at: string;
+    };
 
 export interface MaintenanceRoundDiagnostic {
   finish_reason:string|null; output_tokens:number|null; reasoning_tokens:number|null;

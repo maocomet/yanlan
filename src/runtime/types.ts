@@ -330,6 +330,9 @@ export interface ToolExecContext {
   signal?: AbortSignal;
   /** 执行归属 Agent（Agent 工具集即权限边界 6-2；追溯用）。 */
   agentId?: string;
+  generationId?: string;
+  conversationId?: string;
+  interactive?: boolean;
 }
 
 /** Tool 执行桥接（§七）：Backend 侧 Tool Runtime / Mock Executor。 */

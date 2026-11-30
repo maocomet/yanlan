@@ -21,11 +21,11 @@ try{
  await p.locator('.home').evaluate(el=>{const b=document.createElement('button');b.id='fixture-settings';b.dataset.action='settings';b.textContent='打开设置';el.append(b);});
  await p.locator('#fixture-settings').tap();await p.locator('[data-action=servers]').tap();await p.locator('[data-action=server]').tap();
  await p.locator('[data-header-status]').filter({hasText:'正在读取'}).waitFor();
- assert.equal(await p.locator('[data-add]').isDisabled(),true);
+ assert.equal(await p.locator('[data-header-fields]').evaluate(el=>el.disabled),true);
+ assert.equal(await p.locator('[data-save-mcp]').isDisabled(),true);
  await p.locator('[data-test]').tap();await p.locator('[data-resource-status]').filter({hasText:'fixture-only'}).waitFor();assert.equal(tests,1);
  release();await p.locator('[data-retry-headers]').waitFor();
- assert.equal(await p.locator('[data-add]').isDisabled(),true);
- await p.locator('[data-discover]').tap();await p.locator('[data-discovered-tools]').filter({hasText:'fixture-only'}).waitFor();
+ assert.equal(await p.locator('[data-header-fields]').evaluate(el=>el.disabled),true);
  initial=false;await p.locator('[data-retry-headers]').tap();await p.locator('[name=header-name]').waitFor();
  assert.equal(await p.locator('[name=header-name]').inputValue(),'X-Fixture');
  assert.equal(await p.locator('[name=header-value]').inputValue(),'');

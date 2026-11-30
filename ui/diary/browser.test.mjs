@@ -406,6 +406,28 @@ const backend = http.createServer(async (req, res) => {
   if (path === "/mcp-servers/s1/oauth/status") return answer(res,200,{authorization:{connected:!!data.fixtureOAuthConnected,needs_authorization:!data.fixtureOAuthConnected}});
   if (path === "/mcp-servers/s1/oauth/configure") { data.servers[0].auth_type='oauth';return answer(res,200,{authorization:{needs_authorization:true}}); }
   if (path === "/mcp-servers/s1/oauth/start") return answer(res,200,{authorization:{url:'https://oauth.fixture.example/authorize?state=fictional-only'}});
+  if (path === "/mcp-servers/oauth-meta") {
+    return answer(res, 200, { redirect_uri: "https://oauth.fixture.example/callback", callback_configured: true });
+  }
+  if (path === "/mcp-servers/s1/oauth/config") {
+    return answer(res, 200, { oauth_config: { configured: false, mode: "none", provider_profile: "generic", client_id: null, has_client_secret: false, scopes: [], redirect_uri: "https://oauth.fixture.example/callback", callback_configured: true } });
+  }
+  if (path === "/mcp-servers/s1/config" && req.method === "PUT") {
+    if (input.name !== undefined) data.servers[0].name = input.name;
+    if (input.url !== undefined) data.servers[0].url = input.url;
+    if (Array.isArray(input.headers)) {
+      data.headers = input.headers.map((h) => ({
+        ...h,
+        value:
+          h.value ??
+          data.headers.find((old) => old.name.toLowerCase() === h.name.toLowerCase())?.value,
+      }));
+    }
+    return answer(res, 200, {
+      mcp_server: data.servers[0],
+      headers: data.headers.map((h) => ({ name: h.name, configured: true })),
+    });
+  }
   if (path === "/mcp-servers/s1" && req.method === "PATCH") {
     Object.assign(data.servers[0], input);
     return answer(res, 200, { mcp_server: data.servers[0] });
@@ -1319,9 +1341,9 @@ async function checkBrowser() {
       (await p.locator("[name=header-value]").count()) === 1,
   );
   check(
-    "MCP uses diary page instead of old overlay",
+    "MCP uses unified bottom sheet instead of old overlay",
     (await p.locator(".v03-panel").count()) === 0 &&
-      (await p.locator(".diary-resource-editor").count()) === 1,
+      (await p.locator('#sheet[data-kind="mcp-editor"][open] [data-edit-mcp]').count()) === 1,
   );
   await p.screenshot({ path: "/tmp/yanlan-diary-unified-mcp.png" });
   await p.locator("[data-test]").click();
@@ -1351,7 +1373,8 @@ async function checkBrowser() {
     "unchanged masked header preserves server value",
     data.headers[0].value === "fictional-header-value",
   );
-  await click("back");
+  await p.locator("#sheet [data-close]").click();
+  await p.locator("#sheet[open]").waitFor({ state: "detached" });
   await p.context().route('https://oauth.fixture.example/**',r=>r.fulfill({status:200,contentType:'text/html',body:'<p>Fictional OAuth authorization page</p>'}));
   const reloadMcp = async () => { await p.reload();await p.locator('#yl-splash').waitFor({state:'detached'});await p.locator('#app .topbar').waitFor();await nav('settings');await click('servers'); };
   data.fixtureOAuthDiscovery='none';await reloadMcp();
@@ -1368,7 +1391,7 @@ async function checkBrowser() {
   data.fixtureOAuthConnected=true;
   await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').waitFor({state:'visible'});
   check('successful OAuth replaces authorization with the existing enable switch',!await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').isVisible());
-  const nameBox=await p.locator('[data-mcp-row="s1"] > .row').boundingBox(),switchBox=await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').boundingBox();
+  const nameBox=await p.locator('[data-mcp-row="s1"] .row').boundingBox(),switchBox=await p.locator('[data-mcp-row="s1"] [data-mcp-toggle]').boundingBox();
   check('MCP name and enable switch occupy the same row',nameBox && switchBox && Math.abs(nameBox.y+nameBox.height/2-switchBox.y-switchBox.height/2)<8);
   data.fixtureOAuthConnected=false;await reloadMcp();
   await p.locator('[data-mcp-row="s1"] [data-mcp-oauth]').waitFor({state:'visible'});

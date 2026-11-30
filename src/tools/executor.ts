@@ -97,7 +97,34 @@ export class UnifiedToolExecutor implements ToolExecutor {
     const controller = new AbortController();
     const onExternalAbort = (): void => controller.abort();
     if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), this.defaultTimeoutMs);
+    let remainingMs = this.defaultTimeoutMs;
+    let startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimer = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (controller.signal.aborted) return;
+      startedAt = Date.now();
+      timer = setTimeout(() => controller.abort(), Math.max(1, remainingMs));
+    };
+    armTimer();
+
+    let pauseDepth = 0;
+    const pauseTimeout = async <T>(fn: () => Promise<T>): Promise<T> => {
+      pauseDepth += 1;
+      if (pauseDepth === 1 && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        remainingMs = Math.max(1, remainingMs - (Date.now() - startedAt));
+      }
+      try {
+        return await fn();
+      } finally {
+        pauseDepth -= 1;
+        if (pauseDepth === 0 && !controller.signal.aborted) {
+          armTimer();
+        }
+      }
+    };
 
     const handlerCtx: ToolHandlerContext = {
       signal: controller.signal,
@@ -105,6 +132,10 @@ export class UnifiedToolExecutor implements ToolExecutor {
       agentId: ctx?.agentId,
       mcpServerId: entry.mcpServerId,
       timeoutMs: this.defaultTimeoutMs,
+      generationId: ctx?.generationId,
+      conversationId: ctx?.conversationId,
+      interactive: ctx?.interactive,
+      pauseTimeout,
     };
 
     try {
@@ -116,7 +147,7 @@ export class UnifiedToolExecutor implements ToolExecutor {
           : { status: 'failed', error: { code: 'tool_error', message: `tool timed out after ${this.defaultTimeoutMs}ms` } };
       });
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       if (externalSignal !== undefined) externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }

@@ -33,8 +33,9 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（原有 56 表清单加三张通知表；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 90;
+const TABLE_COUNT = 91;
 const KEY_TABLES = [
+  'mcp_oauth_client_v1',
   'memory_tool_read_basis_v1','memory_tool_idempotency_v1',
   'screen_usage_device_v1','screen_usage_daily_v1',
   'artifact_grant_v1','artifact_draft_v1','artifact_chunk_v1',
@@ -102,6 +103,8 @@ const KEY_INDEXES = [
   'cc_generation_run_conversation_created_idx',
 ];
 const KEY_CHECKS = [
+  'mcp_oauth_client_v1.mcp_oauth_client_v1_mode_check',
+  'mcp_oauth_client_v1.mcp_oauth_client_v1_provider_profile_check',
   'managed_memory.managed_memory_lifecycle_state_check','managed_memory.memory_important_lifecycle_check','memory_relation_v2.memory_relation_v2_kind_check','memory_relation_v2.memory_relation_v2_check',
   'managed_memory.managed_memory_space_check',
   'managed_memory.managed_memory_read_policy_check',
@@ -267,7 +270,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 50) throw new Error(`migration journal 应有 50 项（0000~0049），实际 ${entries.length}`);
+  if (entries.length !== 51) throw new Error(`migration journal 应有 51 项（0000~0050），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -275,8 +278,8 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[49]?.tag.startsWith('0049_')) throw new Error('migration journal 最后一项必须是 0049');
-  console.log('[journal] 0000~0049 连续，SQL 文件均存在');
+  if (!entries[50]?.tag.startsWith('0050_')) throw new Error('migration journal 最后一项必须是 0050');
+  console.log('[journal] 0000~0050 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────
