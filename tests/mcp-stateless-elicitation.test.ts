@@ -91,7 +91,13 @@ describe('MCP 2026-07-28 stateless mode & MRTR form elicitation', () => {
   });
 
   it('uses server/discover (2026-07-28) with params._meta and does not retry side-effect callTool on RPC error', async () => {
-    const { url, calls } = await startServer((body) => {
+    const { url, calls } = await startServer((body, req) => {
+      if (body.method === 'initialize') {
+        expect(req.headers['mcp-method']).toBeUndefined();
+      } else if (req.headers['mcp-method'] !== body.method ||
+        req.headers['mcp-name'] !== (body.method === 'tools/call' ? body.params.name : undefined)) {
+        return { status: 400, json: { error: { code: -32020, message: 'Header mismatch' } } };
+      }
       if (body.method === 'initialize') {
         return { json: { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } } };
       }
