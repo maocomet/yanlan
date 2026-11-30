@@ -11,6 +11,9 @@ import type { GenerationAbortService } from "../chat/abort.js";
 import type { RuntimeSnapshot } from "../chat/types.js";
 import { randomIdle } from "./schedule.js";
 import { WakeupService, wakeRow, type WakeRun } from "./service.js";
+// PostgreSQL's space class depends on the locale. Match the whitespace used by String.trim().
+const MESSAGE_WHITESPACE = " \t\n\r\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
 export class WakeupRunner {
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
@@ -344,13 +347,16 @@ export class WakeupRunner {
     );
   }
   async finish(id: string) {
-    await this.service.db.transaction(async (db) => {
+    const published = await this.service.db.transaction(async (db) => {
       const seed = (
-        await db.execute<{ plan_id: string }>(
-          sql`SELECT plan_id FROM wakeup_run_v1 WHERE id=${id}`,
+        await db.execute<{ plan_id: string; conversation_id: string }>(
+          sql`SELECT plan_id,conversation_id FROM wakeup_run_v1 WHERE id=${id}`,
         )
       ).rows[0];
       if (!seed) return;
+      // Foreground cancellation takes the conversation lock before the run lock.
+      const conversationRepo = new ConversationRepository(db);
+      const conversation = await conversationRepo.lockById(seed.conversation_id);
       await db.execute(
         sql`SELECT id FROM wakeup_plan_v1 WHERE id=${seed.plan_id} FOR UPDATE`,
       );
@@ -364,47 +370,35 @@ export class WakeupRunner {
       const g = r.generation_id
         ? await new GenerationRepository(db).findById(r.generation_id)
         : null;
-      const unfinished = Number(
-        (
-          await db.execute(
-            sql`SELECT count(*)::int AS n FROM tool_call WHERE generation_id=${r.generation_id} AND status<>'completed'`,
-          )
-        ).rows[0]?.n ?? 0,
-      );
-      const chars = Number(
-        (
-          await db.execute(
-            sql`SELECT coalesce(sum(length(m.content)),0)::int AS n FROM message m JOIN generation_message_link l ON l.message_id=m.id WHERE l.generation_id=${r.generation_id} AND l.direction='output'`,
-          )
-        ).rows[0]?.n ?? 0,
-      );
-      const success =
-        g?.status === "completed" &&
-        !!r.decision &&
-        !r.cancel_requested &&
-        !unfinished &&
-        (r.decision === "silent" || chars > 0);
-      const status = r.cancel_requested
+      const cancelled = r.cancel_requested || g?.status === "aborted";
+      const available = conversation !== undefined && conversation.deletedAt === null;
+      const completed = available && !cancelled && g?.status === "completed";
+      const sent = completed && (await db.execute(sql`
+        UPDATE message m SET hidden=false
+        FROM generation_message_link l
+        WHERE l.generation_id=${r.generation_id} AND l.direction='output' AND l.message_id=m.id
+          AND m.conversation_id=${r.conversation_id} AND m.source_event->>'wakeup_run_id'=${id}
+          AND m.role='assistant' AND m.status='complete' AND m.deleted_at IS NULL
+          AND btrim(m.content, ${MESSAGE_WHITESPACE}) <> ''
+        RETURNING m.id
+      `)).rows.length > 0;
+      const decision = sent ? "send" : completed ? "silent" : null;
+      const status = cancelled
         ? "cancelled"
-        : success
-          ? r.decision === "send"
-            ? "sent"
-            : "silent"
-          : "failed";
-      const reason = success
+        : sent ? "sent" : completed ? "silent" : "failed";
+      const reason = completed
         ? null
-        : r.cancel_requested
+        : cancelled
           ? (r.reason ?? "cancel_requested")
-          : unfinished
-            ? "tool_failed_or_incomplete"
-            : !r.decision
-              ? (r.reason ?? "decision_missing")
-              : (g?.errorCode ?? "generation_not_completed");
+          : available ? (g?.errorCode ?? r.reason ?? "generation_not_completed") : "target_unavailable";
+      const finishedAt = new Date();
       await db.execute(
-        sql`UPDATE wakeup_run_v1 SET status=${status},reason=${reason},finished_at=now(),lease_until=NULL WHERE id=${id}`,
+        sql`UPDATE wakeup_run_v1 SET status=${status},decision=${decision},reason=${reason},finished_at=${finishedAt},lease_until=NULL WHERE id=${id}`,
       );
-      if(status === "sent")await this.deps.onSent?.(db,id);
-      if (status !== "sent")
+      if (sent) {
+        await conversationRepo.touch(r.conversation_id, finishedAt);
+        await this.deps.onSent?.(db, id);
+      } else
         await db.execute(
           sql`UPDATE message SET hidden=true WHERE source_event->>'wakeup_run_id'=${id}`,
         );
@@ -424,12 +418,14 @@ export class WakeupRunner {
           a.seq === r.anchor_user_seq &&
           (p.version === r.plan_version || (!p.next_at && p.idle_stopped))
         ) {
-          const keep = success && p.config.idle.continuous;
+          const keep = sent && p.config.idle.continuous;
           await db.execute(
-            sql`UPDATE wakeup_plan_v1 SET idle_anchor=${r.outbound_started_at},next_at=${keep ? randomIdle(p.config, r.outbound_started_at) : null},idle_stopped=${!keep} WHERE id=${p.id}`,
+            sql`UPDATE wakeup_plan_v1 SET idle_anchor=${finishedAt},next_at=${keep ? randomIdle(p.config, finishedAt) : null},idle_stopped=${!keep} WHERE id=${p.id}`,
           );
         }
       }
+      return sent;
     });
+    if (published) this.deps.sync?.bump();
   }
 }

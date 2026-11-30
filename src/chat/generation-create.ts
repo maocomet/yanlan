@@ -415,12 +415,7 @@ export class GenerationCreateService {
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
     const resolvedTools=(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
-    // Keep the protected control declaration stable for this conversation only.
-    // Execution still requires the persisted, leased wakeup run in registerWakeupTools.
-    const keepWakeupDecision=input.wakeup!==undefined || (resolvedTools.some(t=>t.name==='wakeup_decide') && this.deps.contextClient!==undefined &&
-      (await this.deps.contextClient.execute(sql`SELECT id FROM wakeup_plan_v1 WHERE conversation_id=${input.conversationId} AND agent_id=${conv.agentId} AND enabled AND deleted_at IS NULL LIMIT 1`)).rows.length>0);
-    const identityToolDeclarations=resolvedTools.filter(t=>t.name!=='wakeup_decide'||keepWakeupDecision);
-    const toolDeclarations=(input.reading?.tools??identityToolDeclarations).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
+    const toolDeclarations=(input.reading?.tools??resolvedTools).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend, modelMetadata);
@@ -517,8 +512,7 @@ export class GenerationCreateService {
       const configHash = computeCcConfigHash({
         model: runtimeConfig.model,
         systemPrompt: assembled.systemPrompt.replace(STICKER_PROMPT, ''),
-        // Per-run wakeup control is enforced by its executor, not a persona/tool-authority change.
-        tools: identityToolDeclarations.filter(tool=>tool.name!=='wakeup_decide'),
+        tools: resolvedTools,
         capabilities: runtimeConfig.capabilities,
         params: Object.fromEntries(Object.entries(runtimeParams).filter(([key]) => key !== 'cc_session')),
       });

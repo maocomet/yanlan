@@ -658,7 +658,7 @@ export class OpenRouterRuntime implements ChatRuntime {
          else if(state.finishReason==='model_context_window_exceeded')await this.emitError(ctx,'context_budget_exceeded','模型服务报告上下文窗口不足；已有记录已保留',diagnose());
          else if(['content_filter','sensitive'].includes(state.finishReason??''))await this.emitError(ctx,'provider_error','模型服务未完成此次回复；已有内容已保留',diagnose());
          else if(['length','max_tokens'].includes(state.finishReason??''))await this.emitError(ctx,'model_output_exhausted','模型输出额度不足，回复未完成；已有内容已保留',diagnose());
-         else if(!state.content.trim()&&!executedCalls&&!(req.backgroundReading&&state.finishReason==='stop'))await this.emitError(ctx,'empty_response',state.finishReason==='stop'?'模型正常结束但没有返回正文或工具调用':'模型没有返回可见回复，结束原因未知',diagnose());
+         else if(!state.content.trim()&&!executedCalls&&!((req.backgroundReading||req.backgroundWakeup)&&state.finishReason==='stop'))await this.emitError(ctx,'empty_response',state.finishReason==='stop'?'模型正常结束但没有返回正文或工具调用':'模型没有返回可见回复，结束原因未知',diagnose());
         }
         break; // 最终轮（非工具 / 循环上限触达 / abort 已发生）
       }

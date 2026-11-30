@@ -94,34 +94,13 @@ try {
       new OpenRouterRuntime({
         params: snap.params,
         apiKey: "fictional",
-        fetchImpl: async (_url, init) => {
-          const wire = JSON.parse(String(init.body)),
-            decided = wire.messages.some(
-              (m) =>
-                m.role === "tool" && String(m.content).includes('"action"'),
-            );
-          const delta = decided
-            ? mode === "silent"
-              ? {}
-              : { content: "虚构主动问候，仅用于验收" }
-            : {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "fictional-decision",
-                    type: "function",
-                    function: {
-                      name: "wakeup_decide",
-                      arguments: JSON.stringify({ action: mode }),
-                    },
-                  },
-                ],
-              };
+        fetchImpl: async () => {
+          const delta = mode === "silent" ? {} : { content: "虚构主动问候，仅用于验收" };
           return new Response(
             "data: " +
               JSON.stringify({
                 choices: [
-                  { delta, finish_reason: decided ? "stop" : "tool_calls" },
+                  { delta, finish_reason: "stop" },
                 ],
                 usage: { prompt_tokens: 80, completion_tokens: 12 },
               }) +

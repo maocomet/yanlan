@@ -262,7 +262,7 @@ export class ReadingRunner {
             else if (!task.child_conversation_id) {
                 const source = await new CcSessionBindingRepository(this.s.db).findByConversation(parent.id);
                 const latest = (await this.s.db.execute(sql `SELECT runtime_snapshot FROM generation WHERE conversation_id=${parent.id} AND status='completed' ORDER BY created_at DESC LIMIT 1`)).rows[0]?.runtime_snapshot as RuntimeSnapshot | undefined;
-                const expected = computeCcConfigHash({ model: frozen.config.model, systemPrompt: (profile?.systemPrompt ?? '') + (always?.promptSections?.always ?? ''), tools: (await this.deps.resolveTools(task.agent_id)).filter(t => t.name !== 'wakeup_decide'), capabilities: frozen.config.capabilities, params: Object.fromEntries(Object.entries(frozen.config.params ?? {}).filter(([k]) => k !== 'cc_session')) });
+                const expected = computeCcConfigHash({ model: frozen.config.model, systemPrompt: (profile?.systemPrompt ?? '') + (always?.promptSections?.always ?? ''), tools: await this.deps.resolveTools(task.agent_id), capabilities: frozen.config.capabilities, params: Object.fromEntries(Object.entries(frozen.config.params ?? {}).filter(([k]) => k !== 'cc_session')) });
                 const parentCost = latest?.native_context_usage?.input_tokens ?? (latest?.context_messages ?? []).reduce((n, m) => n + estimateMessageTokens(m), estimateTokens((profile?.systemPrompt ?? '') + (always?.promptSections?.always ?? '')));
                 if (parentCost > frozen.budget.inputTokens * .75)
                     throw new AppError('context_budget_exceeded', { message: '父 Session 已接近可用窗口，暂不 Fork；请先完成主聊天上下文轮换' });

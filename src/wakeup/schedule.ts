@@ -1,11 +1,20 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { randomInt } from "node:crypto";
 import { AppError } from "../errors/AppError.js";
-export const DEFAULT_PROMPTS = {
+const LEGACY_DEFAULT_PROMPTS = {
   fixed:
     "这是檐岚后台按计划发起的唤醒，不是猫猫刚刚发送的新消息。请保持原来的身份，结合当前对话与已授权资料，自行决定是否有适合现在说的话或需要使用的工具；也可以选择沉默。请先通过 wakeup_decide 明确选择 send 或 silent，内部控制信息不要写进聊天正文。",
   idle: "这是檐岚后台的空闲唤醒，不代表猫猫刚刚发言或正在等待回复。请保持自己的身份，回顾当前有效对话，自行决定是否主动说些什么、使用已授权工具，或选择沉默；不要编造猫猫此刻的状态。请通过 wakeup_decide 明确选择 send 或 silent，内部控制信息不要写进聊天正文。",
 };
+export const DEFAULT_PROMPTS = {
+  fixed: "这是檐岚按计划发起的唤醒。请保持原来的身份，结合当前对话和已授权资料。有适合现在说的话，就直接写给猫猫。想保持安静时，可以直接结束。",
+  idle: "这是檐岚在聊天空闲时发起的唤醒。请保持原来的身份，结合当前对话和已授权资料。有想主动说的话，就直接写给猫猫。想保持安静时，可以直接结束。请勿猜测猫猫此刻在做什么。",
+};
+export function currentWakeupPrompt(prompt: string): string {
+  if (prompt === LEGACY_DEFAULT_PROMPTS.fixed) return DEFAULT_PROMPTS.fixed;
+  if (prompt === LEGACY_DEFAULT_PROMPTS.idle) return DEFAULT_PROMPTS.idle;
+  return prompt;
+}
 export interface WakeupConfig {
   conversation_id: string;
   name: string;
@@ -84,6 +93,7 @@ export function validateConfig(raw: unknown): WakeupConfig {
     Array.from(c.prompt).length > 12000
   )
     return bad("提示词需要1～12000个字符");
+  c.prompt = currentWakeupPrompt(c.prompt);
   const int = (n: unknown, min: number, max: number) =>
     Number.isSafeInteger(n) && Number(n) >= min && Number(n) <= max;
   if (!int(c.max_delay_minutes, 1, 120) || !int(c.daily_limit, 1, 24))

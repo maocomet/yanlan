@@ -47,7 +47,6 @@ import {
 import{WakeupService}from'../wakeup/service.js';
 import{WakeupRunner}from'../wakeup/runner.js';
 import{registerWakeupRoutes}from'../wakeup/routes.js';
-import{registerWakeupTool,WAKEUP_DECIDE}from'../wakeup/tools.js';
 import{observeCompleted}from'../rotation/auto-trigger.js';
 import{stageNativeWrite,nativeWrite,NATIVE_MEMORY_TOOLS}from'../rotation/native-review.js';
 import type{RuntimeSnapshot}from'../chat/types.js';
@@ -882,7 +881,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       if (settings.memory === 'managed') tools.push(...MEMORY_DECLARATIONS,...MEMORY_TODO_TOOLS);
       tools.push(...await skills.declarations(agentId));
       if(reading.enabled)tools.push(...READING_TOOLS);
-      tools.push(WAKEUP_DECIDE,SCREEN_USAGE_TOOL_DECLARATION,...await artifacts.declarations(agentId));
+      tools.push(SCREEN_USAGE_TOOL_DECLARATION,...await artifacts.declarations(agentId));
       return tools.filter(tool => (tool.name===SCREEN_USAGE_TOOL_NAME?settings.tools[tool.name]===true:(tool.name.startsWith('artifact_')||settings.tools[tool.name] !== false)) && tool.name !== 'breath_search');
     };
     const resolveTools=async(agentId:string)=>{const all=(await resolveAllTools(agentId)).filter(t=>!t.name.startsWith('reading_')||MAIN_READING_TOOLS.some(d=>d.name===t.name)),modes={...(await managedMemory.settings(agentId)).toolbox},search=await toolbox.available();if(search){for(const d of MAIN_READING_TOOLS)if(modes[d.name]===undefined)modes[d.name]=true;if(modes[SCREEN_USAGE_TOOL_NAME]===undefined)modes[SCREEN_USAGE_TOOL_NAME]=true;}if(!search)for(const t of all)if(t.name.startsWith('artifact_'))modes[t.name]=false;return toolboxPlan(all,modes,search);};
@@ -1014,7 +1013,6 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       toolRegistry.registerBuiltin(SCREEN_USAGE_TOOL_NAME, createScreenUsageToolHandler(screenUsage));
       registerMemoryTools(toolRegistry, managedMemory);
       registerTodoTools(toolRegistry,checkService);
-      registerWakeupTool(toolRegistry,opts.db);
       skills.register(toolRegistry);
       readingTools.register(toolRegistry);
       artifacts.register(toolRegistry);
@@ -1029,7 +1027,6 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         if(call.toolName.startsWith('reading_'))return delegate.execute(call,ctx);
         if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
         if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);
-        if(call.toolName==='wakeup_decide'){if(!bound?.wakeup||!bound.tools?.some(t=>t.name==='wakeup_decide'))return{status:'failed',error:{code:'tool_error',message:'此工具仅限授权的后台唤醒'}};return delegate.execute(call,ctx);}
         if(bound?.maintenance_task_id){
           if(bound.params?.auto_rotation_v1===true){
             const permitted=bound.tools?.some(t=>t.name===call.toolName)&&(NATIVE_MEMORY_TOOLS.has(call.toolName)||['skill_list','skill_read','skill_read_resource'].includes(call.toolName));
