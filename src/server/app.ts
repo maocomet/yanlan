@@ -166,6 +166,7 @@ import {
   McpOAuthService,
   McpServerSecretService,
   MCPToolDiscoveryService,
+  PostgresMcpOAuthStateStore,
   type McpElicitationAudit,
 } from '../mcp/index.js';
 import { EXTERNAL_RUNTIME_REF_PREFIX, ExternalRuntimeSecretService } from '../external-runtime/index.js';
@@ -1057,6 +1058,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       mcpCustomHeaders = customHeaders;
       registerCustomHeaderRoutes(app, customHeaders);
       mcpOauthConfig = new McpOAuthClientConfigService(opts.db, opts.secretStore);
+      const mcpOauthStateStore = new PostgresMcpOAuthStateStore(opts.db, opts.secretStore);
       mcpOauth = new McpOAuthService(
         mcpServerRepo,
         opts.secretStore,
@@ -1073,6 +1075,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
               if (current === undefined || current.authType !== 'oauth' || current.enabled !== context.expectedEnabled || new URL(current.url).href !== context.expectedResource) {
                 throw new AppError('forbidden', { message: 'OAuth server 已删除、停用或改变认证类型' });
               }
+              const completed = await client.execute(sql`
+                UPDATE public.mcp_oauth_state_v1 SET status='completed', completed_at=now()
+                WHERE state_hash=${context.stateHash} AND server_id=${serverId} AND status='processing'
+                RETURNING server_id
+              `);
+              if (completed.rows.length !== 1) throw new AppError('forbidden', { message: 'OAuth 授权请求已失效，请重新认证' });
               await repo.update(serverId, patch);
               await new AuditLogRepository(client).create({ actor: 'user', action: 'mcp_oauth.authorized', targetType: 'mcp_server', targetId: serverId, after: { status: 'connected' }, requestId: context.requestId, ip: context.ip });
               await opts.mcpOauthTestHooks?.beforeCommit?.('authorized');
@@ -1115,6 +1123,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           },
         },
         mcpOauthConfig,
+        mcpOauthStateStore,
       );
       const mcpClientService = new McpClientService({
         resolveHeaders: id => customHeaders.resolve(id),

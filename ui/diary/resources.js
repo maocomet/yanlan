@@ -261,7 +261,7 @@
     }
     if (!opts.keepDraft) {
       mcpNonSecretDrafts.clear();
-      for (const timer of oauthTimers.values()) clearInterval(timer);
+      for (const entry of [...oauthTimers.values()]) entry?.stop?.();
       oauthTimers.clear();
     }
   }
@@ -273,7 +273,6 @@
   }
   async function authorize(item, host, options = {}) {
     if (!item?.id || oauthStarting.has(item.id)) return;
-    clearInterval(oauthTimers.get(item.id)?.timer);
     oauthTimers.get(item.id)?.stop?.();
     oauthTimers.delete(item.id);
     const useNative = typeof window.YanlanNative?.openExternalUrl === "function";
@@ -414,13 +413,28 @@
     // At most two metadata checks at a time; leaving this page stops starting more.
     const work = async () => { while (pending.length && root.isConnected) await pending.shift()(); };
     void work();void work();
-    const statusTimer = setInterval(() => {
-      if (!root.isConnected) { clearInterval(statusTimer);return; }
-      if (document.hidden) return;
+    const refreshOAuthRows = () => {
+      if (!root.isConnected) return false;
       for (const row of root.querySelectorAll("[data-mcp-row]")) {
         const item = items.find(s => s.id === row.dataset.mcpRow);
-        if (item?._raw?.auth_type === "oauth") void checkOAuth(row, item, host);
+        if (item?._raw?.auth_type === "oauth") void checkOAuth(row, item, host, true);
       }
+      return true;
+    };
+    const onNativeResumed = () => {
+      if (!refreshOAuthRows()) {
+        window.removeEventListener("yanlan:native-resumed", onNativeResumed);
+      }
+    };
+    window.addEventListener("yanlan:native-resumed", onNativeResumed);
+    const statusTimer = setInterval(() => {
+      if (!root.isConnected) {
+        clearInterval(statusTimer);
+        window.removeEventListener("yanlan:native-resumed", onNativeResumed);
+        return;
+      }
+      if (document.hidden) return;
+      refreshOAuthRows();
     }, 30000);
   }
   async function openServerSheet({ mode = "edit", item = null, host, expandOAuth = false, targetEl = null } = {}) {

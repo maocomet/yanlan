@@ -75,6 +75,8 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
     const id = await server(instance); const token = await state(instance, id); const before = seq(instance);
     expect((await instance.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=once` })).statusCode).toBe(500);
     expect(seq(instance)).toBe(before);
+    const stateRow = await t.pool.query('SELECT status, completed_at FROM mcp_oauth_state_v1 WHERE server_id=$1', [id]);
+    expect(stateRow.rows).toEqual([{ status: 'failed', completed_at: null }]);
     expect(await new MCPServerRepository(t.db).findById(id)).toMatchObject({ authTokenRef: null, authTokenCiphertext: null, status: 'disconnected' });
     expect((await new AuditLogRepository(t.db).listByTarget('mcp_server', id)).some((entry) => entry.action === 'mcp_oauth.authorized')).toBe(false);
     expect((await instance.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=again` })).statusCode).toBe(403);
@@ -161,6 +163,108 @@ runIfDb('Gate 7 R4 MCP OAuth routes and transaction boundary', () => {
       await t.pool.query("INSERT INTO mcp_headers_v03(server_id,ciphertext,names) VALUES($1,'fixture-not-a-credential','[\"Authorization\"]'::jsonb)",[customId]);
       expect((await instance.inject({method:'POST',url:`/api/v1/mcp-servers/${customId}/oauth/configure`,headers:AUTH})).statusCode).toBe(400);
     } finally { await instance.close(); }
+  });
+
+  it('persists hashed OAuth state + encrypted verifier across server restarts, handles concurrent duplicate callbacks atomically, and rejects HEAD probes', async () => {
+    let tokenExchangeCount = 0;
+    const delayedFetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+      const target = String(input);
+      if (target.includes('oauth-protected-resource')) return new Response(JSON.stringify({ resource: 'https://brain.example/mcp', authorization_servers: ['https://brain.example'] }));
+      if (target.endsWith('oauth-authorization-server')) return new Response(JSON.stringify({ issuer: 'https://brain.example', authorization_endpoint: 'https://brain.example/authorize', token_endpoint: 'https://brain.example/token', registration_endpoint: 'https://brain.example/register', code_challenge_methods_supported: ['S256'] }));
+      if (target.endsWith('/register')) return new Response(JSON.stringify({ client_id: 'route-public-client' }), { status: 201 });
+      if (target.endsWith('/token') && String(init?.body).includes('authorization_code')) {
+        tokenExchangeCount += 1;
+        await new Promise((r) => setTimeout(r, 120));
+        return new Response(JSON.stringify({ access_token: 'route-access-secret', refresh_token: 'route-refresh-secret', token_type: 'Bearer', expires_in: 3600 }));
+      }
+      throw new Error(`unexpected fetch: ${target}`);
+    }) as typeof fetch;
+
+    const app1 = buildApp({ config: config(), db: t.db, logger: false, secretStore: createSecretStore(KEY), mcpServerFetch: delayedFetch });
+    const id = await server(app1);
+    const startRes = await app1.inject({ method: 'POST', url: `/api/v1/mcp-servers/${id}/oauth/start`, headers: AUTH });
+    expect(startRes.statusCode).toBe(200);
+    const token = new URL(startRes.json().authorization.url).searchParams.get('state')!;
+    const rawVerifierLeak = new URL(startRes.json().authorization.url).searchParams.get('code_challenge')!;
+
+    // DB stores only SHA-256 hash & encrypted verifier (never plaintext state or code_challenge/verifier).
+    const beforeRows = await t.pool.query('SELECT state_hash, status, verifier_ciphertext, code_hash FROM public.mcp_oauth_state_v1 WHERE server_id = $1', [id]);
+    expect(beforeRows.rows).toHaveLength(1);
+    expect(beforeRows.rows[0].status).toBe('pending');
+    expect(beforeRows.rows[0].state_hash).not.toBe(token);
+    expect(beforeRows.rows[0].state_hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(typeof beforeRows.rows[0].verifier_ciphertext).toBe('string');
+    expect(beforeRows.rows[0].verifier_ciphertext).not.toContain(rawVerifierLeak);
+    expect(beforeRows.rows[0].code_hash).toBeNull();
+
+    // Simulate process restart between start and callback.
+    await app1.close();
+    const app2 = buildApp({ config: config(), db: t.db, logger: false, secretStore: createSecretStore(KEY), mcpServerFetch: delayedFetch });
+
+    // HEAD probe returns 405 and does NOT consume the state!
+    const headRes = await app2.inject({ method: 'HEAD', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=race-code-1` });
+    expect(headRes.statusCode).toBe(405);
+    const afterHead = await t.pool.query('SELECT status, consumed_at FROM public.mcp_oauth_state_v1 WHERE server_id = $1', [id]);
+    expect(afterHead.rows[0].status).toBe('pending');
+    expect(afterHead.rows[0].consumed_at).toBeNull();
+
+    // Concurrent duplicate HTML browser callbacks: token exchange runs ONCE, both get 303 PRG to /complete.
+    const [htmlCb1, htmlCb2] = await Promise.all([
+      app2.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=race-code-1`, headers: { accept: 'text/html' } }),
+      app2.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=race-code-1`, headers: { accept: 'text/html' } }),
+    ]);
+    expect(htmlCb1.statusCode).toBe(303);
+    expect(htmlCb2.statusCode).toBe(303);
+    expect(htmlCb1.headers.location).toBe('/api/v1/mcp-oauth/complete');
+    expect(htmlCb2.headers.location).toBe('/api/v1/mcp-oauth/complete');
+    expect(htmlCb1.headers['cache-control']).toBe('no-store');
+    expect(tokenExchangeCount).toBe(1);
+
+    // Completed state row wiped verifier_ciphertext and recorded completion.
+    const afterRows = await t.pool.query('SELECT status, verifier_ciphertext, code_hash, consumed_at, completed_at FROM public.mcp_oauth_state_v1 WHERE server_id = $1', [id]);
+    expect(afterRows.rows[0].status).toBe('completed');
+    expect(afterRows.rows[0].verifier_ciphertext).toBeNull();
+    expect(afterRows.rows[0].code_hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(afterRows.rows[0].consumed_at).not.toBeNull();
+    expect(afterRows.rows[0].completed_at).not.toBeNull();
+
+    const audit = await new AuditLogRepository(t.db).listByTarget('mcp_server', id);
+    expect(audit.filter((e) => e.action === 'mcp_oauth.authorized')).toHaveLength(1);
+
+    // Completion landing page renders cleanly without auth or query params.
+    const completePage = await app2.inject({ method: 'GET', url: '/api/v1/mcp-oauth/complete' });
+    expect(completePage.statusCode).toBe(200);
+    expect(completePage.headers['cache-control']).toBe('no-store');
+    expect(completePage.body).toContain('OAuth 认证已完成');
+
+    // Tampered code or unknown state with Accept: text/html returns 403 HTML (no JSON leak, no 200).
+    const tamperedHtml = await app2.inject({
+      method: 'GET',
+      url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token)}&code=tampered-code`,
+      headers: { accept: 'text/html' },
+    });
+    expect(tamperedHtml.statusCode).toBe(403);
+    expect(tamperedHtml.headers['content-type']).toContain('text/html');
+    expect(tamperedHtml.body).toContain('OAuth 授权未完成');
+
+    // Non-HTML JSON callers running concurrently get strictly 1x 200 + 1x 403 and 1 token exchange.
+    const startRes2 = await app2.inject({ method: 'POST', url: `/api/v1/mcp-servers/${id}/oauth/start`, headers: AUTH });
+    const token2 = new URL(startRes2.json().authorization.url).searchParams.get('state')!;
+    const [jsonCb1, jsonCb2] = await Promise.all([
+      app2.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token2)}&code=json-code-1`, headers: { accept: 'application/json' } }),
+      app2.inject({ method: 'GET', url: `/api/v1/mcp-oauth/callback?state=${encodeURIComponent(token2)}&code=json-code-1`, headers: { accept: 'application/json' } }),
+    ]);
+    expect([jsonCb1.statusCode, jsonCb2.statusCode].sort((a, b) => a - b)).toEqual([200, 403]);
+    expect(tokenExchangeCount).toBe(2);
+
+    // Disabling server removes pending state row from DB.
+    const startRes3 = await app2.inject({ method: 'POST', url: `/api/v1/mcp-servers/${id}/oauth/start`, headers: AUTH });
+    expect(startRes3.statusCode).toBe(200);
+    await app2.inject({ method: 'PATCH', url: `/api/v1/mcp-servers/${id}`, headers: AUTH, payload: { enabled: false } });
+    const afterDisable = await t.pool.query('SELECT count(*)::int AS n FROM public.mcp_oauth_state_v1 WHERE server_id = $1', [id]);
+    expect(afterDisable.rows[0].n).toBe(0);
+
+    await app2.close();
   });
 
 });

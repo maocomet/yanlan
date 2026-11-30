@@ -855,6 +855,36 @@ export const mcpOauthClientV1=pgTable('mcp_oauth_client_v1',{
   check('mcp_oauth_client_v1_mode_check',sql`${t.mode} in ('dcr','preregistered_public','preregistered_confidential')`),
   check('mcp_oauth_client_v1_provider_profile_check',sql`${t.providerProfile} in ('generic','google_workspace')`),
 ]);
+export const mcpOauthStateV1=pgTable('mcp_oauth_state_v1',{
+  stateHash:text('state_hash').primaryKey(),
+  serverId:text('server_id').notNull().references(()=>mcpServer.id,{onDelete:'cascade'}),
+  userKey:text('user_key').notNull(),
+  redirectUri:text('redirect_uri').notNull(),
+  verifierCiphertext:text('verifier_ciphertext'),
+  clientId:text('client_id').notNull(),
+  authMode:text('auth_mode').notNull(),
+  providerProfile:text('provider_profile').notNull().default('generic'),
+  tokenEndpointAuthMethod:text('token_endpoint_auth_method').notNull().default('none'),
+  tokenEndpoint:text('token_endpoint').notNull(),
+  revocationEndpoint:text('revocation_endpoint'),
+  issuer:text('issuer').notNull(),
+  resource:text('resource').notNull(),
+  scope:text('scope'),
+  enabledAtStart:integer('enabled_at_start').notNull(),
+  status:text('status').notNull().default('pending'),
+  codeHash:text('code_hash'),
+  expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
+  consumedAt:timestamp('consumed_at',{withTimezone:true}),
+  completedAt:timestamp('completed_at',{withTimezone:true}),
+  createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
+},t=>[
+  index('mcp_oauth_state_v1_server_idx').on(t.serverId),
+  index('mcp_oauth_state_v1_expires_idx').on(t.expiresAt),
+  check('mcp_oauth_state_v1_auth_mode_check',sql`${t.authMode} IN ('dcr','preregistered_public','preregistered_confidential')`),
+  check('mcp_oauth_state_v1_provider_profile_check',sql`${t.providerProfile} IN ('generic','google_workspace')`),
+  check('mcp_oauth_state_v1_auth_method_check',sql`${t.tokenEndpointAuthMethod} IN ('none','client_secret_post','client_secret_basic')`),
+  check('mcp_oauth_state_v1_status_check',sql`${t.status} IN ('pending','processing','completed','failed')`),
+]);
 
 // Account-scoped foreground usage; range union prevents duplicate device/tab counting.
 const usageRanges = customType<{data:string}>({dataType:()=> 'int8multirange'});

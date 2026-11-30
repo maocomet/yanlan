@@ -445,7 +445,7 @@ class YanlanNativePlugin: Plugin() {
             call.reject("仅支持安全 HTTPS 外部授权链接","INVALID_EXTERNAL_URL")
             return
         }
-        val intent=Intent(Intent.ACTION_VIEW,uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent=Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity.runOnUiThread{
             runCatching{activity.startActivity(intent);call.resolve()}
                 .onFailure{call.reject("无法打开外部浏览器完成授权","OPEN_EXTERNAL_FAILED")}
