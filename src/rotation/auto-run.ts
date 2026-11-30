@@ -62,8 +62,7 @@ export async function runAuto(service:RotationService,task:RotationTask,deps:Aut
  const original=trigger?.runtimeSnapshot as RuntimeSnapshot|undefined;
  if(frozen.snapshot.runtime_type==='external'){
   const binding=await new CcSessionBindingRepository(db).findByConversation(task.conversation_id);
-  // Match ordinary Session identity; wakeup_decide is a per-run control tool.
-  const normalTools=(await deps.resolveTools(task.agent_id)).filter(tool=>tool.name!=='wakeup_decide');
+  const normalTools=await deps.resolveTools(task.agent_id);
   const expected=computeCcConfigHash({model:frozen.config.model,systemPrompt:persona,tools:normalTools,capabilities:frozen.config.capabilities,params:Object.fromEntries(Object.entries(frozen.config.params??{}).filter(([k])=>k!=='cc_session'))});
   // An explicitly requeued historical task must not fork a parent that may contain later chat.
   const frozenReplay=task.snapshot.recovery_frozen_replay===true;

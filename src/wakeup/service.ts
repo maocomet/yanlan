@@ -7,6 +7,7 @@ import { ManagedMemoryService } from "../managed-memory/service.js";
 import {
   DEFAULT_CONFIG,
   DEFAULT_PROMPTS,
+  currentWakeupPrompt,
   dayBounds,
   inQuiet,
   nextFixed,
@@ -149,7 +150,10 @@ export class WakeupService {
       )
     ).rows;
     return {
-      plans,
+      plans: plans.map((plan) => ({
+        ...plan,
+        config: { ...plan.config, prompt: currentWakeupPrompt(plan.config.prompt) },
+      })),
       conversations,
       defaults: DEFAULT_CONFIG,
       prompts: DEFAULT_PROMPTS,
@@ -203,17 +207,13 @@ export class WakeupService {
       await this.target(agent, c.conversation_id, db);
       const runtime = (
         await db.execute(
-          sql`SELECT capabilities FROM runtime_config WHERE agent_id=${agent}`,
+          sql`SELECT id FROM runtime_config WHERE agent_id=${agent}`,
         )
       ).rows[0];
-      if (
-        c.enabled &&
-        (!runtime ||
-          (runtime.capabilities as Record<string, unknown>)?.tools === false)
-      )
+      if (c.enabled && !runtime)
         throw new AppError("invalid_state", {
           message: "wakeup operation rejected",
-          userMessage: "唤醒需要配置支持工具调用的模型，以明确发送或沉默",
+          userMessage: "唤醒需要先配置模型",
         });
       const pid = old?.id ?? ulid(),
         version = (old?.version ?? 0) + 1;
@@ -410,14 +410,10 @@ export class WakeupService {
       return "agent_busy";
     const runtime = (
       await db.execute(
-        sql`SELECT capabilities FROM runtime_config WHERE agent_id=${r.agent_id}`,
+        sql`SELECT id FROM runtime_config WHERE agent_id=${r.agent_id}`,
       )
     ).rows[0];
-    if (
-      !runtime ||
-      (runtime.capabilities as Record<string, unknown>)?.tools === false
-    )
-      return "runtime_unavailable";
+    if (!runtime) return "runtime_unavailable";
     if (await hasPendingUserSend(db,r.conversation_id)) return "chat_busy";
     if (inQuiet(r.config, now)) return "quiet_hours";
     const [start, end] = dayBounds(r.config, now);

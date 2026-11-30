@@ -33,7 +33,7 @@ import {
 } from "../src/repository/index.js";
 import { DeviceSessionService } from "../src/auth/device-session.js";
 import { WakeupService, type WakePlan } from "../src/wakeup/service.js";
-import { DEFAULT_CONFIG } from "../src/wakeup/schedule.js";
+import { DEFAULT_CONFIG, DEFAULT_PROMPTS } from "../src/wakeup/schedule.js";
 import { ManagedMemoryService } from "../src/managed-memory/service.js";
 let t: TestDb,
   app: ReturnType<typeof buildApp>,
@@ -44,7 +44,7 @@ let t: TestDb,
   cid: string,
   other: string,
   s: WakeupService,
-  mode: "send" | "silent" | "silent-text" | "missing" | "toolerror" | "hold" | "ordinary-decision" = "send",
+  mode: "send" | "silent" | "whitespace" | "incomplete" | "toolerror" | "hold" | "ordinary-decision" = "send",
   calls = 0;
 const pushDeliveries: Array<{token:string;eventId:string;deviceId:string;title:string;body:string}>=[];
 let pushFailure: Error|undefined;
@@ -161,32 +161,28 @@ beforeEach(async () => {
           const wake = wakeIndex > wire.messages.findLastIndex((m: { role: string }) => m.role === "user");
           let delta: unknown = { content: "虚构正常回复" },
             finish = "stop";
-          const decided = wire.messages.slice(wakeIndex+1).some(
-            (m: { role: string; content: unknown }) =>
-              m.role === "tool" && String(m.content).includes('"action"'),
+          const hasToolResult = wire.messages.slice(wakeIndex + 1).some(
+            (m: { role: string }) => m.role === "tool",
           );
-          if (!wake && mode === "ordinary-decision" && !wire.messages.some((m:{role:string})=>m.role==='tool')) {
-            delta={tool_calls:[{index:0,id:'fictional-untrusted-decision',type:'function',function:{name:'wakeup_decide',arguments:JSON.stringify({action:'send'})}}]};
-            finish='tool_calls';
-          } else if (wake && !decided && mode !== "missing") {
+          if (!hasToolResult && ((wake && mode === "toolerror") || (!wake && mode === "ordinary-decision"))) {
             delta = {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: "fixture-decision",
-                  type: "function",
-                  function: {
-                    name: "wakeup_decide",
-                    arguments: JSON.stringify({
-                      action: mode === "toolerror" ? "invalid" : mode === "silent-text" ? "silent" : mode,
-                    }),
-                  },
+              tool_calls: [{
+                index: 0,
+                id: "fictional-tool",
+                type: "function",
+                function: {
+                  name: wake ? "fictional_missing_tool" : "wakeup_decide",
+                  arguments: "{}",
                 },
-              ],
+              }],
             };
             finish = "tool_calls";
-          } else if (wake)
-            delta = mode === "silent" ? {} : { content: mode === "silent-text" ? "FICTIONAL_HIDDEN_NOTE" : "虚构主动消息" };
+          } else if (wake) {
+            if (mode === "silent") delta = { reasoning_content: "Fictional private reasoning" };
+            else if (mode === "whitespace") delta = { content: " \n\t\u3000" };
+            else delta = { content: "虚构主动消息" };
+            if (mode === "incomplete") finish = "length";
+          }
           return new Response(
             "data: " +
               JSON.stringify({
@@ -303,7 +299,25 @@ it("authenticates CRUD, preserves revisions and immutable execution name after r
     (await app.inject({ url: `/api/v1/agents/${agent}/wakeups` })).statusCode,
   ).toBe(401);
 });
-it("creates no fake user messages and replays actual wakeup/tool history in the next normal request", async () => {
+it("updates a saved legacy default at read and execution while preserving custom plan text", async () => {
+  const legacy = "这是檐岚后台的空闲唤醒，不代表猫猫刚刚发言或正在等待回复。请保持自己的身份，回顾当前有效对话，自行决定是否主动说些什么、使用已授权工具，或选择沉默；不要编造猫猫此刻的状态。请通过 wakeup_decide 明确选择 send 或 silent，内部控制信息不要写进聊天正文。";
+  const p = await plan();
+  const customText = "自定义测试提示。";
+  const custom = await plan({ prompt: customText });
+  await t.pool.query(
+    "UPDATE wakeup_plan_v1 SET config=jsonb_set(config, '{prompt}', to_jsonb($2::text)) WHERE id=$1",
+    [p.id, legacy],
+  );
+  const settings = await s.settings(agent, uid);
+  expect(settings.plans.find((v) => v.id === p.id)?.config.prompt).toBe(DEFAULT_PROMPTS.idle);
+  expect(settings.plans.find((v) => v.id === custom.id)?.config.prompt).toBe(customText);
+  expect((await run(p)).status).toBe("sent");
+  const wire = JSON.stringify(wires.at(-1));
+  expect(wire).toContain(DEFAULT_PROMPTS.idle);
+  expect(wire).not.toContain("wakeup_decide");
+  expect((await s.plan(agent, p.id)).config.prompt).toBe(legacy);
+});
+it("creates no fake user messages and replays actual wakeup history in the next normal request", async () => {
   await chat("虚构第一轮");
   const p = await plan(),
     r = await run(p);
@@ -314,9 +328,9 @@ it("creates no fake user messages and replays actual wakeup/tool history in the 
     ),
   ).toHaveLength(1);
   const detail = await s.details(agent, r.id);
-  expect(detail.tools.some((t) => t.tool_name === "wakeup_decide")).toBe(true);
+  expect(detail.tools).toHaveLength(0);
   expect(detail.messages).toHaveLength(1);
-  expect(detail.usage?.cache_read_tokens).toBe(100);
+  expect(detail.usage?.cache_read_tokens).toBe(50);
   await chat("虚构后续轮次");
   const last = wires.at(-1)!;
   expect(
@@ -326,7 +340,7 @@ it("creates no fake user messages and replays actual wakeup/tool history in the 
     ),
   ).toBe(true);
   expect(JSON.stringify(last)).toContain("虚构主动消息");
-  expect(JSON.stringify(last)).toContain("wakeup_decide");
+  expect(JSON.stringify(last)).not.toContain("wakeup_decide");
   expect(
     last.messages.filter(
       (m) =>
@@ -334,7 +348,16 @@ it("creates no fake user messages and replays actual wakeup/tool history in the 
     ),
   ).toHaveLength(0);
 });
-it("silence is explicit, persists execution, and creates no visible placeholder or user message", async () => {
+it("a text-only model can send a wakeup", async () => {
+  await t.pool.query(
+    "UPDATE runtime_config SET capabilities=jsonb_set(capabilities, '{tools}', 'false') WHERE agent_id=$1",
+    [agent],
+  );
+  const r = await run(await plan());
+  expect(r).toMatchObject({ status: "sent", decision: "send" });
+  expect(wires.at(-1)?.tools ?? []).toEqual([]);
+});
+it("reasoning without a final reply is silent and creates no visible placeholder", async () => {
   mode = "silent";
   const p = await plan(),
     r = await run(p);
@@ -348,22 +371,22 @@ it("silence is explicit, persists execution, and creates no visible placeholder 
   ).toBeNull();
   expect((await s.details(agent, r.id)).messages).toHaveLength(0);
 });
-it("silent private prose is excluded while actual decision results remain historical", async () => {
-  mode = "silent-text";
+it("whitespace output stays silent and does not create a visible reply", async () => {
+  mode = "whitespace";
   const r = await run(await plan());
   expect(r.status).toBe("silent");
   mode = "send";
   await chat("虚构后续用户消息");
   const wire = JSON.stringify(wires.at(-1));
-  expect(wire).not.toContain("FICTIONAL_HIDDEN_NOTE");
-  expect(wire).toContain("wakeup_decide");
-  expect(wire).toContain("no visible reply was delivered");
+  expect((await s.details(agent, r.id)).messages).toHaveLength(0);
+  expect(wire).not.toContain("wakeup_decide");
+  expect(wire).not.toContain("YANLAN_WAKEUP_TRIGGER_V1");
 });
-it("normal model text without an explicit decision fails and remains hidden", async () => {
-  mode = "missing";
+it("an incomplete reply remains hidden when the model reaches its output limit", async () => {
+  mode = "incomplete";
   const r = await run(await plan());
   expect(r.status).toBe("failed");
-  expect(r.reason).toBe("decision_missing");
+  expect(r.reason).toBe("model_output_exhausted");
   expect(
     (await call("GET", `/conversations/${cid}/messages`)).messages,
   ).toHaveLength(0);
@@ -472,8 +495,7 @@ it("binding always uses immutable conversation ID, even when titles are equal", 
     (await new MessageRepository(t.db).listByConversation(other)).items,
   ).toHaveLength(1);
 });
-it("scheduled idle silence continues from actual dispatch, without inventing a user turn", async () => {
-  mode = "silent";
+it("scheduled continuous idle wake measures its next interval from successful publication", async () => {
   const p = await plan();
   await t.db.execute(
     sql`UPDATE wakeup_plan_v1 SET next_at=now()-interval '1 second' WHERE id=${p.id}`,
@@ -483,9 +505,11 @@ it("scheduled idle silence continues from actual dispatch, without inventing a u
     await t.db.execute(sql`SELECT * FROM wakeup_run_v1 WHERE plan_id=${p.id}`)
   ).rows;
   expect(rows).toHaveLength(1);
-  expect(rows[0]!.status).toBe("silent");
-  const after = await s.plan(agent, p.id),
-    at = new Date(rows[0]!.outbound_started_at as string);
+  expect(rows[0]!.status).toBe("sent");
+  const after = await s.plan(agent, p.id);
+  const at = new Date(rows[0]!.finished_at as string);
+  expect(after.idle_anchor?.getTime()).toBe(at.getTime());
+  expect(at.getTime()).toBeGreaterThan(new Date(rows[0]!.outbound_started_at as string).getTime());
   expect(after.next_at!.getTime() - at.getTime()).toBeGreaterThanOrEqual(
     40 * 60000,
   );
@@ -494,11 +518,11 @@ it("scheduled idle silence continues from actual dispatch, without inventing a u
   );
   expect(
     (await new MessageRepository(t.db).listByConversation(cid)).items,
-  ).toHaveLength(0);
+  ).toHaveLength(1);
 });
-it("noncontinuous scheduled idle wake stops until another real user activity", async () => {
+it("scheduled idle silence stops even a continuous plan until real user activity", async () => {
   mode = "silent";
-  const p = await plan({ idle: { ...DEFAULT_CONFIG.idle, continuous: false } });
+  const p = await plan();
   await t.db.execute(
     sql`UPDATE wakeup_plan_v1 SET next_at=now()-interval '1 second' WHERE id=${p.id}`,
   );
@@ -528,7 +552,7 @@ it("daily limits count actual dispatches and do not retry fees", async () => {
   const r = await test(p, "fixture-second-daily-limit");
   await getWakeupRunner(app)!.tick();
   expect((await s.run(agent, r.id)).reason).toBe("daily_limit");
-  expect(calls).toBe(2);
+  expect(calls).toBe(1);
 });
 it("disable/delete cancel pending occurrences while preserving audited rows", async () => {
   const p = await plan(),
@@ -554,26 +578,20 @@ it("a deleted conversation disables its schedule and skips pending work", async 
   expect((await s.plan(agent, p.id)).enabled).toBe(false);
   expect(calls).toBe(0);
 });
-it("failed decision tool cannot publish text or become a silent success", async () => {
+it("a failed tool is audited and a completed wake reply is published and enqueued", async () => {
+  await registerPush();
   mode = "toolerror";
-  const r = await run(await plan());
-  expect(r.status).toBe("failed");
-  expect(
-    (await call("GET", `/conversations/${cid}/messages`)).messages,
-  ).toHaveLength(0);
-  expect(
-    (
-      await t.db.execute(
-        sql`SELECT status FROM tool_call WHERE generation_id=${r.generation_id}`,
-      )
-    ).rows.some((x) => x.status === "failed"),
-  ).toBe(true);
-  mode = "send";
-  await chat("虚构工具失败后的用户消息");
-  const wire = JSON.stringify(wires.at(-1));
-  expect(wire).toContain("wakeup_decide");
-  expect(wire).toContain("no visible reply was delivered");
-  expect(wire).not.toContain("虚构主动消息");
+  const p = await plan();
+  await t.db.execute(sql`UPDATE wakeup_plan_v1 SET next_at=now()-interval '1 second' WHERE id=${p.id}`);
+  await getWakeupRunner(app)!.tick();
+  const r = (await s.histories(agent, p.id)).runs[0]!;
+  expect(r).toMatchObject({ status: "sent", decision: "send", reason: null });
+  const detail = await s.details(agent, r.id);
+  expect(detail.tools).toContainEqual(expect.objectContaining({tool_name: "fictional_missing_tool", status: "failed"}));
+  expect(detail.messages).toHaveLength(1);
+  expect((await call("GET", `/conversations/${cid}/messages`)).messages).toHaveLength(1);
+  expect((await s.plan(agent, p.id)).next_at).not.toBeNull();
+  expect((await t.pool.query("SELECT id FROM android_notification_v1 WHERE wakeup_run_id=$1", [r.id])).rows).toHaveLength(1);
 });
 it("five-turn normal history keeps the actual wake between its causal neighbours", async () => {
   await chat("虚构第一轮");
@@ -778,7 +796,7 @@ it("rotation starting at final preflight defers an uncharged attempt and rebuild
       )
     ).rows.map((g) => g.status),
   ).toEqual(["failed", "completed"]);
-  expect(calls).toBe(2);
+  expect(calls).toBe(1);
 });
 
 it("more than 20 partner dispatches do not block another plan; per-plan limit remains", async () => {
@@ -817,7 +835,7 @@ it('FCM outbox is created only after the wake reply and tools are fully persiste
   expect((await t.pool.query("SELECT o.displayed_at FROM android_push_outbox_v1 o JOIN android_notification_v1 e ON e.id=o.event_id WHERE e.source='wakeup'")).rows[0].displayed_at).toBeTruthy();
 });
 it('silent and failed wakes never create successful notifications',async()=>{
- await registerPush();mode='silent';await run(await plan());mode='missing';await run(await plan());
+ await registerPush();mode='silent';await run(await plan());mode='incomplete';await run(await plan());
  expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(0);expect(pushDeliveries).toHaveLength(0);
 });
 it('FCM failure retries notification only, not Generation, and restart lease dedup remains device-event scoped',async()=>{
@@ -869,13 +887,13 @@ it('unseen ordinary reply uses same outbox, default hidden content and no replay
  await call('GET','/conversations/'+cid);await call('GET','/android-push/unread');expect((await t.pool.query('SELECT count(*)::int n FROM android_notification_v1')).rows[0].n).toBe(1);
 });
 
-it('enabled plans keep ordinary and wakeup control declarations identical only in their bound conversation',async()=>{
+it('wakeups and ordinary chat keep compatible tool declarations without a wakeup control tool',async()=>{
  const controls=()=>wires.at(-1)!.tools;
  await chat('FICTIONAL no plan');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
  const other=(await new ConversationRepository(t.db).create({agentId:agent,title:'Fictional other chat'})).id;
  const foreign=await plan({conversation_id:other});
  await chat('FICTIONAL plan belongs to other conversation');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
- const p=await plan();await chat('FICTIONAL enabled plan');const normal=controls();expect(JSON.stringify(normal)).toContain('wakeup_decide');
+ const p=await plan();await chat('FICTIONAL enabled plan');const normal=controls();expect(JSON.stringify(normal)).not.toContain('wakeup_decide');
  const r=await run(p);expect(r.status).toBe('sent');expect(controls()).toEqual(normal);
  await call('PUT',`/agents/${agent}/wakeups/${p.id}`,{expected_version:p.version,config:{...p.config,enabled:false}});
  await chat('FICTIONAL disabled plan');expect(JSON.stringify(controls())).not.toContain('wakeup_decide');
@@ -884,7 +902,7 @@ it('enabled plans keep ordinary and wakeup control declarations identical only i
  expect((await s.plan(agent,foreign.id)).enabled).toBe(true);
 });
 
-it('normal chat cannot execute a background wake decision even when its declaration is visible',async()=>{
+it('an attempted call of the removed tool in ordinary chat cannot create a wakeup',async()=>{
  await plan();mode='ordinary-decision';const generation=await chat('FICTIONAL ordinary conversation');
  expect((await new GenerationRepository(t.db).findById(generation))?.runtimeSnapshot).not.toHaveProperty('wakeup');
  const rows=(await t.pool.query("SELECT status,error_code FROM tool_call WHERE generation_id=$1 AND tool_name='wakeup_decide'",[generation])).rows;

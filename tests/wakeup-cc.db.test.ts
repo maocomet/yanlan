@@ -22,13 +22,12 @@ import {
   serializeCcContext,
 } from "../src/cc-worker/server.js";
 import { BridgeGenerationRegistry } from "../src/mcp-bridge/generation-registry.js";
-import { PrivateToolRuntimeService } from "../src/mcp-bridge/service.js";
 import { InMemorySecretStore } from "../src/secret/SecretStore.js";
 import { DEFAULT_CONFIG } from "../src/wakeup/schedule.js";
 import { WakeupService } from "../src/wakeup/service.js";
 import type { ExternalGenerateRequest } from "../src/external/protocol.js";
 import type { FrozenCcSessionPlan } from "../src/cc-worker/session-coordinator.js";
-it("native wakeups resume compatible sessions, use MCP Bridge decisions, and switch after an Epoch without changing the chat", async () => {
+it("native wakeups resume compatible sessions, publish final output, and switch after an Epoch without changing the chat", async () => {
   const t = await createTestDb(resolveTestDatabaseUrl()!);
   await t.truncateAll();
   const dir = await mkdtemp("/tmp/yanlan-wakeup-cc-");
@@ -76,7 +75,6 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     await new ConversationRepository(t.db).create({ agentId: agent })
   ).id;
   const bridge = new BridgeGenerationRegistry(),
-    privateTools = new PrivateToolRuntimeService({ registry: bridge }),
     wires: Array<
       ExternalGenerateRequest & { params: { cc_session: FrozenCcSessionPlan } }
     > = [];
@@ -104,21 +102,6 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     const f = (type: string, data: unknown) =>
       `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
     let out = f("started", { cc_session_id: nativeSession });
-    if (
-      w.messages.some(
-        (m: { message_id: string; is_trigger?: boolean }) =>
-          m.is_trigger === true && m.message_id.startsWith("wakeup:"),
-      )
-    ) {
-      const result = await privateTools.call({
-        generationId: w.generation_id,
-        agentId: agent,
-        externalToolCallId: "fixture-wakeup-decision",
-        toolName: "wakeup_decide",
-        arguments: { action: "send" },
-      });
-      expect(result.status).toBe("completed");
-    }
     out +=
       f("message.started", {
         external_message_id: "fictional-" + wires.length,
@@ -237,7 +220,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     ).plan;
     await chat("虚构已启用计划的正常聊天");
     const ordinaryTools = wires.at(-1)!.tools;
-    expect(JSON.stringify(ordinaryTools)).toContain("wakeup_decide");
+    expect(JSON.stringify(ordinaryTools)).not.toContain("wakeup_decide");
     expect(wires.at(-1)!.params.cc_session.mode).toBe("resume");
     const service = new WakeupService(t.db);
     const wake = async (key: string) => {
@@ -355,11 +338,7 @@ it("native wakeups resume compatible sessions, use MCP Bridge decisions, and swi
     expect(abortCalls).toBe(2);
     expect(wires).toHaveLength(wireCount);
     const details = await service.details(agent, second.id);
-    expect(
-      details.tools.some(
-        (t) => t.tool_name === "wakeup_decide" && t.status === "completed",
-      ),
-    ).toBe(true);
+    expect(details.tools).toHaveLength(0);
     expect(
       (
         await t.pool.query(

@@ -22,7 +22,6 @@ import {
   serializeCcContext,
 } from "../src/cc-worker/server.js";
 import { BridgeGenerationRegistry } from "../src/mcp-bridge/generation-registry.js";
-import { PrivateToolRuntimeService } from "../src/mcp-bridge/service.js";
 import { InMemorySecretStore } from "../src/secret/SecretStore.js";
 import { DEFAULT_CONFIG } from "../src/wakeup/schedule.js";
 import { WakeupService } from "../src/wakeup/service.js";
@@ -76,7 +75,6 @@ it("native wakeups deduplicate retained recall and restore it after Epoch omissi
     await new ConversationRepository(t.db).create({ agentId: agent })
   ).id;
   const bridge = new BridgeGenerationRegistry(),
-    privateTools = new PrivateToolRuntimeService({ registry: bridge }),
     wires: Array<
       ExternalGenerateRequest & { params: { cc_session: FrozenCcSessionPlan } }
     > = [];
@@ -102,21 +100,6 @@ it("native wakeups deduplicate retained recall and restore it after Epoch omissi
     const f = (type: string, data: unknown) =>
       `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
     let out = f("started", { cc_session_id: nativeSession });
-    if (
-      w.messages.some(
-        (m: { message_id: string; is_trigger?: boolean }) =>
-          m.is_trigger === true && m.message_id.startsWith("wakeup:"),
-      )
-    ) {
-      const result = await privateTools.call({
-        generationId: w.generation_id,
-        agentId: agent,
-        externalToolCallId: "fixture-wakeup-decision",
-        toolName: "wakeup_decide",
-        arguments: { action: "send" },
-      });
-      expect(result.status).toBe("completed");
-    }
     out +=
       f("message.started", {
         external_message_id: "fictional-" + wires.length,
