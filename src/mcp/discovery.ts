@@ -29,8 +29,7 @@ const MAX_ELICITATION_ROUNDS = 3;
  *   （`{ tools, fetched_at, version }` jsonb，零 schema 变更）+ 同步 ToolRegistry；
  * - **原子替换 / 失败保留旧缓存**（点 6）：刷新成功才替换 cached_tools + registry 映射；
  *   失败保留上一版 cached_tools、标记 status=error，绝不先清缓存；
- * - **同名冲突 fail-closed**（点 2）：跨 enabled server 同名工具**双端排除**（snapshot.tools 由
- *   tool-set `computeConflictedToolNames` 排除；Registry 由本服务 `reconcile` 排除），记录内部 warn；
+ * - 按连接登记 handler，执行时使用冻结声明的 serverId；无归属的同名查找保持关闭。
  * - **启动水合**（点 8）：`hydrateFromCache()` 从 enabled server 的 cached_tools 恢复 handler，
  *   **不做真实出站 discovery**；
  * - **生命周期**（点 7）：disabled → handler 保留但执行 fail-closed（mcp_error）；deleted →
@@ -89,13 +88,6 @@ function isVerifiedBreathSearch(tool: McpToolDefinition): boolean {
 export class MCPToolDiscoveryService {
   /** serverId → 该 server 当前声明的 tool name（含冲突名，供声称登记）。 */
   private readonly serverToolNames = new Map<string, string[]>();
-  /** serverId → 最新声明（内存镜像；registry 注册 / 冲突自愈重算用）。 */
-  private readonly serverDeclarations = new Map<string, RuntimeToolDeclaration[]>();
-  /** toolName → 声称它的 enabled server id 集合。 */
-  private readonly claimants = new Map<string, Set<string>>();
-  /** toolName → 当前可调用（Registry 已注册）的 server id。 */
-  private readonly callable = new Map<string, string>();
-
   constructor(private readonly deps: MCPToolDiscoveryDeps) {}
 
   // ── 发现 / 刷新 ────────────────────────────────────────────────
@@ -233,90 +225,31 @@ export class MCPToolDiscoveryService {
     return typeof hint === 'boolean' ? hint : undefined;
   }
 
-  /** 登记某 server 的声明到声称表并重算可调用集（幂等；refresh / 水合共用）。 */
   private syncServerTools(serverId: string, declarations: RuntimeToolDeclaration[]): void {
-    const oldNames = this.serverToolNames.get(serverId) ?? [];
-    for (const name of oldNames) this.removeClaim(serverId, name);
-    const names = declarations.map((d) => d.name);
-    this.serverToolNames.set(serverId, names);
-    this.serverDeclarations.set(serverId, declarations);
-    for (const name of names) this.addClaim(serverId, name);
-    this.reconcile();
-  }
-
-  /** server 停用/删除：移除其全部声称并重算可调用集。 */
-  private unregisterTools(serverId: string): void {
-    const oldNames = this.serverToolNames.get(serverId) ?? [];
-    for (const name of oldNames) this.removeClaim(serverId, name);
-    this.serverToolNames.delete(serverId);
-    this.serverDeclarations.delete(serverId);
-    this.deps.client.disposeServer(serverId);
-    this.reconcile();
-  }
-
-  private addClaim(serverId: string, name: string): void {
-    if (!this.claimants.has(name)) this.claimants.set(name, new Set());
-    this.claimants.get(name)!.add(serverId);
-  }
-
-  private removeClaim(serverId: string, name: string): void {
-    const set = this.claimants.get(name);
-    if (set === undefined) return;
-    set.delete(serverId);
-    if (set.size === 0) this.claimants.delete(name);
-  }
-
-  /**
-   * 重算 Registry 可调用集（点 2 fail-closed + 自愈）：
-   * - 可调用 = toolName 恰好被 1 个 server 声称，且未被内置工具占用（builtin wins）；
-   * - 冲突（≥2 声称）→ 双端排除：registry 注销 + 声明端由 tool-set 同规则排除；
-   * - 某 server 移除后若冲突名只剩 1 声称 → 自动恢复可调用（自愈）；
-   * - 状态变化记内部 warn。
-   */
-  private reconcile(): void {
-    const next = new Map<string, string>();
-    for (const [name, claimants] of this.claimants) {
-      if (claimants.size !== 1) continue;
-      const sid = claimants.values().next().value;
-      if (sid === undefined) continue; // 防御：size=1 必有值（noUncheckedIndexedAccess）
-      // 6.5 B1：内置保留名（web_search）——MCP handler 一律不注册，builtin 保留，内部 warn。
-      if (isReservedBuiltinName(name)) {
-        this.deps.log?.warn?.(
-          { toolName: name, serverId: sid },
-          'MCP tool 与内置工具重名（保留名），MCP 版本不注册（builtin 保留）',
-        );
+    this.removeRegistrations(serverId);
+    const handler = this.createHandler(serverId);
+    const names: string[] = [];
+    for (const { name } of declarations) {
+      if (isReservedBuiltinName(name) || this.deps.registry.resolve(name)?.kind === 'builtin') {
+        this.deps.log?.warn?.({ toolName: name, serverId }, 'MCP tool 与内置工具重名，保留内置工具');
         continue;
       }
-      const existing = this.deps.registry.resolve(name);
-      if (existing !== undefined && existing.kind !== 'mcp') continue; // 内置工具名占用 → MCP 同名排除
-      next.set(name, sid);
+      this.deps.registry.registerDiscovered(name, serverId, handler);
+      names.push(name);
     }
+    this.serverToolNames.set(serverId, names);
+  }
 
-    for (const [name, sid] of this.callable) {
-      if (!next.has(name) || next.get(name) !== sid) {
-        this.deps.registry.unregister(name);
-        this.callable.delete(name);
-        this.deps.log?.warn?.(
-          { toolName: name, serverId: sid },
-          'MCP tool 从可调用集合移除（server 停用/删除/同名冲突）',
-        );
-      }
+  private removeRegistrations(serverId: string): void {
+    for (const name of this.serverToolNames.get(serverId) ?? []) {
+      this.deps.registry.removeDiscovered(name, serverId);
     }
-    for (const [name, sid] of next) {
-      if (this.callable.has(name)) continue;
-      const decl = this.serverDeclarations.get(sid)?.find((d) => d.name === name);
-      if (decl === undefined) continue;
-      this.deps.registry.registerMCP(name, sid, this.createHandler(sid));
-      this.callable.set(name, sid);
-    }
-    for (const [name, claimants] of this.claimants) {
-      if (claimants.size > 1 && !this.callable.has(name)) {
-        this.deps.log?.warn?.(
-          { toolName: name, serverIds: [...claimants] },
-          'MCP 跨 Server 同名工具冲突，全部排除（fail-closed）',
-        );
-      }
-    }
+    this.serverToolNames.delete(serverId);
+  }
+
+  private unregisterTools(serverId: string): void {
+    this.removeRegistrations(serverId);
+    this.deps.client.disposeServer(serverId);
   }
 
   // ── MCP 工具 handler（tools/call 执行） ─────────────────────────

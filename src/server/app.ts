@@ -817,10 +817,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         searchConfigRepo,
       });
       const servers = await mcpServerRepo.listAll();
-      const conflicts = computeConflictedToolNames(
-        servers.filter((s) => s.enabled === 1),
-      );
       const linked = new Set(await mcpLinkRepo.listEnabledServerIds(id));
+      const conflicts = computeConflictedToolNames(
+        servers.filter((s) => s.enabled === 1 && linked.has(s.id)),
+      );
       const advancedHistory=((await new RuntimeConfigRepository(opts.db!).findByAgent(id))?.params as Record<string,unknown>|undefined)?.history_recovery_tools===true;
       const local = [
         ...current.filter((t) => t.tool_kind !== "mcp"),

@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { McpClientService, MCPToolDiscoveryService } from '../src/mcp/index.js';
 import type { MCPServerRow } from '../src/repository/index.js';
 import type { RuntimeToolDeclaration } from '../src/runtime/index.js';
-import { ToolRegistry, extractCachedTools } from '../src/tools/index.js';
+import { ToolRegistry, UnifiedToolExecutor, extractCachedTools } from '../src/tools/index.js';
 import type { ToolResult } from '../src/tools/index.js';
 import { createMockMcpServer, type MockMcpServer } from './helpers/mcp-mock.js';
 
@@ -245,7 +245,7 @@ describe('6.5 · MCPToolDiscoveryService', () => {
     expect(updated?.cachedTools).toEqual(oldCache);
   });
 
-  it('跨 Server 同名冲突 fail-closed（点 2）：同名工具双端不注册 + 内部 warn；不同名不受影响', async () => {
+  it('同名工具按冻结连接执行，缺少或失效的归属不能回落到其他账号', async () => {
     // 生产为单一 discovery 实例（registry + 声称表共享）；两个 server 各连自己的 fake（工具目录不同）。
     const mA = await startMock({ toolsPages: [{ tools: [{ name: 't_dup' }, { name: 'only_a' }] }] });
     const mB = await startMock({ toolsPages: [{ tools: [{ name: 't_dup' }] }] });
@@ -261,7 +261,19 @@ describe('6.5 · MCPToolDiscoveryService', () => {
 
     expect(registry.resolve('only_a')).toBeDefined();
     expect(registry.resolve('t_dup')).toBeUndefined(); // 冲突排除
-    expect(logger.warns.some((w) => w.msg?.includes('同名工具冲突'))).toBe(true);
+    expect(registry.resolve('t_dup', 'sA')?.mcpServerId).toBe('sA');
+    expect(registry.resolve('t_dup', 'sB')?.mcpServerId).toBe('sB');
+    expect(registry.resolve('t_dup', 'other')).toBeUndefined();
+    const executor = new UnifiedToolExecutor({ registry });
+    const call = { toolName: 't_dup', toolKind: 'mcp', toolCallId: 'tc', externalToolCallId: 'ext', arguments: {} };
+    for (const id of ['sA', 'sB']) {
+      expect((await executor.execute({ ...call, mcpServerId: id })).status).toBe('completed');
+    }
+    discovery.unregisterServer('sA');
+    expect((await executor.execute({ ...call, mcpServerId: 'sA' })).status).toBe('failed');
+    for (const endpoint of [mA, mB]) {
+      expect(endpoint.requests.filter(r => (r.body as { method: string }).method === 'tools/call')).toHaveLength(1);
+    }
   });
 
   it('B1 内置保留名：MCP server 暴露 web_search → MCP handler 不注册（builtin 保留）+ 内部 warn', async () => {
