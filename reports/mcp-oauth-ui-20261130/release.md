@@ -84,6 +84,7 @@
    - **Scopes（可选预配置）**：可添加 `https://www.googleapis.com/auth/gmail.readonly`（按需才添加 `gmail.labels` / `gmail.modify` / `gmail.send`）。
 4. 进入 **Google Auth platform -> Clients（或 Credentials）-> Create OAuth client ID**：
    - **Application type**：选择 **Web application**（即使你主要在 Android 客户端点击，回调终点也是檐岚公网后端）。
+   - 勾选 **Use this client for an AI-powered agent**。Google 要求 Workspace MCP 使用已标记的客户端；较早创建且没有此标记的客户端可能需要新建。详见 [Google 官方发布说明](https://developers.google.com/workspace/gmail/release-notes)。
    - **Name**：如 `Yanlan Gmail MCP`。
    - **Authorized redirect URIs（极其重要，必须一字不差）**：
      ```text
