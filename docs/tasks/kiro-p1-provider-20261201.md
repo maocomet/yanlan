@@ -11,7 +11,7 @@
    - credits 真实帧与 §3.1 契约对齐（或报告已给出修订契约）；
    - **系统角色忠实性对抗测试通过**（注入的系统角色能稳定压制相反用户指令、不泄漏 Kiro 内置编程助手框架）。此项不通过则本任务书自动作废，停在报告，不写代码。
 2. 用户与小喵已审阅 P0-Auth 报告并明确说「进入 P1」。没有这句确认，不开始。
-3. 全程在 `yanlandev` + 隔离 PostgreSQL 开发联调；**不部署到 CC 生产机**，不合并 `dev`，不发布 PWA/APK。产出为独立功能分支 + 报告，等用户审阅。
+3. 全程在 `yanlandev` + 隔离 PostgreSQL 开发联调；**不部署到 CC 生产机**，不合并业务线分支，不发布 PWA/APK。产出为独立功能分支 + 报告，等用户审阅。代码基线一律以 `codex/yanlan-android-preview-phase2` 最新提交为准（`dev` 为旧基线，不得从 `dev` 开发）。
 
 ## 1. 使用边界（继承 P0-Auth §0，硬约束）
 
@@ -43,6 +43,6 @@
 
 ## 4. 交付
 
-- 独立功能分支（建议 `feat/kiro-cli-provider-p1`，基于当前开发基线，先 fetch，不 force push）：正式代码 + 测试。
+- 独立功能分支（建议 `feat/kiro-cli-provider-p1`，**基线为 Yanlan 最新完整业务线 `codex/yanlan-android-preview-phase2`，不是旧 `dev`**；开工前 fetch 并以该分支最新 SHA 为准，先核对再建分支，不 force push）：正式代码 + 测试。
 - `docs/reports/kiro-p1-provider-result-20261201.md`：改动文件清单、测试结果、资源占用（联调实测）、回退演练结果、未纳入功能清单、进入生产前仍缺的事项（如异地备份、生产主机选型）。
 - 不得提交凭证、真实聊天、个人信息。完成后停住，等用户与小喵审阅决定是否合并/部署，不自行上线。
