@@ -21,6 +21,7 @@ import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import { type MemoryRecallService } from '../memory-recall/index.js';
 import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
+import { planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
 import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   CcGenerationRunRepository,
@@ -30,6 +31,8 @@ import {
   GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
+  KiroGenerationRunRepository,
+  KiroSessionBindingRepository,
   MessageRepository,
   MessageRevisionRepository,
   ProviderConnectionRepository,
@@ -119,6 +122,11 @@ export interface GenerationCreateDeps {
   ccSessionBindingRepo?: Pick<CcSessionBindingRepository, 'findByConversation'>;
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
+  kiroCliEnabled?: boolean;
+  kiroWorkspaceRoot?: string;
+  kiroSessionBindingRepo?: Pick<KiroSessionBindingRepository, 'findByConversation'>;
+  kiroGenerationRunRepoFactory?: (client: DbClient) => Pick<KiroGenerationRunRepository, 'create'>;
+  kiroSessionBindingRepoFactory?: (client: DbClient) => Pick<KiroSessionBindingRepository, 'upsert'>;
   /** 5.4 编排入口；本阶段缺省 stub（测试注入 fake 证明"调度被调用"）。 */
   executor?: GenerationExecutor;
   /**
@@ -410,19 +418,48 @@ export class GenerationCreateService {
       });
     }
     const backend = await this.resolveBackend(runtimeConfig);
+    const isKiroRuntime = backend.kind === 'kiro-cli';
+
+    if (isKiroRuntime) {
+      if (input.wakeup) {
+        throw new AppError('validation_error', {
+          message: 'kiro-cli P1 does not support background wakeup',
+          userMessage: 'Kiro CLI 当前版本暂不支持后台主动唤醒',
+        });
+      }
+      if (input.reading) {
+        throw new AppError('validation_error', {
+          message: 'kiro-cli P1 does not support background reading',
+          userMessage: 'Kiro CLI 当前版本暂不支持后台共读',
+        });
+      }
+      if (input.call) {
+        throw new AppError('validation_error', {
+          message: 'kiro-cli P1 does not support voice call',
+          userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
+        });
+      }
+      if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true) {
+        throw new AppError('validation_error', {
+          message: 'kiro-cli P1 does not support tools or MCP',
+          userMessage: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用',
+        });
+      }
+    }
 
     // 4. 组装 Model Context（只读）：Trigger 选择（自动 / 显式）+ 因果历史 + 确定性截断。
     //    Gate 4a：附件能力校验（§5.2）在 assemble 内完成——所选模型不支持 image/file/audio → 本地
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
-    const resolvedTools=(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const resolvedTools=isKiroRuntime||(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
     const toolDeclarations=(input.reading?.tools??resolvedTools).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend, modelMetadata);
-    const voice=await this.deps.voice?.freeze(conv.agentId);
+    const voice=isKiroRuntime?undefined:await this.deps.voice?.freeze(conv.agentId);
     const useStickers =
+      !isKiroRuntime &&
       !input.call &&
       !input.wakeup &&
       !input.reading &&
@@ -485,18 +522,18 @@ export class GenerationCreateService {
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
     const recallStart = performance.now();
-    let memoryRecall=this.deps.hybridRecall
+    let memoryRecall=isKiroRuntime?undefined:this.deps.hybridRecall
       ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
       :await this.deps.memoryRecall?.recall(recallRequest,client);
     const memoryRecallMs = Math.round(performance.now() - recallStart);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
-    const first=!initialized||initialized.prompt!==alwaysPrompt;
+    const first=!isKiroRuntime && (!initialized||initialized.prompt!==alwaysPrompt);
     const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
     if(first){
       if(epoch)await client.execute(sql`UPDATE context_epoch_v1 SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${epoch.id}`);
       else await client.execute(sql`UPDATE conversation SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${input.conversationId}`);
     }
-    if(memoryRecall)memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
+    if(memoryRecall&&init)memoryRecall={...memoryRecall,initializationGenerationId:init.generationId,initializedThisGeneration:first,
       items:[...(first?init.items:[]),...memoryRecall.items.filter(i=>i.policy!=='ALWAYS')],
       promptSections:{always:init.prompt,recall:memoryRecall.promptSections?.recall??''}};
     if(memoryRecall?.promptSections)assembled={...assembled,systemPrompt:assembled.systemPrompt+memoryRecall.promptSections.always};
@@ -532,6 +569,47 @@ export class GenerationCreateService {
         createdAt:ccBinding.createdAt.toISOString(),updatedAt:ccBinding.updatedAt.toISOString(),lastSeenAt:ccBinding.lastSeenAt.toISOString(),
       };
     }
+    let kiroPlan: FrozenKiroSessionPlan | undefined;
+    let kiroBinding: Awaited<ReturnType<KiroSessionBindingRepository['findByConversation']>>;
+    if (isKiroRuntime) {
+      kiroBinding = await this.deps.kiroSessionBindingRepo?.findByConversation(input.conversationId);
+      const nonTriggerMessages = assembled.messages.filter((m) => m.isTrigger !== true);
+      const expectedPreviousMessageId =
+        nonTriggerMessages.length > 0 ? nonTriggerMessages[nonTriggerMessages.length - 1]!.messageId : null;
+      let historyEditStamp: string | null = null;
+      if (client && typeof (client as { execute?: unknown }).execute === 'function') {
+        try {
+          const editRow = (
+            await client.execute<{ max_edit: string | null }>(
+              sql`SELECT max(edited_at)::text AS max_edit FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND edited_at IS NOT NULL`,
+            )
+          ).rows[0];
+          historyEditStamp = editRow?.max_edit ?? null;
+        } catch {
+          // Minimal unit mocks without raw execute skip edit stamp query.
+        }
+      }
+      kiroPlan = planKiroSession({
+        binding: kiroBinding
+          ? {
+              kiroSessionId: kiroBinding.kiroSessionId,
+              cwd: kiroBinding.cwd,
+              configHash: kiroBinding.configHash,
+              contextEpochId: kiroBinding.contextEpochId ?? null,
+              lastMessageId: kiroBinding.lastMessageId ?? null,
+              status: kiroBinding.status,
+            }
+          : undefined,
+        workspaceRoot: this.deps.kiroWorkspaceRoot ?? './data/kiro-workspaces',
+        agentId: conv.agentId,
+        model: runtimeConfig.model,
+        systemPrompt: assembled.systemPrompt,
+        currentEpochId: epoch?.id ?? null,
+        expectedPreviousMessageId,
+        historyEditStamp,
+        isRetryOrRebuild: input.parentGenerationId !== undefined,
+      });
+    }
     if(memoryRecall){
       const nativeContinuation=ccPlan&&ccPlan.mode!=='new';
       const nativeSession=nativeContinuation?ccPlan?.requestedSessionId:undefined;
@@ -559,6 +637,7 @@ export class GenerationCreateService {
       tools: toolDeclarations,
       memoryRecall,
       cc: ccPlan,
+      kiro: kiroPlan,
     });
 
     if(memoryRecall?.retrieval?.reason==='review_pending')runtimeSnapshot.recall_active={pending:true,historyRounds:assembled.historyRounds?.map(r=>r.map(m=>m.messageId))};
@@ -601,7 +680,7 @@ export class GenerationCreateService {
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
-    runtimeSnapshot.context_policy={...(ccPlan?.clearActiveSession?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init.legacy,runtimeContextMode:ccPlan&&ccPlan.mode!=='new'?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
+    runtimeSnapshot.context_policy={...((ccPlan?.clearActiveSession||kiroPlan?.clearActiveSession)?{nativeHistoryCompleteness:'database-reconstruction-only' as const}:{}),legacyInitialization:!!init?.legacy,runtimeContextMode:(ccPlan&&ccPlan.mode!=='new')||(kiroPlan&&kiroPlan.mode!=='new')?'cli-managed-existing-session':'server-history-replay',budget:contextBudget,...assembled.contextMetadata,truncatedMessageCount:assembled.truncatedCount};
     const firstTrigger=assembled.messages.find(m=>m.isTrigger)?.messageId;
     const lastTrigger=assembled.messages.findLast(m=>m.isTrigger)?.messageId;
     const callToneStr=input.call?.tone?[input.call.tone.emotion,input.call.tone.hint].filter(Boolean).join(' · '):'';
@@ -685,6 +764,40 @@ export class GenerationCreateService {
             forkedFromSessionId: ccPlan.forkedFromSessionId ?? ccBinding?.forkedFromSessionId ?? null,
             lastSeenAt: now,
             createdAt: ccBinding?.createdAt ?? now,
+            updatedAt: now,
+          });
+        }
+        if (kiroPlan !== undefined) {
+          const kiroRunRepo =
+            this.deps.kiroGenerationRunRepoFactory?.(client) ?? new KiroGenerationRunRepository(client);
+          const kiroBindingRepo =
+            this.deps.kiroSessionBindingRepoFactory?.(client) ?? new KiroSessionBindingRepository(client);
+          await kiroRunRepo.create({
+            generationId,
+            conversationId: input.conversationId,
+            sessionMode: kiroPlan.mode,
+            requestedSessionId: kiroPlan.requestedSessionId ?? null,
+            resolvedSessionId: null,
+            configHash: kiroPlan.configHash,
+            status: 'planned',
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await kiroBindingRepo.upsert({
+            conversationId: input.conversationId,
+            kiroSessionId:
+              kiroPlan.clearActiveSession === true ? null : (kiroBinding?.kiroSessionId ?? null),
+            cwd: kiroPlan.cwd,
+            configHash: kiroPlan.configHash,
+            contextEpochId: epoch?.id ?? null,
+            lastMessageId:
+              kiroPlan.clearActiveSession === true ? null : (kiroBinding?.lastMessageId ?? null),
+            status: kiroPlan.mode === 'new' ? 'new' : 'idle',
+            activeGenerationId: generationId,
+            processId: null,
+            lastSeenAt: now,
+            createdAt: kiroBinding?.createdAt ?? now,
             updatedAt: now,
           });
         }
@@ -809,6 +922,9 @@ export class GenerationCreateService {
         if(raw.id===runtimeConfig.model)inputModalities=parseModelsByProvider(provider,{data:[raw]})[0]?.inputModalities??null;
       }
     }
+    if (runtimeConfig.runtimeType === 'kiro-cli') {
+      return { image: false, file: false, audio: false };
+    }
     if (runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code') {
       return { image: ccSupportsImages(runtimeConfig.model), file: false, audio: false };
     }
@@ -820,8 +936,17 @@ export class GenerationCreateService {
     });
   }
 
-  /** 解析 Runtime backend（provider_connection 或 external_runtime_config）；缺失 → fail-closed。 */
+  /** 解析 Runtime backend（provider_connection 或 external_runtime_config 或 kiro-cli）；缺失 → fail-closed。 */
   private async resolveBackend(runtimeConfig: RuntimeConfigRow): Promise<RuntimeBackendSnapshot> {
+    if (runtimeConfig.runtimeType === 'kiro-cli') {
+      if (!this.deps.kiroCliEnabled) {
+        throw new AppError('provider_unconfigured', {
+          message: 'kiro-cli provider is disabled',
+          userMessage: 'Kiro CLI 提供商当前未启用',
+        });
+      }
+      return { kind: 'kiro-cli' };
+    }
     const providerId = runtimeConfig.providerConnectionId ?? null;
     const externalId = runtimeConfig.externalRuntimeConfigId ?? null;
 

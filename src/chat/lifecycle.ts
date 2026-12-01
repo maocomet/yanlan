@@ -181,7 +181,7 @@ function usageToRow(u: NormalizedUsage | undefined, generationId: string): Gener
   // 此时跳过 usage 落库，不 crash Generation（"Generation 不异常终止"）。
   if (u == null) return undefined;
   const any = u as unknown as Record<string, unknown>;
-  const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   return {
     generationId,
     inputTokens: u.inputTokens ?? null,
@@ -193,6 +193,14 @@ function usageToRow(u: NormalizedUsage | undefined, generationId: string): Gener
     costAmount: u.costAmount != null ? String(u.costAmount) : null,
     // 5.8 Review A：currency 缺省存 NULL（Provider 不返回货币时**不伪造 USD**）。
     costCurrency: u.currency ?? null,
+    provider: typeof u.provider === 'string' ? u.provider : null,
+    credits: typeof u.credits === 'string' ? u.credits : null,
+    runtimeElapsedMs: num(u.runtimeElapsedMs),
+    contextUsagePercent: num(u.contextUsagePercent),
+    usageProvenance:
+      typeof u.usageProvenance === 'object' && u.usageProvenance !== null && !Array.isArray(u.usageProvenance)
+        ? u.usageProvenance
+        : null,
     accuracy: u.accuracy,
     derivedFields: u.derivedFields ?? [],
     estimatedFields: u.estimatedFields ?? [],
@@ -748,7 +756,10 @@ export class GenerationLifecycleSink {
       const genRepo = new GenerationRepository(client);
       const updated = await genRepo.casTerminal(this.genId, status, new Date(finishedAtIso), errorCode);
       if (updated === undefined) return null;
-      if(eventType==='generation.error'){const u=usageToRow((payload as GenerationErrorPayload).usage as NormalizedUsage|undefined,this.genId);if(u)await new GenerationUsageRepository(client).upsert(u);}
+      if (eventType === 'generation.error' || eventType === 'generation.aborted') {
+        const u = usageToRow((payload as { usage?: unknown }).usage as NormalizedUsage | undefined, this.genId);
+        if (u) await new GenerationUsageRepository(client).upsert(u);
+      }
       if (markPartials) {
         const msgRepo = new MessageRepository(client);
         for (const id of this.createdMessageIds) {
@@ -874,7 +885,11 @@ export class GenerationLifecycleService {
           isTrigger: l.isTrigger,
         };
       }),
-      params: snapshot.cc === undefined ? snapshot.params : { ...snapshot.params, cc_session: snapshot.cc },
+      params: {
+        ...snapshot.params,
+        ...(snapshot.cc !== undefined ? { cc_session: snapshot.cc } : {}),
+        ...(snapshot.kiro !== undefined ? { kiro_session: snapshot.kiro } : {}),
+      },
     };
     if(snapshot.cc?.mode==='resume'&&snapshot.readingSummaryIds?.length)for(const message of request.messages)if(message.role==='assistant'&&snapshot.readingSummaryIds.includes(message.messageId))message.isTrigger=true;
     // Frozen injection: managed ALWAYS is already in systemPromptSnapshot, RECALL joins the current
@@ -1022,6 +1037,7 @@ export class GenerationLifecycleService {
         await sink.handleAborted({
           generation_id: gen.id,
           status: 'aborted',
+          ...(result.usage !== undefined && result.usage !== null ? { usage: result.usage } : {}),
           finished_at: new Date().toISOString(),
         });
         return;

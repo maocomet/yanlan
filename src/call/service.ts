@@ -848,6 +848,17 @@ export class CallService {
           });
         }
         await tx.execute(sql`SELECT id FROM ai_actor WHERE id = ${conv.agentId} FOR UPDATE`);
+        const kiroRuntime = (
+          await tx.execute<{ runtime_type: string }>(
+            sql`SELECT runtime_type FROM runtime_config WHERE agent_id = ${conv.agentId} LIMIT 1`,
+          )
+        ).rows[0];
+        if (kiroRuntime?.runtime_type === 'kiro-cli') {
+          throw new AppError('validation_error', {
+            message: 'kiro-cli P1 does not support voice call',
+            userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
+          });
+        }
         const activeGen = await new GenerationRepository(tx).findActiveByConversation(conversationId);
         if (activeGen) {
           throw new AppError('generation_in_progress', {

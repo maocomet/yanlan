@@ -168,6 +168,7 @@ export interface GenerationCompletedPayload {
 export interface GenerationAbortedPayload {
   generation_id: string;
   status: 'aborted';
+  usage?: unknown;
   finished_at: string;
 }
 

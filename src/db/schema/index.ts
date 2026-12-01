@@ -2,6 +2,7 @@ import {
   type AnyPgColumn,
   boolean,
   date,
+  doublePrecision,
   primaryKey,
   bigint,
   foreignKey,
@@ -270,6 +271,11 @@ export const generationUsage = pgTable(
     cacheCreationTokens: integer('cache_creation_tokens'),
     costAmount: text('cost_amount'),
     costCurrency: text('cost_currency').default('USD'),
+    provider: text('provider'),
+    credits: text('credits'),
+    runtimeElapsedMs: integer('runtime_elapsed_ms'),
+    contextUsagePercent: doublePrecision('context_usage_percent'),
+    usageProvenance: jsonb('usage_provenance'),
     accuracy: text('accuracy').notNull().default('official'),
     derivedFields: jsonb('derived_fields').notNull().default(sql`'[]'::jsonb`),
     estimatedFields: jsonb('estimated_fields').notNull().default(sql`'[]'::jsonb`),
@@ -355,7 +361,7 @@ export const runtimeConfig = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_config_agent_id_uq').on(t.agentId),
-    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible','elevenlabs','fish-audio')`),
+    check('runtime_config_runtime_type_check', sql`${t.runtimeType} in ('openrouter','glm','external','deepseek','openai-compatible','elevenlabs','fish-audio','kiro-cli')`),
   ],
 );
 
@@ -799,6 +805,53 @@ export const ccGenerationRun = pgTable(
     index('cc_generation_run_captured_session_idx').on(t.capturedSessionId),
     check('cc_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','resume','fork')`),
     check('cc_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted','interrupted')`),
+  ],
+);
+
+// ── 34. kiro_session_binding（P1：与 cc_session_binding 严格隔离）──────
+export const kiroSessionBinding = pgTable(
+  'kiro_session_binding',
+  {
+    conversationId: text('conversation_id').primaryKey().references(() => conversation.id, { onDelete: 'cascade' }),
+    kiroSessionId: text('kiro_session_id'),
+    cwd: text('cwd').notNull(),
+    configHash: text('config_hash').notNull(),
+    contextEpochId: text('context_epoch_id'),
+    lastMessageId: text('last_message_id'),
+    status: text('status').notNull().default('new'),
+    activeGenerationId: text('active_generation_id').references(() => generation.id, { onDelete: 'set null' }),
+    processId: integer('process_id'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('kiro_session_binding_session_uq').on(t.kiroSessionId).where(sql`${t.kiroSessionId} IS NOT NULL`),
+    uniqueIndex('kiro_session_binding_active_generation_uq').on(t.activeGenerationId).where(sql`${t.activeGenerationId} IS NOT NULL`),
+    check('kiro_session_binding_status_check', sql`${t.status} in ('new','idle','busy','invalidated','failed')`),
+  ],
+);
+
+// ── 35. kiro_generation_run（P1：与 cc_generation_run 严格隔离）────────
+export const kiroGenerationRun = pgTable(
+  'kiro_generation_run',
+  {
+    generationId: text('generation_id').primaryKey().references(() => generation.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
+    sessionMode: text('session_mode').notNull(),
+    requestedSessionId: text('requested_session_id'),
+    resolvedSessionId: text('resolved_session_id'),
+    configHash: text('config_hash').notNull(),
+    status: text('status').notNull().default('planned'),
+    errorCode: text('error_code'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('kiro_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
+    check('kiro_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','load','reuse')`),
+    check('kiro_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted')`),
   ],
 );
 

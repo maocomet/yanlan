@@ -1,0 +1,321 @@
+import type { ChatRuntime, RuntimeStreamDeps } from '../runtime/interface.js';
+import type {
+  AdapterEventSink,
+  NormalizedGenerateRequest,
+  NormalizedGenerateResult,
+  NormalizedUsage,
+  RuntimeHealthStatus,
+  RuntimeRunStatus,
+  StreamResult,
+} from '../runtime/types.js';
+import { ulid } from '../types/ulid.js';
+import type { KiroProcessManager } from './process-manager.js';
+import { KiroAcpError } from './protocol.js';
+import {
+  buildKiroPromptText,
+  KiroSessionCoordinator,
+  type FrozenKiroSessionPlan,
+} from './session-coordinator.js';
+import { prepareAgentSteeringWorkspace } from './steering.js';
+
+export interface KiroAcpRuntimeOptions {
+  processManager: KiroProcessManager;
+  coordinator?: KiroSessionCoordinator;
+}
+
+function buildUsageFromTurn(
+  credits: string | null,
+  elapsedMs: number | null,
+  extra: {
+    contextUsagePercent?: number | null;
+    sessionCumulativeCredits?: string | null;
+    executionId?: string | null;
+    turnId?: string | null;
+    turnStatus?: string | null;
+    permissionDenials?: number;
+  } = {},
+): NormalizedUsage {
+  return {
+    provider: 'kiro-cli',
+    inputTokens: null,
+    outputTokens: null,
+    totalTokens: null,
+    reasoningTokens: null,
+    cacheReadTokens: null,
+    cacheCreationTokens: null,
+    costAmount: null,
+    currency: null,
+    credits,
+    runtimeElapsedMs: elapsedMs,
+    contextUsagePercent: extra.contextUsagePercent ?? null,
+    usageProvenance: {
+      source: 'kiro-acp-v3',
+      credits_available: credits !== null,
+      execution_id: extra.executionId ?? null,
+      turn_id: extra.turnId ?? null,
+      turn_status: extra.turnStatus ?? null,
+      session_cumulative_credits: extra.sessionCumulativeCredits ?? null,
+      permission_denials: extra.permissionDenials ?? 0,
+    },
+    accuracy: credits !== null ? 'official' : 'unavailable',
+  };
+}
+
+/**
+ * Isolated ChatRuntime implementation for Kiro CLI ACP V3.
+ */
+export class KiroAcpRuntime implements ChatRuntime {
+  readonly runtimeType = 'kiro-cli';
+
+  constructor(private readonly opts: KiroAcpRuntimeOptions) {}
+
+  async stream(req: NormalizedGenerateRequest, deps: RuntimeStreamDeps): Promise<StreamResult> {
+    if (!this.opts.processManager.isEnabled()) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'provider_unconfigured', message: 'Kiro CLI 提供商当前未启用' },
+      };
+    }
+
+    if (req.backgroundReading || req.backgroundWakeup || req.maintenanceTask) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: 'Kiro CLI 当前版本仅支持单用户主聊天文本对话' },
+      };
+    }
+
+    if (req.tools && req.tools.length > 0) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用' },
+      };
+    }
+
+    const plan = (req.params?.kiro_session ?? undefined) as FrozenKiroSessionPlan | undefined;
+    const { cwd } =
+      plan?.cwd !== undefined
+        ? { cwd: plan.cwd }
+        : prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
+    // Re-sync steering file safely when starting or changing session, while preserving frozen prompt.
+    prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
+
+    const mode = plan?.mode ?? 'new';
+    const promptText = buildKiroPromptText(req.messages, mode);
+    const messageId = ulid();
+    const messageIds: string[] = [];
+    let messageStarted = false;
+    let accumulated = '';
+    let resolvedSessionId: string | null = plan?.requestedSessionId ?? null;
+    const startedAtMs = Date.now();
+
+    const ensureMessageStarted = async () => {
+      if (messageStarted) return;
+      messageStarted = true;
+      messageIds.push(messageId);
+      await deps.sink('message.started', {
+        generation_id: req.generationId,
+        message_id: messageId,
+        seq_in_generation: 1,
+      });
+    };
+
+    try {
+      await deps.sink('generation.started', {
+        generation_id: req.generationId,
+        agent_id: req.agentId,
+        conversation_id: req.conversationId,
+        runtime_type: this.runtimeType,
+        provider: 'kiro-cli',
+        model: req.model,
+        started_at: new Date(startedAtMs).toISOString(),
+      });
+
+      const turn = await this.opts.processManager.runTurn({
+        generationId: req.generationId,
+        mode,
+        requestedSessionId: plan?.requestedSessionId ?? null,
+        cwd,
+        model: req.model,
+        promptText,
+        signal: deps.signal,
+        onSessionResolved: async ({ sessionId, effectiveMode, pid }) => {
+          resolvedSessionId = sessionId;
+          await this.opts.coordinator?.capture(req.generationId, sessionId, effectiveMode, pid);
+        },
+        onTextDelta: async (text) => {
+          await ensureMessageStarted();
+          accumulated += text;
+          await deps.sink('text.delta', {
+            generation_id: req.generationId,
+            message_id: messageId,
+            delta: text,
+          });
+        },
+      });
+
+      const elapsedMs = turn.elapsedMs ?? Date.now() - startedAtMs;
+
+      if (deps.signal?.aborted || turn.stopReason === 'cancelled' || turn.turnStatus === 'aborted') {
+        const abortedUsage = buildUsageFromTurn(null, elapsedMs, {
+          contextUsagePercent: turn.contextUsagePercent,
+          sessionCumulativeCredits: turn.sessionCumulativeCredits,
+          executionId: turn.executionId,
+          turnId: turn.turnId,
+          turnStatus: turn.turnStatus ?? 'aborted',
+          permissionDenials: turn.permissionDenials,
+        });
+        await this.opts.coordinator?.finish(req.generationId, 'aborted', {
+          resolvedSessionId: turn.sessionId,
+        });
+        await deps.sink('generation.aborted', {
+          generation_id: req.generationId,
+          status: 'aborted',
+          finished_at: new Date().toISOString(),
+          usage: abortedUsage,
+        });
+        return { status: 'aborted', messageIds, usage: abortedUsage };
+      }
+
+      await ensureMessageStarted();
+      await deps.sink('message.completed', {
+        generation_id: req.generationId,
+        message_id: messageId,
+        role: 'assistant',
+        content: accumulated,
+        seq: 1,
+      });
+
+      const usage = buildUsageFromTurn(turn.credits, elapsedMs, {
+        contextUsagePercent: turn.contextUsagePercent,
+        sessionCumulativeCredits: turn.sessionCumulativeCredits,
+        executionId: turn.executionId,
+        turnId: turn.turnId,
+        turnStatus: turn.turnStatus ?? 'success',
+        permissionDenials: turn.permissionDenials,
+      });
+
+      await this.opts.coordinator?.finish(req.generationId, 'completed', {
+        resolvedSessionId: turn.sessionId,
+        lastMessageId: messageId,
+      });
+
+      await deps.sink('generation.completed', {
+        generation_id: req.generationId,
+        status: 'completed',
+        message_ids: messageIds,
+        usage,
+        finished_at: new Date().toISOString(),
+      });
+
+      return { status: 'completed', messageIds, usage };
+    } catch (err) {
+      const elapsedMs = Date.now() - startedAtMs;
+      if (deps.signal?.aborted || (err instanceof KiroAcpError && err.kind === 'aborted')) {
+        const abortedUsage = buildUsageFromTurn(null, elapsedMs, { turnStatus: 'aborted' });
+        await this.opts.coordinator?.finish(req.generationId, 'aborted', {
+          resolvedSessionId,
+        });
+        await deps.sink('generation.aborted', {
+          generation_id: req.generationId,
+          status: 'aborted',
+          finished_at: new Date().toISOString(),
+          usage: abortedUsage,
+        });
+        return { status: 'aborted', messageIds, usage: abortedUsage };
+      }
+
+      const kiroErr =
+        err instanceof KiroAcpError
+          ? err
+          : new KiroAcpError(
+              'provider_error',
+              err instanceof Error ? err.message : String(err),
+              'Kiro CLI 执行失败',
+            );
+      const code =
+        kiroErr.kind === 'disabled' || kiroErr.kind === 'auth'
+          ? 'provider_unconfigured'
+          : kiroErr.kind === 'timeout'
+            ? 'timeout'
+            : kiroErr.kind === 'invalid_model'
+              ? 'validation_error'
+              : 'provider_error';
+      const failedUsage = buildUsageFromTurn(null, elapsedMs, { turnStatus: 'failed' });
+
+      await this.opts.coordinator?.finish(req.generationId, 'failed', {
+        resolvedSessionId,
+        errorCode: code,
+        invalidateSession: kiroErr.kind === 'session_not_found' || kiroErr.kind === 'provider_error',
+      });
+
+      await deps.sink('generation.error', {
+        generation_id: req.generationId,
+        status: 'failed',
+        error: { code, message: kiroErr.userMessage },
+        usage: failedUsage,
+        finished_at: new Date().toISOString(),
+      });
+
+      return {
+        status: 'error',
+        messageIds,
+        usage: failedUsage,
+        error: { code, message: kiroErr.userMessage },
+      };
+    }
+  }
+
+  async generate(req: NormalizedGenerateRequest, deps?: { sink?: AdapterEventSink }): Promise<NormalizedGenerateResult> {
+    let text = '';
+    let resultUsage: NormalizedUsage = buildUsageFromTurn(null, null);
+    let capturedMsgId = '';
+    const sink: AdapterEventSink = async (type, payload) => {
+      if (type === 'message.started') {
+        capturedMsgId = (payload as { message_id: string }).message_id;
+      } else if (type === 'text.delta') {
+        text += (payload as { delta: string }).delta;
+      } else if (type === 'generation.completed' && (payload as { usage?: NormalizedUsage }).usage) {
+        resultUsage = (payload as { usage: NormalizedUsage }).usage;
+      }
+      await deps?.sink?.(type, payload);
+    };
+    const res = await this.stream(req, { sink });
+    if (res.status !== 'completed') {
+      throw new KiroAcpError('provider_error', res.error?.message ?? 'Kiro generation did not complete').toChatRuntimeError();
+    }
+    return {
+      status: 'completed',
+      externalMessageId: capturedMsgId,
+      messageId: capturedMsgId,
+      content: text,
+      usage: resultUsage,
+    };
+  }
+
+  async abort(generationId: string): Promise<RuntimeRunStatus> {
+    const cancelled = await this.opts.processManager.cancelTurn(generationId);
+    return cancelled ? 'aborted' : 'completed';
+  }
+
+  async status(): Promise<RuntimeHealthStatus> {
+    const s = await this.opts.processManager.getStatus();
+    if (!s.enabled || !s.available) {
+      return { status: 'error', service: 'kiro-cli', activeRuns: 0 };
+    }
+    return {
+      status: 'ok',
+      service: 'kiro-cli',
+      activeRuns: s.process_state === 'running' ? 1 : 0,
+    };
+  }
+
+  async usage(): Promise<NormalizedUsage> {
+    return buildUsageFromTurn(null, null);
+  }
+}

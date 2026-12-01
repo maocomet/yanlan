@@ -199,6 +199,8 @@ export class ReadingService {
                 const runtime = await new RuntimeConfigRepository(db).findByAgent(String(agent));
                 if (!runtime)
                     fail('伙伴尚未配置模型', 'invalid_state');
+                if (runtime.runtimeType === 'kiro-cli')
+                    fail('Kiro CLI 当前版本暂不支持后台共读', 'validation_error');
                 bindings.push({ agent: String(agent), binding: b, identity: runtimeIdentity(runtime) });
             }
             if(existing?.status==='paused'&&bindings.length)fail('请先恢复共读再邀请新伙伴','invalid_state');

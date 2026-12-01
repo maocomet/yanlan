@@ -93,3 +93,12 @@ export { CcSessionBindingRepository } from './cc-session-binding.js';
 export type { CcSessionBindingRow, CcSessionBindingNew } from './cc-session-binding.js';
 export { CcGenerationRunRepository } from './cc-generation-run.js';
 export type { CcGenerationRunRow, CcGenerationRunNew } from './cc-generation-run.js';
+
+// 4.6-F Kiro CLI P1 isolated session / run audit
+export { KiroSessionBindingRepository, KiroGenerationRunRepository } from './kiro-session.js';
+export type {
+  KiroSessionBindingRow,
+  KiroSessionBindingNew,
+  KiroGenerationRunRow,
+  KiroGenerationRunNew,
+} from './kiro-session.js';

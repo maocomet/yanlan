@@ -105,4 +105,14 @@ export interface AppConfig {
   /** 经真实 tools/list 验证的只读记忆 MCP；两者同时配置才启用 breath_search 专属过滤。 */
   memoryRecallMcpServerName?: string;
   memoryRecallMcpOrigin?: string;
+  /** Kiro CLI ACP V3 P1 提供商开关与运行参数（默认关闭，进程池与 Claude Code 严格隔离）。 */
+  kiroCliEnabled?: boolean;
+  kiroCliBinaryPath?: string;
+  kiroCliHomeDir?: string;
+  kiroCliDataDir?: string;
+  kiroCliWorkspaceRoot?: string;
+  kiroCliIdleTimeoutMs?: number;
+  kiroCliMemoryMaxMb?: number;
+  kiroCliTimeoutMs?: number;
+  kiroCliAllowedModels?: string[];
 }

@@ -69,10 +69,19 @@ function toPublicRuntimeSnapshot(snapshot: GenerationCreateResult['runtimeSnapsh
     delete safe.forkedFromSessionId;
     return safe;
   })();
+  const publicKiro = snapshot.kiro === undefined ? undefined : (() => {
+    const safe: Record<string, unknown> = {
+      mode: snapshot.kiro.mode,
+      configHash: snapshot.kiro.configHash,
+    };
+    if (snapshot.kiro.rebuildReason !== undefined) safe.rebuildReason = snapshot.kiro.rebuildReason;
+    return safe;
+  })();
   const publicSnapshot = {
     ...snapshot,
     ...(snapshot.tools===undefined?{}:{tools:snapshot.tools.map(tool=>{const safe={...tool};delete safe.skill_catalog;delete safe.toolbox_catalog;delete safe.artifact_grant_version;return safe;})}),
     ...(publicCc === undefined ? {} : { cc: publicCc }),
+    ...(publicKiro === undefined ? {} : { kiro: publicKiro as unknown as GenerationCreateResult['runtimeSnapshot']['kiro'] }),
   };
   delete publicSnapshot.recall_active;
   delete publicSnapshot.recall_shadow;
@@ -110,6 +119,10 @@ function toUsageDto(usage: GenerationUsageRow | undefined) {
     cache_creation_tokens: usage.cacheCreationTokens,
     cost_amount: usage.costAmount,
     cost_currency: usage.costCurrency,
+    provider: usage.provider ?? null,
+    credits: usage.credits ?? null,
+    runtime_elapsed_ms: usage.runtimeElapsedMs ?? null,
+    context_usage_percent: usage.contextUsagePercent ?? null,
     accuracy: usage.accuracy,
     derived_fields: usage.derivedFields,
     estimated_fields: usage.estimatedFields,

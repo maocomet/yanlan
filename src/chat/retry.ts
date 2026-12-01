@@ -11,6 +11,8 @@ import {
   GenerationAttachmentLinkRepository,
   GenerationMessageLinkRepository,
   GenerationRepository,
+  KiroGenerationRunRepository,
+  KiroSessionBindingRepository,
   MessageRepository,
   type GenerationMessageLinkRow,
   type GenerationStatus,
@@ -56,6 +58,7 @@ export interface GenerationRetryDeps {
   /** Validate versioned read capabilities without modifying the parent snapshot. */
   validateSnapshot?: (agentId:string,snapshot:RuntimeSnapshot,client:DbClient)=>Promise<void>;
   tx: TransactionManager;
+  kiroCliEnabled?: boolean;
   generationRepo: Pick<GenerationRepository, 'findById' | 'findActiveByConversation'>;
   conversationRepo: Pick<ConversationRepository, 'findById'>;
   messageRepo: Pick<MessageRepository, 'listByIds'>;
@@ -92,6 +95,12 @@ export class GenerationRetryService {
     // Gate 7：同 conversation 的普通 retry 不能把同一用户轮再次 append 到原 CC session，
     // 也不能伪装成历史分支。第一版明确要求用户通过 conversation fork 创建新分支。
     const parentSnapshot = parent.runtimeSnapshot as RuntimeSnapshot;
+    if (parentSnapshot.runtime_type === 'kiro-cli' && !this.deps.kiroCliEnabled) {
+      throw new AppError('provider_unconfigured', {
+        message: 'kiro-cli provider is disabled',
+        userMessage: 'Kiro CLI 提供商当前未启用',
+      });
+    }
     if (parentSnapshot.cc !== undefined) {
       throw new AppError('invalid_state', {
         message: 'Claude Code generation retry requires an explicit conversation fork',
@@ -159,6 +168,15 @@ export class GenerationRetryService {
     const childSnapshot=structuredClone(parent.runtimeSnapshot as RuntimeSnapshot);
     delete childSnapshot.native_context_usage;
     delete childSnapshot.last_turn_rebuild;
+    if (childSnapshot.runtime_type === 'kiro-cli' && childSnapshot.kiro) {
+      childSnapshot.kiro = {
+        ...childSnapshot.kiro,
+        mode: 'new',
+        requestedSessionId: undefined,
+        clearActiveSession: true,
+        rebuildReason: 'retry',
+      };
+    }
     const childId = ulid();
     const now = new Date();
     const linkRepoFactory = this.deps.linkRepoFactory ?? ((client) => new GenerationMessageLinkRepository(client));
@@ -195,6 +213,34 @@ export class GenerationRetryService {
           parentGenerationId: parent.id,
           createdAt: now,
         });
+        if (childSnapshot.runtime_type === 'kiro-cli' && childSnapshot.kiro) {
+          await new KiroGenerationRunRepository(client).create({
+            generationId: childId,
+            conversationId: parent.conversationId,
+            sessionMode: 'new',
+            requestedSessionId: null,
+            resolvedSessionId: null,
+            configHash: childSnapshot.kiro.configHash,
+            status: 'planned',
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await new KiroSessionBindingRepository(client).upsert({
+            conversationId: parent.conversationId,
+            kiroSessionId: null,
+            cwd: childSnapshot.kiro.cwd,
+            configHash: childSnapshot.kiro.configHash,
+            contextEpochId: childSnapshot.context_epoch_id ?? null,
+            lastMessageId: null,
+            status: 'new',
+            activeGenerationId: childId,
+            processId: null,
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
 
         const linkRepo = linkRepoFactory(client);
         for (const l of inputLinks) {
@@ -254,7 +300,7 @@ export class GenerationRetryService {
       generationId: childId,
       status: 'pending',
       triggerMessages,
-      runtimeSnapshot: parent.runtimeSnapshot as RuntimeSnapshot,
+      runtimeSnapshot: childSnapshot,
       systemPromptSnapshot: parent.systemPromptSnapshot,
       context: {
         systemPrompt: parent.systemPromptSnapshot,

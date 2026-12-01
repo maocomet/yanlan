@@ -26,6 +26,12 @@ export const DEFAULT_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const DEFAULT_SYNC_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 /** Gate 6 §8.3：登录/配对限流缺省每分钟 10 次（每来源 IP + 账号桶）。 */
 export const DEFAULT_AUTH_RATE_LIMIT_PER_MINUTE = 10;
+/** Kiro CLI ACP V3 P1 缺省运行参数（开关默认关闭，MemoryMax 参考活跃峰值 508.5 MiB PSS）。 */
+export const DEFAULT_KIRO_CLI_BINARY_PATH = 'kiro-cli';
+export const DEFAULT_KIRO_CLI_WORKSPACE_ROOT = './data/kiro-workspaces';
+export const DEFAULT_KIRO_CLI_IDLE_TIMEOUT_MS = 300_000;
+export const DEFAULT_KIRO_CLI_MEMORY_MAX_MB = 1024;
+export const DEFAULT_KIRO_CLI_TIMEOUT_MS = 180_000;
 
 const NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
@@ -172,5 +178,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       .filter((value) => value !== ''),
     memoryRecallMcpServerName: nonEmpty(env.MEMORY_RECALL_MCP_SERVER_NAME),
     memoryRecallMcpOrigin: nonEmpty(env.MEMORY_RECALL_MCP_ORIGIN),
+    kiroCliEnabled: parseBoolean(env.KIRO_CLI_ENABLED, false),
+    kiroCliBinaryPath: nonEmpty(env.KIRO_CLI_BINARY_PATH) ?? DEFAULT_KIRO_CLI_BINARY_PATH,
+    kiroCliHomeDir: nonEmpty(env.KIRO_CLI_HOME_DIR),
+    kiroCliDataDir: nonEmpty(env.KIRO_CLI_DATA_DIR),
+    kiroCliWorkspaceRoot: nonEmpty(env.KIRO_CLI_WORKSPACE_ROOT) ?? DEFAULT_KIRO_CLI_WORKSPACE_ROOT,
+    kiroCliIdleTimeoutMs: parseNonNegativeInt(env.KIRO_CLI_IDLE_TIMEOUT_MS, DEFAULT_KIRO_CLI_IDLE_TIMEOUT_MS),
+    kiroCliMemoryMaxMb: parseNonNegativeInt(env.KIRO_CLI_MEMORY_MAX_MB, DEFAULT_KIRO_CLI_MEMORY_MAX_MB),
+    kiroCliTimeoutMs: parseNonNegativeInt(env.KIRO_CLI_TIMEOUT_MS, DEFAULT_KIRO_CLI_TIMEOUT_MS),
+    kiroCliAllowedModels: (env.KIRO_CLI_ALLOWED_MODELS ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value !== ''),
   };
 }

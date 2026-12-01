@@ -1,6 +1,7 @@
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import type { MemoryRecallSnapshot } from '../memory-recall/index.js';
 import type { FrozenCcSessionPlan } from '../cc-worker/index.js';
+import type { FrozenKiroSessionPlan } from '../kiro-acp/index.js';
 import type {
   ExternalRuntimeConfigRow,
   ProviderConnectionRow,
@@ -57,7 +58,7 @@ export interface RuntimeSnapshot {
   context_messages?: import('../runtime/types.js').NormalizedInputMessage[];
   /** Break tool-retry ancestry when the user text/context was rebuilt. */
   last_turn_rebuild?: boolean;
-  runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible';
+  runtime_type: 'openrouter' | 'glm' | 'external' | 'deepseek' | 'openai-compatible' | 'kiro-cli';
   model: string;
   params: Record<string, unknown>;
   capabilities: Record<string, unknown>;
@@ -88,12 +89,15 @@ export interface RuntimeSnapshot {
   memory_recall?: MemoryRecallSnapshot;
   /** Gate 7：官方 session API 输入冻结；session 捕获结果另存 cc_generation_run。 */
   cc?: FrozenCcSessionPlan;
+  /** P1：Kiro CLI ACP V3 隔离会话计划，仅用于隔离绑定表，绝不混用 Claude Code。 */
+  kiro?: FrozenKiroSessionPlan;
 }
 
 /** 创建时解析的 Runtime backend（执行所需非 Secret 配置来源）。 */
 export type RuntimeBackendSnapshot =
   | { kind: 'provider'; connection: ProviderConnectionRow }
-  | { kind: 'external'; config: ExternalRuntimeConfigRow };
+  | { kind: 'external'; config: ExternalRuntimeConfigRow }
+  | { kind: 'kiro-cli' };
 
 /**
  * 从 runtime_config 行 + 已解析 backend 冻结快照（创建即固定；Secret 只存 ref，不入明文）。
@@ -108,6 +112,7 @@ export function toRuntimeSnapshot(
     tools?: RuntimeToolDeclaration[];
     memoryRecall?: MemoryRecallSnapshot;
     cc?: FrozenCcSessionPlan;
+    kiro?: FrozenKiroSessionPlan;
   } = {},
 ): RuntimeSnapshot {
   const base: RuntimeSnapshot = {
@@ -123,6 +128,16 @@ export function toRuntimeSnapshot(
   if (opts.tools !== undefined) base.tools = opts.tools;
   if (opts.memoryRecall !== undefined) base.memory_recall = opts.memoryRecall;
   if (opts.cc !== undefined) base.cc = opts.cc;
+  if (opts.kiro !== undefined) base.kiro = opts.kiro;
+  if (backend.kind === 'kiro-cli') {
+    return {
+      ...base,
+      provider: 'kiro-cli',
+      base_url: null,
+      key_ref: null,
+      auth_token_ref: null,
+    };
+  }
   if (backend.kind === 'provider') {
     return {
       ...base,

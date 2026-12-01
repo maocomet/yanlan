@@ -11,6 +11,8 @@ import {
   RuntimeConfigRepository,
   type RuntimeConfigRow,
 } from '../repository/index.js';
+import type { KiroProcessManager } from '../kiro-acp/index.js';
+import { KiroAcpError } from '../kiro-acp/index.js';
 import { ulid } from '../types/ulid.js';
 import { toRuntimeConfigDto } from './dto.js';
 
@@ -27,11 +29,13 @@ export interface RuntimeConfigRouteDeps {
    * 缺省 false（严格校验）；仅管理员显式开启。
    */
   allowCustomModels: boolean;
+  /** P1：Kiro CLI 受管运行时管理器（缺省或 disabled 时绑定 kiro-cli 一律 fail-closed）。 */
+  kiroProcessManager?: KiroProcessManager;
   /** v0.2 Gate 6 §8.4：Agent runtime 变更 → `sync.updated` SSE 失效通知（可选注入）。 */
   syncNotifier?: GlobalEventBus;
 }
 
-const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek', 'openai-compatible'] as const;
+const RUNTIME_TYPES = ['openrouter', 'glm', 'external', 'deepseek', 'openai-compatible', 'kiro-cli'] as const;
 type RuntimeType = (typeof RUNTIME_TYPES)[number];
 
 /**
@@ -107,10 +111,39 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
         });
       }
 
-      // 绑定校验：provider-based（openrouter/glm/deepseek）↔ external 互斥。
+      // 绑定校验：provider-based（openrouter/glm/deepseek）↔ external ↔ kiro-cli 互斥。
       let providerConnectionId: string | null = null;
       let externalRuntimeConfigId: string | null = null;
-      if (runtimeType === 'external') {
+      if (runtimeType === 'kiro-cli') {
+        if (!deps.kiroProcessManager?.isEnabled()) {
+          throw new AppError('provider_unconfigured', {
+            message: 'kiro-cli provider is disabled',
+            userMessage: 'Kiro CLI 提供商当前未启用',
+          });
+        }
+        if (body.provider_connection_id !== undefined || body.external_runtime_config_id !== undefined) {
+          throw new AppError('validation_error', {
+            message: 'runtime_type=kiro-cli 不接受 provider_connection_id 或 external_runtime_config_id',
+          });
+        }
+        if (capabilities.tools === true) {
+          throw new AppError('validation_error', {
+            message: 'kiro-cli P1 does not support tools or MCP',
+            userMessage: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用',
+          });
+        }
+        try {
+          await deps.kiroProcessManager.validateModel(model);
+        } catch (err) {
+          if (err instanceof KiroAcpError) {
+            throw new AppError(err.kind === 'disabled' || err.kind === 'auth' ? 'provider_unconfigured' : 'validation_error', {
+              message: err.message,
+              userMessage: err.userMessage,
+            });
+          }
+          throw err;
+        }
+      } else if (runtimeType === 'external') {
         if (body.external_runtime_config_id === undefined) {
           throw new AppError('validation_error', { message: 'runtime_type=external 需要 external_runtime_config_id' });
         }
