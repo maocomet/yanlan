@@ -152,22 +152,26 @@ function normalizeRunStatus(s: string): RuntimeRunStatus {
   return s === 'pending' || s === 'running' || s === 'completed' || s === 'aborted' || s === 'error' ? s : 'error';
 }
 
-function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean): ExternalGenerateRequest {
-  const messages: ExternalInputMessage[] = req.messages.flatMap((m) => [{
+function toExternalRequest(req: NormalizedGenerateRequest, stream: boolean, localWorker: boolean): ExternalGenerateRequest {
+  const nativeCc = req.params?.adapter === 'claude-code';
+  const ccMode = (req.params?.cc_session as { mode?: string } | undefined)?.mode;
+  const hasNativeSession = nativeCc && (ccMode === 'resume' || ccMode === 'fork');
+  const appendToSession = localWorker && hasNativeSession;
+  // The Claude Worker only consumes triggers on resume/fork. Keep the full frozen snapshot in the backend.
+  const selected = appendToSession ? req.messages.filter(message => message.isTrigger === true) : req.messages;
+  const messages: ExternalInputMessage[] = selected.flatMap((m) => [{
     role: m.role,
     // Text derivatives remain text; only the trusted Claude adapter receives native images.
     content: renderTimedModelContent(messageTextContent(m), m.timeContext),
-    ...(req.params?.adapter === 'claude-code' &&
-      (!['resume', 'fork'].includes(String((req.params.cc_session as {mode?:string} | undefined)?.mode)) || m.isTrigger === true)
-      ? { images: ccMessageImages(m) } : {}),
+    ...(nativeCc && (!hasNativeSession || m.isTrigger === true) ? { images: ccMessageImages(m) } : {}),
     message_id: m.messageId,
     is_trigger: m.isTrigger,
-  } as ExternalInputMessage,...(m.historyAfter??[]).map((piece,index)=>({
+  } as ExternalInputMessage,...(appendToSession ? [] : m.historyAfter ?? []).map((piece,index)=>({
     role:piece.role,content:piece.role==='tool'?JSON.stringify({historical:true,tool_call_id:piece.toolCallId,result:piece.content}):JSON.stringify({historical:true,content:piece.content??'',tool_calls:piece.toolCalls}),
     message_id:m.messageId+':history:'+index,is_trigger:false,
   } as ExternalInputMessage))]);
-  for(const [index,piece] of (req.toolContext??[]).entries())messages.push({role:piece.role,content:JSON.stringify(piece),message_id:'retry-tool:'+index,is_trigger:false});
-  if (req.params?.adapter === 'claude-code') validateCcImages(messages.flatMap(message => message.images ?? []));
+  for(const [index,piece] of (appendToSession ? [] : req.toolContext ?? []).entries())messages.push({role:piece.role,content:JSON.stringify(piece),message_id:'retry-tool:'+index,is_trigger:false});
+  if (nativeCc) validateCcImages(messages.flatMap(message => message.images ?? []));
   return {
     request_id: req.requestId ?? ulid(),
     generation_id: req.generationId,
@@ -359,7 +363,7 @@ export class ExternalRuntimeAdapter {
 
   /** `stream:false` generate：返回归一化结果；可选经 sink 映射为完整 9 事件序列。 */
   async generate(req: NormalizedGenerateRequest, deps?: { sink?: AdapterEventSink }): Promise<NormalizedGenerateResult> {
-    const wire = toExternalRequest(req, false);
+    const wire = toExternalRequest(req, false, this.baseUrl.startsWith('http+unix://'));
     const resp = await this.fetchWithTimeout(
       '/v1/generate',
       { method: 'POST', headers: this.headers(req.requestId), body: JSON.stringify(wire) },
@@ -503,7 +507,7 @@ export class ExternalRuntimeAdapter {
 
     let res: Response;
     try {
-      res = await this.openStream('/v1/generate', toExternalRequest(req, true));
+      res = await this.openStream('/v1/generate', toExternalRequest(req, true, this.baseUrl.startsWith('http+unix://')));
     } catch (err) {
       ctx.mark('error');
       await this.onControl?.({

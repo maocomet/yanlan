@@ -35,6 +35,8 @@ import {
   ProviderConnectionRepository,
   ProviderModelRepository,
   RuntimeConfigRepository,
+  type GenerationAttachmentLinkNew,
+  type GenerationMessageLinkNew,
   type RuntimeConfigRow,
 } from '../repository/index.js';
 import { ulid } from '../types/ulid.js';
@@ -123,12 +125,12 @@ export interface GenerationCreateDeps {
    * 事务内 link 仓储构造（测试注入失败工厂验证事务回滚；生产缺省按 tx client 构造）。
    * 必须用事务 client 构造仓储，保证 generation + link 原子回滚。
    */
-  linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'>;
+  linkRepoFactory?: (client: DbClient) => Pick<GenerationMessageLinkRepository, 'create'> & Partial<Pick<GenerationMessageLinkRepository, 'createMany'>>;
   /**
    * Gate 4a：事务内 `generation_attachment_link` 仓储构造（测试注入失败工厂验证事务回滚；
    * 生产缺省按 tx client 构造）。必须用事务 client，保证 attachment 快照与 generation 原子回滚。
    */
-  attachmentLinkRepoFactory?: (client: DbClient) => Pick<GenerationAttachmentLinkRepository, 'create'>;
+  attachmentLinkRepoFactory?: (client: DbClient) => Pick<GenerationAttachmentLinkRepository, 'create'> & Partial<Pick<GenerationAttachmentLinkRepository, 'createMany'>>;
   log?: GenerationCreateLogger;
 }
 
@@ -688,22 +690,24 @@ export class GenerationCreateService {
         }
 
         const linkRepo = linkRepoFactory(client);
-        let seq = 0;
+        const messageLinks: GenerationMessageLinkNew[] = [];
         if(input.wakeup)await client.execute(sql`UPDATE wakeup_run_v1 SET generation_id=${generationId} WHERE id=${input.wakeup.runId} AND status='running'`);
         for (const m of assembled.messages) {
           if(m.messageId.startsWith('wakeup:')||m.messageId.startsWith('reading-trigger:'))continue;
-          seq += 1;
-          await linkRepo.create({
+          messageLinks.push({
             id: ulid(),
             generationId,
             messageId: m.messageId,
             direction: 'input',
-            seqInGeneration: seq,
+            seqInGeneration: messageLinks.length + 1,
             isTrigger: m.isTrigger ?? false,
             roleSnapshot: m.role,
             contentSnapshot: m.sourceContent ?? m.content,
           });
         }
+
+        if (linkRepo.createMany) await linkRepo.createMany(messageLinks);
+        else for (const link of messageLinks) await linkRepo.create(link);
 
         if(input.reading){const r=input.reading;await client.execute(sql`UPDATE reading_work_v1 SET generation_id=${generationId},outbound_started_at=now() WHERE id=${r.workId} AND status='running' AND lease_token=${r.leaseToken}`);await client.execute(sql`UPDATE reading_task_v1 SET status=CASE WHEN status='closing' THEN status ELSE 'active' END,model_calls=model_calls+1,updated_at=now() WHERE id=${r.taskId}`);}
         if(runtimeConfig.runtimeType!=='external') {
@@ -713,13 +717,14 @@ export class GenerationCreateService {
         // Gate 4a：冻结本代实际使用的附件——`snapshot.content_part` 原样冻结（含 sha256 / mime /
         // ordinal / 派生文本版本 derivativeId），retry 据此复用同一快照，不重读当前附件状态或最新派生。
         const attachmentLinkRepo = attachmentLinkRepoFactory(client);
+        const attachmentLinks: GenerationAttachmentLinkNew[] = [];
         for (const m of assembled.messages) {
           if (m.parts === undefined || m.parts.length === 0) continue;
           for (let ordinal = 0; ordinal < m.parts.length; ordinal += 1) {
             const part = m.parts[ordinal]!;
             // parts 只含非 text 附件 part（text 仍在 m.content）；防御：跳过 text part。
             if (!isAttachmentContentPart(part)) continue;
-            await attachmentLinkRepo.create({
+            attachmentLinks.push({
               id: ulid(),
               generationId,
               attachmentId: part.attachmentId,
@@ -729,6 +734,8 @@ export class GenerationCreateService {
             });
           }
         }
+        if (attachmentLinkRepo.createMany) await attachmentLinkRepo.createMany(attachmentLinks);
+        else for (const link of attachmentLinks) await attachmentLinkRepo.create(link);
       });
     } catch (err) {
       // DB partial unique index 兜底：真正并发时一条胜出，其余映射 409（不暴露 PG 原始错误）。

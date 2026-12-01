@@ -228,7 +228,22 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(genRow).toBeDefined();
     expect(genRow!.status).toBe('pending');
     expect(genRow!.systemPromptSnapshot).toBe('你是檐岚');
-    expect(genRow!.runtimeSnapshot).toEqual({...gen.runtime_snapshot,memory_recall:{...gen.runtime_snapshot.memory_recall,promptSections:{always:'',recall:''}},context_messages:messages.map(m=>({messageId:m.id,role:'user',content:m.content,isTrigger:true}))});
+    expect(genRow!.runtimeSnapshot).toEqual({
+      ...gen.runtime_snapshot,
+      memory_recall: {
+        ...gen.runtime_snapshot.memory_recall,
+        query: 'M1\nM2',
+        normalizedQuery: 'M1\nM2',
+        promptSections: { always: '', recall: '' },
+      },
+      context_messages: messages.map((m, index) => ({
+        messageId: m.id, role: 'user', content: m.content, isTrigger: true, sourceContent: m.content,
+        timeContext: expect.objectContaining({
+          version: 1, kind: 'user', mode: index === 0 ? 'first' : 'gap',
+          at: expect.any(String), rendered_prefix: expect.any(String),
+        }),
+      })),
+    });
     expect(genRow!.conversationId).toBe(conv.id);
 
     const links = await new GenerationMessageLinkRepository(t.db).listByGeneration(gen.generation_id);
@@ -271,7 +286,10 @@ runIfDb('5.3 · Generation 创建（chat_backend_test）', () => {
     expect(after).toEqual(createdSnapshot);
     expect(after).toEqual({
       context_policy:expect.objectContaining({budget:expect.objectContaining({source:'conservative-fallback',windowTokens:32768}),droppedRounds:0,retainedRounds:0,compressedAttachments:0,truncatedMessageCount:0}),
-      context_messages:[{messageId:sourceMessage.id,role:'user',content:'M1',isTrigger:true}],
+      context_messages: [{
+        messageId: sourceMessage.id, role: 'user', content: 'M1', isTrigger: true, sourceContent: 'M1',
+        timeContext: expect.objectContaining({ version: 1, kind: 'user', mode: 'first', at: expect.any(String) }),
+      }],
       runtime_type: 'external',
       model: 'mock-orig',
       params: { mock_scenario: 'echo-orig' },

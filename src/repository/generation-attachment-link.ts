@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { generationAttachmentLink } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -29,12 +29,30 @@ export class GenerationAttachmentLinkRepository extends BaseRepository {
     return row!;
   }
 
+  /** Insert one batch inside the caller's generation transaction. */
+  async createMany(entries: GenerationAttachmentLinkNew[]): Promise<void> {
+    for (let start = 0; start < entries.length; start += 256) {
+      const batch = entries.slice(start, start + 256);
+      await this.db.insert(generationAttachmentLink).values(batch.map(input => ({
+        ...input,
+        id: input.id ?? ulid(),
+        createdAt: input.createdAt ?? new Date(),
+      })));
+    }
+  }
+
   /** 某 Generation 的全部附件快照（Gate 4 retry 复用原快照用）。 */
   async listByGeneration(generationId: string): Promise<GenerationAttachmentLinkRow[]> {
     return this.db
       .select()
       .from(generationAttachmentLink)
       .where(eq(generationAttachmentLink.generationId, generationId));
+  }
+
+  async listByGenerations(generationIds: string[]): Promise<GenerationAttachmentLinkRow[]> {
+    if (generationIds.length === 0) return [];
+    return this.db.select().from(generationAttachmentLink)
+      .where(inArray(generationAttachmentLink.generationId, generationIds));
   }
 
   /** 某附件被多少 Generation 引用；>0 → 只可软删（FK restrict 兜底）。 */

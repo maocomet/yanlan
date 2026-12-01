@@ -843,7 +843,9 @@ export class GenerationLifecycleService {
     if (gen === undefined || !ACTIVE_GENERATION_STATUSES.includes(gen.status as GenerationStatus)) return; // 已终态 / 不存在
 
     const snapshot = gen.runtimeSnapshot as RuntimeSnapshot;
-    const links = await this.deps.linkRepo.listInputsByGeneration(generationId);
+    const links = snapshot.context_messages
+      ? []
+      : await this.deps.linkRepo.listInputsByGeneration(generationId);
 
     // Gate 4a：冻结附件快照（`generation_attachment_link.snapshot.content_part`，创建/retry 同源）
     // → 按 message_id 归位 parts。完整性校验失败（附件资源已物理缺失）→ sink terminal
