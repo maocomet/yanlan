@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lt, sql, inArray } from 'drizzle-orm';
 import { generation, generationEvent } from '../db/schema/index.js';
 import { AppError } from '../errors/AppError.js';
 import { ulid } from '../types/ulid.js';
@@ -99,6 +99,13 @@ export class GenerationEventRepository extends BaseRepository {
       .where(and(eq(generationEvent.generationId, generationId), gt(generationEvent.seq, seq)))
       .orderBy(asc(generationEvent.seq))
       .limit(limit ?? 2147483647);
+  }
+
+  async listHistoryByGenerations(generationIds: string[]): Promise<GenerationEventRow[]> {
+    if (generationIds.length === 0) return [];
+    return this.db.select().from(generationEvent)
+      .where(and(inArray(generationEvent.generationId, generationIds), gt(generationEvent.seq, 0)))
+      .orderBy(asc(generationEvent.seq));
   }
 
   /** 某 Generation 的当前最大 seq（`next seq` 分配辅助；无事件返回 0）。 */

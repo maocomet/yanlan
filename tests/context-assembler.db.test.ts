@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextAssembler, HistoryBuilder, TriggerSelector } from '../src/context/index.js';
 import {
   ActorRepository,
   AgentProfileRepository,
   ConversationRepository,
+  GenerationAttachmentLinkRepository,
+  GenerationEventRepository,
   GenerationMessageLinkRepository,
+  ToolCallRepository,
   GenerationRepository,
   MessageRepository,
   type ActorRow,
@@ -115,6 +118,60 @@ runIfDb('5.2 · ContextAssembler DB 集成（chat_backend_test）', () => {
       historyBuilder,
     });
   }
+
+  it('loads projected history in batches without changing selected turns or frozen source text', async () => {
+    const conv = await seedConversation((await seedAgent()).id);
+    const generations = new GenerationRepository(t.db);
+    const links = new GenerationMessageLinkRepository(t.db);
+    const attachments = new GenerationAttachmentLinkRepository(t.db);
+    const calls = new ToolCallRepository(t.db);
+    const events = new GenerationEventRepository(t.db);
+    const retainedTriggers: string[] = [];
+    for (let index = 0; index <= 65; index++) {
+      const input = await userMsg(conv.id, 'fixture input ' + index);
+      const output = await asstMsg(conv.id, 'fixture output ' + index);
+      const generation = await generations.create({
+        conversationId: conv.id,
+        runtimeSnapshot: {
+          runtime_type: 'external',
+          context_messages: [
+            { messageId: input.id, role: 'user', isTrigger: true, content: input.content, sourceContent: 'frozen ' + index },
+            { messageId: 'archived-input', role: 'user', content: 'fixture earlier context copy' },
+          ],
+        },
+        systemPromptSnapshot: 'fixture',
+        status: 'completed',
+      });
+      await links.createMany([
+        { generationId: generation.id, messageId: input.id, direction: 'input', seqInGeneration: 1, isTrigger: true, roleSnapshot: 'user', contentSnapshot: input.content },
+        { generationId: generation.id, messageId: output.id, direction: 'output', seqInGeneration: 1, roleSnapshot: 'assistant', contentSnapshot: output.content },
+      ]);
+      if (index > 0) retainedTriggers.push(input.id);
+      if (index === 16) {
+        await calls.create({ generationId: generation.id, callSeq: 1, toolName: 'fictional_lookup', toolKind: 'builtin', status: 'completed', result: { value: 'fixture' } });
+      }
+    }
+    const previous = new HistoryBuilder({
+      generations: { listCompletedByConversation: generations.listCompletedByConversation.bind(generations) },
+      links: { listContextLinksByGeneration: links.listContextLinksByGeneration.bind(links) },
+      attachmentLinks: { listByGeneration: attachments.listByGeneration.bind(attachments) },
+      toolCalls: { listByGeneration: calls.listByGeneration.bind(calls) },
+      events: { listAfter: events.listAfter.bind(events) },
+    });
+    const expected = await previous.build(conv.id, undefined, retainedTriggers);
+    const query = vi.spyOn(t.pool, 'query');
+    try {
+      const batched = new HistoryBuilder({ generations, links, attachmentLinks: attachments, toolCalls: calls, events });
+      const actual = await batched.build(conv.id, undefined, retainedTriggers);
+      expect(actual).toEqual(expected);
+      expect(actual).toHaveLength(65);
+      expect(actual[0]?.messages[0]?.sourceContent).toBe('frozen 1');
+      expect(actual[15]?.messages[0]?.historyAfter?.length).toBeGreaterThan(0);
+      expect(query.mock.calls.length).toBeLessThanOrEqual(8);
+    } finally {
+      query.mockRestore();
+    }
+  });
 
   it('因果顺序端到端：两轮 completed + 一条未答复 → 历史 + Trigger 正确', async () => {
     const agent = await seedAgent();

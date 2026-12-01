@@ -1,4 +1,4 @@
-import { and, asc, eq, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import { generationMessageLink, message } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -40,6 +40,18 @@ export class GenerationMessageLinkRepository extends BaseRepository {
       })
       .returning();
     return row!;
+  }
+
+  /** Insert one batch inside the caller's generation transaction. */
+  async createMany(entries: GenerationMessageLinkNew[]): Promise<void> {
+    for (let start = 0; start < entries.length; start += 256) {
+      const batch = entries.slice(start, start + 256);
+      await this.db.insert(generationMessageLink).values(batch.map(input => ({
+        ...input,
+        id: input.id ?? ulid(),
+        isTrigger: input.isTrigger ?? false,
+      })));
+    }
   }
 
   async findById(id: string): Promise<GenerationMessageLinkRow | undefined> {
@@ -85,6 +97,11 @@ export class GenerationMessageLinkRepository extends BaseRepository {
    * **绝不**再次进入下一轮历史。
    */
   async listContextLinksByGeneration(generationId: string): Promise<LinkWithMessageStatus[]> {
+    return this.listContextLinksByGenerations([generationId]);
+  }
+
+  async listContextLinksByGenerations(generationIds: string[]): Promise<LinkWithMessageStatus[]> {
+    if (generationIds.length === 0) return [];
     return this.db
       .select({
         id: generationMessageLink.id,
@@ -107,7 +124,7 @@ export class GenerationMessageLinkRepository extends BaseRepository {
       .innerJoin(message, eq(message.id, generationMessageLink.messageId))
       .where(
         and(
-          eq(generationMessageLink.generationId, generationId),
+          inArray(generationMessageLink.generationId, generationIds),
           or(
             eq(generationMessageLink.direction, 'output'),
             and(eq(generationMessageLink.direction, 'input'), eq(generationMessageLink.isTrigger, true)),

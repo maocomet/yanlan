@@ -1,6 +1,6 @@
 import{freezeToolTranscript}from'../context/tool-transcript.js';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
-import { generation } from '../db/schema/index.js';
+import { generation, generationMessageLink } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
 import type { Page, PageOptions } from './types.js';
@@ -8,6 +8,7 @@ import type { Page, PageOptions } from './types.js';
 /** generation 行（第二关 §5.9 / 第三关 §6.1）。 */
 export type GenerationRow = typeof generation.$inferSelect;
 export type GenerationNew = typeof generation.$inferInsert;
+export type HistoryGenerationRow = Pick<GenerationRow, 'id' | 'createdAt' | 'status' | 'runtimeSnapshot' | 'contextTranscript'>;
 
 /** Generation 状态（第二关 CHECK 枚举）。 */
 export const GENERATION_STATUSES = ['pending', 'running', 'streaming', 'completed', 'failed', 'aborted'] as const;
@@ -88,16 +89,100 @@ export class GenerationRepository extends BaseRepository {
    * 某会话全部 **completed** Generation，按 `(created_at, id)` 升序（因果轮次序）。
    * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
    */
-  async listCompletedByConversation(conversationId: string,triggerIds?:string[],recentLimit?:number): Promise<GenerationRow[]> {
+  async listCompletedByConversation(conversationId: string, triggerIds?: string[], recentLimit?: number): Promise<GenerationRow[]> {
+    const query = this.db.select().from(generation).where(this.historyScope(conversationId, triggerIds));
+    if (recentLimit !== undefined) {
+      return (await query.orderBy(desc(generation.createdAt), desc(generation.id)).limit(Math.max(1, Math.min(8, recentLimit)))).reverse();
+    }
+    return query.orderBy(asc(generation.createdAt), asc(generation.id));
+  }
 
-    const wakeScope=sql`(${generation.runtimeSnapshot} ? 'wakeup' AND (EXISTS(SELECT 1 FROM tool_call t WHERE t.generation_id=${generation.id}) OR EXISTS(SELECT 1 FROM generation_message_link o JOIN message m ON m.id=o.message_id WHERE o.generation_id=${generation.id} AND o.direction='output' AND NOT m.hidden AND m.deleted_at IS NULL)) AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
-    const readingScope=sql`(${generation.runtimeSnapshot}#>>'{reading,sharedConversation}'='true' AND (coalesce(${generation.runtimeSnapshot}->>'context_epoch_id','')=coalesce((SELECT c.current_epoch_id FROM conversation c WHERE c.id=${conversationId}),'') OR EXISTS(SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id})))`;
-    const scope=triggerIds?sql`(${wakeScope} OR ${readingScope} OR EXISTS(SELECT 1 FROM generation_message_link scoped WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger AND scoped.message_id IN (${triggerIds.length?sql.join(triggerIds.map(id=>sql`${id}`),sql`, `):sql`NULL`})))`:sql`true`;
-    const query=this.db
-      .select()
-      .from(generation)
-       .where(and(scope,sql`(NOT(${generation.runtimeSnapshot} ? 'wakeup') OR ${wakeScope})`,eq(generation.conversationId, conversationId), inArray(generation.status, ['completed','failed','aborted']),sql`
-        (${generation.runtimeSnapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
+  /** Read only the fields used to reconstruct history. Older input copies remain in the audit snapshot. */
+  async listHistoryByConversation(conversationId: string, triggerIds?: string[]): Promise<HistoryGenerationRow[]> {
+    const snapshot = generation.runtimeSnapshot;
+    const linkedMessages = this.db.select({ messageId: generationMessageLink.messageId })
+      .from(generationMessageLink)
+      .where(and(eq(generationMessageLink.generationId, generation.id), sql`
+        (${generationMessageLink.direction} = 'output' OR (${generationMessageLink.direction} = 'input' AND ${generationMessageLink.isTrigger}))
+      `));
+    const internalTrigger = sql`(item.value->>'messageId' IN (
+      'wakeup:' || (source.wakeup->>'runId'),
+      'reading-trigger:' || (source.reading->>'workId')
+    ))`;
+    return this.db.select({
+      id: generation.id,
+      createdAt: generation.createdAt,
+      status: generation.status,
+      contextTranscript: generation.contextTranscript,
+      runtimeSnapshot: sql<GenerationRow['runtimeSnapshot']>`(
+        SELECT jsonb_build_object(
+          'call_event_prefix', source.call_event_prefix,
+          'memory_recall', source.memory_recall,
+          'context_epoch_id', source.context_epoch_id,
+          'reading', source.reading,
+          'wakeup', source.wakeup,
+          'context_messages', coalesce((
+            SELECT jsonb_agg(
+              CASE WHEN ${internalTrigger} THEN item.value
+              ELSE jsonb_build_object(
+                'messageId', item.value->'messageId',
+                'sourceContent', item.value->'sourceContent',
+                'timeContext', item.value->'timeContext'
+              ) END ORDER BY item.ordinality
+            )
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(source.context_messages) = 'array'
+                THEN source.context_messages ELSE '[]'::jsonb END
+            ) WITH ORDINALITY AS item(value, ordinality)
+            WHERE ${internalTrigger} OR item.value->>'messageId' IN (${linkedMessages})
+          ), '[]'::jsonb)
+        )
+        FROM jsonb_to_record(${snapshot}) AS source(
+          call_event_prefix jsonb, memory_recall jsonb, context_epoch_id jsonb,
+          reading jsonb, wakeup jsonb, context_messages jsonb
+        )
+      )`,
+    }).from(generation)
+      .where(this.historyScope(conversationId, triggerIds))
+      .orderBy(asc(generation.createdAt), asc(generation.id));
+  }
+
+  private historyScope(conversationId: string, triggerIds?: string[]) {
+    const snapshot = generation.runtimeSnapshot;
+    const contextEpoch = sql`(
+      coalesce(${snapshot}->>'context_epoch_id','') = coalesce((
+        SELECT c.current_epoch_id FROM conversation c WHERE c.id = ${conversationId}
+      ),'') OR EXISTS (
+        SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id
+        WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id}
+      )
+    )`;
+    const hasWakeup = sql`${snapshot} ? 'wakeup'`;
+    const wakeupVisible = sql`(
+      EXISTS(SELECT 1 FROM tool_call t WHERE t.generation_id=${generation.id})
+      OR EXISTS(
+        SELECT 1 FROM generation_message_link o JOIN message m ON m.id=o.message_id
+        WHERE o.generation_id=${generation.id} AND o.direction='output' AND NOT m.hidden AND m.deleted_at IS NULL
+      )
+    )`;
+    const linkedRound = sql`(CASE WHEN ${hasWakeup} THEN ${contextEpoch} AND ${wakeupVisible} ELSE true END)`;
+    // CASE avoids examining full archived snapshots for turn selection or background visibility.
+    const eligible = triggerIds === undefined ? linkedRound : sql`
+      CASE WHEN EXISTS (
+        SELECT 1 FROM generation_message_link scoped
+        WHERE scoped.generation_id=${generation.id} AND scoped.is_trigger
+          AND scoped.message_id = ANY(${sql.param(triggerIds)}::text[])
+      ) THEN ${linkedRound}
+      WHEN ${contextEpoch} THEN
+        CASE WHEN ${hasWakeup} THEN ${wakeupVisible}
+        ELSE ${snapshot}#>>'{reading,sharedConversation}'='true' END
+      ELSE false END
+    `;
+    return and(
+      eq(generation.conversationId, conversationId),
+      inArray(generation.status, ['completed', 'failed', 'aborted']),
+      sql`CASE WHEN ${eligible} THEN
+        (${snapshot}->>'runtime_type' = 'external' OR NOT EXISTS (
           SELECT 1 FROM generation_message_link l JOIN message m ON m.id=l.message_id
           LEFT JOIN chat_turn_selection s ON s.message_id=l.message_id
           WHERE l.generation_id=${generation.id} AND l.direction='input' AND l.is_trigger=true
@@ -108,11 +193,9 @@ export class GenerationRepository extends BaseRepository {
               WHERE n.message_id=l.message_id AND n.direction='input' AND n.is_trigger=true
                 AND newer.status='completed' AND (newer.created_at,newer.id)>(${generation.createdAt},${generation.id})
             )))
-        ))`))
-      ;
-    // Query-only callers can bound source reads without duplicating effective-turn predicates.
-    if(recentLimit!==undefined)return(await query.orderBy(desc(generation.createdAt),desc(generation.id)).limit(Math.max(1,Math.min(8,recentLimit)))).reverse();
-    return query.orderBy(asc(generation.createdAt),asc(generation.id));
+        ))
+      ELSE false END`,
+    );
   }
 
   async isPublic(id:string){return (await this.db.execute(sql`SELECT id FROM generation WHERE id=${id} AND coalesce(runtime_snapshot#>>'{reading,sharedConversation}','false')<>'true' AND (NOT(runtime_snapshot ? 'wakeup') OR EXISTS(SELECT 1 FROM wakeup_run_v1 r WHERE r.generation_id=generation.id AND r.decision='send' AND r.status IN ('running','sent')))`)).rows.length>0;}

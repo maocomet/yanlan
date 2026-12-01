@@ -1,5 +1,5 @@
 import{freezeToolTranscript}from'../context/tool-transcript.js';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql, inArray, isNull } from 'drizzle-orm';
 import { toolCall } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -51,6 +51,13 @@ export class ToolCallRepository extends BaseRepository {
       .select()
       .from(toolCall)
       .where(eq(toolCall.generationId, generationId))
+      .orderBy(asc(toolCall.callSeq));
+  }
+
+  async listHistoryByGenerations(generationIds: string[]): Promise<ToolCallRow[]> {
+    if (generationIds.length === 0) return [];
+    return this.db.select().from(toolCall)
+      .where(and(inArray(toolCall.generationId, generationIds), isNull(toolCall.parentCallId)))
       .orderBy(asc(toolCall.callSeq));
   }
 

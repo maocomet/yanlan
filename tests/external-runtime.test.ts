@@ -102,6 +102,33 @@ describe('4.9 · External Runtime Protocol + Mock + Adapter（本地 HTTP 跨进
     adapter = undefined;
   });
 
+  it.each([
+    { baseUrl: 'http+unix://fixture', mode: 'resume', selected: ['new-user', 'reading-summary'] },
+    { baseUrl: 'http+unix://fixture', mode: 'fork', selected: ['new-user', 'reading-summary'] },
+    { baseUrl: 'http+unix://fixture', mode: 'new', selected: ['old-user', 'new-user', 'reading-summary'] },
+    { baseUrl: 'https://fixture.invalid', mode: 'resume', selected: ['old-user', 'new-user', 'reading-summary'] },
+  ])('forwards the context required by the worker or remote adapter ($baseUrl $mode)', async ({ baseUrl, mode, selected }) => {
+    const bodies: Array<{ messages: Array<{ message_id: string }> }> = [];
+    const runtime = new ExternalRuntimeAdapter({
+      baseUrl, serviceToken: TOKEN,
+      fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ external_message_id: 'fixture', content: 'fixture', status: 'completed' });
+      },
+    });
+    const request = makeRequest({
+      params: { adapter: 'claude-code', cc_session: { mode } },
+      messages: [
+        { messageId: 'old-user', role: 'user', content: 'old history', isTrigger: false },
+        { messageId: 'new-user', role: 'user', content: 'current user', isTrigger: true },
+        { messageId: 'reading-summary', role: 'assistant', content: 'pending reading summary', isTrigger: true },
+      ],
+    });
+    await runtime.generate(request);
+    expect(bodies[0]?.messages.map(message => message.message_id)).toEqual(selected);
+    expect(request.messages).toHaveLength(3);
+  });
+
   it('A. 普通文本流：事件顺序与规范化，全为 9 业务 ChatEvent，终态唯一', async () => {
     await startMock({ defaultScenario: 'normal' });
     const sink = new CaptureSink();
