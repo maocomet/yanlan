@@ -265,6 +265,11 @@ export interface NormalizedUsage {
   estimatedFields?: string[];
   costAmount?: number | null;
   currency?: string | null;
+  provider?: string | null;
+  credits?: string | null;
+  runtimeElapsedMs?: number | null;
+  contextUsagePercent?: number | null;
+  usageProvenance?: Record<string, unknown> | null;
   [k: string]: unknown;
 }
 

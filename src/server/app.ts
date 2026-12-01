@@ -127,6 +127,8 @@ import {
   GenerationRepository,
   GenerationUsageRepository,
   IdempotencyRecordRepository,
+  KiroGenerationRunRepository,
+  KiroSessionBindingRepository,
   MCPServerRepository,
   MessageAttachmentRepository,
   MessageRepository,
@@ -203,6 +205,7 @@ import { registerMessageRoutes, type MessageRouteDeps } from '../routes/message.
 import { registerPreferencesRoutes } from '../routes/preferences.js';
 import { registerProviderConnectionRoutes } from '../routes/provider-connection.js';
 import { registerProviderModelRoutes } from '../routes/provider-model.js';
+import { registerKiroCliRoutes } from '../routes/kiro-cli.js';
 import { registerRuntimeConfigRoutes } from '../routes/runtime-config.js';
 import { registerSearchProviderConfigRoutes } from '../routes/search-provider-config.js';
 import { registerSyncRoutes } from '../routes/sync.js';
@@ -211,6 +214,7 @@ import { registerToolApprovalRoutes } from '../routes/tool-approval.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
 import { CcSessionCoordinator } from '../cc-worker/index.js';
+import { KiroAcpRuntime, KiroProcessManager, KiroSessionCoordinator } from '../kiro-acp/index.js';
 import type { ExternalRuntimeControlEvent } from '../external/adapter.js';
 import { SyncService } from '../sync/sync-service.js';
 import { ulid } from '../types/ulid.js';
@@ -312,6 +316,9 @@ export function createSnapshotRuntimeRegistry(
     onExternalControl?: (event: ExternalRuntimeControlEvent) => void | Promise<void>;
     /** Tests only: explicitly trusted Provider endpoints. Production omits this. */
     providerEndpointPolicy?: ProviderEndpointPolicy;
+    /** P1: isolated Kiro CLI ACP V3 process manager & session coordinator. */
+    kiroProcessManager?: KiroProcessManager;
+    kiroCoordinator?: KiroSessionCoordinator;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -372,6 +379,17 @@ export function createSnapshotRuntimeRegistry(
         resolveApiKey: opts.resolveDeepSeekApiKey!,
         endpointPolicy: opts.providerEndpointPolicy,
         ...((config as {request_purpose?:string})?.request_purpose==='recall-reviewer-shadow'?{retry:reviewerRetry,connectTimeoutMs:0}:{}),
+      });
+    });
+  }
+  if (opts.kiroProcessManager !== undefined) {
+    registry.register('kiro-cli', () => {
+      if (!opts.kiroProcessManager!.isEnabled()) {
+        throw new ChatRuntimeError('runtime_unavailable', 'kiro-cli provider is disabled');
+      }
+      return new KiroAcpRuntime({
+        processManager: opts.kiroProcessManager!,
+        coordinator: opts.kiroCoordinator,
       });
     });
   }
@@ -484,6 +502,8 @@ export interface BuildAppOptions {
   mcpRouteTestHooks?: { beforeCommit?: () => Promise<void> };
   /** Gate 7 R4：OAuth 本地事务 commit 前失败注入，仅供隔离 DB 路由测试。 */
   mcpOauthTestHooks?: { beforeCommit?: (event: 'authorized' | 'revoked' | 'invalid_grant') => Promise<void> };
+  /** P1 tests only: inject mock/configured KiroProcessManager. */
+  kiroProcessManager?: KiroProcessManager;
 }
 
 /**
@@ -568,6 +588,25 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const generationRepo = new GenerationRepository(opts.db);
     const ccSessionBindingRepo = new CcSessionBindingRepository(opts.db);
     const ccSessionCoordinator = new CcSessionCoordinator(tx);
+    const kiroSessionBindingRepo = new KiroSessionBindingRepository(opts.db);
+    const kiroSessionCoordinator = new KiroSessionCoordinator(tx);
+    const kiroProcessManager =
+      opts.kiroProcessManager ??
+      new KiroProcessManager({
+        enabled: config.kiroCliEnabled ?? false,
+        binaryPath: config.kiroCliBinaryPath,
+        homeDir: config.kiroCliHomeDir,
+        dataDir: config.kiroCliDataDir,
+        workspaceRoot: config.kiroCliWorkspaceRoot ?? './data/kiro-workspaces',
+        idleTimeoutMs: config.kiroCliIdleTimeoutMs,
+        memoryMaxMb: config.kiroCliMemoryMaxMb,
+        turnTimeoutMs: config.kiroCliTimeoutMs,
+        allowedModels: config.kiroCliAllowedModels,
+        log: app.log,
+      });
+    app.addHook('onClose', async () => {
+      await kiroProcessManager.shutdown();
+    });
     const linkRepo = new GenerationMessageLinkRepository(opts.db);
     const usageRepo = new GenerationUsageRepository(opts.db);
     const eventRepo = new GenerationEventRepository(opts.db);
@@ -968,6 +1007,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           // Gate 2b：deepseek 走同一 ProviderConnectionSecretService.resolveApiKeyByRefOrThrow fail-closed。
           resolveDeepSeekApiKey: resolveKeyByRef,
           providerEndpointPolicy: opts.providerEndpointPolicy,
+          kiroProcessManager,
+          kiroCoordinator: kiroSessionCoordinator,
           resolveExternalTokenByRef,
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
@@ -1203,6 +1244,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             return;
           }
           await ccSessionCoordinator.finish(generationId,'interrupted','stream_interrupted');
+          await kiroSessionCoordinator.finish(generationId,'failed',{errorCode:'stream_interrupted',invalidateSession:true});
           if((orphan?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='external'&&registry){
             try{
               const remote=await registry.get('external',orphan!.runtimeSnapshot);
@@ -1223,6 +1265,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             return;
           }
           await ccSessionCoordinator.finish(generationId,status,errorCode);
+          if((terminal?.runtimeSnapshot as RuntimeSnapshot|undefined)?.runtime_type==='kiro-cli'){
+            await kiroSessionCoordinator.finish(generationId,status,{
+              errorCode:errorCode??null,
+              invalidateSession:status==='failed',
+            });
+          }
           await callService.onGenerationTerminated(generationId,status,errorCode).catch(()=>undefined);
           if(status==='completed'&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);
         },
@@ -1271,6 +1319,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccSessionBindingRepo,
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
+      kiroCliEnabled: kiroProcessManager.isEnabled(),
+      kiroWorkspaceRoot: kiroProcessManager.getWorkspaceRoot(),
+      kiroSessionBindingRepo,
+      kiroGenerationRunRepoFactory: (client) => new KiroGenerationRunRepository(client),
+      kiroSessionBindingRepoFactory: (client) => new KiroSessionBindingRepository(client),
       executor,
       log: app.log,
     });
@@ -1309,6 +1362,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const retryService = new GenerationRetryService({
       validateSnapshot: (agentId,snapshot,client)=>skills.validateRetry(agentId,snapshot,client),
       tx,
+      kiroCliEnabled: kiroProcessManager.isEnabled(),
       generationRepo,
       conversationRepo,
       messageRepo,
@@ -1369,7 +1423,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // Gate 1 §2.2：保存 runtime_config 时校验 model 存在且 available（ALLOW_CUSTOM_MODELS 可跳过）。
       providerModelRepo,
       allowCustomModels: config.allowCustomModels ?? false,
+      kiroProcessManager,
       syncNotifier,
+    });
+    registerKiroCliRoutes(app, {
+      processManager: kiroProcessManager,
+      auditRepo,
     });
     if (providerConnectionService !== undefined) {
       registerProviderConnectionRoutes(app, { service: providerConnectionService, auditRepo, syncNotifier });

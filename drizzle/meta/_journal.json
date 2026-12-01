@@ -365,6 +365,13 @@
       "when": 1795780800000,
       "tag": "0051_mcp_oauth_state_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1795867200000,
+      "tag": "0052_kiro_cli_provider_p1",
+      "breakpoints": true
     }
   ]
 }

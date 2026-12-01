@@ -218,7 +218,7 @@ export class MessageRepository extends BaseRepository {
     if (!ids.length) return new Map();
     const rows = await this.db
       .execute(sql`SELECT DISTINCT ON (l.message_id) l.message_id,g.id AS generation_id,
-      CASE WHEN u.generation_id IS NULL THEN NULL ELSE jsonb_build_object('input_tokens',u.input_tokens,'output_tokens',u.output_tokens,'cache_read_tokens',u.cache_read_tokens,'accuracy',u.accuracy,'estimated_fields',u.estimated_fields,'derived_fields',u.derived_fields) END AS usage
+      CASE WHEN u.generation_id IS NULL THEN NULL ELSE jsonb_build_object('input_tokens',u.input_tokens,'output_tokens',u.output_tokens,'cache_read_tokens',u.cache_read_tokens,'provider',u.provider,'credits',u.credits,'runtime_elapsed_ms',u.runtime_elapsed_ms,'context_usage_percent',u.context_usage_percent,'accuracy',u.accuracy,'estimated_fields',u.estimated_fields,'derived_fields',u.derived_fields) END AS usage
       FROM generation_message_link l JOIN generation g ON g.id=l.generation_id
       JOIN message m ON m.id=l.message_id AND m.conversation_id=g.conversation_id
       LEFT JOIN generation_usage u ON u.generation_id=g.id

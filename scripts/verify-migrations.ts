@@ -33,8 +33,10 @@ import { runMigrations } from './migrate.js';
  */
 
 // ── 断言基准（原有 56 表清单加三张通知表；索引 / CHECK 为关键抽查） ──────────
-const TABLE_COUNT = 92;
+const TABLE_COUNT = 94;
 const KEY_TABLES = [
+  'kiro_session_binding',
+  'kiro_generation_run',
   'mcp_oauth_state_v1',
   'mcp_oauth_client_v1',
   'memory_tool_read_basis_v1','memory_tool_idempotency_v1',
@@ -104,6 +106,10 @@ const KEY_INDEXES = [
   'cc_session_binding_session_uq',
   'cc_session_binding_active_generation_uq',
   'cc_generation_run_conversation_created_idx',
+  // P1：Kiro CLI session/run lifecycle（与 Claude Code 严格隔离）
+  'kiro_session_binding_session_uq',
+  'kiro_session_binding_active_generation_uq',
+  'kiro_generation_run_conversation_created_idx',
 ];
 const KEY_CHECKS = [
   'mcp_oauth_state_v1.mcp_oauth_state_v1_auth_mode_check',
@@ -144,6 +150,10 @@ const KEY_CHECKS = [
   'cc_session_binding.cc_session_binding_status_check',
   'cc_generation_run.cc_generation_run_session_mode_check',
   'cc_generation_run.cc_generation_run_status_check',
+  // P1：Kiro CLI session mode/status
+  'kiro_session_binding.kiro_session_binding_status_check',
+  'kiro_generation_run.kiro_generation_run_session_mode_check',
+  'kiro_generation_run.kiro_generation_run_status_check',
 ];
 
 const DRIZZLE_DIR = 'drizzle';
@@ -277,7 +287,7 @@ export function buildV01MigrationsFolder(projectRoot = process.cwd()): string {
 
 export function assertMigrationJournal(): void {
   const entries = readJournal().entries;
-  if (entries.length !== 52) throw new Error(`migration journal 应有 52 项（0000~0051），实际 ${entries.length}`);
+  if (entries.length !== 53) throw new Error(`migration journal 应有 53 项（0000~0052），实际 ${entries.length}`);
   entries.forEach((entry, index) => {
     const prefix = index.toString().padStart(4, '0');
     if (entry.idx !== index || !entry.tag.startsWith(`${prefix}_`)) {
@@ -285,8 +295,8 @@ export function assertMigrationJournal(): void {
     }
     readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), 'utf8');
   });
-  if (!entries[51]?.tag.startsWith('0051_')) throw new Error('migration journal 最后一项必须是 0051');
-  console.log('[journal] 0000~0051 连续，SQL 文件均存在');
+  if (!entries[52]?.tag.startsWith('0052_')) throw new Error('migration journal 最后一项必须是 0052');
+  console.log('[journal] 0000~0052 连续，SQL 文件均存在');
 }
 
 // ── 临时库生命周期 ───────────────────────────────────────────────────────────────────────

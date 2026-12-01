@@ -206,14 +206,19 @@ export class WakeupService {
         });
       await this.target(agent, c.conversation_id, db);
       const runtime = (
-        await db.execute(
-          sql`SELECT id FROM runtime_config WHERE agent_id=${agent}`,
+        await db.execute<{ id: string; runtime_type: string }>(
+          sql`SELECT id, runtime_type FROM runtime_config WHERE agent_id=${agent}`,
         )
       ).rows[0];
       if (c.enabled && !runtime)
         throw new AppError("invalid_state", {
           message: "wakeup operation rejected",
           userMessage: "唤醒需要先配置模型",
+        });
+      if (c.enabled && runtime?.runtime_type === 'kiro-cli')
+        throw new AppError("validation_error", {
+          message: "kiro-cli P1 does not support background wakeup",
+          userMessage: "Kiro CLI 当前版本暂不支持后台主动唤醒",
         });
       const pid = old?.id ?? ulid(),
         version = (old?.version ?? 0) + 1;

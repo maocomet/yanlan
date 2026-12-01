@@ -441,7 +441,7 @@
       };
     });
   }
-  function setProviders(connections, externals) {
+  function setProviders(connections, externals, kiroStatus) {
     state.providers = [
       ...(connections.provider_connections || []).map((r) => ({
         id: "p:" + r.id,
@@ -464,6 +464,19 @@
         models: [],
         _raw: r,
       })),
+      ...(kiroStatus?.enabled
+        ? [
+            {
+              id: "k:kiro-cli",
+              name: "Kiro CLI",
+              kind: "kiro-cli",
+              url: "",
+              enabled: !!kiroStatus.available,
+              models: [],
+              _raw: { id: "kiro-cli", provider: "kiro-cli", ...kiroStatus },
+            },
+          ]
+        : []),
     ];
   }
   function setServers(servers) {
@@ -478,7 +491,7 @@
   }
   async function loadResources() {
     const epoch = sessionEpoch;
-    const [agents, connections, externals, servers, avatars, me, pref, functionModels] =
+    const [agents, connections, externals, servers, avatars, me, pref, functionModels, kiroStatus] =
       await Promise.all([
         all("/agents", "agents"),
         api("/provider-connections"),
@@ -488,6 +501,7 @@
         api("/me/avatar"),
         api("/me/preferences"),
         api("/function-models").catch(() => ({})),
+        api("/kiro-cli/status").catch(() => null),
       ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
@@ -513,7 +527,7 @@
       label: a.original_name || "头像",
       src: "/api/v1/avatar-assets/" + enc(a.id) + "/content",
     }));
-    setProviders(connections, externals);
+    setProviders(connections, externals, kiroStatus);
     setServers(servers);
     state.partners = agents
       .filter((a) => a.status === "active")
@@ -559,9 +573,11 @@
         state.providers.find(
           (c) =>
             c.id ===
-            (r.provider_connection_id
-              ? "p:" + r.provider_connection_id
-              : "e:" + r.external_runtime_config_id),
+            (r.runtime_type === "kiro-cli"
+              ? "k:kiro-cli"
+              : r.provider_connection_id
+                ? "p:" + r.provider_connection_id
+                : "e:" + r.external_runtime_config_id),
         );
     Object.assign(p, {
       name: d.agent.name,
@@ -932,6 +948,8 @@
     let rows;
     if (r.kind === "Claude Code")
       rows = (await api("/claude-code/models")).models || [];
+    else if (r.kind === "kiro-cli")
+      rows = (await api("/kiro-cli/models")).models || [];
     else if (r.kind === "external") rows = [];
     else
       rows = await all(
@@ -946,13 +964,21 @@
           ? "未验证"
           : m.available === false
             ? "不可用"
-            : m.availability || "",
+            : m.credit_multiplier || m.availability || "",
       available: m.available !== false,
       raw: m,
     }));
   }
   function runtimeBody(p, r, model) {
     const old = p._runtime || {};
+    if (r.kind === "kiro-cli") {
+      return {
+        runtime_type: "kiro-cli",
+        model,
+        params: { ...(old.params || {}) },
+        capabilities: { ...(old.capabilities || {}), tools: false },
+      };
+    }
     return {
       runtime_type: r.id.startsWith("e:") ? "external" : r._raw.provider,
       ...(r.id.startsWith("e:")
@@ -977,9 +1003,11 @@
       model: fresh.model,
       params: fresh.params,
       capabilities: fresh.capabilities,
-      ...(fresh.provider_connection_id
-        ? { provider_connection_id: fresh.provider_connection_id }
-        : { external_runtime_config_id: fresh.external_runtime_config_id }),
+      ...(fresh.runtime_type === "kiro-cli"
+        ? {}
+        : fresh.provider_connection_id
+          ? { provider_connection_id: fresh.provider_connection_id }
+          : { external_runtime_config_id: fresh.external_runtime_config_id }),
       ...changes,
     };
     await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
@@ -1033,7 +1061,7 @@
         api("/provider-connections"), api("/external-runtimes"),
       ]);
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
-      setProviders(connections, externals);
+      setProviders(connections, externals, kiroStatus);
     } else if (page === "servers" || page === "server") {
       const servers = await api("/mcp-servers");
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
@@ -1549,6 +1577,7 @@
         const m =
           a === "choose-provider"
             ? r.models.find((m) => m.id === p.modelId) ||
+              (r.kind === "kiro-cli" && r.models.find((m) => m.id === "claude-sonnet-4.5" && m.available !== false)) ||
               r.models.find((m) => m.available !== false)
             : r.models.find((m) => m.id === id);
         if (!m || m.available === false)

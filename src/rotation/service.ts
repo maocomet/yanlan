@@ -40,6 +40,7 @@ export class RotationService{
   if((await new ManagedMemoryService(client).settings(agent)).memory!=='managed')throw new AppError('invalid_state',{message:'需要先为伙伴开启新记忆系统'});
   const skill=(await this.skills.catalog(agent,client)).find(s=>s.id===c.skill_id);if(!skill)throw new AppError('invalid_state',{message:'整理 Skill 未启用或尚未授权给当前伙伴'});
   const runtime=await new RuntimeConfigRepository(client).findByAgent(agent);if(!runtime||(runtime.capabilities as Record<string,unknown>)?.tools===false)throw new AppError('invalid_state',{message:'整理模型必须已配置并支持工具调用'});
+  if(runtime.runtimeType==='kiro-cli')throw new AppError('validation_error',{message:'Kiro CLI 当前版本暂不支持记忆整理或自动轮换'});
   return{conv,skill,runtime};
  }
  async save(agent:string,raw:unknown){const o=record(raw);const allowed=['conversation_id','skill_id','enabled','auto_enabled','expected_binding_revision','midnight_prompt','manual_prompt','message_interval'];if(Object.keys(o).some(k=>!allowed.includes(k)))throw new AppError('validation_error',{message:'未知配置字段'});
