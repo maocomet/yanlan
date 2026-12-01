@@ -25,13 +25,15 @@ function sendError(id, code, message, data) {
 }
 
 function sendUpdate(sessionId, update, kiroMeta) {
+  const enrichedUpdate = kiroMeta
+    ? { ...update, _meta: { ...(update._meta || {}), kiro: kiroMeta } }
+    : update;
   send({
     jsonrpc: '2.0',
     method: 'session/update',
     params: {
       sessionId,
-      update,
-      ...(kiroMeta ? { _meta: { kiro: kiroMeta } } : {}),
+      update: enrichedUpdate,
     },
   });
 }
@@ -112,14 +114,13 @@ async function handlePrompt(id, params) {
         { sessionUpdate: 'session_info_update', title: 'mock-session' },
         {
           kind: 'turn_completion',
-          elapsedMs: 140,
+          elapsedTime: 140,
           status: 'max_tokens',
           promptTurnSummaries: [
             {
-              turnId: `turn_${turnNum}`,
-              model: session.model,
-              credits: 0.08,
               unit: 'credit',
+              unitPlural: 'credits',
+              usage: 0.08,
             },
           ],
         },
@@ -229,10 +230,10 @@ async function handlePrompt(id, params) {
         { sessionUpdate: 'session_info_update' },
         {
           kind: 'turn_completion',
-          elapsedMs: 310,
-          status: 'end_turn',
+          elapsedTime: 310,
+          status: 'success',
           promptTurnSummaries: [
-            { turnId: `turn_${turnNum}`, model: session.model, credits: 0.14, unit: 'credit' },
+            { unit: 'credit', unitPlural: 'credits', usage: 0.14, usedTools: ['synthetic_echo'] },
           ],
         },
       );
@@ -285,14 +286,13 @@ async function handlePrompt(id, params) {
         { sessionUpdate: 'session_info_update' },
         {
           kind: 'turn_completion',
-          elapsedMs: 185,
-          status: 'end_turn',
+          elapsedTime: 185,
+          status: 'success',
           promptTurnSummaries: [
             {
-              turnId: `turn_${turnNum}`,
-              model: session.model,
-              credits: turnCredits,
               unit: 'credit',
+              unitPlural: 'credits',
+              usage: turnCredits,
             },
           ],
         },
