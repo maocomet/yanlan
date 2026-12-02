@@ -5,7 +5,7 @@ import { planQuery } from '../scoring-experiment/query.js';
 import type { NormalizedInputMessage } from '../../runtime/types.js';
 import type { RecallContextEntry } from '../../context/recall-dedup.js';
 import { deliveredEpochRecallIds } from '../../context/recall-epoch-ledger.js';
-import { nativeRecallEntries } from '../../context/native-recall.js';
+import { nativeRecallEntries, kiroNativeRecallEntries } from '../../context/native-recall.js';
 import { ReviewerError } from './core.js';
 
 export type ReviewerExecutionMode = 'active' | 'shadow';
@@ -140,6 +140,7 @@ export async function reviewerSourceProof(db: DbClient, id: string, agent: strin
       epoch_owned: boolean;
       invalid_inputs: boolean;
       cc: { mode?: string; requestedSessionId?: string } | null;
+      kiro: { mode?: string; requestedSessionId?: string } | null;
       call_event_prefix: string | null;
       call_tone_suffix: string | null;
       rendered_reference: string | null;
@@ -171,6 +172,7 @@ export async function reviewerSourceProof(db: DbClient, id: string, agent: strin
             )
         ) invalid_inputs,
         g.runtime_snapshot->'cc' cc,
+        g.runtime_snapshot->'kiro' kiro,
         g.runtime_snapshot->>'call_event_prefix' call_event_prefix,
         g.runtime_snapshot->>'call_tone_suffix' call_tone_suffix,
         g.runtime_snapshot->'memory_recall'->>'renderedReference' rendered_reference,
@@ -361,9 +363,19 @@ export async function shadowSource(db: DbClient, id: string, agent: string, mode
   const native = g.cc?.requestedSessionId
     ? await nativeRecallEntries(db, g.cc.requestedSessionId, { agentId: agent, conversationId: g.conversation_id })
     : [];
-  const before = native.filter((e) => validNativeIds?.has(e.generationId));
+  const kiroNative =
+    !g.cc?.requestedSessionId && g.kiro && g.kiro.mode !== 'new' && g.kiro.requestedSessionId
+      ? await kiroNativeRecallEntries(db, g.kiro.requestedSessionId, {
+          agentId: agent,
+          conversationId: g.conversation_id,
+          beforeGenerationId: id,
+          ...(mode === 'shadow' ? { beforeCreatedAt: cutoffAt } : {}),
+        })
+      : [];
+  const before = g.cc?.requestedSessionId ? native.filter((e) => validNativeIds?.has(e.generationId)) : kiroNative;
   // For native continuation the backend replay is not proof of native delivery (same rule as GenerationCreateService).
-  const references = g.cc && g.cc.mode !== 'new' ? [] : g.references;
+  const isNativeContinuation = Boolean((g.cc && g.cc.mode !== 'new') || (g.kiro && g.kiro.mode !== 'new'));
+  const references = isNativeContinuation ? [] : g.references;
   const retainedMessages: NormalizedInputMessage[] = references.length
     ? [{ messageId: 'shadow-effective-reference-only', role: 'user', content: '', recallReferences: references }]
     : [];

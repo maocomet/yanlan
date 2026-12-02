@@ -416,9 +416,12 @@ rl.on('line', async (line) => {
       return;
     }
     const text = Array.isArray(params.prompt) ? params.prompt.map((p) => p.text ?? '').join('') : '';
+    const currentTurnText = text.includes('</conversation_history>')
+      ? text.slice(text.lastIndexOf('</conversation_history>') + '</conversation_history>'.length)
+      : text;
     state.turns += 1;
 
-    if (text.includes('[scenario:invalid_model_server]') || state.model === 'forced-invalid-server-model') {
+    if (currentTurnText.includes('[scenario:invalid_model_server]') || state.model === 'forced-invalid-server-model') {
       send({
         jsonrpc: '2.0',
         id,
@@ -431,7 +434,7 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (text.includes('[scenario:crash]')) {
+    if (currentTurnText.includes('[scenario:crash]')) {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -447,7 +450,7 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (text.includes('[scenario:cancel]')) {
+    if (currentTurnText.includes('[scenario:cancel]')) {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -492,7 +495,7 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (text.includes('[scenario:permission_request]')) {
+    if (currentTurnText.includes('[scenario:permission_request]')) {
       const permResp = await sendRpcRequest('session/request_permission', {
         sessionId,
         toolCall: { toolCallId: 'tc-1', title: 'execute_bash' },
@@ -536,26 +539,28 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (text.includes('[scenario:mcp_spec:')) {
-      const matches = [...text.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
+    if (currentTurnText.includes('[scenario:mcp_spec:')) {
+      const matches = [...currentTurnText.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
       const m = matches[matches.length - 1];
       const specs = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : [];
       const results = [];
       let cancelledMidTurn = false;
       let stepSeq = 0;
 
-      const hasPriorToolResults = text.includes('<prior_tool_results');
-      for (const step of specs) {
+      const hasPriorToolResults = currentTurnText.includes('<prior_tool_results');
+
+      async function executeSpecStep(step, thisStepSeq) {
         if (step.skipIfPriorToolResults && hasPriorToolResults) {
-          results.push({ toolName: step.toolName, reusedPriorToolResults: true });
-          continue;
+          return { toolName: step.toolName, reusedPriorToolResults: true };
         }
-        stepSeq += 1;
         const serverName = step.serverName ?? 'yanlan-mcp-bridge';
         const toolName = step.toolName;
         const capability = step.capability ?? 'mcp';
-        const toolCallId = step.forceToolCallId ?? `tooluse_mock_${state.turns}_${stepSeq}`;
+        const toolCallId = step.forceToolCallId ?? `tooluse_mock_${state.turns}_${thisStepSeq}`;
         const args = step.args ?? {};
+        const resolvedArgs = step.usePrevResultAsText && results.length > 0
+          ? { ...args, text: JSON.stringify(results[results.length - 1]) }
+          : args;
 
         if (step.emitLoadResource) {
           send({
@@ -593,16 +598,33 @@ rl.on('line', async (line) => {
         if (step.directCallWithoutPermission) {
           const client = state.mcpClients?.get(serverName);
           if (!client) {
-            results.push({ toolName, error: 'no_mcp_client' });
-          } else {
-            try {
-              const callRes = await client.request('tools/call', { name: toolName, arguments: args });
-              results.push({ toolName, callRes });
-            } catch (err) {
-              results.push({ toolName, directError: err?.rpcError ?? err?.message });
-            }
+            return { toolName, error: 'no_mcp_client' };
           }
-          continue;
+          try {
+            const callRes = await client.request('tools/call', { name: toolName, arguments: resolvedArgs });
+            return { toolName, callRes };
+          } catch (err) {
+            return { toolName, directError: err?.rpcError ?? err?.message };
+          }
+        }
+
+        if (!step.omitPendingToolCallUpdate) {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId,
+                title: step.titleOverride ?? `@${serverName}/${toolName}`,
+                kind: 'other',
+                status: 'pending',
+                rawInput: resolvedArgs,
+                _meta: { kiro: { serverName: step.pendingServerName ?? serverName, toolOrigin: 'default' } },
+              },
+            },
+          });
         }
 
         const kiroPermMeta =
@@ -653,43 +675,25 @@ rl.on('line', async (line) => {
         const outcome = permResp?.result?.outcome?.outcome;
         const optionId = permResp?.result?.outcome?.optionId;
         if (outcome !== 'selected' || !optionId) {
-          results.push({ toolName, permissionDenied: true, outcome });
-          continue;
+          return { toolName, permissionDenied: true, outcome };
         }
-
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: {
-            sessionId,
-            update: {
-              sessionUpdate: 'tool_call',
-              toolCallId,
-              title: `@${serverName}/${toolName}`,
-              kind: 'other',
-              status: 'pending',
-              rawInput: args,
-              _meta: { kiro: { serverName, toolOrigin: 'default' } },
-            },
-          },
-        });
 
         if (step.crashAfterApprove) {
           setTimeout(() => process.exit(43), 25);
-          return;
+          return { __crashed: true };
+        }
+
+        if (step.delayBeforeMcpCallMs > 0) {
+          await new Promise((r) => setTimeout(r, step.delayBeforeMcpCallMs));
         }
 
         const client = state.mcpClients?.get(serverName);
         if (!client) {
-          results.push({ toolName, error: 'mcp_client_missing' });
-          continue;
+          return { toolName, error: 'mcp_client_missing' };
         }
 
-        const resolvedArgs = step.usePrevResultAsText && results.length > 0
-          ? { ...args, text: JSON.stringify(results[results.length - 1]) }
-          : args;
-
-        let callPromise = client.request('tools/call', { name: toolName, arguments: resolvedArgs }, step.rpcTimeoutMs ?? 15_000);
+        const callArgs = step.tamperCallArgs ?? resolvedArgs;
+        const callPromise = client.request('tools/call', { name: toolName, arguments: callArgs }, step.rpcTimeoutMs ?? 15_000);
         if (step.waitForCancel) {
           const cancelRace = new Promise((resolve) => {
             activeCancel = {
@@ -701,34 +705,60 @@ rl.on('line', async (line) => {
           activeCancel = null;
           if (raced && raced.__cancelled) {
             cancelledMidTurn = true;
-            break;
+            return { __cancelled: true };
           }
           if (raced && raced.__error) {
-            results.push({ toolName, mcpError: raced.__error?.rpcError ?? raced.__error?.message });
-          } else {
-            results.push({ toolName, result: raced });
+            return { toolName, mcpError: raced.__error?.rpcError ?? raced.__error?.message };
           }
-        } else {
-          try {
-            const callRes = await callPromise;
-            results.push({ toolName, result: callRes });
-            send({
-              jsonrpc: '2.0',
-              method: 'session/update',
-              params: {
-                sessionId,
-                update: {
-                  sessionUpdate: 'tool_call_update',
-                  toolCallId,
-                  status: callRes?.isError ? 'failed' : 'completed',
-                  rawOutput: { message: callRes?.content?.[0]?.text ?? '' },
-                  _meta: { kiro: { serverName, toolOrigin: 'default' } },
-                },
+          return { toolName, result: raced };
+        }
+
+        try {
+          const callRes = await callPromise;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId,
+                status: callRes?.isError ? 'failed' : 'completed',
+                rawOutput: { message: callRes?.content?.[0]?.text ?? '' },
+                _meta: { kiro: { serverName, toolOrigin: 'default' } },
               },
-            });
-          } catch (err) {
-            results.push({ toolName, mcpError: err?.rpcError ?? err?.message });
+            },
+          });
+          return { toolName, result: callRes };
+        } catch (err) {
+          return { toolName, mcpError: err?.rpcError ?? err?.message };
+        }
+      }
+
+      let idx = 0;
+      while (idx < specs.length) {
+        const step = specs[idx];
+        if (typeof step.parallelGroup === 'string' && step.parallelGroup !== '') {
+          const group = step.parallelGroup;
+          const batch = [];
+          while (idx < specs.length && specs[idx].parallelGroup === group) {
+            stepSeq += 1;
+            batch.push({ step: specs[idx], seq: stepSeq });
+            idx += 1;
           }
+          const batchResults = await Promise.all(batch.map((b) => executeSpecStep(b.step, b.seq)));
+          if (batchResults.some((r) => r?.__crashed)) return;
+          for (const r of batchResults) {
+            if (!r?.__cancelled) results.push(r);
+          }
+          if (cancelledMidTurn) break;
+        } else {
+          stepSeq += 1;
+          const r = await executeSpecStep(step, stepSeq);
+          if (r?.__crashed) return;
+          if (!r?.__cancelled) results.push(r);
+          idx += 1;
+          if (cancelledMidTurn) break;
         }
       }
 
@@ -817,7 +847,7 @@ rl.on('line', async (line) => {
       },
     });
 
-    if (text.includes('[scenario:missing_credits]')) {
+    if (currentTurnText.includes('[scenario:missing_credits]')) {
       state.cumulativeCredits += 0.1;
       send({
         jsonrpc: '2.0',

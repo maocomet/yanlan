@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 
@@ -82,34 +82,49 @@ export function computeKiroConfigHash(value: {
     .digest('hex');
 }
 
-export function agentWorkspaceDir(workspaceRoot: string, agentId: string): string {
+export function agentWorkspaceDir(workspaceRoot: string, agentId: string, conversationId?: string): string {
   const safeId = agentId.replace(/[^A-Za-z0-9_-]/g, '_');
   if (safeId === '') {
     throw new Error('invalid agentId for Kiro workspace');
+  }
+  if (conversationId !== undefined && conversationId !== '') {
+    const safeConvId = conversationId.replace(/[^A-Za-z0-9_-]/g, '_');
+    if (safeConvId === '') {
+      throw new Error('invalid conversationId for Kiro workspace');
+    }
+    return resolve(workspaceRoot, `agent-${safeId}`, `conv-${safeConvId}`);
   }
   return resolve(workspaceRoot, `agent-${safeId}`);
 }
 
 /**
- * Prepare an isolated per-agent working directory containing ONLY the official ACP V3
+ * Prepare an isolated per-conversation/per-agent working directory containing ONLY the official ACP V3
  * `.kiro/steering/<file>.md` (`inclusion: always`) persona file verified in P0-Auth.
  */
 export function prepareAgentSteeringWorkspace(
   workspaceRoot: string,
   agentId: string,
   systemPrompt: string,
-  options: { toolsEnabled?: boolean } = {},
+  options: { toolsEnabled?: boolean; conversationId?: string; cwd?: string } = {},
 ): PreparedKiroWorkspace {
-  const cwd = agentWorkspaceDir(workspaceRoot, agentId);
-  const steeringDir = join(cwd, '.kiro', 'steering');
+  const cwd = options.cwd ?? agentWorkspaceDir(workspaceRoot, agentId, options.conversationId);
+  const kiroDir = join(cwd, '.kiro');
+  const steeringDir = join(kiroDir, 'steering');
   mkdirSync(steeringDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(cwd, 0o700);
+    chmodSync(kiroDir, 0o700);
+    chmodSync(steeringDir, 0o700);
+  } catch {
+    // ignore chmod failure on unsupported filesystems
+  }
 
   const steeringFilePath = join(steeringDir, STEERING_FILENAME);
   const baseline = options.toolsEnabled ? BASELINE_YANLAN_TOOLS_STEERING : BASELINE_YANLAN_STEERING;
   const trimmed = systemPrompt.trim();
   const body = trimmed === '' ? baseline : `${baseline}\n\n${trimmed}`;
   const content = `---\ninclusion: always\n---\n\n${body}\n`;
-  const tmpPath = join(steeringDir, `.${STEERING_FILENAME}.tmp-${process.pid}-${Date.now()}`);
+  const tmpPath = join(steeringDir, `.${STEERING_FILENAME}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
   writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmpPath, steeringFilePath);
   return { cwd, steeringFilePath };

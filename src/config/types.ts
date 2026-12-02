@@ -109,6 +109,8 @@ export interface AppConfig {
   kiroCliEnabled?: boolean;
   /** Kiro CLI ACP V3 P2A 受控工具桥开关（默认关闭，保护 P1 纯文本能力）。 */
   kiroCliToolsEnabled?: boolean;
+  /** Kiro CLI ACP V3 P2B 记忆系统适配开关（默认关闭，保护 P1/P2A 默认关闭态行为）。 */
+  kiroCliMemoryEnabled?: boolean;
   kiroCliBinaryPath?: string;
   kiroCliHomeDir?: string;
   kiroCliDataDir?: string;

@@ -159,7 +159,7 @@ describe('Kiro ACP V3 protocol, security & runtime unit suite', () => {
     expect(events.map((e) => e.type)).toContain('text.delta');
 
     const steering = readFileSync(
-      join(dir, 'ws', 'agent-agent-1', '.kiro', 'steering', 'yanlan-persona.md'),
+      join(dir, 'ws', 'agent-agent-1', 'conv-conv-1', '.kiro', 'steering', 'yanlan-persona.md'),
       'utf8',
     );
     expect(steering).toContain('inclusion: always');

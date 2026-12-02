@@ -1,6 +1,33 @@
+import { createHash } from 'node:crypto';
 import { ChatRuntimeError } from '../runtime/errors.js';
 
 export const KIRO_MANAGED_BRIDGE_SERVER_NAME = 'yanlan-mcp-bridge';
+
+/** Deterministic canonical JSON serialization (keys sorted, undefined omitted). */
+export function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return JSON.stringify(value ?? null) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}
+
+/** Canonical SHA-256 digest of normalized tool arguments (null/undefined normalized to `{}`). */
+export function hashToolArguments(args: unknown): string {
+  const normalized =
+    args === undefined || args === null
+      ? {}
+      : typeof args === 'object' && !Array.isArray(args)
+        ? args
+        : args;
+  return createHash('sha256').update(canonicalJson(normalized), 'utf8').digest('hex');
+}
 
 export interface ParsedKiroPermissionRequest {
   sessionId: string | null;
@@ -13,6 +40,8 @@ export interface ParsedKiroPermissionRequest {
   mcpToolName: string | null;
   toolId: string | null;
   allowOnceOptionId: string | null;
+  rawInput?: unknown;
+  hasRawInput: boolean;
 }
 
 export type KiroPermissionDecision =
@@ -53,6 +82,14 @@ export type ParsedKiroSessionUpdate =
   | { kind: 'replay_ignored' }
   | { kind: 'text_delta'; text: string }
   | { kind: 'config_options'; configOptions: KiroConfigOption[] }
+  | {
+      kind: 'tool_call_pending';
+      toolCallId: string;
+      serverName: string | null;
+      title: string | null;
+      rawInput: unknown;
+      hasRawInput: boolean;
+    }
   | {
       kind: 'turn_completion';
       credits: string | null;
@@ -245,6 +282,18 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
     };
   }
 
+  if (updateKind === 'tool_call' && u.status === 'pending' && typeof u.toolCallId === 'string' && u.toolCallId !== '') {
+    const hasRawInput = Object.prototype.hasOwnProperty.call(u, 'rawInput') && u.rawInput !== undefined;
+    return {
+      kind: 'tool_call_pending',
+      toolCallId: u.toolCallId,
+      serverName: typeof kiroMeta?.serverName === 'string' && kiroMeta.serverName !== '' ? kiroMeta.serverName : null,
+      title: typeof u.title === 'string' && u.title !== '' ? u.title : null,
+      rawInput: hasRawInput ? u.rawInput : undefined,
+      hasRawInput,
+    };
+  }
+
   if (updateKind === 'session_info_update' && kiroMeta) {
     const kiroKind = typeof kiroMeta.kind === 'string' ? kiroMeta.kind : '';
     if (kiroKind === 'turn_completion') {
@@ -325,6 +374,8 @@ export function parseKiroPermissionRequest(params: unknown): ParsedKiroPermissio
   }
 
   const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  const hasRawInput =
+    toolCall !== undefined && Object.prototype.hasOwnProperty.call(toolCall, 'rawInput') && toolCall.rawInput !== undefined;
 
   return {
     sessionId: strOrNull(rec.sessionId),
@@ -337,6 +388,8 @@ export function parseKiroPermissionRequest(params: unknown): ParsedKiroPermissio
     mcpToolName: strOrNull(identity?.toolName),
     toolId: strOrNull(kiroMeta?.toolId),
     allowOnceOptionId,
+    ...(hasRawInput ? { rawInput: toolCall.rawInput } : {}),
+    hasRawInput,
   };
 }
 

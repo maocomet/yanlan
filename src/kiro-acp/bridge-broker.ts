@@ -8,6 +8,7 @@ import { PrivateToolRuntimeError, PrivateToolRuntimeService } from '../mcp-bridg
 import type { ToolCallRepository } from '../repository/index.js';
 import type { RuntimeToolDeclaration } from '../runtime/types.js';
 import { MAX_TOOL_ROUNDS } from '../tools/types.js';
+import { hashToolArguments } from './protocol.js';
 
 export interface KiroSessionHandle {
   handleId: string;
@@ -21,12 +22,14 @@ export interface KiroBridgeActiveTurnInput {
   kiroSessionId?: string | null;
   allowedToolNames: ReadonlySet<string>;
   maxToolCalls?: number;
-  checkLiveAuthorization?: (toolName: string) => Promise<boolean>;
+  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
 }
 
 interface PermissionTicket {
   toolCallId: string;
   toolName: string;
+  argsHash: string;
+  kiroSessionId: string | null;
   consumed: boolean;
 }
 
@@ -40,7 +43,7 @@ interface ActiveTurnState {
   toolCallCount: number;
   maxToolCalls: number;
   abortController: AbortController;
-  checkLiveAuthorization?: (toolName: string) => Promise<boolean>;
+  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
 }
 
 interface SessionHandleRecord {
@@ -290,18 +293,41 @@ export class KiroToolBridgeBroker {
     }
   }
 
-  recordPermissionApproval(handleId: string, generationId: string, toolCallId: string, toolName: string): boolean {
+  recordPermissionApproval(
+    handleId: string,
+    generationId: string,
+    toolCallId: string,
+    toolName: string,
+    argsHash: string,
+    kiroSessionId?: string | null,
+  ): boolean {
     const rec = this.handles.get(handleId);
     if (!rec || rec.revoked || !rec.activeTurn || rec.activeTurn.generationId !== generationId) {
+      return false;
+    }
+    if (typeof argsHash !== 'string' || !/^[a-f0-9]{64}$/u.test(argsHash)) {
       return false;
     }
     if (!rec.activeTurn.allowedToolNames.has(toolName)) {
       return false;
     }
+    if (rec.activeTurn.kiroSessionId && kiroSessionId && rec.activeTurn.kiroSessionId !== kiroSessionId) {
+      return false;
+    }
     if (rec.activeTurn.tickets.some((t) => t.toolCallId === toolCallId)) {
       return false;
     }
-    rec.activeTurn.tickets.push({ toolCallId, toolName, consumed: false });
+    // Reject ambiguous concurrent identical (toolName, argsHash) approvals before prior call finishes.
+    if (rec.activeTurn.tickets.some((t) => !t.consumed && t.toolName === toolName && t.argsHash === argsHash)) {
+      return false;
+    }
+    rec.activeTurn.tickets.push({
+      toolCallId,
+      toolName,
+      argsHash,
+      kiroSessionId: kiroSessionId ?? rec.activeTurn.kiroSessionId ?? null,
+      consumed: false,
+    });
     return true;
   }
 
@@ -390,11 +416,18 @@ export class KiroToolBridgeBroker {
       throw new PrivateToolRuntimeError('forbidden', 'Tool is not authorized for this assistant generation', 403);
     }
 
-    const ticket = turn.tickets.find((t) => !t.consumed && t.toolName === toolName);
+    const actualArgsHash = hashToolArguments(body.arguments);
+    const ticket = turn.tickets.find(
+      (t) =>
+        !t.consumed &&
+        t.toolName === toolName &&
+        t.argsHash === actualArgsHash &&
+        (!t.kiroSessionId || t.kiroSessionId === turn.kiroSessionId),
+    );
     if (!ticket) {
       throw new PrivateToolRuntimeError(
         'permission_not_granted',
-        'Tool call lacks an active ACP permission approval ticket',
+        'Tool call lacks a matching ACP permission approval ticket',
         403,
       );
     }
@@ -409,7 +442,7 @@ export class KiroToolBridgeBroker {
     }
 
     if (turn.checkLiveAuthorization) {
-      const stillAllowed = await turn.checkLiveAuthorization(toolName);
+      const stillAllowed = await turn.checkLiveAuthorization(toolName, body.arguments);
       if (!stillAllowed) {
         throw new PrivateToolRuntimeError('tool_revoked', 'Tool authorization was revoked', 403);
       }

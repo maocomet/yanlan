@@ -187,7 +187,10 @@ export async function prepareActiveRecall(worker: RecallReviewerWorker, assemble
           }
         : {}),
     };
-    const native = snapshot.cc && snapshot.cc.mode !== 'new';
+    const native = Boolean(
+      (snapshot.cc && snapshot.cc.mode !== 'new') ||
+        (snapshot.kiro && snapshot.kiro.mode !== 'new'),
+    );
     const fitted = fitDeduplicatedRecall({
       snapshot: recall,
       generationId: id,

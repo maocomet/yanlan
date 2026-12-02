@@ -29,7 +29,7 @@ import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js
 import {ReadingRunner} from '../reading/runner.js';
 import {ReadingService} from '../reading/service.js';
 import {registerReadingRoutes} from '../reading/routes.js';
-import {toolboxPlan,TOOLBOX_NAMES} from '../toolbox/core.js';
+import {frozenCatalog,protectedTool,toolboxPlan,TOOLBOX_NAMES} from '../toolbox/core.js';
 import {ToolboxService,type SearchRunner} from '../toolbox/service.js';
 import {registerToolboxRoutes} from '../toolbox/routes.js';
 import {resolveContextBudget} from '../context/budget.js';
@@ -216,7 +216,8 @@ import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
 import { CcSessionCoordinator } from '../cc-worker/index.js';
 import {
-  filterKiroP2aTools,
+  filterKiroTools,
+  isKiroAllowedToolName,
   KiroAcpRuntime,
   KiroProcessManager,
   KiroSessionCoordinator,
@@ -326,7 +327,7 @@ export function createSnapshotRuntimeRegistry(
     /** P1: isolated Kiro CLI ACP V3 process manager & session coordinator. */
     kiroProcessManager?: KiroProcessManager;
     kiroCoordinator?: KiroSessionCoordinator;
-    checkKiroLiveAuthorization?: (agentId: string, toolName: string) => Promise<boolean>;
+    checkKiroLiveAuthorization?: (agentId: string, toolName: string, args?: unknown) => Promise<boolean>;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -604,6 +605,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       new KiroProcessManager({
         enabled: config.kiroCliEnabled ?? false,
         toolsEnabled: config.kiroCliToolsEnabled ?? false,
+        memoryEnabled: config.kiroCliMemoryEnabled ?? false,
         binaryPath: config.kiroCliBinaryPath,
         homeDir: config.kiroCliHomeDir,
         dataDir: config.kiroCliDataDir,
@@ -1019,9 +1021,24 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           providerEndpointPolicy: opts.providerEndpointPolicy,
           kiroProcessManager,
           kiroCoordinator: kiroSessionCoordinator,
-          checkKiroLiveAuthorization: async (agentId, toolName) => {
-            const allowed = filterKiroP2aTools(await resolveTools(agentId));
-            return allowed.some((t) => t.name === toolName || t.toolbox_catalog?.some((c) => c.name === toolName));
+          checkKiroLiveAuthorization: async (agentId, toolName, args) => {
+            if (!kiroProcessManager.isToolsEnabled()) return false;
+            const liveRuntime = await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
+            if (!liveRuntime || liveRuntime.runtimeType !== 'kiro-cli') return false;
+            if ((liveRuntime.capabilities as Record<string, unknown> | null)?.tools === false) return false;
+            const memoryEnabled = kiroProcessManager.isMemoryEnabled();
+            const allowed = filterKiroTools(await resolveTools(agentId), { memoryEnabled });
+            if (!allowed.some((t) => t.name === toolName)) return false;
+            if (toolName === 'toolbox_tool') {
+              if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
+              const rec = args as Record<string, unknown>;
+              if (rec.action !== 'describe' && rec.action !== 'execute') return false;
+              if (typeof rec.tool_id !== 'string' || rec.tool_id === '') return false;
+              if (protectedTool(rec.tool_id) || !isKiroAllowedToolName(rec.tool_id, { memoryEnabled })) return false;
+              const catalog = allowed.find((t) => t.name === 'toolbox_search')?.toolbox_catalog ?? [];
+              if (!catalog.some((c) => c.name === rec.tool_id)) return false;
+            }
+            return true;
           },
           resolveExternalTokenByRef,
           onExternalControl: async (event) => {
@@ -1078,6 +1095,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
+        if(bound?.runtime_type==='kiro-cli'){
+          const memoryEnabled=kiroProcessManager.isMemoryEnabled();
+          if(!isKiroAllowedToolName(call.toolName,{memoryEnabled}))return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前阶段未授权此工具'}};
+          const inFrozenTools=bound.tools?.some(t=>t.name===call.toolName)||frozenCatalog(bound.tools).some(c=>c.name===call.toolName&&isKiroAllowedToolName(c.name,{memoryEnabled}));
+          if(!inFrozenTools)return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 未在当前生成快照中授权此工具'}};
+        }
         if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&(NATIVE_MEMORY_TOOLS.has(d.name)||d.name.startsWith('reading_'))));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
         if(call.toolName.startsWith('reading_'))return delegate.execute(call,ctx);
         if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
@@ -1335,6 +1358,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
       kiroCliEnabled: kiroProcessManager.isEnabled(),
       kiroToolsEnabled: kiroProcessManager.isToolsEnabled(),
+      kiroMemoryEnabled: kiroProcessManager.isMemoryEnabled(),
       kiroWorkspaceRoot: kiroProcessManager.getWorkspaceRoot(),
       kiroSessionBindingRepo,
       kiroGenerationRunRepoFactory: (client) => new KiroGenerationRunRepository(client),

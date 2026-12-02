@@ -8,6 +8,7 @@ import type { KiroToolBridgeBroker } from './bridge-broker.js';
 import {
   classifyKiroJsonRpcError,
   evaluateKiroPermissionRequest,
+  hashToolArguments,
   KIRO_MANAGED_BRIDGE_SERVER_NAME,
   KiroAcpError,
   normalizeConfigOptions,
@@ -18,6 +19,7 @@ import {
   type KiroConfigOption,
   type KiroModelOption,
 } from './protocol.js';
+import { prepareAgentSteeringWorkspace } from './steering.js';
 
 export interface KiroLogger {
   info(obj: Record<string, unknown>, msg?: string): void;
@@ -34,6 +36,7 @@ const SILENT_LOGGER: KiroLogger = {
 export interface KiroProcessManagerOptions {
   enabled: boolean;
   toolsEnabled?: boolean;
+  memoryEnabled?: boolean;
   binaryPath?: string;
   /** Optional argv override (default ['acp']); primarily for deterministic mock-ACP tests. */
   binaryArgs?: string[];
@@ -59,12 +62,14 @@ export interface KiroTurnInput {
   requestedSessionId?: string | null;
   cwd: string;
   model: string;
+  systemPrompt?: string;
   promptText: string;
   tools?: readonly RuntimeToolDeclaration[];
   turnTimeoutMs?: number;
-  checkLiveAuthorization?: (toolName: string) => Promise<boolean>;
+  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
   signal?: AbortSignal;
   onSessionResolved?: (info: { sessionId: string; effectiveMode: 'new' | 'load' | 'reuse'; pid: number | null }) => void | Promise<void>;
+  onPromptDispatched?: () => void;
   onTextDelta?: (text: string) => void | Promise<void>;
 }
 
@@ -72,6 +77,7 @@ export interface KiroTurnResult {
   sessionId: string;
   effectiveMode: 'new' | 'load' | 'reuse';
   stopReason: string;
+  promptDispatched: boolean;
   credits: string | null;
   elapsedMs: number | null;
   turnStatus: string | null;
@@ -88,6 +94,7 @@ export interface KiroTurnResult {
 export interface KiroStatusSnapshot {
   enabled: boolean;
   tools_enabled: boolean;
+  memory_enabled: boolean;
   available: boolean;
   auth_status: 'disabled' | 'ready' | 'unauthenticated' | 'unknown';
   process_state: 'stopped' | 'running';
@@ -105,6 +112,12 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingToolInputEntry {
+  serverName: string | null;
+  rawInput: unknown;
+  hasRawInput: boolean;
+}
+
 interface ActiveTurnState {
   generationId: string;
   sessionId: string | null;
@@ -113,7 +126,9 @@ interface ActiveTurnState {
   allowedToolNames: Set<string>;
   bridgeHandleId: string | null;
   seenToolCallIds: Set<string>;
-  checkLiveAuthorization?: (toolName: string) => Promise<boolean>;
+  pendingToolInputs: Map<string, PendingToolInputEntry>;
+  promptDispatched: boolean;
+  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
   signal?: AbortSignal;
   credits: string | null;
   elapsedMs: number | null;
@@ -266,6 +281,10 @@ export class KiroProcessManager {
 
   isToolsEnabled(): boolean {
     return this.isEnabled() && this.opts.toolsEnabled === true;
+  }
+
+  isMemoryEnabled(): boolean {
+    return this.isEnabled() && this.opts.memoryEnabled === true;
   }
 
   hasBridgeBroker(): boolean {
@@ -562,6 +581,14 @@ export class KiroProcessManager {
         turn.onConfigOptionsUpdated?.(parsed.configOptions);
         return;
       }
+      if (parsed.kind === 'tool_call_pending') {
+        turn.pendingToolInputs.set(parsed.toolCallId, {
+          serverName: parsed.serverName,
+          rawInput: parsed.rawInput,
+          hasRawInput: parsed.hasRawInput,
+        });
+        return;
+      }
       if (parsed.kind === 'text_delta') {
         if (turn.cancelRequested) return;
         const delta = parsed.text;
@@ -636,8 +663,36 @@ export class KiroProcessManager {
     }
 
     try {
+      const pendingInput = turn.pendingToolInputs.get(decision.toolCallId);
+      if (pendingInput?.serverName && pendingInput.serverName !== KIRO_MANAGED_BRIDGE_SERVER_NAME) {
+        turn.permissionDenials += 1;
+        this.log.warn(
+          {
+            generation_id: turn.generationId,
+            reason: 'server_name_mismatch',
+            mcp_tool: decision.toolName,
+            pending_server: pendingInput.serverName,
+          },
+          'denied Kiro permission request (server mismatch)',
+        );
+        this.sendPermissionCancelled(id);
+        return;
+      }
+      const hasVerifiedInput = parsed.hasRawInput || Boolean(pendingInput?.hasRawInput);
+      const rawInput = parsed.hasRawInput ? parsed.rawInput : pendingInput?.rawInput;
+      if (!hasVerifiedInput) {
+        turn.permissionDenials += 1;
+        this.log.warn(
+          { generation_id: turn.generationId, reason: 'missing_verified_arguments', mcp_tool: decision.toolName },
+          'denied Kiro permission request (missing rawInput)',
+        );
+        this.sendPermissionCancelled(id);
+        return;
+      }
+      const argsHash = hashToolArguments(rawInput);
+
       if (turn.checkLiveAuthorization) {
-        const stillAuthorized = await turn.checkLiveAuthorization(decision.toolName);
+        const stillAuthorized = await turn.checkLiveAuthorization(decision.toolName, rawInput);
         if (!stillAuthorized) {
           turn.permissionDenials += 1;
           this.log.warn(
@@ -662,6 +717,8 @@ export class KiroProcessManager {
           turn.generationId,
           decision.toolCallId,
           decision.toolName,
+          argsHash,
+          turn.sessionId,
         ) ?? false;
       if (!recorded) {
         turn.permissionDenials += 1;
@@ -701,6 +758,8 @@ export class KiroProcessManager {
       allowedToolNames: new Set(),
       bridgeHandleId: null,
       seenToolCallIds: new Set(),
+      pendingToolInputs: new Map(),
+      promptDispatched: false,
       credits: null,
       elapsedMs: null,
       turnStatus: null,
@@ -847,6 +906,13 @@ export class KiroProcessManager {
       const agentId = input.agentId ?? 'default-agent';
       const conversationId = input.conversationId ?? input.generationId;
       const configHash = input.configHash ?? '';
+      if (input.systemPrompt !== undefined) {
+        prepareAgentSteeringWorkspace(this.opts.workspaceRoot, agentId, input.systemPrompt, {
+          toolsEnabled: turnToolsEnabled,
+          conversationId,
+          cwd: input.cwd,
+        });
+      }
       const allowedToolNames = new Set(turnToolsEnabled ? rawTools.map((t) => t.name) : []);
       const turn: ActiveTurnState = {
         generationId: input.generationId,
@@ -856,6 +922,8 @@ export class KiroProcessManager {
         allowedToolNames,
         bridgeHandleId: null,
         seenToolCallIds: new Set(),
+        pendingToolInputs: new Map(),
+        promptDispatched: false,
         checkLiveAuthorization: input.checkLiveAuthorization,
         signal: input.signal,
         credits: null,
@@ -1075,6 +1143,8 @@ export class KiroProcessManager {
           });
         }
 
+        turn.promptDispatched = true;
+        input.onPromptDispatched?.();
         const effectiveTurnTimeoutMs = input.turnTimeoutMs ?? (turnToolsEnabled ? Math.max(this.turnTimeoutMs, 600_000) : this.turnTimeoutMs);
         const promptRes = (await this.sendRequest(
           'session/prompt',
@@ -1131,6 +1201,7 @@ export class KiroProcessManager {
           sessionId,
           effectiveMode,
           stopReason,
+          promptDispatched: turn.promptDispatched,
           credits: cancelled ? null : turn.credits,
           elapsedMs: turn.elapsedMs,
           turnStatus: turn.turnStatus,
@@ -1172,6 +1243,7 @@ export class KiroProcessManager {
       return {
         enabled: false,
         tools_enabled: false,
+        memory_enabled: false,
         available: false,
         auth_status: 'disabled',
         process_state: 'stopped',
@@ -1187,6 +1259,7 @@ export class KiroProcessManager {
     return {
       enabled: true,
       tools_enabled: this.isToolsEnabled(),
+      memory_enabled: this.isMemoryEnabled(),
       available: authOk,
       auth_status: authOk ? 'ready' : 'unauthenticated',
       process_state: running ? 'running' : 'stopped',

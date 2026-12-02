@@ -8,11 +8,12 @@ import {
   type KiroSessionBindingRepository,
 } from '../repository/index.js';
 import type {
+  NormalizedContentPart,
   NormalizedInputMessage,
   NormalizedToolContextMessage,
   RuntimeToolDeclaration,
 } from '../runtime/types.js';
-import { computeKiroConfigHash, prepareAgentSteeringWorkspace } from './steering.js';
+import { agentWorkspaceDir, computeKiroConfigHash } from './steering.js';
 
 export interface FrozenKiroSessionPlan {
   mode: 'new' | 'load' | 'reuse';
@@ -27,35 +28,50 @@ export interface FrozenKiroSessionPlan {
 
 const MEMORY_TOOL_SET = new Set(MEMORY_TOOL_NAMES);
 
-function isKiroP2aAllowedTool(tool: RuntimeToolDeclaration): boolean {
-  const name = tool.name;
+/**
+ * Determine whether a Yanlan tool name is permitted on the Kiro ACP bridge for the current phase.
+ * Always rejects unadapted reading/wakeup/maintenance/social/attachment/history tools.
+ */
+export function isKiroAllowedToolName(name: string, options: { memoryEnabled?: boolean } = {}): boolean {
   if (
     name.startsWith('reading_') ||
     name.startsWith('maintenance_') ||
     name.startsWith('wakeup_') ||
-    name.startsWith('memory_') ||
     name.startsWith('social_') ||
     name === 'read_attachment' ||
-    name === 'read_history_result' ||
-    MEMORY_TOOL_SET.has(name) ||
-    TODO_TOOL_NAMES.has(name)
+    name === 'read_history_result'
   ) {
+    return false;
+  }
+  if (options.memoryEnabled === true) {
+    if (MEMORY_TOOL_SET.has(name) || TODO_TOOL_NAMES.has(name)) {
+      return true;
+    }
+    if (name.startsWith('memory_')) {
+      return false;
+    }
+    return true;
+  }
+  if (name.startsWith('memory_') || MEMORY_TOOL_SET.has(name) || TODO_TOOL_NAMES.has(name)) {
     return false;
   }
   return true;
 }
 
 /**
- * Enforce P2A tool scope boundary: allow authorized external MCP and non-P2B native tools,
- * while excluding P2B memory/todo/social and unsupported reading/wakeup/maintenance/attachment tools.
+ * Enforce Kiro tool scope boundary: allow authorized external MCP and approved native tools,
+ * optionally opening P2B managed memory & todo tools while still excluding social/reading/wakeup/maintenance/attachment tools.
  */
-export function filterKiroP2aTools(tools: readonly RuntimeToolDeclaration[]): RuntimeToolDeclaration[] {
+export function filterKiroTools(
+  tools: readonly RuntimeToolDeclaration[],
+  options: { memoryEnabled?: boolean } = {},
+): RuntimeToolDeclaration[] {
   const filtered: RuntimeToolDeclaration[] = [];
   let hasNonEmptyToolboxCatalog = false;
   for (const tool of tools) {
-    if (!isKiroP2aAllowedTool(tool)) continue;
+    if (!isKiroAllowedToolName(tool.name, options)) continue;
     if (tool.name === 'toolbox_search' && Array.isArray(tool.toolbox_catalog)) {
-      const cat = tool.toolbox_catalog.filter(isKiroP2aAllowedTool);
+      const cat = tool.toolbox_catalog.filter((entry) => isKiroAllowedToolName(entry.name, options));
       if (cat.length === 0) continue;
       hasNonEmptyToolboxCatalog = true;
       filtered.push({ ...tool, toolbox_catalog: cat });
@@ -63,9 +79,15 @@ export function filterKiroP2aTools(tools: readonly RuntimeToolDeclaration[]): Ru
     }
     filtered.push(tool);
   }
-  return filtered.filter(
-    (t) => t.name !== 'toolbox_tool' || hasNonEmptyToolboxCatalog || !tools.some((x) => x.name === 'toolbox_search'),
-  );
+  return filtered.filter((t) => t.name !== 'toolbox_tool' || hasNonEmptyToolboxCatalog);
+}
+
+/**
+ * Enforce P2A tool scope boundary: allow authorized external MCP and non-P2B native tools,
+ * while excluding P2B memory/todo/social and unsupported reading/wakeup/maintenance/attachment tools.
+ */
+export function filterKiroP2aTools(tools: readonly RuntimeToolDeclaration[]): RuntimeToolDeclaration[] {
+  return filterKiroTools(tools, { memoryEnabled: false });
 }
 
 export function planKiroSession(input: {
@@ -81,6 +103,7 @@ export function planKiroSession(input: {
     | undefined;
   workspaceRoot: string;
   agentId: string;
+  conversationId?: string;
   model: string;
   systemPrompt: string;
   currentEpochId: string | null;
@@ -92,9 +115,7 @@ export function planKiroSession(input: {
 }): FrozenKiroSessionPlan {
   const toolsEnabled = input.toolsEnabled === true;
   const tools = toolsEnabled ? (input.tools ?? []) : [];
-  const { cwd } = prepareAgentSteeringWorkspace(input.workspaceRoot, input.agentId, input.systemPrompt, {
-    toolsEnabled,
-  });
+  const cwd = agentWorkspaceDir(input.workspaceRoot, input.agentId, input.conversationId);
   const configHash = computeKiroConfigHash({
     agentId: input.agentId,
     model: input.model,
@@ -182,6 +203,13 @@ function formatToolContextSection(toolContext: readonly NormalizedToolContextMes
   return `<prior_tool_results note="Already executed in prior attempt; treat as read-only historical data and do not re-run completed calls unless needed.">\n${lines.join('\n')}\n</prior_tool_results>`;
 }
 
+function renderMessageText(m: NormalizedInputMessage): string {
+  const extraTextParts = (m.parts ?? [])
+    .filter((p): p is Extract<NormalizedContentPart, { type: 'text' }> => p.type === 'text' && typeof p.text === 'string' && p.text !== '')
+    .map((p) => p.text);
+  return extraTextParts.length > 0 ? `${m.content}${extraTextParts.join('')}` : m.content;
+}
+
 /**
  * Format bounded Yanlan frozen context into plain ACP V3 user prompt text:
  * - On continuation ('load' | 'reuse'): send ONLY the current trigger message(s) (delta).
@@ -194,7 +222,7 @@ export function buildKiroPromptText(
 ): string {
   const triggers = messages.filter((m) => m.isTrigger === true);
   const triggerText = (triggers.length > 0 ? triggers : messages.slice(-1))
-    .map((m) => m.content)
+    .map(renderMessageText)
     .filter((s) => s !== '')
     .join('\n\n');
 
@@ -211,7 +239,7 @@ export function buildKiroPromptText(
   const historyLines = history
     .map((m) => {
       const label = m.role === 'assistant' ? 'Assistant' : m.role === 'system' ? 'Context' : 'User';
-      const chunks = [`[${label}]\n${m.content}`];
+      const chunks = [`[${label}]\n${renderMessageText(m)}`];
       if (m.historyAfter && m.historyAfter.length > 0) {
         const afterLines = formatToolContextItems(m.historyAfter);
         if (afterLines.length > 0) {

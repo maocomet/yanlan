@@ -16,12 +16,12 @@ import {
   KiroSessionCoordinator,
   type FrozenKiroSessionPlan,
 } from './session-coordinator.js';
-import { prepareAgentSteeringWorkspace } from './steering.js';
+import { agentWorkspaceDir } from './steering.js';
 
 export interface KiroAcpRuntimeOptions {
   processManager: KiroProcessManager;
   coordinator?: KiroSessionCoordinator;
-  checkLiveAuthorization?: (agentId: string, toolName: string) => Promise<boolean>;
+  checkLiveAuthorization?: (agentId: string, toolName: string, args?: unknown) => Promise<boolean>;
 }
 
 function buildUsageFromTurn(
@@ -103,16 +103,7 @@ export class KiroAcpRuntime implements ChatRuntime {
 
     const plan = (req.params?.kiro_session ?? undefined) as FrozenKiroSessionPlan | undefined;
     const toolsEnabled = hasTools && this.opts.processManager.isToolsEnabled();
-    const { cwd } =
-      plan?.cwd !== undefined
-        ? { cwd: plan.cwd }
-        : prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt, {
-            toolsEnabled,
-          });
-    // Re-sync steering file safely when starting or changing session, while preserving frozen prompt.
-    prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt, {
-      toolsEnabled,
-    });
+    const cwd = plan?.cwd ?? agentWorkspaceDir(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.conversationId);
 
     const mode = plan?.mode ?? 'new';
     const promptText = buildKiroPromptText(req.messages, mode, req.toolContext);
@@ -126,6 +117,7 @@ export class KiroAcpRuntime implements ChatRuntime {
     let messageStarted = false;
     let accumulated = '';
     let resolvedSessionId: string | null = plan?.requestedSessionId ?? null;
+    let promptDispatched = false;
     const startedAtMs = Date.now();
 
     const ensureMessageStarted = async () => {
@@ -159,17 +151,21 @@ export class KiroAcpRuntime implements ChatRuntime {
         requestedSessionId: plan?.requestedSessionId ?? null,
         cwd,
         model: req.model,
+        systemPrompt: req.systemPrompt,
         promptText,
         tools: toolsEnabled ? req.tools : undefined,
         turnTimeoutMs,
         checkLiveAuthorization:
           toolsEnabled && this.opts.checkLiveAuthorization
-            ? (toolName) => this.opts.checkLiveAuthorization!(req.agentId, toolName)
+            ? (toolName, args) => this.opts.checkLiveAuthorization!(req.agentId, toolName, args)
             : undefined,
         signal: deps.signal,
         onSessionResolved: async ({ sessionId, effectiveMode, pid }) => {
           resolvedSessionId = sessionId;
           await this.opts.coordinator?.capture(req.generationId, sessionId, effectiveMode, pid);
+        },
+        onPromptDispatched: () => {
+          promptDispatched = true;
         },
         onTextDelta: async (text) => {
           await ensureMessageStarted();
@@ -196,6 +192,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         });
         await this.opts.coordinator?.finish(req.generationId, 'aborted', {
           resolvedSessionId: turn.sessionId,
+          invalidateSession: turn.promptDispatched,
         });
         await deps.sink('generation.aborted', {
           generation_id: req.generationId,
@@ -245,6 +242,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         const abortedUsage = buildUsageFromTurn(null, elapsedMs, { turnStatus: 'aborted' });
         await this.opts.coordinator?.finish(req.generationId, 'aborted', {
           resolvedSessionId,
+          invalidateSession: promptDispatched,
         });
         await deps.sink('generation.aborted', {
           generation_id: req.generationId,
