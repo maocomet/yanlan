@@ -29,7 +29,7 @@ import {ReadingTools,MAIN_READING_TOOLS,READING_TOOLS} from '../reading/tools.js
 import {ReadingRunner} from '../reading/runner.js';
 import {ReadingService} from '../reading/service.js';
 import {registerReadingRoutes} from '../reading/routes.js';
-import {toolboxPlan,TOOLBOX_NAMES} from '../toolbox/core.js';
+import {frozenCatalog,protectedTool,toolboxPlan,TOOLBOX_NAMES} from '../toolbox/core.js';
 import {ToolboxService,type SearchRunner} from '../toolbox/service.js';
 import {registerToolboxRoutes} from '../toolbox/routes.js';
 import {resolveContextBudget} from '../context/budget.js';
@@ -187,6 +187,7 @@ import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES, type AvatarMutat
 import {
   AvatarToolApprovalService,
   BridgeGenerationRegistry,
+  PrivateToolRuntimeService,
   type AvatarApprovalAudit,
 } from '../mcp-bridge/index.js';
 import { AttachmentService, AttachmentStorage, type AttachmentMutationTestHooks } from '../attachment/index.js';
@@ -214,7 +215,14 @@ import { registerToolApprovalRoutes } from '../routes/tool-approval.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
 import { CcSessionCoordinator } from '../cc-worker/index.js';
-import { KiroAcpRuntime, KiroProcessManager, KiroSessionCoordinator } from '../kiro-acp/index.js';
+import {
+  filterKiroTools,
+  isKiroAllowedToolName,
+  KiroAcpRuntime,
+  KiroProcessManager,
+  KiroSessionCoordinator,
+  KiroToolBridgeBroker,
+} from '../kiro-acp/index.js';
 import type { ExternalRuntimeControlEvent } from '../external/adapter.js';
 import { SyncService } from '../sync/sync-service.js';
 import { ulid } from '../types/ulid.js';
@@ -319,6 +327,8 @@ export function createSnapshotRuntimeRegistry(
     /** P1: isolated Kiro CLI ACP V3 process manager & session coordinator. */
     kiroProcessManager?: KiroProcessManager;
     kiroCoordinator?: KiroSessionCoordinator;
+    checkKiroLiveAuthorization?: (agentId: string, toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
+    onKiroControl?: (event: { type: 'context.compacted'; generationId: string; reason: string }) => Promise<void> | void;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -390,6 +400,8 @@ export function createSnapshotRuntimeRegistry(
       return new KiroAcpRuntime({
         processManager: opts.kiroProcessManager!,
         coordinator: opts.kiroCoordinator,
+        checkLiveAuthorization: opts.checkKiroLiveAuthorization,
+        onKiroControl: opts.onKiroControl,
       });
     });
   }
@@ -594,6 +606,9 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       opts.kiroProcessManager ??
       new KiroProcessManager({
         enabled: config.kiroCliEnabled ?? false,
+        toolsEnabled: config.kiroCliToolsEnabled ?? false,
+        memoryEnabled: config.kiroCliMemoryEnabled ?? false,
+        rotationEnabled: config.kiroCliRotationEnabled ?? false,
         binaryPath: config.kiroCliBinaryPath,
         homeDir: config.kiroCliHomeDir,
         dataDir: config.kiroCliDataDir,
@@ -1009,6 +1024,58 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           providerEndpointPolicy: opts.providerEndpointPolicy,
           kiroProcessManager,
           kiroCoordinator: kiroSessionCoordinator,
+          checkKiroLiveAuthorization: async (agentId, toolName, args, generationId) => {
+            if (!kiroProcessManager.isToolsEnabled()) return false;
+            const liveRuntime = await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
+            if (!liveRuntime || liveRuntime.runtimeType !== 'kiro-cli') return false;
+            if ((liveRuntime.capabilities as Record<string, unknown> | null)?.tools === false) return false;
+            if (generationId) {
+              const genRow = (
+                await opts.db!.execute<{ runtime_snapshot: RuntimeSnapshot }>(
+                  sql`SELECT runtime_snapshot FROM generation WHERE id = ${generationId} AND agent_id = ${agentId} LIMIT 1`,
+                )
+              ).rows[0];
+              const bound = genRow?.runtime_snapshot;
+              if (bound?.maintenance_task_id) {
+                if (!kiroProcessManager.isRotationEnabled()) return false;
+                const taskActive = (
+                  await opts.db!.execute(
+                    sql`SELECT id FROM rotation_task_v1 WHERE id = ${bound.maintenance_task_id} AND agent_id = ${agentId} AND status = 'running' AND NOT cancel_requested LIMIT 1`,
+                  )
+                ).rows.length > 0;
+                if (!taskActive) return false;
+                const maintenanceMode = bound.params?.auto_rotation_v1 === true ? 'auto_v1' : 'legacy';
+                if (!isKiroAllowedToolName(toolName, { memoryEnabled: true, maintenanceMode })) return false;
+                if (!bound.tools?.some((t) => t.name === toolName)) return false;
+                if (maintenanceMode === 'auto_v1') {
+                  const settings = await managedMemory.settings(agentId);
+                  if (settings.memory !== 'managed') return false;
+                  if (NATIVE_MEMORY_TOOLS.has(toolName) && settings.tools[toolName] === false) return false;
+                }
+                return true;
+              }
+            }
+            const memoryEnabled = kiroProcessManager.isMemoryEnabled();
+            const allowed = filterKiroTools(await resolveTools(agentId), { memoryEnabled });
+            if (!allowed.some((t) => t.name === toolName)) return false;
+            if (toolName === 'toolbox_tool') {
+              if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
+              const rec = args as Record<string, unknown>;
+              if (rec.action !== 'describe' && rec.action !== 'execute') return false;
+              if (typeof rec.tool_id !== 'string' || rec.tool_id === '') return false;
+              if (protectedTool(rec.tool_id) || !isKiroAllowedToolName(rec.tool_id, { memoryEnabled })) return false;
+              const catalog = allowed.find((t) => t.name === 'toolbox_search')?.toolbox_catalog ?? [];
+              if (!catalog.some((c) => c.name === rec.tool_id)) return false;
+            }
+            return true;
+          },
+          onKiroControl: async (event) => {
+            if (event.type === 'context.compacted') {
+              await opts.db!.execute(
+                sql`UPDATE generation SET runtime_snapshot = jsonb_set(runtime_snapshot, '{native_context_visibility}', '"compacted-unverified"'::jsonb) WHERE id = ${event.generationId}`,
+              );
+            }
+          },
           resolveExternalTokenByRef,
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
@@ -1064,6 +1131,14 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       // An explicitly injected executor is a trusted test/composition seam. Production always uses the live grant guard.
       runtimeToolExecutor = opts.toolExecutor ?? { execute: async (call, ctx) => {
         const bound=(await opts.db!.execute(sql`SELECT g.runtime_snapshot FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id=${call.toolCallId}`)).rows[0]?.runtime_snapshot as RuntimeSnapshot|undefined;
+        if(bound?.runtime_type==='kiro-cli'){
+          const memoryEnabled=kiroProcessManager.isMemoryEnabled();
+          const maintenanceMode=bound.maintenance_task_id?(bound.params?.auto_rotation_v1===true?'auto_v1':'legacy'):undefined;
+          if(maintenanceMode&&!kiroProcessManager.isRotationEnabled())return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前版本暂不支持后台记忆整理或自动轮换'}};
+          if(!isKiroAllowedToolName(call.toolName,{memoryEnabled,maintenanceMode}))return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前阶段未授权此工具'}};
+          const inFrozenTools=bound.tools?.some(t=>t.name===call.toolName)||(!maintenanceMode&&frozenCatalog(bound.tools).some(c=>c.name===call.toolName&&isKiroAllowedToolName(c.name,{memoryEnabled})));
+          if(!inFrozenTools)return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 未在当前生成快照中授权此工具'}};
+        }
         if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&(NATIVE_MEMORY_TOOLS.has(d.name)||d.name.startsWith('reading_'))));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
         if(call.toolName.startsWith('reading_'))return delegate.execute(call,ctx);
         if(bound?.wakeup){const w=(await opts.db!.execute(sql`SELECT id FROM wakeup_run_v1 WHERE id=${bound.wakeup.runId} AND status='running' AND NOT cancel_requested AND generation_id=(SELECT generation_id FROM tool_call WHERE id=${call.toolCallId}) AND lease_until>now()`)).rows[0];if(!w)return{status:'failed',error:{code:'tool_error',message:'唤醒已取消或租约失效'}};}
@@ -1270,9 +1345,12 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
               errorCode:errorCode??null,
               invalidateSession:status==='failed',
             });
+            if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.maintenance_task_id){
+              kiroProcessManager.invalidateConversationSession(terminal!.conversationId);
+            }
           }
           await callService.onGenerationTerminated(generationId,status,errorCode).catch(()=>undefined);
-          if(status==='completed'&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup)await observeCompleted(rotation,generationId);
+          if(status==='completed'&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&!(terminal?.runtimeSnapshot as RuntimeSnapshot)?.maintenance_task_id)await observeCompleted(rotation,generationId);
         },
         toolCallRepo,
         toolExecutor: runtimeToolExecutor,
@@ -1320,6 +1398,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
       kiroCliEnabled: kiroProcessManager.isEnabled(),
+      kiroToolsEnabled: kiroProcessManager.isToolsEnabled(),
+      kiroMemoryEnabled: kiroProcessManager.isMemoryEnabled(),
       kiroWorkspaceRoot: kiroProcessManager.getWorkspaceRoot(),
       kiroSessionBindingRepo,
       kiroGenerationRunRepoFactory: (client) => new KiroGenerationRunRepository(client),
@@ -1373,9 +1453,17 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       executor,
       log: app.log,
     });
-    rotation.inspectMaintenanceBudget=async agent=>(await generationCreateService.freezeForMaintenance(agent,(await resolveAllTools(agent)).filter(t=>NATIVE_MEMORY_TOOLS.has(t.name)||['skill_list','skill_read','skill_read_resource'].includes(t.name)))).budget;
+    rotation.kiroRotationEnabled=()=>kiroProcessManager.isRotationEnabled();
+    rotation.onEpochRotated=(conversationId)=>kiroProcessManager.invalidateConversationSession(conversationId);
+    rotation.inspectMaintenanceBudget=async agent=>{
+      const rt=await new RuntimeConfigRepository(opts.db!).findByAgent(agent);
+      const isKiro=rt?.runtimeType==='kiro-cli';
+      const rawTools=(await resolveAllTools(agent)).filter(t=>NATIVE_MEMORY_TOOLS.has(t.name)||['skill_list','skill_read','skill_read_resource'].includes(t.name));
+      const filtered=isKiro?rawTools.filter(t=>isKiroAllowedToolName(t.name,{memoryEnabled:true,maintenanceMode:'auto_v1'})):rawTools;
+      return (await generationCreateService.freezeForMaintenance(agent,filtered)).budget;
+    };
     if(lifecycle&&abortService){
-      rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools:resolveAllTools});
+      rotationRunner=new RotationRunner(rotation,{create:generationCreateService,lifecycle,abort:abortService,resolveTools:resolveAllTools,kiroWorkspaceRoot:kiroProcessManager.getWorkspaceRoot()});
       (app as unknown as Record<symbol,unknown>)[APP_ROTATION_RUNNER]=rotationRunner;
       app.addHook('onClose',()=>rotationRunner!.close());
 
@@ -1560,6 +1648,32 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     if (toolRegistry !== undefined) {
       toolRegistry.registerBuiltin(LIST_AVATAR_GALLERY_TOOL_NAME, createListAvatarGalleryHandler(avatarService));
       toolRegistry.registerBuiltin(SET_MY_AVATAR_TOOL_NAME, createSetMyAvatarHandler(avatarService));
+    }
+
+    if (opts.secretStore !== undefined && !kiroProcessManager.hasBridgeBroker()) {
+      const kiroBridgeBroker = new KiroToolBridgeBroker({
+        toolCallRepo,
+        service: new PrivateToolRuntimeService({
+          registry: bridgeRegistry,
+          approvals: getAvatarToolApprovals(app),
+          audit: async (record) => {
+            await auditRepo.create({
+              actor: 'ai',
+              actorAgentId: record.agentId,
+              action: 'kiro_bridge.tool_call',
+              targetType: 'tool_call',
+              targetId: record.toolCallId,
+              after: {
+                generation_id: record.generationId,
+                tool_name: record.toolName,
+                status: record.status,
+                error_code: record.errorCode,
+              },
+            });
+          },
+        }),
+      });
+      kiroProcessManager.attachBridgeBroker(kiroBridgeBroker);
     }
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）

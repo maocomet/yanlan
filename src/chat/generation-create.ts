@@ -6,7 +6,7 @@ import {hasPendingUserSend} from './pending-send.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
-import{nativeRecallEntries}from'../context/native-recall.js';
+import{nativeRecallEntries,kiroNativeRecallEntries}from'../context/native-recall.js';
 import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
 import{deliveredEpochRecallIds,MAX_RECALL_UNITS}from'../context/recall-epoch-ledger.js';
 import{assertNoLaterWakeup,wakeupMessage,type WakeupTrigger}from'../wakeup/trigger.js';
@@ -21,8 +21,8 @@ import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import { type MemoryRecallService } from '../memory-recall/index.js';
 import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
-import { planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
-import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
+import { filterKiroTools, planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
+import { isAttachmentContentPart, messageTextContent, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   CcGenerationRunRepository,
   CcSessionBindingRepository,
@@ -123,6 +123,8 @@ export interface GenerationCreateDeps {
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
   kiroCliEnabled?: boolean;
+  kiroToolsEnabled?: boolean;
+  kiroMemoryEnabled?: boolean;
   kiroWorkspaceRoot?: string;
   kiroSessionBindingRepo?: Pick<KiroSessionBindingRepository, 'findByConversation'>;
   kiroGenerationRunRepoFactory?: (client: DbClient) => Pick<KiroGenerationRunRepository, 'create'>;
@@ -439,7 +441,7 @@ export class GenerationCreateService {
           userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
         });
       }
-      if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true) {
+      if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true && !this.deps.kiroToolsEnabled) {
         throw new AppError('validation_error', {
           message: 'kiro-cli P1 does not support tools or MCP',
           userMessage: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用',
@@ -452,7 +454,20 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
-    const resolvedTools=isKiroRuntime||(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const kiroToolsAllowed =
+      isKiroRuntime &&
+      Boolean(this.deps.kiroToolsEnabled) &&
+      (runtimeConfig.capabilities as Record<string, unknown> | null)?.tools !== false;
+    const resolvedTools =
+      (isKiroRuntime && !kiroToolsAllowed) || (runtimeConfig.capabilities as Record<string, unknown>)?.tools === false
+        ? []
+        : this.deps.toolSetResolver === undefined
+          ? []
+          : isKiroRuntime
+            ? filterKiroTools(await this.deps.toolSetResolver(conv.agentId), {
+                memoryEnabled: Boolean(this.deps.kiroMemoryEnabled),
+              })
+            : await this.deps.toolSetResolver(conv.agentId);
     const toolDeclarations=(input.reading?.tools??resolvedTools).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
@@ -490,6 +505,7 @@ export class GenerationCreateService {
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
       ...(runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code' ? {unsupportedAttachments:'placeholder' as const} : {}),
+      ...(isKiroRuntime ? {unsupportedAttachments:'history-placeholder' as const} : {}),
       model: runtimeConfig.model,
       tokenBudget:contextBudget.inputTokens-(voice?256:0)-(useStickers?96:0),sourceGenerationId:generationId,
     });
@@ -510,7 +526,8 @@ export class GenerationCreateService {
 
     const triggerText = assembled.messages
       .filter((m) => m.isTrigger === true)
-      .map((m) => m.content)
+      .map((m) => messageTextContent(m))
+      .filter((t) => t.trim() !== '')
       .join('\n');
     const client=this.deps.contextClient!;
     const epoch=await currentEpoch(client,input.conversationId);
@@ -521,13 +538,14 @@ export class GenerationCreateService {
     const recallRequest={generationId,poolForDedup:true,includeAlways:true,fullAlways:true,
       agentId:conv.agentId,conversationId:input.conversationId,modeConfig:((runtimeConfig.params??{})as Record<string,unknown>).memory_recall,
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
+    const skipMemoryForKiro = isKiroRuntime && !this.deps.kiroMemoryEnabled;
     const recallStart = performance.now();
-    let memoryRecall=isKiroRuntime?undefined:this.deps.hybridRecall
+    let memoryRecall=skipMemoryForKiro?undefined:this.deps.hybridRecall
       ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
       :await this.deps.memoryRecall?.recall(recallRequest,client);
     const memoryRecallMs = Math.round(performance.now() - recallStart);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
-    const first=!isKiroRuntime && (!initialized||initialized.prompt!==alwaysPrompt);
+    const first=!skipMemoryForKiro && (!initialized||initialized.prompt!==alwaysPrompt);
     const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
     if(first){
       if(epoch)await client.execute(sql`UPDATE context_epoch_v1 SET memory_initialization=${JSON.stringify(init)}::jsonb WHERE id=${epoch.id}`);
@@ -574,19 +592,37 @@ export class GenerationCreateService {
     if (isKiroRuntime) {
       kiroBinding = await this.deps.kiroSessionBindingRepo?.findByConversation(input.conversationId);
       const nonTriggerMessages = assembled.messages.filter((m) => m.isTrigger !== true);
-      const expectedPreviousMessageId =
+      let expectedPreviousMessageId =
         nonTriggerMessages.length > 0 ? nonTriggerMessages[nonTriggerMessages.length - 1]!.messageId : null;
       let historyEditStamp: string | null = null;
+      let lastGenerationCompactedUnverified = false;
       if (client && typeof (client as { execute?: unknown }).execute === 'function') {
         try {
+          if (assembled.triggerMessageIds.length > 0) {
+            const triggerList = sql.join(assembled.triggerMessageIds.map((id) => sql`${id}`), sql`,`);
+            const prevRow = (
+              await client.execute<{ id: string }>(
+                sql`SELECT id FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND hidden = false AND id NOT IN (${triggerList}) AND conversation_seq < (SELECT min(conversation_seq) FROM message WHERE conversation_id = ${input.conversationId} AND id IN (${triggerList})) ORDER BY conversation_seq DESC LIMIT 1`,
+              )
+            ).rows[0];
+            expectedPreviousMessageId = prevRow?.id ?? null;
+          }
           const editRow = (
             await client.execute<{ max_edit: string | null }>(
               sql`SELECT max(edited_at)::text AS max_edit FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND edited_at IS NOT NULL`,
             )
           ).rows[0];
           historyEditStamp = editRow?.max_edit ?? null;
+          if (kiroBinding?.kiroSessionId) {
+            const compactRow = (
+              await client.execute<{ id: string }>(
+                sql`SELECT g.id FROM generation g JOIN kiro_generation_run r ON r.generation_id = g.id WHERE g.agent_id = ${conv.agentId} AND g.conversation_id = ${input.conversationId} AND r.resolved_session_id = ${kiroBinding.kiroSessionId} AND g.status = 'completed' AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND g.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified' LIMIT 1`,
+              )
+            ).rows[0];
+            lastGenerationCompactedUnverified = Boolean(compactRow?.id);
+          }
         } catch {
-          // Minimal unit mocks without raw execute skip edit stamp query.
+          // Minimal unit mocks without raw execute skip edit stamp / previous message queries.
         }
       }
       kiroPlan = planKiroSession({
@@ -602,22 +638,39 @@ export class GenerationCreateService {
           : undefined,
         workspaceRoot: this.deps.kiroWorkspaceRoot ?? './data/kiro-workspaces',
         agentId: conv.agentId,
+        conversationId: input.conversationId,
         model: runtimeConfig.model,
         systemPrompt: assembled.systemPrompt,
         currentEpochId: epoch?.id ?? null,
         expectedPreviousMessageId,
         historyEditStamp,
+        lastGenerationCompactedUnverified,
         isRetryOrRebuild: input.parentGenerationId !== undefined,
+        toolsEnabled: kiroToolsAllowed && toolDeclarations.length > 0,
+        tools: toolDeclarations,
       });
     }
     if(memoryRecall){
-      const nativeContinuation=ccPlan&&ccPlan.mode!=='new';
-      const nativeSession=nativeContinuation?ccPlan?.requestedSessionId:undefined;
+      const ccContinuation=Boolean(ccPlan&&ccPlan.mode!=='new');
+      const kiroContinuation=Boolean(kiroPlan&&kiroPlan.mode!=='new'&&kiroPlan.requestedSessionId);
+      const nativeContinuation=ccContinuation||kiroContinuation;
       const hasRecallItems=memoryRecall.items.some(i=>i.policy==='RECALL');
-      const nativeReferences=nativeSession&&hasRecallItems
-        ?await nativeRecallEntries(client,nativeSession,{agentId:conv.agentId,conversationId:ccPlan?.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId}):[];
+      const nativeReferences=!hasRecallItems
+        ? []
+        : ccContinuation && ccPlan?.requestedSessionId
+          ? await nativeRecallEntries(client,ccPlan.requestedSessionId,{agentId:conv.agentId,conversationId:ccPlan.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId})
+          : kiroContinuation && kiroPlan?.requestedSessionId
+            ? await kiroNativeRecallEntries(client,kiroPlan.requestedSessionId,{agentId:conv.agentId,conversationId:input.conversationId})
+            : [];
       const epochDeliveredIds=hasRecallItems
-        ?await deliveredEpochRecallIds(client,{agentId:conv.agentId,conversationId:input.conversationId,epochId:epoch?.id??null,ccSessionId:ccPlan?.mode==='resume'?ccPlan.requestedSessionId:undefined})
+        ?await deliveredEpochRecallIds(client,{
+          agentId:conv.agentId,
+          conversationId:input.conversationId,
+          epochId:epoch?.id??null,
+          ccSessionId:ccPlan?.mode==='resume'?ccPlan.requestedSessionId:undefined,
+          kiroSessionId:kiroPlan&&kiroPlan.mode!=='new'?kiroPlan.requestedSessionId:undefined,
+          kiroCompactedRebuild:kiroPlan?.rebuildReason==='context_compacted',
+        })
         :new Set<string>();
       if(hasRecallItems&&ccPlan?.mode==='fork'&&ccBinding?.forkedFromConversationId){
         const parentConv=await new ConversationRepository(client).findById(ccBinding.forkedFromConversationId);
@@ -641,7 +694,7 @@ export class GenerationCreateService {
     });
 
     if(memoryRecall?.retrieval?.reason==='review_pending')runtimeSnapshot.recall_active={pending:true,historyRounds:assembled.historyRounds?.map(r=>r.map(m=>m.messageId))};
-    {
+    if(!skipMemoryForKiro){
       const shadow=(await client.execute<{version:number}>(sql`SELECT version FROM memory_reviewer_config_v1 WHERE agent_id=${conv.agentId} AND mode='shadow'`)).rows[0];
       if(shadow)runtimeSnapshot.recall_shadow={protocol:2,config_version:shadow.version};
     }

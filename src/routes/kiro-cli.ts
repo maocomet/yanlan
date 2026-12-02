@@ -10,12 +10,15 @@ export interface KiroCliRouteDeps {
   auditRepo: AuditLogRepository;
 }
 
-function toKiroModelDto(m: {
-  id: string;
-  displayName: string;
-  creditMultiplier: string | null;
-  available: boolean;
-}) {
+function toKiroModelDto(
+  m: {
+    id: string;
+    displayName: string;
+    creditMultiplier: string | null;
+    available: boolean;
+  },
+  supportsTools: boolean,
+) {
   return {
     id: m.id,
     display_name: m.displayName,
@@ -23,7 +26,7 @@ function toKiroModelDto(m: {
     available: m.available,
     input_modalities: ['text'],
     supports_streaming: true,
-    supports_tools: false,
+    supports_tools: supportsTools,
   };
 }
 
@@ -62,8 +65,9 @@ export function registerKiroCliRoutes(app: FastifyInstance, deps: KiroCliRouteDe
     }
     try {
       const models = await deps.processManager.getModels();
+      const supportsTools = deps.processManager.isToolsEnabled();
       return {
-        models: models.map(toKiroModelDto),
+        models: models.map((m) => toKiroModelDto(m, supportsTools)),
         fetched_at: new Date().toISOString(),
         stale: false,
       };
@@ -82,6 +86,7 @@ export function registerKiroCliRoutes(app: FastifyInstance, deps: KiroCliRouteDe
     }
     try {
       const models = await deps.processManager.getModels({ forceRefresh: true });
+      const supportsTools = deps.processManager.isToolsEnabled();
       await deps.auditRepo.create({
         actor: 'user',
         action: 'kiro_cli.models_refresh',
@@ -92,7 +97,7 @@ export function registerKiroCliRoutes(app: FastifyInstance, deps: KiroCliRouteDe
         ip: req.ip,
       });
       return {
-        models: models.map(toKiroModelDto),
+        models: models.map((m) => toKiroModelDto(m, supportsTools)),
         refreshed_at: new Date().toISOString(),
         stale: false,
       };

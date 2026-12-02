@@ -16,9 +16,12 @@ export function resolveContextBudget(input:{contextLength?:number|null;params:Re
  // Exact Claude model references only: legacy Sonnet standard 200K; Opus 5.5 native 1M.
  // Never infer these capacities for aliases or non-Claude-Code providers.
  const cliKnown=input.runtimeType==='external'&&input.params.adapter==='claude-code'?(input.model==='claude-opus-5-5'?1000000:/^claude-sonnet-4-(?:5(?:-20250929)?|6)$/.test(input.model??'')?200000:undefined):undefined;
+ // Verified via kiro-cli 3.8.0 ACP V3 C1 context_usage breakdown (200K window for claude-sonnet-4.5 / claude-haiku-4.5).
+ const kiroKnown=input.runtimeType==='kiro-cli'?(/^claude-(?:sonnet|haiku)-4\.5$/.test(input.model??'')?200000:undefined):undefined;
  const glmKnown=officialGlm52Window(input.baseUrl,input.model);
- const known=positive(input.contextLength)??cliKnown??glmKnown,explicit=input.capabilities.context_window_mode==='auto'?undefined:positive(input.capabilities.context_window_tokens),windowTokens=explicit??known??DEFAULT_CONTEXT_TOKEN_BUDGET;
+ const known=positive(input.contextLength)??cliKnown??kiroKnown??glmKnown,explicit=input.capabilities.context_window_mode==='auto'?undefined:positive(input.capabilities.context_window_tokens),windowTokens=explicit??known??DEFAULT_CONTEXT_TOKEN_BUDGET;
  if(cliKnown&&explicit&&explicit>cliKnown)throw new AppError('validation_error',{message:'Unverified extended Claude Code window',userMessage:`当前识别的 Claude Code 模型窗口为${cliKnown}；不能通过手动数值启用未经验证的扩展窗口。`});
+ if(kiroKnown&&explicit&&explicit>kiroKnown)throw new AppError('validation_error',{message:'Unverified extended Kiro model window',userMessage:`当前识别的 Kiro 模型窗口为${kiroKnown}；不能通过手动数值启用未经验证的扩展窗口。`});
  const tools=Array.isArray(input.tools)?input.tools:[];
  const maxTools=positive(input.capabilities.max_tools);
  if(maxTools&&tools.length>maxTools)throw new AppError('validation_error',{message:'Configured provider tool count exceeded',userMessage:`当前启用 ${tools.length} 个工具，配置的接口上限为 ${maxTools}；请减少工具后重试。未自动关闭任何工具。`});
@@ -29,13 +32,13 @@ export function resolveContextBudget(input:{contextLength?:number|null;params:Re
  const toolReserve=tools.length?estimateTokens(JSON.stringify(wireTools)):0;const noticeReserve=256;
  const inputTokens=windowTokens-outputReserve-safetyReserve-toolReserve-noticeReserve;
  if(inputTokens<128)throw new AppError('validation_error',{message:'Configured context/output/tool reserve exceeds the model window',userMessage:`当前窗口 ${windowTokens}，工具 ${tools.length} 个约占 ${toolReserve} tokens，输出预留 ${outputReserve}。请在伙伴「其他设置」配置可靠窗口或减少工具；未自动关闭工具。`});
- return{source:explicit?'explicit-configuration':positive(input.contextLength)?'model-metadata':cliKnown?'claude-model-reference':glmKnown?'official-model-reference':'conservative-fallback',windowTokens,outputReserve,safetyReserve,toolReserve,noticeReserve,inputTokens,toolCount:tools.length,estimation:'heuristic-not-tokenizer',...(!explicit&&!known?{warning:'模型窗口未知；32768仅为保守发送预算，并非已验证能力，请配置真实窗口'}:{})};
+ return{source:explicit?'explicit-configuration':positive(input.contextLength)?'model-metadata':cliKnown||kiroKnown?'claude-model-reference':glmKnown?'official-model-reference':'conservative-fallback',windowTokens,outputReserve,safetyReserve,toolReserve,noticeReserve,inputTokens,toolCount:tools.length,estimation:'heuristic-not-tokenizer',...(!explicit&&!known?{warning:'模型窗口未知；32768仅为保守发送预算，并非已验证能力，请配置真实窗口'}:{})};
 }
 
 /** Maintenance-only policy. Do not infer a reseller's limits from a model name. */
 export function resolveMaintenanceBudget(input:Parameters<typeof resolveContextBudget>[0]&{baseUrl?:string|null;rawMetadata?:unknown}){
  const params={...input.params};
- if(input.runtimeType==='external')return{budget:resolveContextBudget(input),params};
+ if(input.runtimeType==='external'||input.runtimeType==='kiro-cli')return{budget:resolveContextBudget(input),params};
  let officialGlm=false;
  try{const u=new URL(input.baseUrl??'');officialGlm=u.protocol==='https:'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/api\/paas\/v4\/?$/.test(u.pathname)&&['open.bigmodel.cn','api.z.ai'].includes(u.hostname)&&/^glm-5\.3-flash(?:x)?$/.test(input.model??'');}catch{/* Unknown origin: no model-name capability assumption. */}
  // Official standard API reference publishes 1M context. Use 1,000,000 conservatively;

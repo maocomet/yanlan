@@ -114,6 +114,7 @@ export class GenerationAbortService {
       if ((gen.runtimeSnapshot as { runtime_type?: unknown } | null)?.runtime_type === 'kiro-cli') {
         const kiroRunRepo = new KiroGenerationRunRepository(client);
         const kiroRun = await kiroRunRepo.findByGeneration(generationId);
+        const invalidateOnAbort = kiroRun?.status === 'running';
         if (kiroRun !== undefined) {
           await kiroRunRepo.update(generationId, {
             status: 'aborted',
@@ -123,7 +124,7 @@ export class GenerationAbortService {
           });
         }
         await new KiroSessionBindingRepository(client).finishIfActive(gen.conversationId, generationId, {
-          status: 'idle',
+          ...(invalidateOnAbort ? { kiroSessionId: null, status: 'invalidated' as const } : { status: 'idle' as const }),
           processId: null,
           activeGenerationId: null,
           lastSeenAt: finishedAt,

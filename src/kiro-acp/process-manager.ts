@@ -1,17 +1,26 @@
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { RuntimeToolDeclaration } from '../runtime/types.js';
+import type { KiroToolBridgeBroker } from './bridge-broker.js';
 import {
   classifyKiroJsonRpcError,
+  evaluateKiroPermissionRequest,
+  hashToolArguments,
+  KIRO_MANAGED_BRIDGE_SERVER_NAME,
   KiroAcpError,
   normalizeConfigOptions,
+  parseKiroLoadTimingEventCount,
+  parseKiroPermissionRequest,
   parseKiroSessionUpdate,
   parseModelOptionsFromConfigOptions,
   verifySafetyConfigOptions,
   type KiroConfigOption,
   type KiroModelOption,
 } from './protocol.js';
+import { prepareAgentSteeringWorkspace } from './steering.js';
 
 export interface KiroLogger {
   info(obj: Record<string, unknown>, msg?: string): void;
@@ -27,6 +36,9 @@ const SILENT_LOGGER: KiroLogger = {
 
 export interface KiroProcessManagerOptions {
   enabled: boolean;
+  toolsEnabled?: boolean;
+  memoryEnabled?: boolean;
+  rotationEnabled?: boolean;
   binaryPath?: string;
   /** Optional argv override (default ['acp']); primarily for deterministic mock-ACP tests. */
   binaryArgs?: string[];
@@ -38,18 +50,30 @@ export interface KiroProcessManagerOptions {
   turnTimeoutMs?: number;
   modelCatalogTtlMs?: number;
   allowedModels?: string[];
+  bridgeBroker?: KiroToolBridgeBroker;
+  bridgeEntryPath?: string;
   log?: Partial<KiroLogger>;
 }
 
 export interface KiroTurnInput {
   generationId: string;
+  agentId?: string;
+  conversationId?: string;
+  configHash?: string;
   mode: 'new' | 'load' | 'reuse';
   requestedSessionId?: string | null;
   cwd: string;
   model: string;
+  systemPrompt?: string;
   promptText: string;
+  /** Optional lazy prompt builder resolved AFTER effectiveMode (new/load/reuse) is finalized before prompt dispatch. */
+  buildPromptText?: (effectiveMode: 'new' | 'load' | 'reuse') => string;
+  tools?: readonly RuntimeToolDeclaration[];
+  turnTimeoutMs?: number;
+  checkLiveAuthorization?: (toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
   signal?: AbortSignal;
   onSessionResolved?: (info: { sessionId: string; effectiveMode: 'new' | 'load' | 'reuse'; pid: number | null }) => void | Promise<void>;
+  onPromptDispatched?: () => void;
   onTextDelta?: (text: string) => void | Promise<void>;
 }
 
@@ -57,20 +81,28 @@ export interface KiroTurnResult {
   sessionId: string;
   effectiveMode: 'new' | 'load' | 'reuse';
   stopReason: string;
+  promptDispatched: boolean;
   credits: string | null;
   elapsedMs: number | null;
   turnStatus: string | null;
   contextUsagePercent: number | null;
+  summarizationThreshold: number | null;
+  compactionDetected: boolean;
+  compactionReason: string | null;
   sessionCumulativeCredits: string | null;
   executionId: string | null;
   turnId: string | null;
   permissionDenials: number;
+  permissionApprovals: number;
   memoryRssMb: number | null;
   memoryPssMb: number | null;
 }
 
 export interface KiroStatusSnapshot {
   enabled: boolean;
+  tools_enabled: boolean;
+  memory_enabled: boolean;
+  rotation_enabled: boolean;
   available: boolean;
   auth_status: 'disabled' | 'ready' | 'unauthenticated' | 'unknown';
   process_state: 'stopped' | 'running';
@@ -88,19 +120,40 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingToolInputEntry {
+  serverName: string | null;
+  rawInput: unknown;
+  hasRawInput: boolean;
+}
+
 interface ActiveTurnState {
   generationId: string;
   sessionId: string | null;
   model: string;
+  toolsEnabled: boolean;
+  allowedToolNames: Set<string>;
+  bridgeHandleId: string | null;
+  seenToolCallIds: Set<string>;
+  pendingToolInputs: Map<string, PendingToolInputEntry>;
+  promptDispatched: boolean;
+  checkLiveAuthorization?: (toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
+  signal?: AbortSignal;
   credits: string | null;
   elapsedMs: number | null;
   turnStatus: string | null;
+  prePromptContextUsagePercent: number | null;
   contextUsagePercent: number | null;
+  summarizationThreshold: number | null;
+  summarizationStarted: boolean;
+  summarizationCompleted: boolean;
+  compactionDetected: boolean;
+  compactionReason: string | null;
   sessionCumulativeCredits: string | null;
   executionId: string | null;
   turnId: string | null;
   hasTurnCompletion: boolean;
   permissionDenials: number;
+  permissionApprovals: number;
   cancelRequested: boolean;
   latestConfigOptions: KiroConfigOption[];
   chunkChain: Promise<void>;
@@ -197,6 +250,8 @@ export class KiroProcessManager {
   private readonly turnTimeoutMs: number;
   private readonly modelCatalogTtlMs: number;
   private readonly allowedModelsSet: Set<string> | null;
+  private bridgeBroker: KiroToolBridgeBroker | null;
+  private readonly bridgeEntryPath: string | null;
 
   private child: ChildProcessWithoutNullStreams | null = null;
   private readline: ReadlineInterface | null = null;
@@ -207,6 +262,10 @@ export class KiroProcessManager {
   private laneChain: Promise<void> = Promise.resolve();
   private activeSessionId: string | null = null;
   private activeTurn: ActiveTurnState | null = null;
+  private readonly sessionHandles = new Map<
+    string,
+    { handleId: string; token: string; conversationId: string; agentId: string; configHash: string; toolsEnabled: boolean }
+  >();
   private cachedModels: { models: KiroModelOption[]; fetchedAtMs: number } | null = null;
   private inflightModels: Promise<KiroModelOption[]> | null = null;
   private lastError: string | null = null;
@@ -214,13 +273,15 @@ export class KiroProcessManager {
 
   constructor(private readonly opts: KiroProcessManagerOptions) {
     this.binaryPath = opts.binaryPath ?? 'kiro-cli';
-    this.binaryArgs = opts.binaryArgs ?? ['acp'];
+    this.binaryArgs = opts.binaryArgs ?? ['acp', '--agent-engine', 'v3'];
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 300_000;
     this.memoryMaxMb = opts.memoryMaxMb ?? 1024;
     this.turnTimeoutMs = opts.turnTimeoutMs ?? 180_000;
     this.modelCatalogTtlMs = opts.modelCatalogTtlMs ?? 6 * 60 * 60 * 1000;
     this.allowedModelsSet =
       opts.allowedModels && opts.allowedModels.length > 0 ? new Set(opts.allowedModels) : null;
+    this.bridgeBroker = opts.bridgeBroker ?? null;
+    this.bridgeEntryPath = opts.bridgeEntryPath ?? null;
     this.log = {
       info: opts.log?.info ? opts.log.info.bind(opts.log) : SILENT_LOGGER.info,
       warn: opts.log?.warn ? opts.log.warn.bind(opts.log) : SILENT_LOGGER.warn,
@@ -232,8 +293,68 @@ export class KiroProcessManager {
     return this.opts.enabled && !this.closed;
   }
 
+  isToolsEnabled(): boolean {
+    return this.isEnabled() && this.opts.toolsEnabled === true;
+  }
+
+  isMemoryEnabled(): boolean {
+    return this.isEnabled() && this.opts.memoryEnabled === true;
+  }
+
+  isRotationEnabled(): boolean {
+    return this.isToolsEnabled() && this.isMemoryEnabled() && this.opts.rotationEnabled === true;
+  }
+
+  invalidateConversationSession(conversationId: string): void {
+    this.bridgeBroker?.revokeConversationHandles(conversationId);
+    const matchingSessionIds: string[] = [];
+    for (const [sid, rec] of this.sessionHandles.entries()) {
+      if (rec.conversationId === conversationId) {
+        matchingSessionIds.push(sid);
+      }
+    }
+    for (const sid of matchingSessionIds) {
+      this.sessionHandles.delete(sid);
+      if (this.activeSessionId === sid && this.activeTurn?.sessionId !== sid) {
+        this.activeSessionId = null;
+      }
+    }
+  }
+
+  hasBridgeBroker(): boolean {
+    return this.bridgeBroker !== null;
+  }
+
+  attachBridgeBroker(broker: KiroToolBridgeBroker): void {
+    if (this.bridgeBroker === null) {
+      this.bridgeBroker = broker;
+    }
+  }
+
   getWorkspaceRoot(): string {
     return this.opts.workspaceRoot;
+  }
+
+  private resolveBridgeSpawnArgs(): string[] {
+    if (this.bridgeEntryPath) {
+      return [this.bridgeEntryPath];
+    }
+    const selfPath = fileURLToPath(import.meta.url);
+    const selfDir = dirname(selfPath);
+    if (selfPath.endsWith('.ts')) {
+      const tsEntry = join(selfDir, 'mcp-bridge-main.ts');
+      const tsxLoader = resolve(selfDir, '../../node_modules/tsx/dist/loader.mjs');
+      if (existsSync(tsEntry) && existsSync(tsxLoader)) {
+        return ['--import', tsxLoader, tsEntry];
+      }
+    }
+    const jsEntry = join(selfDir, 'mcp-bridge-main.js');
+    if (existsSync(jsEntry)) {
+      return [jsEntry];
+    }
+    const tsEntry = join(selfDir, 'mcp-bridge-main.ts');
+    const tsxLoader = resolve(selfDir, '../../node_modules/tsx/dist/loader.mjs');
+    return ['--import', tsxLoader, tsEntry];
   }
 
   private assertEnabled(): void {
@@ -344,6 +465,8 @@ export class KiroProcessManager {
         this.initialized = false;
         this.activeSessionId = null;
         this.readline = null;
+        this.sessionHandles.clear();
+        this.bridgeBroker?.revokeAllHandles();
       }
       rl.close();
       this.rejectAllPending(new KiroAcpError('provider_error', reason, 'Kiro CLI 子进程意外退出，请重试（未自动重发）'));
@@ -355,6 +478,8 @@ export class KiroProcessManager {
         this.initialized = false;
         this.activeSessionId = null;
         this.readline = null;
+        this.sessionHandles.clear();
+        this.bridgeBroker?.revokeAllHandles();
       }
       rl.close();
       this.rejectAllPending(new KiroAcpError('provider_error', `kiro-acp spawn failed: ${err.message}`, 'Kiro CLI 启动失败'));
@@ -450,24 +575,12 @@ export class KiroProcessManager {
       return;
     }
 
-    // Server-initiated JSON-RPC request -> enforce fail-closed security policy!
+    // Server-initiated JSON-RPC request -> enforce strict fail-closed / managed-bridge policy!
     if (msg.id !== undefined && typeof msg.method === 'string') {
       const id = msg.id;
       const method = msg.method;
       if (method === 'session/request_permission') {
-        if (this.activeTurn) {
-          this.activeTurn.permissionDenials += 1;
-        }
-        this.log.warn({ generation_id: this.activeTurn?.generationId ?? null, method }, 'denied Kiro permission request (fail-closed)');
-        try {
-          this.writeFrame({
-            jsonrpc: '2.0',
-            id,
-            result: { outcome: { outcome: 'cancelled' } },
-          });
-        } catch {
-          // ignore if child closed
-        }
+        void this.handlePermissionRequest(id, msg.params);
         return;
       }
       this.log.warn({ generation_id: this.activeTurn?.generationId ?? null, method }, 'rejected disabled Kiro server RPC method');
@@ -475,7 +588,7 @@ export class KiroProcessManager {
         this.writeFrame({
           jsonrpc: '2.0',
           id,
-          error: { code: -32601, message: 'Method disabled by Yanlan P1 security policy' },
+          error: { code: -32601, message: 'Method disabled by Yanlan security policy' },
         });
       } catch {
         // ignore if child closed
@@ -502,6 +615,14 @@ export class KiroProcessManager {
         turn.onConfigOptionsUpdated?.(parsed.configOptions);
         return;
       }
+      if (parsed.kind === 'tool_call_pending') {
+        turn.pendingToolInputs.set(parsed.toolCallId, {
+          serverName: parsed.serverName,
+          rawInput: parsed.rawInput,
+          hasRawInput: parsed.hasRawInput,
+        });
+        return;
+      }
       if (parsed.kind === 'text_delta') {
         if (turn.cancelRequested) return;
         const delta = parsed.text;
@@ -520,12 +641,162 @@ export class KiroProcessManager {
         return;
       }
       if (parsed.kind === 'context_usage') {
-        turn.contextUsagePercent = parsed.usagePercentage;
+        if (parsed.summarizationThreshold !== null) {
+          turn.summarizationThreshold = parsed.summarizationThreshold;
+        }
+        if (parsed.usagePercentage !== null) {
+          if (turn.promptDispatched) {
+            turn.contextUsagePercent = parsed.usagePercentage;
+          } else {
+            turn.prePromptContextUsagePercent = parsed.usagePercentage;
+          }
+        }
+        return;
+      }
+      if (parsed.kind === 'summarization_started') {
+        turn.summarizationStarted = true;
+        turn.compactionDetected = true;
+        turn.compactionReason = 'native_summarization_started';
+        return;
+      }
+      if (parsed.kind === 'summarization_completed') {
+        turn.summarizationCompleted = true;
+        turn.compactionDetected = true;
+        turn.compactionReason =
+          parsed.status === 'success' && !parsed.truncated
+            ? 'native_summarization_completed'
+            : 'native_summarization_unverified';
         return;
       }
       if (parsed.kind === 'session_usage') {
         turn.sessionCumulativeCredits = parsed.sessionCumulativeCredits;
       }
+    }
+  }
+
+  private sendPermissionCancelled(id: unknown): void {
+    try {
+      this.writeFrame({
+        jsonrpc: '2.0',
+        id,
+        result: { outcome: { outcome: 'cancelled' } },
+      });
+    } catch {
+      // ignore if child closed
+    }
+  }
+
+  private async handlePermissionRequest(id: unknown, params: unknown): Promise<void> {
+    const turn = this.activeTurn;
+    if (!turn) {
+      this.log.warn({ generation_id: null, reason: 'no_active_turn' }, 'denied Kiro permission request (fail-closed)');
+      this.sendPermissionCancelled(id);
+      return;
+    }
+
+    const parsed = parseKiroPermissionRequest(params);
+    const decision = evaluateKiroPermissionRequest(parsed, {
+      activeSessionId: turn.sessionId,
+      toolsEnabled: turn.toolsEnabled,
+      cancelRequested: turn.cancelRequested || Boolean(turn.signal?.aborted),
+      bridgeServerName: KIRO_MANAGED_BRIDGE_SERVER_NAME,
+      allowedToolNames: turn.allowedToolNames,
+      seenToolCallIds: turn.seenToolCallIds,
+    });
+
+    if (!decision.allowed) {
+      turn.permissionDenials += 1;
+      this.log.warn(
+        {
+          generation_id: turn.generationId,
+          reason: decision.reason,
+          capability: parsed.capability,
+          mcp_server: parsed.mcpServerName,
+          mcp_tool: parsed.mcpToolName,
+        },
+        'denied Kiro permission request (fail-closed)',
+      );
+      this.sendPermissionCancelled(id);
+      return;
+    }
+
+    try {
+      const pendingInput = turn.pendingToolInputs.get(decision.toolCallId);
+      if (pendingInput?.serverName && pendingInput.serverName !== KIRO_MANAGED_BRIDGE_SERVER_NAME) {
+        turn.permissionDenials += 1;
+        this.log.warn(
+          {
+            generation_id: turn.generationId,
+            reason: 'server_name_mismatch',
+            mcp_tool: decision.toolName,
+            pending_server: pendingInput.serverName,
+          },
+          'denied Kiro permission request (server mismatch)',
+        );
+        this.sendPermissionCancelled(id);
+        return;
+      }
+      const hasVerifiedInput = parsed.hasRawInput || Boolean(pendingInput?.hasRawInput);
+      const rawInput = parsed.hasRawInput ? parsed.rawInput : pendingInput?.rawInput;
+      if (!hasVerifiedInput) {
+        turn.permissionDenials += 1;
+        this.log.warn(
+          { generation_id: turn.generationId, reason: 'missing_verified_arguments', mcp_tool: decision.toolName },
+          'denied Kiro permission request (missing rawInput)',
+        );
+        this.sendPermissionCancelled(id);
+        return;
+      }
+      const argsHash = hashToolArguments(rawInput);
+
+      if (turn.checkLiveAuthorization) {
+        const stillAuthorized = await turn.checkLiveAuthorization(decision.toolName, rawInput, turn.generationId);
+        if (!stillAuthorized) {
+          turn.permissionDenials += 1;
+          this.log.warn(
+            { generation_id: turn.generationId, reason: 'live_authorization_revoked', mcp_tool: decision.toolName },
+            'denied Kiro permission request (revoked)',
+          );
+          this.sendPermissionCancelled(id);
+          return;
+        }
+      }
+
+      if (this.activeTurn !== turn || turn.cancelRequested || turn.signal?.aborted || !turn.bridgeHandleId) {
+        turn.permissionDenials += 1;
+        this.sendPermissionCancelled(id);
+        return;
+      }
+
+      turn.seenToolCallIds.add(decision.toolCallId);
+      const recorded =
+        this.bridgeBroker?.recordPermissionApproval(
+          turn.bridgeHandleId,
+          turn.generationId,
+          decision.toolCallId,
+          decision.toolName,
+          argsHash,
+          turn.sessionId,
+        ) ?? false;
+      if (!recorded) {
+        turn.permissionDenials += 1;
+        this.log.warn(
+          { generation_id: turn.generationId, reason: 'bridge_ticket_rejected', mcp_tool: decision.toolName },
+          'denied Kiro permission request (bridge ticket failed)',
+        );
+        this.sendPermissionCancelled(id);
+        return;
+      }
+
+      turn.permissionApprovals += 1;
+      this.writeFrame({
+        jsonrpc: '2.0',
+        id,
+        result: { outcome: { outcome: 'selected', optionId: decision.optionId } },
+      });
+    } catch {
+      turn.permissionDenials += 1;
+      this.sendPermissionCancelled(id);
     }
   }
 
@@ -541,15 +812,28 @@ export class KiroProcessManager {
       generationId: 'probe-models',
       sessionId: null,
       model: '',
+      toolsEnabled: false,
+      allowedToolNames: new Set(),
+      bridgeHandleId: null,
+      seenToolCallIds: new Set(),
+      pendingToolInputs: new Map(),
+      promptDispatched: false,
       credits: null,
       elapsedMs: null,
       turnStatus: null,
+      prePromptContextUsagePercent: null,
       contextUsagePercent: null,
+      summarizationThreshold: null,
+      summarizationStarted: false,
+      summarizationCompleted: false,
+      compactionDetected: false,
+      compactionReason: null,
       sessionCumulativeCredits: null,
       executionId: null,
       turnId: null,
       hasTurnCompletion: false,
       permissionDenials: 0,
+      permissionApprovals: 0,
       cancelRequested: false,
       latestConfigOptions: [],
       chunkChain: Promise.resolve(),
@@ -572,9 +856,9 @@ export class KiroProcessManager {
       if (options.length > 0) collectedOptions = options;
       else options = collectedOptions;
 
-      // Real kiro-cli may push model list slightly after session/new via config_option_update.
+      // Real kiro-cli pushes the model catalog asynchronously via config_option_update after network fetch.
       if (parseModelOptionsFromConfigOptions(options).length === 0) {
-        const deadline = Date.now() + 1_500;
+        const deadline = Date.now() + 5_000;
         while (Date.now() < deadline && parseModelOptionsFromConfigOptions(collectedOptions).length === 0) {
           await new Promise((r) => setTimeout(r, 50));
         }
@@ -586,8 +870,11 @@ export class KiroProcessManager {
         await this.enforceSafetyOptions(sessionId, options);
       }
 
-      const models = this.filterAllowedModels(parseModelOptionsFromConfigOptions(collectedOptions.length > 0 ? collectedOptions : options));
-      this.cachedModels = { models, fetchedAtMs: Date.now() };
+      const rawModels = parseModelOptionsFromConfigOptions(collectedOptions.length > 0 ? collectedOptions : options);
+      const models = this.filterAllowedModels(rawModels);
+      if (rawModels.length > 0) {
+        this.cachedModels = { models, fetchedAtMs: Date.now() };
+      }
       return models;
     } finally {
       this.activeTurn = null;
@@ -660,22 +947,65 @@ export class KiroProcessManager {
 
   async runTurn(input: KiroTurnInput): Promise<KiroTurnResult> {
     this.assertEnabled();
+    const rawTools = input.tools ?? [];
+    if (rawTools.length > 0 && !this.isToolsEnabled()) {
+      throw new KiroAcpError(
+        'provider_error',
+        'Kiro CLI tools bridge is disabled by configuration',
+        'Kiro CLI 当前版本暂不支持工具或 MCP 调用',
+      );
+    }
+    const turnToolsEnabled = this.isToolsEnabled() && rawTools.length > 0;
+    if (turnToolsEnabled && !this.bridgeBroker) {
+      throw new KiroAcpError(
+        'provider_error',
+        'Kiro CLI tool bridge broker is not configured',
+        'Kiro CLI 受控工具桥未就绪',
+      );
+    }
+
     return this.runInLane(async () => {
       await this.ensureStarted();
       const childPid = this.child?.pid ?? null;
+      const agentId = input.agentId ?? 'default-agent';
+      const conversationId = input.conversationId ?? input.generationId;
+      const configHash = input.configHash ?? '';
+      if (input.systemPrompt !== undefined) {
+        prepareAgentSteeringWorkspace(this.opts.workspaceRoot, agentId, input.systemPrompt, {
+          toolsEnabled: turnToolsEnabled,
+          conversationId,
+          cwd: input.cwd,
+        });
+      }
+      const allowedToolNames = new Set(turnToolsEnabled ? rawTools.map((t) => t.name) : []);
       const turn: ActiveTurnState = {
         generationId: input.generationId,
         sessionId: null,
         model: input.model,
+        toolsEnabled: turnToolsEnabled,
+        allowedToolNames,
+        bridgeHandleId: null,
+        seenToolCallIds: new Set(),
+        pendingToolInputs: new Map(),
+        promptDispatched: false,
+        checkLiveAuthorization: input.checkLiveAuthorization,
+        signal: input.signal,
         credits: null,
         elapsedMs: null,
         turnStatus: null,
+        prePromptContextUsagePercent: null,
         contextUsagePercent: null,
+        summarizationThreshold: null,
+        summarizationStarted: false,
+        summarizationCompleted: false,
+        compactionDetected: false,
+        compactionReason: null,
         sessionCumulativeCredits: null,
         executionId: null,
         turnId: null,
         hasTurnCompletion: false,
         permissionDenials: 0,
+        permissionApprovals: 0,
         cancelRequested: false,
         latestConfigOptions: [],
         chunkChain: Promise.resolve(),
@@ -685,48 +1015,166 @@ export class KiroProcessManager {
 
       const onAbort = () => {
         turn.cancelRequested = true;
+        this.bridgeBroker?.abortActiveTurn(turn.generationId);
         if (turn.sessionId) {
           this.sendNotification('session/cancel', { sessionId: turn.sessionId });
         }
       };
       input.signal?.addEventListener('abort', onAbort, { once: true });
 
+      let boundHandleId: string | null = null;
       try {
         let sessionId = '';
         let effectiveMode: 'new' | 'load' | 'reuse' = input.mode;
         let options: KiroConfigOption[] = [];
 
-        if (
+        const existingHandle =
+          input.requestedSessionId ? this.sessionHandles.get(input.requestedSessionId) : undefined;
+        const canReuse =
           (input.mode === 'reuse' || input.mode === 'load') &&
-          input.requestedSessionId &&
-          this.activeSessionId === input.requestedSessionId
-        ) {
-          sessionId = input.requestedSessionId;
-          effectiveMode = 'reuse';
-        } else if ((input.mode === 'load' || input.mode === 'reuse') && input.requestedSessionId) {
-          const loadRes = (await this.sendRequest(
-            'session/load',
-            { sessionId: input.requestedSessionId, cwd: input.cwd, mcpServers: [] },
-            30_000,
-          )) as Record<string, unknown>;
-          sessionId = input.requestedSessionId;
-          effectiveMode = 'load';
-          options = normalizeConfigOptions(loadRes.configOptions);
-        } else {
+          Boolean(input.requestedSessionId) &&
+          this.activeSessionId === input.requestedSessionId &&
+          (turnToolsEnabled
+            ? Boolean(
+                existingHandle &&
+                  existingHandle.toolsEnabled &&
+                  existingHandle.agentId === agentId &&
+                  existingHandle.conversationId === conversationId &&
+                  existingHandle.configHash === configHash,
+              )
+            : !existingHandle || !existingHandle.toolsEnabled);
+
+        const buildMcpServers = async (): Promise<{
+          mcpServers: unknown[];
+          handleInfo: { handleId: string; token: string } | null;
+        }> => {
+          this.bridgeBroker?.revokeConversationHandles(conversationId);
+          if (!turnToolsEnabled || !this.bridgeBroker) {
+            return { mcpServers: [], handleInfo: null };
+          }
+          const socketPath = await this.bridgeBroker.start();
+          const handleInfo = this.bridgeBroker.createSessionHandle({
+            agentId,
+            conversationId,
+            tools: rawTools,
+          });
+          return {
+            handleInfo,
+            mcpServers: [
+              {
+                name: KIRO_MANAGED_BRIDGE_SERVER_NAME,
+                command: process.execPath,
+                args: this.resolveBridgeSpawnArgs(),
+                env: [
+                  { name: 'YANLAN_KIRO_BRIDGE_SOCKET', value: socketPath },
+                  { name: 'YANLAN_KIRO_BRIDGE_HANDLE', value: handleInfo.handleId },
+                  { name: 'YANLAN_KIRO_BRIDGE_TOKEN', value: handleInfo.token },
+                ],
+              },
+            ],
+          };
+        };
+
+        const registerSessionHandle = (
+          sid: string,
+          handleInfo: { handleId: string; token: string } | null,
+        ): string | null => {
+          if (handleInfo) {
+            this.sessionHandles.set(sid, {
+              handleId: handleInfo.handleId,
+              token: handleInfo.token,
+              conversationId,
+              agentId,
+              configHash,
+              toolsEnabled: true,
+            });
+            return handleInfo.handleId;
+          }
+          this.sessionHandles.set(sid, {
+            handleId: '',
+            token: '',
+            conversationId,
+            agentId,
+            configHash,
+            toolsEnabled: false,
+          });
+          return null;
+        };
+
+        const createFreshSession = async (): Promise<void> => {
+          const { mcpServers, handleInfo } = await buildMcpServers();
           const newRes = (await this.sendRequest(
             'session/new',
-            { cwd: input.cwd, mcpServers: [] },
+            { cwd: input.cwd, mcpServers },
             30_000,
           )) as Record<string, unknown>;
           if (typeof newRes.sessionId !== 'string' || newRes.sessionId === '') {
+            if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
             throw new KiroAcpError('provider_error', 'Kiro ACP session/new missing sessionId', 'Kiro CLI 未返回有效会话 ID');
           }
           sessionId = newRes.sessionId;
           effectiveMode = 'new';
           options = normalizeConfigOptions(newRes.configOptions);
+          boundHandleId = registerSessionHandle(sessionId, handleInfo);
+        };
+
+        if (canReuse && input.requestedSessionId) {
+          sessionId = input.requestedSessionId;
+          effectiveMode = 'reuse';
+          if (turnToolsEnabled && existingHandle) {
+            boundHandleId = existingHandle.handleId;
+          }
+        } else if ((input.mode === 'load' || input.mode === 'reuse') && input.requestedSessionId) {
+          const { mcpServers, handleInfo } = await buildMcpServers();
+          let loadedOk = false;
+          try {
+            const loadRes = (await this.sendRequest(
+              'session/load',
+              { sessionId: input.requestedSessionId, cwd: input.cwd, mcpServers },
+              30_000,
+            )) as Record<string, unknown>;
+            const loadedEvents = parseKiroLoadTimingEventCount(loadRes);
+            if (loadedEvents === 0) {
+              this.log.warn(
+                {
+                  generation_id: input.generationId,
+                  requested_session_id: input.requestedSessionId,
+                  loaded_events: 0,
+                },
+                'Kiro ACP session/load returned 0 events; falling back to session/new before dispatch',
+              );
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+            } else {
+              sessionId = input.requestedSessionId;
+              effectiveMode = 'load';
+              options = normalizeConfigOptions(loadRes.configOptions);
+              boundHandleId = registerSessionHandle(sessionId, handleInfo);
+              loadedOk = true;
+            }
+          } catch (loadErr) {
+            if (loadErr instanceof KiroAcpError && loadErr.kind === 'session_not_found') {
+              this.log.warn(
+                {
+                  generation_id: input.generationId,
+                  requested_session_id: input.requestedSessionId,
+                },
+                'Kiro ACP session/load reported session_not_found; falling back to session/new before dispatch',
+              );
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+            } else {
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+              throw loadErr;
+            }
+          }
+          if (!loadedOk) {
+            await createFreshSession();
+          }
+        } else {
+          await createFreshSession();
         }
 
         turn.sessionId = sessionId;
+        turn.bridgeHandleId = boundHandleId;
         this.activeSessionId = sessionId;
 
         if (options.length === 0 && turn.latestConfigOptions.length > 0) {
@@ -780,13 +1228,31 @@ export class KiroProcessManager {
           throw new KiroAcpError('aborted', 'generation aborted before prompt dispatch', '生成已取消');
         }
 
+        if (turnToolsEnabled && boundHandleId && this.bridgeBroker) {
+          this.bridgeBroker.bindActiveTurn(boundHandleId, {
+            generationId: input.generationId,
+            agentId,
+            conversationId,
+            kiroSessionId: sessionId,
+            allowedToolNames,
+            checkLiveAuthorization: input.checkLiveAuthorization,
+          });
+        }
+
+        const resolvedPromptText = input.buildPromptText
+          ? input.buildPromptText(effectiveMode)
+          : input.promptText;
+
+        turn.promptDispatched = true;
+        input.onPromptDispatched?.();
+        const effectiveTurnTimeoutMs = input.turnTimeoutMs ?? (turnToolsEnabled ? Math.max(this.turnTimeoutMs, 600_000) : this.turnTimeoutMs);
         const promptRes = (await this.sendRequest(
           'session/prompt',
           {
             sessionId,
-            prompt: [{ type: 'text', text: input.promptText }],
+            prompt: [{ type: 'text', text: resolvedPromptText }],
           },
-          this.turnTimeoutMs,
+          effectiveTurnTimeoutMs,
         )) as Record<string, unknown>;
 
         // Allow trailing session_info_update(turn_completion) notification to flush on stdout.
@@ -812,6 +1278,7 @@ export class KiroProcessManager {
             memory_pss_mb: mem.pssMb,
             memory_max_mb: this.memoryMaxMb,
             permission_denials: turn.permissionDenials,
+            permission_approvals: turn.permissionApprovals,
           },
           'Kiro ACP turn completed',
         );
@@ -830,23 +1297,32 @@ export class KiroProcessManager {
         }
 
         const cancelled = turn.cancelRequested || stopReason === 'cancelled' || turn.turnStatus === 'aborted';
+        const effectiveUsagePercent = turn.contextUsagePercent ?? turn.prePromptContextUsagePercent;
         return {
           sessionId,
           effectiveMode,
           stopReason,
+          promptDispatched: turn.promptDispatched,
           credits: cancelled ? null : turn.credits,
           elapsedMs: turn.elapsedMs,
           turnStatus: turn.turnStatus,
-          contextUsagePercent: turn.contextUsagePercent,
+          contextUsagePercent: effectiveUsagePercent,
+          summarizationThreshold: turn.summarizationThreshold,
+          compactionDetected: turn.compactionDetected,
+          compactionReason: turn.compactionReason,
           sessionCumulativeCredits: turn.sessionCumulativeCredits,
           executionId: turn.executionId,
           turnId: turn.turnId,
           permissionDenials: turn.permissionDenials,
+          permissionApprovals: turn.permissionApprovals,
           memoryRssMb: mem.rssMb,
           memoryPssMb: mem.pssMb,
         };
       } finally {
         input.signal?.removeEventListener('abort', onAbort);
+        if (boundHandleId) {
+          this.bridgeBroker?.unbindActiveTurn(boundHandleId, input.generationId);
+        }
         if (this.activeTurn === turn) {
           this.activeTurn = null;
         }
@@ -859,6 +1335,7 @@ export class KiroProcessManager {
     const turn = this.activeTurn;
     if (!turn || turn.generationId !== generationId) return false;
     turn.cancelRequested = true;
+    this.bridgeBroker?.abortActiveTurn(generationId);
     if (turn.sessionId) {
       this.sendNotification('session/cancel', { sessionId: turn.sessionId });
     }
@@ -869,6 +1346,9 @@ export class KiroProcessManager {
     if (!this.opts.enabled) {
       return {
         enabled: false,
+        tools_enabled: false,
+        memory_enabled: false,
+        rotation_enabled: false,
         available: false,
         auth_status: 'disabled',
         process_state: 'stopped',
@@ -883,6 +1363,9 @@ export class KiroProcessManager {
     const authOk = this.hasAuthStoreHint();
     return {
       enabled: true,
+      tools_enabled: this.isToolsEnabled(),
+      memory_enabled: this.isMemoryEnabled(),
+      rotation_enabled: this.isRotationEnabled(),
       available: authOk,
       auth_status: authOk ? 'ready' : 'unauthenticated',
       process_state: running ? 'running' : 'stopped',
@@ -900,6 +1383,8 @@ export class KiroProcessManager {
     this.child = null;
     this.initialized = false;
     this.activeSessionId = null;
+    this.sessionHandles.clear();
+    this.bridgeBroker?.revokeAllHandles();
     this.readline?.close();
     this.readline = null;
 
@@ -940,5 +1425,6 @@ export class KiroProcessManager {
   async shutdown(): Promise<void> {
     this.closed = true;
     await this.stopChild('shutdown');
+    await this.bridgeBroker?.close();
   }
 }

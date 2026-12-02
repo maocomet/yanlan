@@ -165,12 +165,31 @@
       return;
     }
     if (item.kind === "kiro-cli") {
+      const formatKiroNote = (s) => {
+        if (s?.rotation_enabled) return "受管 Kiro CLI（单路按需，工具桥、记忆与上下文轮换已就绪，唤醒/共读/通话未启用）。";
+        if (s?.tools_enabled && s?.memory_enabled) return "受管 Kiro CLI（单路按需，受控工具桥与记忆已就绪，轮换与自动操作已关闭）。";
+        if (s?.tools_enabled) return "受管 Kiro CLI（单路按需，受控工具桥已就绪，自动操作已关闭）。";
+        return "受管 Kiro CLI（单路按需，工具与自动操作已关闭）。";
+      };
+      const initialToolsNote = formatKiroNote(item._raw);
       root.innerHTML =
-        `<p class="fineprint">受管 Kiro CLI（单路按需，工具与自动操作已关闭）。</p><div data-kiro-status class="fineprint" role="status">正在读取状态…</div><div class="actions"><button type="button" data-kiro-refresh>刷新模型列表</button></div><div data-model-list></div>${status}`;
+        `<p class="fineprint" data-kiro-note>${initialToolsNote}</p><div data-kiro-status class="fineprint" role="status">正在读取状态…</div><div class="actions"><button type="button" data-kiro-refresh>刷新模型列表</button></div><div data-model-list></div>${status}`;
+      const noteBox = root.querySelector("[data-kiro-note]");
       const statusBox = root.querySelector("[data-kiro-status]");
       const listBox = root.querySelector("[data-model-list]");
       const renderKiroStatus = (s) => {
         if (!root.isConnected || !statusBox) return;
+        if (s && typeof s.tools_enabled === "boolean") {
+          item._raw = {
+            ...(item._raw || {}),
+            tools_enabled: s.tools_enabled,
+            memory_enabled: !!s.memory_enabled,
+            rotation_enabled: !!s.rotation_enabled,
+          };
+          if (noteBox) {
+            noteBox.textContent = formatKiroNote(item._raw);
+          }
+        }
         const authText = s?.auth_status === "ready" ? "已授权" : s?.auth_status || "未知";
         const procText = s?.process_state === "running"
           ? `运行中（PSS ${s.memory_pss_mb ?? "—"} MiB / 上限 ${s.memory_max_mb ?? "—"} MiB）`

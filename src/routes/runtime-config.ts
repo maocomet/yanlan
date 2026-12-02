@@ -126,7 +126,7 @@ export function registerRuntimeConfigRoutes(app: FastifyInstance, deps: RuntimeC
             message: 'runtime_type=kiro-cli 不接受 provider_connection_id 或 external_runtime_config_id',
           });
         }
-        if (capabilities.tools === true) {
+        if (capabilities.tools === true && !deps.kiroProcessManager.isToolsEnabled()) {
           throw new AppError('validation_error', {
             message: 'kiro-cli P1 does not support tools or MCP',
             userMessage: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用',

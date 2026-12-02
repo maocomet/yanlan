@@ -1,4 +1,60 @@
+import { createHash } from 'node:crypto';
 import { ChatRuntimeError } from '../runtime/errors.js';
+
+export const KIRO_MANAGED_BRIDGE_SERVER_NAME = 'yanlan-mcp-bridge';
+
+/** Deterministic canonical JSON serialization (keys sorted, undefined omitted). */
+export function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return JSON.stringify(value ?? null) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}
+
+/** Canonical SHA-256 digest of normalized tool arguments (null/undefined normalized to `{}`). */
+export function hashToolArguments(args: unknown): string {
+  const normalized =
+    args === undefined || args === null
+      ? {}
+      : typeof args === 'object' && !Array.isArray(args)
+        ? args
+        : args;
+  return createHash('sha256').update(canonicalJson(normalized), 'utf8').digest('hex');
+}
+
+export interface ParsedKiroPermissionRequest {
+  sessionId: string | null;
+  requesterSessionId: string | null;
+  toolCallId: string | null;
+  askKind: string | null;
+  capability: string | null;
+  consentResource: string | null;
+  mcpServerName: string | null;
+  mcpToolName: string | null;
+  toolId: string | null;
+  allowOnceOptionId: string | null;
+  rawInput?: unknown;
+  hasRawInput: boolean;
+}
+
+export type KiroPermissionDecision =
+  | {
+      allowed: true;
+      optionId: string;
+      toolCallId: string;
+      toolName: string;
+    }
+  | {
+      allowed: false;
+      reason: string;
+    };
 
 export interface KiroModelOption {
   id: string;
@@ -27,6 +83,14 @@ export type ParsedKiroSessionUpdate =
   | { kind: 'text_delta'; text: string }
   | { kind: 'config_options'; configOptions: KiroConfigOption[] }
   | {
+      kind: 'tool_call_pending';
+      toolCallId: string;
+      serverName: string | null;
+      title: string | null;
+      rawInput: unknown;
+      hasRawInput: boolean;
+    }
+  | {
       kind: 'turn_completion';
       credits: string | null;
       elapsedMs: number | null;
@@ -36,9 +100,30 @@ export type ParsedKiroSessionUpdate =
       usedTools: string[];
       hasPromptTurnSummaries: boolean;
     }
-  | { kind: 'context_usage'; usagePercentage: number | null }
+  | {
+      kind: 'context_usage';
+      usagePercentage: number | null;
+      summarizationThreshold: number | null;
+    }
+  | { kind: 'summarization_started'; status: string | null }
+  | { kind: 'summarization_completed'; status: string | null; truncated: boolean }
   | { kind: 'session_usage'; sessionCumulativeCredits: string | null }
   | { kind: 'ignored' };
+
+/** Extract loaded event count from real kiro-cli 3.8.0 session/load `_meta.kiro.loadTiming.counts.events`. */
+export function parseKiroLoadTimingEventCount(result: unknown): number | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const meta = (result as Record<string, unknown>)._meta;
+  if (typeof meta !== 'object' || meta === null) return null;
+  const kiro = (meta as Record<string, unknown>).kiro;
+  if (typeof kiro !== 'object' || kiro === null) return null;
+  const loadTiming = (kiro as Record<string, unknown>).loadTiming;
+  if (typeof loadTiming !== 'object' || loadTiming === null) return null;
+  const counts = (loadTiming as Record<string, unknown>).counts;
+  if (typeof counts !== 'object' || counts === null) return null;
+  const events = (counts as Record<string, unknown>).events;
+  return typeof events === 'number' && Number.isFinite(events) && events >= 0 ? events : null;
+}
 
 export interface KiroSafetyCheckResult {
   ok: boolean;
@@ -218,6 +303,18 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
     };
   }
 
+  if (updateKind === 'tool_call' && u.status === 'pending' && typeof u.toolCallId === 'string' && u.toolCallId !== '') {
+    const hasRawInput = Object.prototype.hasOwnProperty.call(u, 'rawInput') && u.rawInput !== undefined;
+    return {
+      kind: 'tool_call_pending',
+      toolCallId: u.toolCallId,
+      serverName: typeof kiroMeta?.serverName === 'string' && kiroMeta.serverName !== '' ? kiroMeta.serverName : null,
+      title: typeof u.title === 'string' && u.title !== '' ? u.title : null,
+      rawInput: hasRawInput ? u.rawInput : undefined,
+      hasRawInput,
+    };
+  }
+
   if (updateKind === 'session_info_update' && kiroMeta) {
     const kiroKind = typeof kiroMeta.kind === 'string' ? kiroMeta.kind : '';
     if (kiroKind === 'turn_completion') {
@@ -241,10 +338,41 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
       };
     }
     if (kiroKind === 'context_usage') {
-      const pct = kiroMeta.usagePercentage;
+      const nested =
+        typeof kiroMeta.contextUsage === 'object' && kiroMeta.contextUsage !== null
+          ? (kiroMeta.contextUsage as Record<string, unknown>)
+          : undefined;
+      const pct = kiroMeta.usagePercentage ?? nested?.usagePercentage;
+      const thresh = kiroMeta.summarizationThreshold ?? nested?.summarizationThreshold;
       return {
         kind: 'context_usage',
         usagePercentage: typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 ? pct : null,
+        summarizationThreshold: typeof thresh === 'number' && Number.isFinite(thresh) && thresh > 0 ? thresh : null,
+      };
+    }
+    if (kiroKind === 'summarization_started') {
+      const sum =
+        typeof kiroMeta.summarization === 'object' && kiroMeta.summarization !== null
+          ? (kiroMeta.summarization as Record<string, unknown>)
+          : undefined;
+      return {
+        kind: 'summarization_started',
+        status: typeof sum?.status === 'string' ? sum.status : null,
+      };
+    }
+    if (kiroKind === 'summarization_completed') {
+      const sum =
+        typeof kiroMeta.summarization === 'object' && kiroMeta.summarization !== null
+          ? (kiroMeta.summarization as Record<string, unknown>)
+          : undefined;
+      const summaryObj =
+        sum && typeof sum.summary === 'object' && sum.summary !== null
+          ? (sum.summary as Record<string, unknown>)
+          : undefined;
+      return {
+        kind: 'summarization_completed',
+        status: typeof sum?.status === 'string' ? sum.status : null,
+        truncated: summaryObj?.truncated === true,
       };
     }
     if (kiroKind === 'session_usage') {
@@ -257,6 +385,124 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
   }
 
   return { kind: 'ignored' };
+}
+
+/** Parse raw ACP V3 session/request_permission params into structured identity fields. */
+export function parseKiroPermissionRequest(params: unknown): ParsedKiroPermissionRequest {
+  const rec = typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {};
+  const toolCall =
+    typeof rec.toolCall === 'object' && rec.toolCall !== null ? (rec.toolCall as Record<string, unknown>) : undefined;
+  const meta = typeof rec._meta === 'object' && rec._meta !== null ? (rec._meta as Record<string, unknown>) : undefined;
+  const kiroMeta =
+    meta && typeof meta.kiro === 'object' && meta.kiro !== null ? (meta.kiro as Record<string, unknown>) : undefined;
+  const consent =
+    kiroMeta && typeof kiroMeta.consent === 'object' && kiroMeta.consent !== null
+      ? (kiroMeta.consent as Record<string, unknown>)
+      : undefined;
+  const mcpTool =
+    kiroMeta && typeof kiroMeta.mcpTool === 'object' && kiroMeta.mcpTool !== null
+      ? (kiroMeta.mcpTool as Record<string, unknown>)
+      : undefined;
+  const identity =
+    mcpTool && typeof mcpTool.identity === 'object' && mcpTool.identity !== null
+      ? (mcpTool.identity as Record<string, unknown>)
+      : undefined;
+  const requester =
+    kiroMeta && typeof kiroMeta.requester === 'object' && kiroMeta.requester !== null
+      ? (kiroMeta.requester as Record<string, unknown>)
+      : undefined;
+
+  let allowOnceOptionId: string | null = null;
+  if (Array.isArray(rec.options)) {
+    for (const opt of rec.options) {
+      if (typeof opt !== 'object' || opt === null) continue;
+      const o = opt as Record<string, unknown>;
+      // Strictly accept single-use allow_once; never select allow_always.
+      if (o.kind === 'allow_once' && typeof o.optionId === 'string' && o.optionId !== '') {
+        allowOnceOptionId = o.optionId;
+        break;
+      }
+    }
+  }
+
+  const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  const hasRawInput =
+    toolCall !== undefined && Object.prototype.hasOwnProperty.call(toolCall, 'rawInput') && toolCall.rawInput !== undefined;
+
+  return {
+    sessionId: strOrNull(rec.sessionId),
+    requesterSessionId: strOrNull(requester?.sessionId),
+    toolCallId: strOrNull(toolCall?.toolCallId),
+    askKind: strOrNull(kiroMeta?.askKind),
+    capability: strOrNull(consent?.capability),
+    consentResource: strOrNull(consent?.resource),
+    mcpServerName: strOrNull(identity?.serverName),
+    mcpToolName: strOrNull(identity?.toolName),
+    toolId: strOrNull(kiroMeta?.toolId),
+    allowOnceOptionId,
+    ...(hasRawInput ? { rawInput: toolCall.rawInput } : {}),
+    hasRawInput,
+  };
+}
+
+/**
+ * Strict fail-closed evaluator for Kiro ACP V3 session/request_permission.
+ * Never trusts display title, model text, or fuzzy tool-name matches.
+ */
+export function evaluateKiroPermissionRequest(
+  parsed: ParsedKiroPermissionRequest,
+  context: {
+    activeSessionId: string | null;
+    toolsEnabled: boolean;
+    cancelRequested: boolean;
+    bridgeServerName: string;
+    allowedToolNames: ReadonlySet<string>;
+    seenToolCallIds: ReadonlySet<string>;
+  },
+): KiroPermissionDecision {
+  if (!context.toolsEnabled) {
+    return { allowed: false, reason: 'tools_disabled' };
+  }
+  if (context.cancelRequested) {
+    return { allowed: false, reason: 'turn_cancelled' };
+  }
+  if (!context.activeSessionId || parsed.sessionId !== context.activeSessionId) {
+    return { allowed: false, reason: 'session_mismatch' };
+  }
+  if (parsed.requesterSessionId !== null && parsed.requesterSessionId !== context.activeSessionId) {
+    return { allowed: false, reason: 'requester_session_mismatch' };
+  }
+  if (parsed.askKind !== null && parsed.askKind !== 'tool_call_approval') {
+    return { allowed: false, reason: 'unexpected_ask_kind' };
+  }
+  if (parsed.capability !== 'mcp') {
+    return { allowed: false, reason: `non_mcp_capability:${parsed.capability ?? 'none'}` };
+  }
+  if (parsed.mcpServerName !== context.bridgeServerName) {
+    return { allowed: false, reason: `untrusted_mcp_server:${parsed.mcpServerName ?? 'none'}` };
+  }
+  if (!parsed.mcpToolName || !context.allowedToolNames.has(parsed.mcpToolName)) {
+    return { allowed: false, reason: `unauthorized_tool:${parsed.mcpToolName ?? 'none'}` };
+  }
+  const expectedResource = `${context.bridgeServerName}/${parsed.mcpToolName}`;
+  if (parsed.consentResource !== expectedResource) {
+    return { allowed: false, reason: 'consent_resource_mismatch' };
+  }
+  if (!parsed.toolCallId) {
+    return { allowed: false, reason: 'missing_tool_call_id' };
+  }
+  if (context.seenToolCallIds.has(parsed.toolCallId)) {
+    return { allowed: false, reason: 'duplicate_tool_call_id' };
+  }
+  if (!parsed.allowOnceOptionId) {
+    return { allowed: false, reason: 'missing_allow_once_option' };
+  }
+  return {
+    allowed: true,
+    optionId: parsed.allowOnceOptionId,
+    toolCallId: parsed.toolCallId,
+    toolName: parsed.mcpToolName,
+  };
 }
 
 /** Classify ACP JSON-RPC error responses into explicit non-silent failure modes. */

@@ -16,11 +16,28 @@ import {
   KiroSessionCoordinator,
   type FrozenKiroSessionPlan,
 } from './session-coordinator.js';
-import { prepareAgentSteeringWorkspace } from './steering.js';
+import { agentWorkspaceDir } from './steering.js';
 
 export interface KiroAcpRuntimeOptions {
   processManager: KiroProcessManager;
   coordinator?: KiroSessionCoordinator;
+  checkLiveAuthorization?: (agentId: string, toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
+  onKiroControl?: (event: { type: 'context.compacted'; generationId: string; reason: string }) => Promise<void> | void;
+}
+
+function mapKiroStopReasonToFinishReason(stopReason: string | null | undefined): string | null {
+  switch (stopReason) {
+    case 'end_turn':
+      return 'stop';
+    case 'max_tokens':
+      return 'max_tokens';
+    case 'cancelled':
+      return 'error';
+    case 'refusal':
+      return 'content_filter';
+    default:
+      return null;
+  }
 }
 
 function buildUsageFromTurn(
@@ -28,11 +45,15 @@ function buildUsageFromTurn(
   elapsedMs: number | null,
   extra: {
     contextUsagePercent?: number | null;
+    summarizationThreshold?: number | null;
+    compactionDetected?: boolean;
+    compactionReason?: string | null;
     sessionCumulativeCredits?: string | null;
     executionId?: string | null;
     turnId?: string | null;
     turnStatus?: string | null;
     permissionDenials?: number;
+    permissionApprovals?: number;
   } = {},
 ): NormalizedUsage {
   return {
@@ -55,7 +76,11 @@ function buildUsageFromTurn(
       turn_id: extra.turnId ?? null,
       turn_status: extra.turnStatus ?? null,
       session_cumulative_credits: extra.sessionCumulativeCredits ?? null,
+      summarization_threshold: extra.summarizationThreshold ?? null,
+      compaction_detected: extra.compactionDetected ?? false,
+      compaction_reason: extra.compactionReason ?? null,
       permission_denials: extra.permissionDenials ?? 0,
+      permission_approvals: extra.permissionApprovals ?? 0,
     },
     accuracy: credits !== null ? 'official' : 'unavailable',
   };
@@ -79,16 +104,26 @@ export class KiroAcpRuntime implements ChatRuntime {
       };
     }
 
-    if (req.backgroundReading || req.backgroundWakeup || req.maintenanceTask) {
+    if (req.backgroundReading || req.backgroundWakeup) {
       return {
         status: 'error',
         messageIds: [],
         usage: null,
-        error: { code: 'validation_error', message: 'Kiro CLI 当前版本仅支持单用户主聊天文本对话' },
+        error: { code: 'validation_error', message: 'Kiro CLI 当前版本仅支持单用户主聊天文本对话与受控后台整理' },
       };
     }
 
-    if (req.tools && req.tools.length > 0) {
+    if (req.maintenanceTask && !this.opts.processManager.isRotationEnabled()) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: 'Kiro CLI 当前版本暂不支持后台记忆整理或自动轮换' },
+      };
+    }
+
+    const hasTools = Boolean(req.tools && req.tools.length > 0);
+    if (hasTools && !this.opts.processManager.isToolsEnabled()) {
       return {
         status: 'error',
         messageIds: [],
@@ -98,20 +133,30 @@ export class KiroAcpRuntime implements ChatRuntime {
     }
 
     const plan = (req.params?.kiro_session ?? undefined) as FrozenKiroSessionPlan | undefined;
-    const { cwd } =
-      plan?.cwd !== undefined
-        ? { cwd: plan.cwd }
-        : prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
-    // Re-sync steering file safely when starting or changing session, while preserving frozen prompt.
-    prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
+    const toolsEnabled = hasTools && this.opts.processManager.isToolsEnabled();
+    const cwd = plan?.cwd ?? agentWorkspaceDir(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.conversationId);
 
     const mode = plan?.mode ?? 'new';
-    const promptText = buildKiroPromptText(req.messages, mode);
+    const promptText = buildKiroPromptText(req.messages, mode, req.toolContext);
+    if (!promptText.trim()) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: '消息内容为空，无法发送给 Kiro CLI' },
+      };
+    }
+    const configuredTimeout = Number(req.params?.generation_timeout_ms);
+    const turnTimeoutMs =
+      Number.isSafeInteger(configuredTimeout) && configuredTimeout >= 1000 && configuredTimeout <= 1800000
+        ? configuredTimeout
+        : undefined;
     const messageId = ulid();
     const messageIds: string[] = [];
     let messageStarted = false;
     let accumulated = '';
     let resolvedSessionId: string | null = plan?.requestedSessionId ?? null;
+    let promptDispatched = false;
     const startedAtMs = Date.now();
 
     const ensureMessageStarted = async () => {
@@ -138,15 +183,30 @@ export class KiroAcpRuntime implements ChatRuntime {
 
       const turn = await this.opts.processManager.runTurn({
         generationId: req.generationId,
+        agentId: req.agentId,
+        conversationId: req.conversationId,
+        configHash: plan?.configHash,
         mode,
         requestedSessionId: plan?.requestedSessionId ?? null,
         cwd,
         model: req.model,
+        systemPrompt: req.systemPrompt,
         promptText,
+        buildPromptText: (effectiveMode) => buildKiroPromptText(req.messages, effectiveMode, req.toolContext),
+        tools: toolsEnabled ? req.tools : undefined,
+        turnTimeoutMs,
+        checkLiveAuthorization:
+          toolsEnabled && this.opts.checkLiveAuthorization
+            ? (toolName, args, generationId) =>
+                this.opts.checkLiveAuthorization!(req.agentId, toolName, args, generationId ?? req.generationId)
+            : undefined,
         signal: deps.signal,
         onSessionResolved: async ({ sessionId, effectiveMode, pid }) => {
           resolvedSessionId = sessionId;
           await this.opts.coordinator?.capture(req.generationId, sessionId, effectiveMode, pid);
+        },
+        onPromptDispatched: () => {
+          promptDispatched = true;
         },
         onTextDelta: async (text) => {
           await ensureMessageStarted();
@@ -169,9 +229,11 @@ export class KiroAcpRuntime implements ChatRuntime {
           turnId: turn.turnId,
           turnStatus: turn.turnStatus ?? 'aborted',
           permissionDenials: turn.permissionDenials,
+          permissionApprovals: turn.permissionApprovals,
         });
         await this.opts.coordinator?.finish(req.generationId, 'aborted', {
           resolvedSessionId: turn.sessionId,
+          invalidateSession: turn.promptDispatched,
         });
         await deps.sink('generation.aborted', {
           generation_id: req.generationId,
@@ -193,23 +255,52 @@ export class KiroAcpRuntime implements ChatRuntime {
 
       const usage = buildUsageFromTurn(turn.credits, elapsedMs, {
         contextUsagePercent: turn.contextUsagePercent,
+        summarizationThreshold: turn.summarizationThreshold,
+        compactionDetected: turn.compactionDetected,
+        compactionReason: turn.compactionReason,
         sessionCumulativeCredits: turn.sessionCumulativeCredits,
         executionId: turn.executionId,
         turnId: turn.turnId,
         turnStatus: turn.turnStatus ?? 'success',
         permissionDenials: turn.permissionDenials,
+        permissionApprovals: turn.permissionApprovals,
       });
+
+      if (turn.compactionDetected) {
+        await this.opts.onKiroControl?.({
+          type: 'context.compacted',
+          generationId: req.generationId,
+          reason: turn.compactionReason ?? 'native_summarization',
+        });
+      }
 
       await this.opts.coordinator?.finish(req.generationId, 'completed', {
         resolvedSessionId: turn.sessionId,
         lastMessageId: messageId,
       });
 
+      const maintenanceDiagnostics = req.maintenanceTask
+        ? {
+            version: 1 as const,
+            output_limit: req.outputTokenReserve ?? null,
+            rounds: [
+              {
+                finish_reason: mapKiroStopReasonToFinishReason(turn.stopReason),
+                output_tokens: null,
+                reasoning_tokens: null,
+                body_characters: accumulated.length,
+                tool_call_count: turn.permissionApprovals,
+              },
+            ],
+          }
+        : undefined;
+
       await deps.sink('generation.completed', {
         generation_id: req.generationId,
         status: 'completed',
         message_ids: messageIds,
         usage,
+        ...(maintenanceDiagnostics ? { maintenance_diagnostics: maintenanceDiagnostics } : {}),
         finished_at: new Date().toISOString(),
       });
 
@@ -220,6 +311,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         const abortedUsage = buildUsageFromTurn(null, elapsedMs, { turnStatus: 'aborted' });
         await this.opts.coordinator?.finish(req.generationId, 'aborted', {
           resolvedSessionId,
+          invalidateSession: promptDispatched,
         });
         await deps.sink('generation.aborted', {
           generation_id: req.generationId,
