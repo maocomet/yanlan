@@ -143,6 +143,8 @@ export async function deliveredEpochRecallIds(
     conversationId: string;
     epochId: string | null | undefined;
     ccSessionId?: string | null;
+    kiroSessionId?: string | null;
+    kiroCompactedRebuild?: boolean;
     beforeGenerationId?: string;
     beforeCreatedAt?: Date | string;
   },
@@ -161,6 +163,36 @@ export async function deliveredEpochRecallIds(
           AND old.conversation_id = ${scope.conversationId}
           AND (r.captured_session_id = ${scope.ccSessionId} OR (r.session_mode = 'resume' AND r.requested_session_id = ${scope.ccSessionId}))
           AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
+          AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
+      `)
+    ).rows[0];
+    compactBoundaryIso = boundaryRow?.boundary ?? null;
+  } else if (scope.kiroSessionId) {
+    const boundaryRow = (
+      await db.execute<{ boundary: string | null }>(sql`
+        SELECT to_char(max(old.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
+        FROM generation old
+        JOIN kiro_generation_run r ON r.generation_id = old.id
+        WHERE old.agent_id = ${scope.agentId}
+          AND old.conversation_id = ${scope.conversationId}
+          AND r.resolved_session_id = ${scope.kiroSessionId}
+          AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
+          AND (${scope.beforeGenerationId ?? ''} = '' OR old.id <> ${scope.beforeGenerationId ?? ''})
+          AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
+      `)
+    ).rows[0];
+    compactBoundaryIso = boundaryRow?.boundary ?? null;
+  } else if (scope.kiroCompactedRebuild) {
+    const boundaryRow = (
+      await db.execute<{ boundary: string | null }>(sql`
+        SELECT to_char(max(old.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
+        FROM generation old
+        JOIN kiro_generation_run r ON r.generation_id = old.id
+        WHERE old.agent_id = ${scope.agentId}
+          AND old.conversation_id = ${scope.conversationId}
+          AND coalesce(nullif(trim(old.runtime_snapshot->>'context_epoch_id'), ''), '__initial__') = ${epochKey}
+          AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
+          AND (${scope.beforeGenerationId ?? ''} = '' OR old.id <> ${scope.beforeGenerationId ?? ''})
           AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
       `)
     ).rows[0];

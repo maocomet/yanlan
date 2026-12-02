@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as schema from '../src/db/schema/index.js';
 
-const TABLE_COUNT = 60;
+const TABLE_COUNT = 85;
 const KEY_TABLES = [
   'agent_voice_v1','voice_message_v1','voice_job_v1','voice_preferences_v1',
   'diagnostic_error_v1','wakeup_plan_v1','wakeup_revision_v1','wakeup_run_v1','wakeup_conversation_v1',

@@ -26,6 +26,8 @@ export function history(db:DbClient){return new HistoryBuilder({client:db,genera
 export function runtimeIdentity(value:unknown):string{const v=value as Record<string,unknown>|undefined;return computeCcConfigHash(v?{model:v.model,params:v.params,capabilities:v.capabilities,runtimeType:v.runtimeType,providerConnectionId:v.providerConnectionId,externalRuntimeConfigId:v.externalRuntimeConfigId}:null);}
 export class RotationService{
  inspectMaintenanceBudget?: (agent:string)=>Promise<import('../context/budget.js').ContextBudget>;
+ kiroRotationEnabled?: ()=>boolean;
+ onEpochRotated?: (conversationId:string)=>void|Promise<void>;
  constructor(readonly db:Database,readonly skills:SkillService,readonly memory:ManagedMemoryService){}
  async authorize(agent:string,user:string){await this.memory.authorizeUser(user);await this.memory.settings(agent);const r=await this.db.execute(sql`SELECT entity_id FROM sync_tombstone WHERE entity_type='agent' AND entity_id=${agent}`);if(r.rows.length)throw new AppError('not_found',{message:'伙伴已删除'});}
  async config(agent:string,client:DbClient=this.db):Promise<RotationConfig>{return(await client.execute<RotationConfig>(sql`SELECT *,next_target_day::text FROM rotation_config_v1 WHERE agent_id=${agent}`)).rows[0]??{agent_id:agent,conversation_id:null,skill_id:null,enabled:false,auto_enabled:false,message_interval:DEFAULT_MESSAGE_INTERVAL,binding_revision:1,midnight_prompt:DEFAULT_MIDNIGHT_PROMPT,manual_prompt:DEFAULT_MANUAL_PROMPT,next_target_day:null};}
@@ -40,7 +42,7 @@ export class RotationService{
   if((await new ManagedMemoryService(client).settings(agent)).memory!=='managed')throw new AppError('invalid_state',{message:'需要先为伙伴开启新记忆系统'});
   const skill=(await this.skills.catalog(agent,client)).find(s=>s.id===c.skill_id);if(!skill)throw new AppError('invalid_state',{message:'整理 Skill 未启用或尚未授权给当前伙伴'});
   const runtime=await new RuntimeConfigRepository(client).findByAgent(agent);if(!runtime||(runtime.capabilities as Record<string,unknown>)?.tools===false)throw new AppError('invalid_state',{message:'整理模型必须已配置并支持工具调用'});
-  if(runtime.runtimeType==='kiro-cli')throw new AppError('validation_error',{message:'Kiro CLI 当前版本暂不支持记忆整理或自动轮换'});
+  if(runtime.runtimeType==='kiro-cli'&&!this.kiroRotationEnabled?.())throw new AppError('validation_error',{message:'Kiro CLI 当前版本暂不支持记忆整理或自动轮换'});
   return{conv,skill,runtime};
  }
  async save(agent:string,raw:unknown){const o=record(raw);const allowed=['conversation_id','skill_id','enabled','auto_enabled','expected_binding_revision','midnight_prompt','manual_prompt','message_interval'];if(Object.keys(o).some(k=>!allowed.includes(k)))throw new AppError('validation_error',{message:'未知配置字段'});
@@ -168,7 +170,7 @@ export class RotationService{
  async runs(agent:string,before?:string){const rows=(await this.db.execute<RotationTask>(sql`SELECT *, (SELECT count(*)::int FROM memory_review_v1 r WHERE r.task_id=rotation_task_v1.id) AS proposal_count FROM rotation_task_v1 WHERE agent_id=${agent} AND (${!before} OR id<${before??''}) ORDER BY id DESC LIMIT 31`)).rows;return{runs:rows.slice(0,30).map(t=>this.dto(t)),next_cursor:rows.length>30?rows[29]?.id:null};}
  async cancel(agent:string,id:string){const t=await this.task(id);if(t.agent_id!==agent)throw new AppError('not_found',{message:'整理记录不存在'});await this.db.execute(sql`UPDATE rotation_task_v1 SET cancel_requested=true,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,stage=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,updated_at=now() WHERE id=${id} AND status IN ('queued','waiting','running','retry_wait')`);}
  async complete(t:RotationTask){
-  await this.assertValid(t);return this.db.transaction(async db=>{
+  await this.assertValid(t);const epochId=await this.db.transaction(async db=>{
    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${t.agent_id} FOR UPDATE`);
    const conv=await new ConversationRepository(db).lockById(t.conversation_id);if(!conv||conv.deletedAt)throw new AppError('invalid_state',{message:'绑定聊天已删除'});
    await db.execute(sql`SELECT id FROM rotation_task_v1 WHERE id=${t.id} FOR UPDATE`);const locked=await this.task(t.id,db);if(locked.cancel_requested||locked.status!=='running')throw new AppError('invalid_state',{message:'整理任务已取消'});
@@ -193,10 +195,13 @@ export class RotationService{
     const gens=candidates.filter(r=>(r.visibleMessageIds??r.messages.map(m=>m.messageId)).some(id=>selected.has(id))||r.sharedReading&&retainedReadingTasks.has(r.readingTaskId)).map(r=>r.generationId);
     epochId=ulid();await db.execute(sql`INSERT INTO context_epoch_v1(id,conversation_id,ordinal,boundary_user_seq,basis_generation_ids,basis_message_ids,task_id) VALUES(${epochId},${conv.id},${(activeEpoch as unknown as {ordinal?:number})?.ordinal?Number((activeEpoch as unknown as {ordinal:number}).ordinal)+1:1},${boundary},${JSON.stringify(gens)}::jsonb,${JSON.stringify(selectedIds)}::jsonb,${t.id})`);
     await db.execute(sql`UPDATE conversation SET current_epoch_id=${epochId},updated_at=now() WHERE id=${conv.id}`);
+    await db.execute(sql`UPDATE kiro_session_binding SET kiro_session_id=NULL,process_id=NULL,status='invalidated',last_message_id=NULL,updated_at=now() WHERE conversation_id=${conv.id} AND active_generation_id IS NULL`);
    }
    await db.execute(sql`UPDATE rotation_task_v1 SET status=${range.source_ids.length?'completed':'no_new_chat'},stage=${epochId?'rotated':range.source_ids.length?'covered_by_current_epoch':'no_new_chat'},proposal_saved=true,rotation_saved=${!!epochId},epoch_id=${epochId},lease_until=NULL,finished_at=now(),updated_at=now() WHERE id=${t.id}`);
    return epochId;
   });
+  if(epochId)await this.onEpochRotated?.(t.conversation_id);
+  return epochId;
  }
  async schedule(now=new Date()){
   const today=beijingDay(now),configs=(await this.db.execute<RotationConfig>(sql`SELECT *,next_target_day::text FROM rotation_config_v1 WHERE enabled AND next_target_day<${today}::date ORDER BY agent_id LIMIT 20`)).rows;

@@ -100,9 +100,30 @@ export type ParsedKiroSessionUpdate =
       usedTools: string[];
       hasPromptTurnSummaries: boolean;
     }
-  | { kind: 'context_usage'; usagePercentage: number | null }
+  | {
+      kind: 'context_usage';
+      usagePercentage: number | null;
+      summarizationThreshold: number | null;
+    }
+  | { kind: 'summarization_started'; status: string | null }
+  | { kind: 'summarization_completed'; status: string | null; truncated: boolean }
   | { kind: 'session_usage'; sessionCumulativeCredits: string | null }
   | { kind: 'ignored' };
+
+/** Extract loaded event count from real kiro-cli 3.8.0 session/load `_meta.kiro.loadTiming.counts.events`. */
+export function parseKiroLoadTimingEventCount(result: unknown): number | null {
+  if (typeof result !== 'object' || result === null) return null;
+  const meta = (result as Record<string, unknown>)._meta;
+  if (typeof meta !== 'object' || meta === null) return null;
+  const kiro = (meta as Record<string, unknown>).kiro;
+  if (typeof kiro !== 'object' || kiro === null) return null;
+  const loadTiming = (kiro as Record<string, unknown>).loadTiming;
+  if (typeof loadTiming !== 'object' || loadTiming === null) return null;
+  const counts = (loadTiming as Record<string, unknown>).counts;
+  if (typeof counts !== 'object' || counts === null) return null;
+  const events = (counts as Record<string, unknown>).events;
+  return typeof events === 'number' && Number.isFinite(events) && events >= 0 ? events : null;
+}
 
 export interface KiroSafetyCheckResult {
   ok: boolean;
@@ -317,10 +338,41 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
       };
     }
     if (kiroKind === 'context_usage') {
-      const pct = kiroMeta.usagePercentage;
+      const nested =
+        typeof kiroMeta.contextUsage === 'object' && kiroMeta.contextUsage !== null
+          ? (kiroMeta.contextUsage as Record<string, unknown>)
+          : undefined;
+      const pct = kiroMeta.usagePercentage ?? nested?.usagePercentage;
+      const thresh = kiroMeta.summarizationThreshold ?? nested?.summarizationThreshold;
       return {
         kind: 'context_usage',
         usagePercentage: typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 ? pct : null,
+        summarizationThreshold: typeof thresh === 'number' && Number.isFinite(thresh) && thresh > 0 ? thresh : null,
+      };
+    }
+    if (kiroKind === 'summarization_started') {
+      const sum =
+        typeof kiroMeta.summarization === 'object' && kiroMeta.summarization !== null
+          ? (kiroMeta.summarization as Record<string, unknown>)
+          : undefined;
+      return {
+        kind: 'summarization_started',
+        status: typeof sum?.status === 'string' ? sum.status : null,
+      };
+    }
+    if (kiroKind === 'summarization_completed') {
+      const sum =
+        typeof kiroMeta.summarization === 'object' && kiroMeta.summarization !== null
+          ? (kiroMeta.summarization as Record<string, unknown>)
+          : undefined;
+      const summaryObj =
+        sum && typeof sum.summary === 'object' && sum.summary !== null
+          ? (sum.summary as Record<string, unknown>)
+          : undefined;
+      return {
+        kind: 'summarization_completed',
+        status: typeof sum?.status === 'string' ? sum.status : null,
+        truncated: summaryObj?.truncated === true,
       };
     }
     if (kiroKind === 'session_usage') {

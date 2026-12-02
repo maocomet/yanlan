@@ -12,6 +12,7 @@ import {
   KIRO_MANAGED_BRIDGE_SERVER_NAME,
   KiroAcpError,
   normalizeConfigOptions,
+  parseKiroLoadTimingEventCount,
   parseKiroPermissionRequest,
   parseKiroSessionUpdate,
   parseModelOptionsFromConfigOptions,
@@ -37,6 +38,7 @@ export interface KiroProcessManagerOptions {
   enabled: boolean;
   toolsEnabled?: boolean;
   memoryEnabled?: boolean;
+  rotationEnabled?: boolean;
   binaryPath?: string;
   /** Optional argv override (default ['acp']); primarily for deterministic mock-ACP tests. */
   binaryArgs?: string[];
@@ -64,9 +66,11 @@ export interface KiroTurnInput {
   model: string;
   systemPrompt?: string;
   promptText: string;
+  /** Optional lazy prompt builder resolved AFTER effectiveMode (new/load/reuse) is finalized before prompt dispatch. */
+  buildPromptText?: (effectiveMode: 'new' | 'load' | 'reuse') => string;
   tools?: readonly RuntimeToolDeclaration[];
   turnTimeoutMs?: number;
-  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
+  checkLiveAuthorization?: (toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
   signal?: AbortSignal;
   onSessionResolved?: (info: { sessionId: string; effectiveMode: 'new' | 'load' | 'reuse'; pid: number | null }) => void | Promise<void>;
   onPromptDispatched?: () => void;
@@ -82,6 +86,9 @@ export interface KiroTurnResult {
   elapsedMs: number | null;
   turnStatus: string | null;
   contextUsagePercent: number | null;
+  summarizationThreshold: number | null;
+  compactionDetected: boolean;
+  compactionReason: string | null;
   sessionCumulativeCredits: string | null;
   executionId: string | null;
   turnId: string | null;
@@ -95,6 +102,7 @@ export interface KiroStatusSnapshot {
   enabled: boolean;
   tools_enabled: boolean;
   memory_enabled: boolean;
+  rotation_enabled: boolean;
   available: boolean;
   auth_status: 'disabled' | 'ready' | 'unauthenticated' | 'unknown';
   process_state: 'stopped' | 'running';
@@ -128,12 +136,18 @@ interface ActiveTurnState {
   seenToolCallIds: Set<string>;
   pendingToolInputs: Map<string, PendingToolInputEntry>;
   promptDispatched: boolean;
-  checkLiveAuthorization?: (toolName: string, args?: unknown) => Promise<boolean>;
+  checkLiveAuthorization?: (toolName: string, args?: unknown, generationId?: string) => Promise<boolean>;
   signal?: AbortSignal;
   credits: string | null;
   elapsedMs: number | null;
   turnStatus: string | null;
+  prePromptContextUsagePercent: number | null;
   contextUsagePercent: number | null;
+  summarizationThreshold: number | null;
+  summarizationStarted: boolean;
+  summarizationCompleted: boolean;
+  compactionDetected: boolean;
+  compactionReason: string | null;
   sessionCumulativeCredits: string | null;
   executionId: string | null;
   turnId: string | null;
@@ -285,6 +299,26 @@ export class KiroProcessManager {
 
   isMemoryEnabled(): boolean {
     return this.isEnabled() && this.opts.memoryEnabled === true;
+  }
+
+  isRotationEnabled(): boolean {
+    return this.isToolsEnabled() && this.isMemoryEnabled() && this.opts.rotationEnabled === true;
+  }
+
+  invalidateConversationSession(conversationId: string): void {
+    this.bridgeBroker?.revokeConversationHandles(conversationId);
+    const matchingSessionIds: string[] = [];
+    for (const [sid, rec] of this.sessionHandles.entries()) {
+      if (rec.conversationId === conversationId) {
+        matchingSessionIds.push(sid);
+      }
+    }
+    for (const sid of matchingSessionIds) {
+      this.sessionHandles.delete(sid);
+      if (this.activeSessionId === sid && this.activeTurn?.sessionId !== sid) {
+        this.activeSessionId = null;
+      }
+    }
   }
 
   hasBridgeBroker(): boolean {
@@ -607,7 +641,31 @@ export class KiroProcessManager {
         return;
       }
       if (parsed.kind === 'context_usage') {
-        turn.contextUsagePercent = parsed.usagePercentage;
+        if (parsed.summarizationThreshold !== null) {
+          turn.summarizationThreshold = parsed.summarizationThreshold;
+        }
+        if (parsed.usagePercentage !== null) {
+          if (turn.promptDispatched) {
+            turn.contextUsagePercent = parsed.usagePercentage;
+          } else {
+            turn.prePromptContextUsagePercent = parsed.usagePercentage;
+          }
+        }
+        return;
+      }
+      if (parsed.kind === 'summarization_started') {
+        turn.summarizationStarted = true;
+        turn.compactionDetected = true;
+        turn.compactionReason = 'native_summarization_started';
+        return;
+      }
+      if (parsed.kind === 'summarization_completed') {
+        turn.summarizationCompleted = true;
+        turn.compactionDetected = true;
+        turn.compactionReason =
+          parsed.status === 'success' && !parsed.truncated
+            ? 'native_summarization_completed'
+            : 'native_summarization_unverified';
         return;
       }
       if (parsed.kind === 'session_usage') {
@@ -692,7 +750,7 @@ export class KiroProcessManager {
       const argsHash = hashToolArguments(rawInput);
 
       if (turn.checkLiveAuthorization) {
-        const stillAuthorized = await turn.checkLiveAuthorization(decision.toolName, rawInput);
+        const stillAuthorized = await turn.checkLiveAuthorization(decision.toolName, rawInput, turn.generationId);
         if (!stillAuthorized) {
           turn.permissionDenials += 1;
           this.log.warn(
@@ -763,7 +821,13 @@ export class KiroProcessManager {
       credits: null,
       elapsedMs: null,
       turnStatus: null,
+      prePromptContextUsagePercent: null,
       contextUsagePercent: null,
+      summarizationThreshold: null,
+      summarizationStarted: false,
+      summarizationCompleted: false,
+      compactionDetected: false,
+      compactionReason: null,
       sessionCumulativeCredits: null,
       executionId: null,
       turnId: null,
@@ -929,7 +993,13 @@ export class KiroProcessManager {
         credits: null,
         elapsedMs: null,
         turnStatus: null,
+        prePromptContextUsagePercent: null,
         contextUsagePercent: null,
+        summarizationThreshold: null,
+        summarizationStarted: false,
+        summarizationCompleted: false,
+        compactionDetected: false,
+        compactionReason: null,
         sessionCumulativeCredits: null,
         executionId: null,
         turnId: null,
@@ -1005,25 +1075,12 @@ export class KiroProcessManager {
           };
         };
 
-        if (canReuse && input.requestedSessionId) {
-          sessionId = input.requestedSessionId;
-          effectiveMode = 'reuse';
-          if (turnToolsEnabled && existingHandle) {
-            boundHandleId = existingHandle.handleId;
-          }
-        } else if ((input.mode === 'load' || input.mode === 'reuse') && input.requestedSessionId) {
-          const { mcpServers, handleInfo } = await buildMcpServers();
-          const loadRes = (await this.sendRequest(
-            'session/load',
-            { sessionId: input.requestedSessionId, cwd: input.cwd, mcpServers },
-            30_000,
-          )) as Record<string, unknown>;
-          sessionId = input.requestedSessionId;
-          effectiveMode = 'load';
-          options = normalizeConfigOptions(loadRes.configOptions);
+        const registerSessionHandle = (
+          sid: string,
+          handleInfo: { handleId: string; token: string } | null,
+        ): string | null => {
           if (handleInfo) {
-            boundHandleId = handleInfo.handleId;
-            this.sessionHandles.set(sessionId, {
+            this.sessionHandles.set(sid, {
               handleId: handleInfo.handleId,
               token: handleInfo.token,
               conversationId,
@@ -1031,17 +1088,20 @@ export class KiroProcessManager {
               configHash,
               toolsEnabled: true,
             });
-          } else {
-            this.sessionHandles.set(sessionId, {
-              handleId: '',
-              token: '',
-              conversationId,
-              agentId,
-              configHash,
-              toolsEnabled: false,
-            });
+            return handleInfo.handleId;
           }
-        } else {
+          this.sessionHandles.set(sid, {
+            handleId: '',
+            token: '',
+            conversationId,
+            agentId,
+            configHash,
+            toolsEnabled: false,
+          });
+          return null;
+        };
+
+        const createFreshSession = async (): Promise<void> => {
           const { mcpServers, handleInfo } = await buildMcpServers();
           const newRes = (await this.sendRequest(
             'session/new',
@@ -1055,26 +1115,62 @@ export class KiroProcessManager {
           sessionId = newRes.sessionId;
           effectiveMode = 'new';
           options = normalizeConfigOptions(newRes.configOptions);
-          if (handleInfo) {
-            boundHandleId = handleInfo.handleId;
-            this.sessionHandles.set(sessionId, {
-              handleId: handleInfo.handleId,
-              token: handleInfo.token,
-              conversationId,
-              agentId,
-              configHash,
-              toolsEnabled: true,
-            });
-          } else {
-            this.sessionHandles.set(sessionId, {
-              handleId: '',
-              token: '',
-              conversationId,
-              agentId,
-              configHash,
-              toolsEnabled: false,
-            });
+          boundHandleId = registerSessionHandle(sessionId, handleInfo);
+        };
+
+        if (canReuse && input.requestedSessionId) {
+          sessionId = input.requestedSessionId;
+          effectiveMode = 'reuse';
+          if (turnToolsEnabled && existingHandle) {
+            boundHandleId = existingHandle.handleId;
           }
+        } else if ((input.mode === 'load' || input.mode === 'reuse') && input.requestedSessionId) {
+          const { mcpServers, handleInfo } = await buildMcpServers();
+          let loadedOk = false;
+          try {
+            const loadRes = (await this.sendRequest(
+              'session/load',
+              { sessionId: input.requestedSessionId, cwd: input.cwd, mcpServers },
+              30_000,
+            )) as Record<string, unknown>;
+            const loadedEvents = parseKiroLoadTimingEventCount(loadRes);
+            if (loadedEvents === 0) {
+              this.log.warn(
+                {
+                  generation_id: input.generationId,
+                  requested_session_id: input.requestedSessionId,
+                  loaded_events: 0,
+                },
+                'Kiro ACP session/load returned 0 events; falling back to session/new before dispatch',
+              );
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+            } else {
+              sessionId = input.requestedSessionId;
+              effectiveMode = 'load';
+              options = normalizeConfigOptions(loadRes.configOptions);
+              boundHandleId = registerSessionHandle(sessionId, handleInfo);
+              loadedOk = true;
+            }
+          } catch (loadErr) {
+            if (loadErr instanceof KiroAcpError && loadErr.kind === 'session_not_found') {
+              this.log.warn(
+                {
+                  generation_id: input.generationId,
+                  requested_session_id: input.requestedSessionId,
+                },
+                'Kiro ACP session/load reported session_not_found; falling back to session/new before dispatch',
+              );
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+            } else {
+              if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
+              throw loadErr;
+            }
+          }
+          if (!loadedOk) {
+            await createFreshSession();
+          }
+        } else {
+          await createFreshSession();
         }
 
         turn.sessionId = sessionId;
@@ -1143,6 +1239,10 @@ export class KiroProcessManager {
           });
         }
 
+        const resolvedPromptText = input.buildPromptText
+          ? input.buildPromptText(effectiveMode)
+          : input.promptText;
+
         turn.promptDispatched = true;
         input.onPromptDispatched?.();
         const effectiveTurnTimeoutMs = input.turnTimeoutMs ?? (turnToolsEnabled ? Math.max(this.turnTimeoutMs, 600_000) : this.turnTimeoutMs);
@@ -1150,7 +1250,7 @@ export class KiroProcessManager {
           'session/prompt',
           {
             sessionId,
-            prompt: [{ type: 'text', text: input.promptText }],
+            prompt: [{ type: 'text', text: resolvedPromptText }],
           },
           effectiveTurnTimeoutMs,
         )) as Record<string, unknown>;
@@ -1197,6 +1297,7 @@ export class KiroProcessManager {
         }
 
         const cancelled = turn.cancelRequested || stopReason === 'cancelled' || turn.turnStatus === 'aborted';
+        const effectiveUsagePercent = turn.contextUsagePercent ?? turn.prePromptContextUsagePercent;
         return {
           sessionId,
           effectiveMode,
@@ -1205,7 +1306,10 @@ export class KiroProcessManager {
           credits: cancelled ? null : turn.credits,
           elapsedMs: turn.elapsedMs,
           turnStatus: turn.turnStatus,
-          contextUsagePercent: turn.contextUsagePercent,
+          contextUsagePercent: effectiveUsagePercent,
+          summarizationThreshold: turn.summarizationThreshold,
+          compactionDetected: turn.compactionDetected,
+          compactionReason: turn.compactionReason,
           sessionCumulativeCredits: turn.sessionCumulativeCredits,
           executionId: turn.executionId,
           turnId: turn.turnId,
@@ -1244,6 +1348,7 @@ export class KiroProcessManager {
         enabled: false,
         tools_enabled: false,
         memory_enabled: false,
+        rotation_enabled: false,
         available: false,
         auth_status: 'disabled',
         process_state: 'stopped',
@@ -1260,6 +1365,7 @@ export class KiroProcessManager {
       enabled: true,
       tools_enabled: this.isToolsEnabled(),
       memory_enabled: this.isMemoryEnabled(),
+      rotation_enabled: this.isRotationEnabled(),
       available: authOk,
       auth_status: authOk ? 'ready' : 'unauthenticated',
       process_state: running ? 'running' : 'stopped',

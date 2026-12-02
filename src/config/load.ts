@@ -181,6 +181,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kiroCliEnabled: parseBoolean(env.KIRO_CLI_ENABLED, false),
     kiroCliToolsEnabled: parseBoolean(env.KIRO_CLI_TOOLS_ENABLED, false),
     kiroCliMemoryEnabled: parseBoolean(env.KIRO_CLI_MEMORY_ENABLED, false),
+    kiroCliRotationEnabled: parseBoolean(env.KIRO_CLI_ROTATION_ENABLED, false),
     kiroCliBinaryPath: nonEmpty(env.KIRO_CLI_BINARY_PATH) ?? DEFAULT_KIRO_CLI_BINARY_PATH,
     kiroCliHomeDir: nonEmpty(env.KIRO_CLI_HOME_DIR),
     kiroCliDataDir: nonEmpty(env.KIRO_CLI_DATA_DIR),

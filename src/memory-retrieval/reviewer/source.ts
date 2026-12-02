@@ -140,7 +140,7 @@ export async function reviewerSourceProof(db: DbClient, id: string, agent: strin
       epoch_owned: boolean;
       invalid_inputs: boolean;
       cc: { mode?: string; requestedSessionId?: string } | null;
-      kiro: { mode?: string; requestedSessionId?: string } | null;
+      kiro: { mode?: string; requestedSessionId?: string; rebuildReason?: string } | null;
       call_event_prefix: string | null;
       call_tone_suffix: string | null;
       rendered_reference: string | null;
@@ -384,6 +384,8 @@ export async function shadowSource(db: DbClient, id: string, agent: string, mode
     conversationId: g.conversation_id,
     epochId: g.epoch,
     ccSessionId: g.cc?.mode === 'resume' ? g.cc.requestedSessionId : undefined,
+    kiroSessionId: !g.cc?.requestedSessionId && g.kiro && g.kiro.mode !== 'new' ? g.kiro.requestedSessionId : undefined,
+    kiroCompactedRebuild: !g.cc?.requestedSessionId && g.kiro?.rebuildReason === 'context_compacted',
     beforeGenerationId: id,
     ...(mode === 'shadow' ? { beforeCreatedAt: cutoffAt } : {}),
   });

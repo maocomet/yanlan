@@ -593,6 +593,7 @@ export class GenerationCreateService {
       let expectedPreviousMessageId =
         nonTriggerMessages.length > 0 ? nonTriggerMessages[nonTriggerMessages.length - 1]!.messageId : null;
       let historyEditStamp: string | null = null;
+      let lastGenerationCompactedUnverified = false;
       if (client && typeof (client as { execute?: unknown }).execute === 'function') {
         try {
           if (assembled.triggerMessageIds.length > 0) {
@@ -610,6 +611,14 @@ export class GenerationCreateService {
             )
           ).rows[0];
           historyEditStamp = editRow?.max_edit ?? null;
+          if (kiroBinding?.kiroSessionId) {
+            const compactRow = (
+              await client.execute<{ id: string }>(
+                sql`SELECT g.id FROM generation g JOIN kiro_generation_run r ON r.generation_id = g.id WHERE g.agent_id = ${conv.agentId} AND g.conversation_id = ${input.conversationId} AND r.resolved_session_id = ${kiroBinding.kiroSessionId} AND g.status = 'completed' AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND g.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified' LIMIT 1`,
+              )
+            ).rows[0];
+            lastGenerationCompactedUnverified = Boolean(compactRow?.id);
+          }
         } catch {
           // Minimal unit mocks without raw execute skip edit stamp / previous message queries.
         }
@@ -633,6 +642,7 @@ export class GenerationCreateService {
         currentEpochId: epoch?.id ?? null,
         expectedPreviousMessageId,
         historyEditStamp,
+        lastGenerationCompactedUnverified,
         isRetryOrRebuild: input.parentGenerationId !== undefined,
         toolsEnabled: kiroToolsAllowed && toolDeclarations.length > 0,
         tools: toolDeclarations,
@@ -651,7 +661,14 @@ export class GenerationCreateService {
             ? await kiroNativeRecallEntries(client,kiroPlan.requestedSessionId,{agentId:conv.agentId,conversationId:input.conversationId})
             : [];
       const epochDeliveredIds=hasRecallItems
-        ?await deliveredEpochRecallIds(client,{agentId:conv.agentId,conversationId:input.conversationId,epochId:epoch?.id??null,ccSessionId:ccPlan?.mode==='resume'?ccPlan.requestedSessionId:undefined})
+        ?await deliveredEpochRecallIds(client,{
+          agentId:conv.agentId,
+          conversationId:input.conversationId,
+          epochId:epoch?.id??null,
+          ccSessionId:ccPlan?.mode==='resume'?ccPlan.requestedSessionId:undefined,
+          kiroSessionId:kiroPlan&&kiroPlan.mode!=='new'?kiroPlan.requestedSessionId:undefined,
+          kiroCompactedRebuild:kiroPlan?.rebuildReason==='context_compacted',
+        })
         :new Set<string>();
       if(hasRecallItems&&ccPlan?.mode==='fork'&&ccBinding?.forkedFromConversationId){
         const parentConv=await new ConversationRepository(client).findById(ccBinding.forkedFromConversationId);

@@ -1,5 +1,5 @@
 import {sql} from 'drizzle-orm';
-import {GenerationRepository,GenerationUsageRepository,ConversationRepository,UserAccountRepository} from '../repository/index.js';
+import {GenerationRepository,GenerationUsageRepository,ConversationRepository,UserAccountRepository,KiroSessionBindingRepository,KiroGenerationRunRepository} from '../repository/index.js';
 import {estimateTokens,estimateMessageTokens} from '../context/truncation.js';
 import {resolveContextBudget,maintenanceToolGrowthReserve,type ContextBudget} from '../context/budget.js';
 import {epochTriggerIds,currentEpoch} from './epoch.js';
@@ -9,8 +9,10 @@ import type {RuntimeSnapshot} from '../chat/types.js';
 import {ulid} from '../types/ulid.js';
 
 export const DEFAULT_MESSAGE_INTERVAL=130;
+/** Safe proactive context threshold (70%) well below kiro-cli 3.8.0's 80% native summarizationThreshold. */
+export const KIRO_CONTEXT_USAGE_ROTATION_THRESHOLD_PERCENT=70;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.floor(budget.inputTokens*.8));}
-export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;source:'server-estimate'|'claude-message-usage';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';rotation_deferred?:boolean;post_call_text_rounds_completed?:number;post_call_text_rounds_required?:number;observed_at:string}
+export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;context_usage_percent?:number;context_usage_threshold_percent?:number;source:'server-estimate'|'claude-message-usage'|'kiro-context-usage-percent';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';rotation_deferred?:boolean;post_call_text_rounds_completed?:number;post_call_text_rounds_required?:number;observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -36,11 +38,22 @@ export async function measureContext(service:RotationService,conversationId:stri
  const estimate=overhead+estimateTokens(row.systemPromptSnapshot)+rounds.reduce((n,r)=>n+r.messages.reduce((m,v)=>m+estimateMessageTokens(v),0),0);
  const sample=(snap as unknown as {native_context_usage?:{source?:string;input_tokens?:number;output_tokens?:number}}).native_context_usage;
  const native=snap.runtime_type==='external'&&(snap.context_epoch_id??null)===(epoch?.id??null)&&sample?.source==='claude-message-usage'&&Number.isSafeInteger(sample.input_tokens)&&Number(sample.input_tokens)>0&&Number.isSafeInteger(sample.output_tokens)&&Number(sample.output_tokens)>=0&&Number.isSafeInteger(Number(sample.input_tokens)+Number(sample.output_tokens));
- const usage=snap.runtime_type==='external'&&!native?await new GenerationUsageRepository(service.db).getByGeneration(row.id):undefined;
+ const usage=(snap.runtime_type==='external'&&!native)||snap.runtime_type==='kiro-cli'?await new GenerationUsageRepository(service.db).getByGeneration(row.id):undefined;
+ let kiroPercentValid=false;
+ let kiroPercent:number|undefined;
+ if(snap.runtime_type==='kiro-cli'&&(snap.context_epoch_id??null)===(epoch?.id??null)&&(snap as unknown as {native_context_visibility?:string}).native_context_visibility!=='compacted-unverified'&&usage?.contextUsagePercent!=null&&Number.isFinite(usage.contextUsagePercent)&&usage.contextUsagePercent>0){
+  const kiroBinding=await new KiroSessionBindingRepository(service.db).findByConversation(conversationId);
+  const kiroRun=await new KiroGenerationRunRepository(service.db).findByGeneration(row.id);
+  if(kiroBinding?.kiroSessionId&&!['invalidated','failed'].includes(kiroBinding.status)&&(kiroBinding.contextEpochId??null)===(epoch?.id??null)&&kiroRun?.resolvedSessionId===kiroBinding.kiroSessionId){
+   kiroPercentValid=true;
+   kiroPercent=Number(usage.contextUsagePercent);
+  }
+ }
  const tokens=native?Number(sample!.input_tokens)+Number(sample!.output_tokens):estimate;
  const threshold=rotationThreshold(safeBudget);
- const triggerReason=newMessageCount>=newMessageInterval?'message_count' as const:tokens>=threshold?'context_window' as const:undefined;
- return{latest_user_seq:Math.max(0,...eligible.filter(m=>m.role==='user').map(m=>m.conversation_seq)),message_count:messageCount,new_message_count:newMessageCount,new_message_interval:newMessageInterval,message_interval:messageInterval,...(triggerReason?{trigger_reason:triggerReason}:{}),window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),source:native?'claude-message-usage':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
+ const contextHit=kiroPercentValid?kiroPercent!>=KIRO_CONTEXT_USAGE_ROTATION_THRESHOLD_PERCENT:tokens>=threshold;
+ const triggerReason=newMessageCount>=newMessageInterval?'message_count' as const:contextHit?'context_window' as const:undefined;
+ return{latest_user_seq:Math.max(0,...eligible.filter(m=>m.role==='user').map(m=>m.conversation_seq)),message_count:messageCount,new_message_count:newMessageCount,new_message_interval:newMessageInterval,message_interval:messageInterval,...(triggerReason?{trigger_reason:triggerReason}:{}),window_tokens:budget.windowTokens,input_budget:budget.inputTokens,...(!kiroPercentValid&&usage?.inputTokens!=null?{upstream_input_reference:usage.inputTokens}:{}),...(kiroPercentValid?{context_usage_percent:kiroPercent,context_usage_threshold_percent:KIRO_CONTEXT_USAGE_ROTATION_THRESHOLD_PERCENT}:{}),basis_tokens:basisTokens,...(unavailable?{blocked_reason:'configuration_unavailable' as const}:{}),...(epoch&&basisTokens>=rotationThreshold(safeBudget)?{blocked_reason:'retained_basis_at_threshold' as const}:{}),generation_id:row.id,epoch_key:epoch?.id??'initial',tokens,threshold:rotationThreshold(safeBudget),source:native?'claude-message-usage':kiroPercentValid?'kiro-context-usage-percent':'server-estimate',window_source:budget.source,truncated_before_trigger:Number(snap.context_policy?.truncatedMessageCount??0)>0,observed_at:new Date().toISOString()};
 }
 export async function observeCompleted(service:RotationService,generationId:string):Promise<void>{
  const g=await new GenerationRepository(service.db).findById(generationId);if(!g||g.status!=='completed'||!g.agentId)return;

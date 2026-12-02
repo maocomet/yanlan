@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -285,6 +287,10 @@ rl.on('line', async (line) => {
 
   if (method === 'session/load') {
     const sessionId = params.sessionId;
+    if (typeof sessionId === 'string' && sessionId.startsWith('missing-')) {
+      send({ jsonrpc: '2.0', id, error: { code: -32001, message: 'session not found' } });
+      return;
+    }
     const state = sessions.get(sessionId) ?? {
       sessionId,
       cwd: params.cwd ?? '',
@@ -297,6 +303,17 @@ rl.on('line', async (line) => {
     };
     sessions.set(sessionId, state);
     await attachMcpServers(state, params.mcpServers);
+    if (typeof sessionId === 'string' && sessionId.startsWith('empty-')) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          configOptions: defaultConfigOptions(state),
+          _meta: { kiro: { loadTiming: { counts: { events: 0 } } } },
+        },
+      });
+      return;
+    }
 
     // Emit historical replay frames exactly like real kiro-cli 3.8.0 (params.update._meta.kiro.replay === true).
     send({
@@ -539,10 +556,86 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (currentTurnText.includes('[scenario:mcp_spec:')) {
-      const matches = [...currentTurnText.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
-      const m = matches[matches.length - 1];
-      const specs = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : [];
+    const maintenanceConfigPath = process.env.HOME ? join(process.env.HOME, 'mock-maintenance-specs.json') : '';
+    let maintenanceConfig = null;
+    if (
+      maintenanceConfigPath &&
+      !currentTurnText.includes('[scenario:mcp_spec:') &&
+      (currentTurnText.includes('记忆整理') ||
+        currentTurnText.includes('后台上下文整理任务') ||
+        currentTurnText.includes('维护') ||
+        currentTurnText.includes('rotation') ||
+        currentTurnText.includes('后台上下文轮换') ||
+        currentTurnText.includes('[scenario:maintenance]')) &&
+      existsSync(maintenanceConfigPath)
+    ) {
+      try {
+        maintenanceConfig = JSON.parse(readFileSync(maintenanceConfigPath, 'utf8'));
+      } catch {
+        maintenanceConfig = null;
+      }
+    }
+
+    const maintenanceDelayMs =
+      maintenanceConfig && typeof maintenanceConfig === 'object' && !Array.isArray(maintenanceConfig) && Number(maintenanceConfig.delayMs) > 0
+        ? Number(maintenanceConfig.delayMs)
+        : 0;
+    const slowMatch = currentTurnText.match(/\[scenario:slow_maintenance:(\d+)\]/);
+    const waitMs = slowMatch ? Number(slowMatch[1]) : maintenanceDelayMs;
+    if (waitMs > 0) {
+      let cancelledSlow = false;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, waitMs);
+        activeCancel = {
+          sessionId,
+          cancel: () => {
+            cancelledSlow = true;
+            clearTimeout(timer);
+            resolve();
+          },
+        };
+      });
+      activeCancel = null;
+      if (cancelledSlow) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: {
+                kiro: {
+                  kind: 'turn_completion',
+                  status: 'aborted',
+                  elapsedTime: 120,
+                  promptTurnSummaries: [],
+                },
+              },
+            },
+          },
+        });
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } });
+        return;
+      }
+    }
+
+    const maintenanceSpecs = Array.isArray(maintenanceConfig)
+      ? maintenanceConfig
+      : Array.isArray(maintenanceConfig?.specs)
+        ? maintenanceConfig.specs
+        : null;
+    const isMaintenancePrompt = Boolean(maintenanceSpecs && maintenanceSpecs.length > 0);
+
+    if (currentTurnText.includes('[scenario:mcp_spec:') || isMaintenancePrompt) {
+      let specs = [];
+      if (currentTurnText.includes('[scenario:mcp_spec:')) {
+        const matches = [...currentTurnText.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
+        const m = matches[matches.length - 1];
+        specs = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : [];
+      } else if (maintenanceSpecs) {
+        specs = maintenanceSpecs;
+      }
       const results = [];
       let cancelledMidTurn = false;
       let stepSeq = 0;
@@ -779,6 +872,43 @@ rl.on('line', async (line) => {
       }
 
       const finalMsg = `[mcp_results:${JSON.stringify(results)}]`;
+      if (isMaintenancePrompt) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: {
+                kiro: {
+                  kind: 'context_usage',
+                  usagePercentage: 15.0,
+                  summarizationThreshold: 80,
+                  breakdown: { 'tools.builtin.tokens': 4938 },
+                },
+              },
+            },
+          },
+        });
+        state.cumulativeCredits = Number((state.cumulativeCredits + 0.05).toFixed(6));
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: {
+                kiro: {
+                  kind: 'session_usage',
+                  credits: [{ unit: 'credit', usage: state.cumulativeCredits }],
+                },
+              },
+            },
+          },
+        });
+      }
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -829,23 +959,103 @@ rl.on('line', async (line) => {
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(half) } },
       },
     });
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId,
-        update: {
-          sessionUpdate: 'session_info_update',
-          _meta: {
-            kiro: {
-              kind: 'context_usage',
-              usagePercentage: 12.5,
-              breakdown: { 'tools.builtin.tokens': 4938 },
+    const usageMatch = currentTurnText.match(/\[scenario:usage:(\d+(?:\.\d+)?)\]/);
+    const usagePercentage = usageMatch ? Number(usageMatch[1]) : 12.5;
+    if (currentTurnText.includes('[scenario:compact]')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'context_usage',
+                usagePercentage: 82.4,
+                summarizationThreshold: 80,
+                breakdown: { 'tools.builtin.tokens': 4938 },
+              },
             },
           },
         },
-      },
-    });
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'summarization_started',
+                summarization: { status: 'started' },
+              },
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'context_usage',
+                usagePercentage: 5.2,
+                summarizationThreshold: 80,
+                breakdown: { 'tools.builtin.tokens': 4938 },
+              },
+            },
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'summarization_completed',
+                summarization: {
+                  status: 'success',
+                  summary: {
+                    conversationSummary: 'mock compacted conversation summary',
+                    truncated: false,
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+    } else {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'context_usage',
+                usagePercentage,
+                summarizationThreshold: 80,
+                breakdown: { 'tools.builtin.tokens': 4938 },
+              },
+            },
+          },
+        },
+      });
+    }
 
     if (currentTurnText.includes('[scenario:missing_credits]')) {
       state.cumulativeCredits += 0.1;

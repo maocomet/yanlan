@@ -22,7 +22,12 @@ export interface FrozenKiroSessionPlan {
   configHash: string;
   toolsEnabled?: boolean;
   clearActiveSession?: boolean;
-  rebuildReason?: 'configuration_changed' | 'context_epoch_changed' | 'history_diverged' | 'retry';
+  rebuildReason?:
+    | 'configuration_changed'
+    | 'context_epoch_changed'
+    | 'history_diverged'
+    | 'context_compacted'
+    | 'retry';
   previousMessageId?: string | null;
 }
 
@@ -32,15 +37,39 @@ const MEMORY_TOOL_SET = new Set(MEMORY_TOOL_NAMES);
  * Determine whether a Yanlan tool name is permitted on the Kiro ACP bridge for the current phase.
  * Always rejects unadapted reading/wakeup/maintenance/social/attachment/history tools.
  */
-export function isKiroAllowedToolName(name: string, options: { memoryEnabled?: boolean } = {}): boolean {
+export function isKiroAllowedToolName(
+  name: string,
+  options: { memoryEnabled?: boolean; maintenanceMode?: 'auto_v1' | 'legacy' } = {},
+): boolean {
   if (
     name.startsWith('reading_') ||
-    name.startsWith('maintenance_') ||
     name.startsWith('wakeup_') ||
     name.startsWith('social_') ||
     name === 'read_attachment' ||
     name === 'read_history_result'
   ) {
+    return false;
+  }
+  if (options.maintenanceMode === 'auto_v1') {
+    return (
+      (MEMORY_TOOL_SET.has(name) && !name.startsWith('social_')) ||
+      name === 'skill_list' ||
+      name === 'skill_read' ||
+      name === 'skill_read_resource'
+    );
+  }
+  if (options.maintenanceMode === 'legacy') {
+    return (
+      name === 'skill_list' ||
+      name === 'skill_read' ||
+      name === 'skill_read_resource' ||
+      name === 'memory_get' ||
+      name === 'memory_search' ||
+      name === 'maintenance_propose' ||
+      name === 'maintenance_finish'
+    );
+  }
+  if (name.startsWith('maintenance_')) {
     return false;
   }
   if (options.memoryEnabled === true) {
@@ -109,6 +138,7 @@ export function planKiroSession(input: {
   currentEpochId: string | null;
   expectedPreviousMessageId: string | null;
   historyEditStamp?: string | null;
+  lastGenerationCompactedUnverified?: boolean;
   isRetryOrRebuild?: boolean;
   toolsEnabled?: boolean;
   tools?: readonly RuntimeToolDeclaration[];
@@ -152,6 +182,16 @@ export function planKiroSession(input: {
       toolsEnabled,
       clearActiveSession: true,
       rebuildReason: 'context_epoch_changed',
+    };
+  }
+  if (input.lastGenerationCompactedUnverified === true) {
+    return {
+      mode: 'new',
+      cwd,
+      configHash,
+      toolsEnabled,
+      clearActiveSession: true,
+      rebuildReason: 'context_compacted',
     };
   }
   if ((b.lastMessageId ?? null) !== (input.expectedPreviousMessageId ?? null)) {
