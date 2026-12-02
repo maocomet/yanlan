@@ -21,7 +21,7 @@ import type { DbClient, TransactionManager } from '../db/db.js';
 import { AppError } from '../errors/AppError.js';
 import { type MemoryRecallService } from '../memory-recall/index.js';
 import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
-import { planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
+import { filterKiroP2aTools, planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
 import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   CcGenerationRunRepository,
@@ -123,6 +123,7 @@ export interface GenerationCreateDeps {
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
   kiroCliEnabled?: boolean;
+  kiroToolsEnabled?: boolean;
   kiroWorkspaceRoot?: string;
   kiroSessionBindingRepo?: Pick<KiroSessionBindingRepository, 'findByConversation'>;
   kiroGenerationRunRepoFactory?: (client: DbClient) => Pick<KiroGenerationRunRepository, 'create'>;
@@ -439,7 +440,7 @@ export class GenerationCreateService {
           userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
         });
       }
-      if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true) {
+      if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true && !this.deps.kiroToolsEnabled) {
         throw new AppError('validation_error', {
           message: 'kiro-cli P1 does not support tools or MCP',
           userMessage: 'Kiro CLI 当前版本暂不支持工具或 MCP 调用',
@@ -452,7 +453,18 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
-    const resolvedTools=isKiroRuntime||(runtimeConfig.capabilities as Record<string,unknown>)?.tools===false?[]:this.deps.toolSetResolver===undefined?[]:await this.deps.toolSetResolver(conv.agentId);
+    const kiroToolsAllowed =
+      isKiroRuntime &&
+      Boolean(this.deps.kiroToolsEnabled) &&
+      (runtimeConfig.capabilities as Record<string, unknown> | null)?.tools !== false;
+    const resolvedTools =
+      (isKiroRuntime && !kiroToolsAllowed) || (runtimeConfig.capabilities as Record<string, unknown>)?.tools === false
+        ? []
+        : this.deps.toolSetResolver === undefined
+          ? []
+          : isKiroRuntime
+            ? filterKiroP2aTools(await this.deps.toolSetResolver(conv.agentId))
+            : await this.deps.toolSetResolver(conv.agentId);
     const toolDeclarations=(input.reading?.tools??resolvedTools).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
@@ -574,11 +586,20 @@ export class GenerationCreateService {
     if (isKiroRuntime) {
       kiroBinding = await this.deps.kiroSessionBindingRepo?.findByConversation(input.conversationId);
       const nonTriggerMessages = assembled.messages.filter((m) => m.isTrigger !== true);
-      const expectedPreviousMessageId =
+      let expectedPreviousMessageId =
         nonTriggerMessages.length > 0 ? nonTriggerMessages[nonTriggerMessages.length - 1]!.messageId : null;
       let historyEditStamp: string | null = null;
       if (client && typeof (client as { execute?: unknown }).execute === 'function') {
         try {
+          if (assembled.triggerMessageIds.length > 0) {
+            const triggerList = sql.join(assembled.triggerMessageIds.map((id) => sql`${id}`), sql`,`);
+            const prevRow = (
+              await client.execute<{ id: string }>(
+                sql`SELECT id FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND hidden = false AND id NOT IN (${triggerList}) AND conversation_seq < (SELECT min(conversation_seq) FROM message WHERE conversation_id = ${input.conversationId} AND id IN (${triggerList})) ORDER BY conversation_seq DESC LIMIT 1`,
+              )
+            ).rows[0];
+            expectedPreviousMessageId = prevRow?.id ?? null;
+          }
           const editRow = (
             await client.execute<{ max_edit: string | null }>(
               sql`SELECT max(edited_at)::text AS max_edit FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND edited_at IS NOT NULL`,
@@ -586,7 +607,7 @@ export class GenerationCreateService {
           ).rows[0];
           historyEditStamp = editRow?.max_edit ?? null;
         } catch {
-          // Minimal unit mocks without raw execute skip edit stamp query.
+          // Minimal unit mocks without raw execute skip edit stamp / previous message queries.
         }
       }
       kiroPlan = planKiroSession({
@@ -608,6 +629,8 @@ export class GenerationCreateService {
         expectedPreviousMessageId,
         historyEditStamp,
         isRetryOrRebuild: input.parentGenerationId !== undefined,
+        toolsEnabled: kiroToolsAllowed && toolDeclarations.length > 0,
+        tools: toolDeclarations,
       });
     }
     if(memoryRecall){

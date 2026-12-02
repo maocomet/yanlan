@@ -187,6 +187,7 @@ import { AvatarService, AvatarStorage, AVATAR_MAX_UPLOAD_BYTES, type AvatarMutat
 import {
   AvatarToolApprovalService,
   BridgeGenerationRegistry,
+  PrivateToolRuntimeService,
   type AvatarApprovalAudit,
 } from '../mcp-bridge/index.js';
 import { AttachmentService, AttachmentStorage, type AttachmentMutationTestHooks } from '../attachment/index.js';
@@ -214,7 +215,13 @@ import { registerToolApprovalRoutes } from '../routes/tool-approval.js';
 import { GenerationEventBus, registerSseRoutes } from '../sse/index.js';
 import { GlobalEventBus } from '../sse/global-bus.js';
 import { CcSessionCoordinator } from '../cc-worker/index.js';
-import { KiroAcpRuntime, KiroProcessManager, KiroSessionCoordinator } from '../kiro-acp/index.js';
+import {
+  filterKiroP2aTools,
+  KiroAcpRuntime,
+  KiroProcessManager,
+  KiroSessionCoordinator,
+  KiroToolBridgeBroker,
+} from '../kiro-acp/index.js';
 import type { ExternalRuntimeControlEvent } from '../external/adapter.js';
 import { SyncService } from '../sync/sync-service.js';
 import { ulid } from '../types/ulid.js';
@@ -319,6 +326,7 @@ export function createSnapshotRuntimeRegistry(
     /** P1: isolated Kiro CLI ACP V3 process manager & session coordinator. */
     kiroProcessManager?: KiroProcessManager;
     kiroCoordinator?: KiroSessionCoordinator;
+    checkKiroLiveAuthorization?: (agentId: string, toolName: string) => Promise<boolean>;
   } = {},
 ): RuntimeRegistry {
   const registry = new RuntimeRegistry();
@@ -390,6 +398,7 @@ export function createSnapshotRuntimeRegistry(
       return new KiroAcpRuntime({
         processManager: opts.kiroProcessManager!,
         coordinator: opts.kiroCoordinator,
+        checkLiveAuthorization: opts.checkKiroLiveAuthorization,
       });
     });
   }
@@ -594,6 +603,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       opts.kiroProcessManager ??
       new KiroProcessManager({
         enabled: config.kiroCliEnabled ?? false,
+        toolsEnabled: config.kiroCliToolsEnabled ?? false,
         binaryPath: config.kiroCliBinaryPath,
         homeDir: config.kiroCliHomeDir,
         dataDir: config.kiroCliDataDir,
@@ -1009,6 +1019,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           providerEndpointPolicy: opts.providerEndpointPolicy,
           kiroProcessManager,
           kiroCoordinator: kiroSessionCoordinator,
+          checkKiroLiveAuthorization: async (agentId, toolName) => {
+            const allowed = filterKiroP2aTools(await resolveTools(agentId));
+            return allowed.some((t) => t.name === toolName || t.toolbox_catalog?.some((c) => c.name === toolName));
+          },
           resolveExternalTokenByRef,
           onExternalControl: async (event) => {
             if (event.type === 'session.captured') {
@@ -1320,6 +1334,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
       kiroCliEnabled: kiroProcessManager.isEnabled(),
+      kiroToolsEnabled: kiroProcessManager.isToolsEnabled(),
       kiroWorkspaceRoot: kiroProcessManager.getWorkspaceRoot(),
       kiroSessionBindingRepo,
       kiroGenerationRunRepoFactory: (client) => new KiroGenerationRunRepository(client),
@@ -1560,6 +1575,32 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     if (toolRegistry !== undefined) {
       toolRegistry.registerBuiltin(LIST_AVATAR_GALLERY_TOOL_NAME, createListAvatarGalleryHandler(avatarService));
       toolRegistry.registerBuiltin(SET_MY_AVATAR_TOOL_NAME, createSetMyAvatarHandler(avatarService));
+    }
+
+    if (opts.secretStore !== undefined && !kiroProcessManager.hasBridgeBroker()) {
+      const kiroBridgeBroker = new KiroToolBridgeBroker({
+        toolCallRepo,
+        service: new PrivateToolRuntimeService({
+          registry: bridgeRegistry,
+          approvals: getAvatarToolApprovals(app),
+          audit: async (record) => {
+            await auditRepo.create({
+              actor: 'ai',
+              actorAgentId: record.agentId,
+              action: 'kiro_bridge.tool_call',
+              targetType: 'tool_call',
+              targetId: record.toolCallId,
+              after: {
+                generation_id: record.generationId,
+                tool_name: record.toolName,
+                status: record.status,
+                error_code: record.errorCode,
+              },
+            });
+          },
+        }),
+      });
+      kiroProcessManager.attachBridgeBroker(kiroBridgeBroker);
     }
 
     // test-only fixture 路由：仅 NODE_ENV=test 注册；production 不可达（4.7 验收项）

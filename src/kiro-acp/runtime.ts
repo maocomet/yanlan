@@ -21,6 +21,7 @@ import { prepareAgentSteeringWorkspace } from './steering.js';
 export interface KiroAcpRuntimeOptions {
   processManager: KiroProcessManager;
   coordinator?: KiroSessionCoordinator;
+  checkLiveAuthorization?: (agentId: string, toolName: string) => Promise<boolean>;
 }
 
 function buildUsageFromTurn(
@@ -33,6 +34,7 @@ function buildUsageFromTurn(
     turnId?: string | null;
     turnStatus?: string | null;
     permissionDenials?: number;
+    permissionApprovals?: number;
   } = {},
 ): NormalizedUsage {
   return {
@@ -56,6 +58,7 @@ function buildUsageFromTurn(
       turn_status: extra.turnStatus ?? null,
       session_cumulative_credits: extra.sessionCumulativeCredits ?? null,
       permission_denials: extra.permissionDenials ?? 0,
+      permission_approvals: extra.permissionApprovals ?? 0,
     },
     accuracy: credits !== null ? 'official' : 'unavailable',
   };
@@ -88,7 +91,8 @@ export class KiroAcpRuntime implements ChatRuntime {
       };
     }
 
-    if (req.tools && req.tools.length > 0) {
+    const hasTools = Boolean(req.tools && req.tools.length > 0);
+    if (hasTools && !this.opts.processManager.isToolsEnabled()) {
       return {
         status: 'error',
         messageIds: [],
@@ -98,15 +102,25 @@ export class KiroAcpRuntime implements ChatRuntime {
     }
 
     const plan = (req.params?.kiro_session ?? undefined) as FrozenKiroSessionPlan | undefined;
+    const toolsEnabled = hasTools && this.opts.processManager.isToolsEnabled();
     const { cwd } =
       plan?.cwd !== undefined
         ? { cwd: plan.cwd }
-        : prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
+        : prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt, {
+            toolsEnabled,
+          });
     // Re-sync steering file safely when starting or changing session, while preserving frozen prompt.
-    prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt);
+    prepareAgentSteeringWorkspace(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.systemPrompt, {
+      toolsEnabled,
+    });
 
     const mode = plan?.mode ?? 'new';
-    const promptText = buildKiroPromptText(req.messages, mode);
+    const promptText = buildKiroPromptText(req.messages, mode, req.toolContext);
+    const configuredTimeout = Number(req.params?.generation_timeout_ms);
+    const turnTimeoutMs =
+      Number.isSafeInteger(configuredTimeout) && configuredTimeout >= 1000 && configuredTimeout <= 1800000
+        ? configuredTimeout
+        : undefined;
     const messageId = ulid();
     const messageIds: string[] = [];
     let messageStarted = false;
@@ -138,11 +152,20 @@ export class KiroAcpRuntime implements ChatRuntime {
 
       const turn = await this.opts.processManager.runTurn({
         generationId: req.generationId,
+        agentId: req.agentId,
+        conversationId: req.conversationId,
+        configHash: plan?.configHash,
         mode,
         requestedSessionId: plan?.requestedSessionId ?? null,
         cwd,
         model: req.model,
         promptText,
+        tools: toolsEnabled ? req.tools : undefined,
+        turnTimeoutMs,
+        checkLiveAuthorization:
+          toolsEnabled && this.opts.checkLiveAuthorization
+            ? (toolName) => this.opts.checkLiveAuthorization!(req.agentId, toolName)
+            : undefined,
         signal: deps.signal,
         onSessionResolved: async ({ sessionId, effectiveMode, pid }) => {
           resolvedSessionId = sessionId;
@@ -169,6 +192,7 @@ export class KiroAcpRuntime implements ChatRuntime {
           turnId: turn.turnId,
           turnStatus: turn.turnStatus ?? 'aborted',
           permissionDenials: turn.permissionDenials,
+          permissionApprovals: turn.permissionApprovals,
         });
         await this.opts.coordinator?.finish(req.generationId, 'aborted', {
           resolvedSessionId: turn.sessionId,
@@ -198,6 +222,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         turnId: turn.turnId,
         turnStatus: turn.turnStatus ?? 'success',
         permissionDenials: turn.permissionDenials,
+        permissionApprovals: turn.permissionApprovals,
       });
 
       await this.opts.coordinator?.finish(req.generationId, 'completed', {

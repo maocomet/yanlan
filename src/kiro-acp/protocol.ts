@@ -1,5 +1,32 @@
 import { ChatRuntimeError } from '../runtime/errors.js';
 
+export const KIRO_MANAGED_BRIDGE_SERVER_NAME = 'yanlan-mcp-bridge';
+
+export interface ParsedKiroPermissionRequest {
+  sessionId: string | null;
+  requesterSessionId: string | null;
+  toolCallId: string | null;
+  askKind: string | null;
+  capability: string | null;
+  consentResource: string | null;
+  mcpServerName: string | null;
+  mcpToolName: string | null;
+  toolId: string | null;
+  allowOnceOptionId: string | null;
+}
+
+export type KiroPermissionDecision =
+  | {
+      allowed: true;
+      optionId: string;
+      toolCallId: string;
+      toolName: string;
+    }
+  | {
+      allowed: false;
+      reason: string;
+    };
+
 export interface KiroModelOption {
   id: string;
   displayName: string;
@@ -257,6 +284,120 @@ export function parseKiroSessionUpdate(params: unknown): ParsedKiroSessionUpdate
   }
 
   return { kind: 'ignored' };
+}
+
+/** Parse raw ACP V3 session/request_permission params into structured identity fields. */
+export function parseKiroPermissionRequest(params: unknown): ParsedKiroPermissionRequest {
+  const rec = typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {};
+  const toolCall =
+    typeof rec.toolCall === 'object' && rec.toolCall !== null ? (rec.toolCall as Record<string, unknown>) : undefined;
+  const meta = typeof rec._meta === 'object' && rec._meta !== null ? (rec._meta as Record<string, unknown>) : undefined;
+  const kiroMeta =
+    meta && typeof meta.kiro === 'object' && meta.kiro !== null ? (meta.kiro as Record<string, unknown>) : undefined;
+  const consent =
+    kiroMeta && typeof kiroMeta.consent === 'object' && kiroMeta.consent !== null
+      ? (kiroMeta.consent as Record<string, unknown>)
+      : undefined;
+  const mcpTool =
+    kiroMeta && typeof kiroMeta.mcpTool === 'object' && kiroMeta.mcpTool !== null
+      ? (kiroMeta.mcpTool as Record<string, unknown>)
+      : undefined;
+  const identity =
+    mcpTool && typeof mcpTool.identity === 'object' && mcpTool.identity !== null
+      ? (mcpTool.identity as Record<string, unknown>)
+      : undefined;
+  const requester =
+    kiroMeta && typeof kiroMeta.requester === 'object' && kiroMeta.requester !== null
+      ? (kiroMeta.requester as Record<string, unknown>)
+      : undefined;
+
+  let allowOnceOptionId: string | null = null;
+  if (Array.isArray(rec.options)) {
+    for (const opt of rec.options) {
+      if (typeof opt !== 'object' || opt === null) continue;
+      const o = opt as Record<string, unknown>;
+      // Strictly accept single-use allow_once; never select allow_always.
+      if (o.kind === 'allow_once' && typeof o.optionId === 'string' && o.optionId !== '') {
+        allowOnceOptionId = o.optionId;
+        break;
+      }
+    }
+  }
+
+  const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+  return {
+    sessionId: strOrNull(rec.sessionId),
+    requesterSessionId: strOrNull(requester?.sessionId),
+    toolCallId: strOrNull(toolCall?.toolCallId),
+    askKind: strOrNull(kiroMeta?.askKind),
+    capability: strOrNull(consent?.capability),
+    consentResource: strOrNull(consent?.resource),
+    mcpServerName: strOrNull(identity?.serverName),
+    mcpToolName: strOrNull(identity?.toolName),
+    toolId: strOrNull(kiroMeta?.toolId),
+    allowOnceOptionId,
+  };
+}
+
+/**
+ * Strict fail-closed evaluator for Kiro ACP V3 session/request_permission.
+ * Never trusts display title, model text, or fuzzy tool-name matches.
+ */
+export function evaluateKiroPermissionRequest(
+  parsed: ParsedKiroPermissionRequest,
+  context: {
+    activeSessionId: string | null;
+    toolsEnabled: boolean;
+    cancelRequested: boolean;
+    bridgeServerName: string;
+    allowedToolNames: ReadonlySet<string>;
+    seenToolCallIds: ReadonlySet<string>;
+  },
+): KiroPermissionDecision {
+  if (!context.toolsEnabled) {
+    return { allowed: false, reason: 'tools_disabled' };
+  }
+  if (context.cancelRequested) {
+    return { allowed: false, reason: 'turn_cancelled' };
+  }
+  if (!context.activeSessionId || parsed.sessionId !== context.activeSessionId) {
+    return { allowed: false, reason: 'session_mismatch' };
+  }
+  if (parsed.requesterSessionId !== null && parsed.requesterSessionId !== context.activeSessionId) {
+    return { allowed: false, reason: 'requester_session_mismatch' };
+  }
+  if (parsed.askKind !== null && parsed.askKind !== 'tool_call_approval') {
+    return { allowed: false, reason: 'unexpected_ask_kind' };
+  }
+  if (parsed.capability !== 'mcp') {
+    return { allowed: false, reason: `non_mcp_capability:${parsed.capability ?? 'none'}` };
+  }
+  if (parsed.mcpServerName !== context.bridgeServerName) {
+    return { allowed: false, reason: `untrusted_mcp_server:${parsed.mcpServerName ?? 'none'}` };
+  }
+  if (!parsed.mcpToolName || !context.allowedToolNames.has(parsed.mcpToolName)) {
+    return { allowed: false, reason: `unauthorized_tool:${parsed.mcpToolName ?? 'none'}` };
+  }
+  const expectedResource = `${context.bridgeServerName}/${parsed.mcpToolName}`;
+  if (parsed.consentResource !== expectedResource) {
+    return { allowed: false, reason: 'consent_resource_mismatch' };
+  }
+  if (!parsed.toolCallId) {
+    return { allowed: false, reason: 'missing_tool_call_id' };
+  }
+  if (context.seenToolCallIds.has(parsed.toolCallId)) {
+    return { allowed: false, reason: 'duplicate_tool_call_id' };
+  }
+  if (!parsed.allowOnceOptionId) {
+    return { allowed: false, reason: 'missing_allow_once_option' };
+  }
+  return {
+    allowed: true,
+    optionId: parsed.allowOnceOptionId,
+    toolCallId: parsed.toolCallId,
+    toolName: parsed.mcpToolName,
+  };
 }
 
 /** Classify ACP JSON-RPC error responses into explicit non-silent failure modes. */

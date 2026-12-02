@@ -976,7 +976,10 @@
         runtime_type: "kiro-cli",
         model,
         params: { ...(old.params || {}) },
-        capabilities: { ...(old.capabilities || {}), tools: false },
+        capabilities:
+          r._raw?.tools_enabled === true
+            ? { ...(old.capabilities || {}) }
+            : { ...(old.capabilities || {}), tools: false },
       };
     }
     return {

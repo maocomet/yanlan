@@ -179,6 +179,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     memoryRecallMcpServerName: nonEmpty(env.MEMORY_RECALL_MCP_SERVER_NAME),
     memoryRecallMcpOrigin: nonEmpty(env.MEMORY_RECALL_MCP_ORIGIN),
     kiroCliEnabled: parseBoolean(env.KIRO_CLI_ENABLED, false),
+    kiroCliToolsEnabled: parseBoolean(env.KIRO_CLI_TOOLS_ENABLED, false),
     kiroCliBinaryPath: nonEmpty(env.KIRO_CLI_BINARY_PATH) ?? DEFAULT_KIRO_CLI_BINARY_PATH,
     kiroCliHomeDir: nonEmpty(env.KIRO_CLI_HOME_DIR),
     kiroCliDataDir: nonEmpty(env.KIRO_CLI_DATA_DIR),

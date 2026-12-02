@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -7,6 +8,148 @@ let sessionSeq = 1;
 let pendingServerReqId = 9000;
 const serverPending = new Map();
 let activeCancel = null;
+
+function buildMcpChildEnv(envEntries) {
+  const out = {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    NO_COLOR: '1',
+    LANG: 'C.UTF-8',
+  };
+  if (Array.isArray(envEntries)) {
+    for (const entry of envEntries) {
+      if (entry && typeof entry.name === 'string' && typeof entry.value === 'string') {
+        out[entry.name] = entry.value;
+      }
+    }
+  }
+  return out;
+}
+
+class MockMcpClient {
+  constructor(spec) {
+    this.name = spec.name;
+    this.child = spawn(spec.command, Array.isArray(spec.args) ? spec.args : [], {
+      env: buildMcpChildEnv(spec.env),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.tools = [];
+    this.rl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
+    this.rl.on('line', (line) => {
+      const t = line.trim();
+      if (!t) return;
+      let msg;
+      try {
+        msg = JSON.parse(t);
+      } catch {
+        return;
+      }
+      if (msg.id !== undefined && msg.method === undefined) {
+        const p = this.pending.get(msg.id);
+        if (!p) return;
+        this.pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error !== undefined) p.reject(Object.assign(new Error(msg.error.message || 'mcp error'), { rpcError: msg.error }));
+        else p.resolve(msg.result ?? {});
+      }
+    });
+    this.child.once('exit', () => {
+      for (const [, p] of this.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error('mcp bridge exited'));
+      }
+      this.pending.clear();
+      this.rl.close();
+    });
+  }
+
+  request(method, params, timeoutMs = 15_000) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`MCP ${method} timeout`));
+      }, timeoutMs);
+      timer.unref();
+      this.pending.set(id, { resolve, reject, timer });
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  notify(method, params = {}) {
+    if (this.child.exitCode === null && this.child.stdin.writable) {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    }
+  }
+
+  async init() {
+    await this.request('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'kiro-mock-acp', version: '3.8.0-mock' },
+    });
+    this.notify('notifications/initialized', {});
+    const listRes = await this.request('tools/list', {});
+    this.tools = Array.isArray(listRes.tools) ? listRes.tools : [];
+  }
+
+  async close() {
+    this.rl.close();
+    if (this.child.exitCode !== null) return;
+    try {
+      this.child.stdin.end();
+    } catch {}
+    await new Promise((resolve) => {
+      const t = setTimeout(() => {
+        try {
+          this.child.kill('SIGTERM');
+        } catch {}
+        resolve();
+      }, 300);
+      t.unref();
+      this.child.once('exit', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+}
+
+async function attachMcpServers(state, mcpServers) {
+  if (state.mcpClients) {
+    for (const c of state.mcpClients.values()) {
+      await c.close();
+    }
+  }
+  state.mcpClients = new Map();
+  if (!Array.isArray(mcpServers)) return;
+  for (const spec of mcpServers) {
+    if (!spec || typeof spec.name !== 'string' || typeof spec.command !== 'string') continue;
+    const client = new MockMcpClient(spec);
+    await client.init();
+    state.mcpClients.set(spec.name, client);
+  }
+}
+
+async function closeAllMcpClients() {
+  for (const state of sessions.values()) {
+    if (state.mcpClients) {
+      for (const c of state.mcpClients.values()) {
+        await c.close();
+      }
+      state.mcpClients.clear();
+    }
+  }
+}
+
+rl.on('close', () => {
+  void closeAllMcpClients();
+});
+
+process.on('SIGTERM', () => {
+  void closeAllMcpClients().finally(() => process.exit(0));
+});
 
 function send(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -114,6 +257,7 @@ rl.on('line', async (line) => {
       history: [],
     };
     sessions.set(sessionId, state);
+    await attachMcpServers(state, params.mcpServers);
     if (process.env.KIRO_MOCK_ASYNC_CATALOG === '1') {
       send({ jsonrpc: '2.0', id, result: { sessionId, configOptions: [] } });
       setTimeout(() => {
@@ -152,8 +296,37 @@ rl.on('line', async (line) => {
       history: ['prior user', 'prior assistant'],
     };
     sessions.set(sessionId, state);
+    await attachMcpServers(state, params.mcpServers);
 
     // Emit historical replay frames exactly like real kiro-cli 3.8.0 (params.update._meta.kiro.replay === true).
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'replayed_tc_1',
+          title: '@yanlan-mcp-bridge/replayed_tool',
+          kind: 'other',
+          status: 'pending',
+          _meta: { kiro: { replay: true, serverName: 'yanlan-mcp-bridge' } },
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'replayed_tc_1',
+          status: 'completed',
+          _meta: { kiro: { replay: true, serverName: 'yanlan-mcp-bridge' } },
+        },
+      },
+    });
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -354,6 +527,251 @@ rl.on('line', async (line) => {
                 status: 'success',
                 elapsedTime: 310,
                 promptTurnSummaries: [{ unit: 'credit', unitPlural: 'credits', usage: 0.01 }],
+              },
+            },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
+    if (text.includes('[scenario:mcp_spec:')) {
+      const matches = [...text.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
+      const m = matches[matches.length - 1];
+      const specs = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : [];
+      const results = [];
+      let cancelledMidTurn = false;
+      let stepSeq = 0;
+
+      const hasPriorToolResults = text.includes('<prior_tool_results');
+      for (const step of specs) {
+        if (step.skipIfPriorToolResults && hasPriorToolResults) {
+          results.push({ toolName: step.toolName, reusedPriorToolResults: true });
+          continue;
+        }
+        stepSeq += 1;
+        const serverName = step.serverName ?? 'yanlan-mcp-bridge';
+        const toolName = step.toolName;
+        const capability = step.capability ?? 'mcp';
+        const toolCallId = step.forceToolCallId ?? `tooluse_mock_${state.turns}_${stepSeq}`;
+        const args = step.args ?? {};
+
+        if (step.emitLoadResource) {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: `load_${toolCallId}`,
+                title: 'Tool Load',
+                kind: 'other',
+                status: 'in_progress',
+                rawInput: { id: `tool::${serverName}::${toolName}` },
+                _meta: { kiro: { toolOrigin: 'default' } },
+              },
+            },
+          });
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: `load_${toolCallId}`,
+                status: 'completed',
+                title: 'Tool Load',
+                _meta: { kiro: { toolOrigin: 'default' } },
+              },
+            },
+          });
+        }
+
+        if (step.directCallWithoutPermission) {
+          const client = state.mcpClients?.get(serverName);
+          if (!client) {
+            results.push({ toolName, error: 'no_mcp_client' });
+          } else {
+            try {
+              const callRes = await client.request('tools/call', { name: toolName, arguments: args });
+              results.push({ toolName, callRes });
+            } catch (err) {
+              results.push({ toolName, directError: err?.rpcError ?? err?.message });
+            }
+          }
+          continue;
+        }
+
+        const kiroPermMeta =
+          capability === 'mcp'
+            ? {
+                toolId: step.toolId ?? `mcp_${serverName.replace(/[^a-zA-Z0-9]/g, '_')}_${toolName}`,
+                agentManagesTrust: true,
+                consent: {
+                  capability: 'mcp',
+                  resource: step.consentResource ?? `${serverName}/${toolName}`,
+                  askType: 'implicit',
+                  scopes: ['session', 'workspace', 'user'],
+                },
+                consentRound: 1,
+                mcpTool: {
+                  version: 1,
+                  identity: { serverName, toolName },
+                },
+                askKind: 'tool_call_approval',
+                requester: { sessionId: step.requesterSessionId ?? sessionId },
+              }
+            : {
+                toolId: step.toolId ?? toolName,
+                consent: {
+                  capability,
+                  resource: step.consentResource ?? '/etc/hostname',
+                  askType: 'implicit',
+                },
+                askKind: 'tool_call_approval',
+                requester: { sessionId: step.requesterSessionId ?? sessionId },
+              };
+
+        const permResp = await sendRpcRequest('session/request_permission', {
+          sessionId: step.sessionIdOverride ?? sessionId,
+          toolCall: {
+            toolCallId,
+            status: 'pending',
+            title: step.titleOverride ?? (capability === 'mcp' ? `@${serverName}/${toolName}` : toolName),
+          },
+          options: step.options ?? [
+            { optionId: 'accept', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'always-accept', name: 'Always allow', kind: 'allow_always' },
+            { optionId: 'reject', name: 'Deny', kind: 'reject_once' },
+          ],
+          _meta: { kiro: kiroPermMeta },
+        });
+
+        const outcome = permResp?.result?.outcome?.outcome;
+        const optionId = permResp?.result?.outcome?.optionId;
+        if (outcome !== 'selected' || !optionId) {
+          results.push({ toolName, permissionDenied: true, outcome });
+          continue;
+        }
+
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId,
+              title: `@${serverName}/${toolName}`,
+              kind: 'other',
+              status: 'pending',
+              rawInput: args,
+              _meta: { kiro: { serverName, toolOrigin: 'default' } },
+            },
+          },
+        });
+
+        if (step.crashAfterApprove) {
+          setTimeout(() => process.exit(43), 25);
+          return;
+        }
+
+        const client = state.mcpClients?.get(serverName);
+        if (!client) {
+          results.push({ toolName, error: 'mcp_client_missing' });
+          continue;
+        }
+
+        const resolvedArgs = step.usePrevResultAsText && results.length > 0
+          ? { ...args, text: JSON.stringify(results[results.length - 1]) }
+          : args;
+
+        let callPromise = client.request('tools/call', { name: toolName, arguments: resolvedArgs }, step.rpcTimeoutMs ?? 15_000);
+        if (step.waitForCancel) {
+          const cancelRace = new Promise((resolve) => {
+            activeCancel = {
+              sessionId,
+              cancel: () => resolve({ __cancelled: true }),
+            };
+          });
+          const raced = await Promise.race([callPromise.catch((e) => ({ __error: e })), cancelRace]);
+          activeCancel = null;
+          if (raced && raced.__cancelled) {
+            cancelledMidTurn = true;
+            break;
+          }
+          if (raced && raced.__error) {
+            results.push({ toolName, mcpError: raced.__error?.rpcError ?? raced.__error?.message });
+          } else {
+            results.push({ toolName, result: raced });
+          }
+        } else {
+          try {
+            const callRes = await callPromise;
+            results.push({ toolName, result: callRes });
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId,
+                update: {
+                  sessionUpdate: 'tool_call_update',
+                  toolCallId,
+                  status: callRes?.isError ? 'failed' : 'completed',
+                  rawOutput: { message: callRes?.content?.[0]?.text ?? '' },
+                  _meta: { kiro: { serverName, toolOrigin: 'default' } },
+                },
+              },
+            });
+          } catch (err) {
+            results.push({ toolName, mcpError: err?.rpcError ?? err?.message });
+          }
+        }
+      }
+
+      if (cancelledMidTurn) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: { kiro: { kind: 'turn_completion', status: 'aborted', elapsedTime: 350, promptTurnSummaries: [] } },
+            },
+          },
+        });
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } });
+        return;
+      }
+
+      const finalMsg = `[mcp_results:${JSON.stringify(results)}]`;
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: finalMsg } },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            _meta: {
+              kiro: {
+                kind: 'turn_completion',
+                status: 'success',
+                elapsedTime: 1250,
+                executionId: `exec-mcp-${state.turns}`,
+                turnId: `turn-mcp-${state.turns}`,
+                promptTurnSummaries: [{ unit: 'credit', unitPlural: 'credits', usage: state.model === 'claude-opus-4.5' ? 0.11 : 0.05 }],
               },
             },
           },
