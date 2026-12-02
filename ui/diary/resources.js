@@ -166,6 +166,10 @@
     }
     if (item.kind === "kiro-cli") {
       const formatKiroNote = (s) => {
+        if (s?.companion_enabled) {
+          const rotation = s.rotation_enabled ? "，上下文轮换已就绪" : "";
+          return `受管 Kiro CLI（单路按需，陪伴功能已启用${rotation}）。`;
+        }
         if (s?.rotation_enabled) return "受管 Kiro CLI（单路按需，工具桥、记忆与上下文轮换已就绪，唤醒/共读/通话未启用）。";
         if (s?.tools_enabled && s?.memory_enabled) return "受管 Kiro CLI（单路按需，受控工具桥与记忆已就绪，轮换与自动操作已关闭）。";
         if (s?.tools_enabled) return "受管 Kiro CLI（单路按需，受控工具桥已就绪，自动操作已关闭）。";
@@ -185,6 +189,7 @@
             tools_enabled: s.tools_enabled,
             memory_enabled: !!s.memory_enabled,
             rotation_enabled: !!s.rotation_enabled,
+            companion_enabled: !!s.companion_enabled,
           };
           if (noteBox) {
             noteBox.textContent = formatKiroNote(item._raw);

@@ -8,6 +8,7 @@ import { requireSession } from './session-guard.js';
 export interface KiroCliRouteDeps {
   processManager: KiroProcessManager;
   auditRepo: AuditLogRepository;
+  companionEnabled?: boolean;
 }
 
 function toKiroModelDto(
@@ -52,7 +53,8 @@ function mapKiroRouteError(err: unknown): never {
 export function registerKiroCliRoutes(app: FastifyInstance, deps: KiroCliRouteDeps): void {
   app.get('/api/v1/kiro-cli/status', async (req) => {
     requireSession(req);
-    return deps.processManager.getStatus();
+    const status = await deps.processManager.getStatus();
+    return { ...status, companion_enabled: status.enabled && deps.companionEnabled === true };
   });
 
   app.get('/api/v1/kiro-cli/models', async (req) => {

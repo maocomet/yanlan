@@ -1547,6 +1547,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     });
     registerKiroCliRoutes(app, {
       processManager: kiroProcessManager,
+      companionEnabled: kiroCompanionEnabled,
       auditRepo,
     });
     if (providerConnectionService !== undefined) {

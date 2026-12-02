@@ -243,6 +243,8 @@ try {
   await page.waitForSelector('article.message.user.call-record-message [data-call-bubble-toggle]', { timeout: 10000 });
   pass('v11-zero-page-errors', pageErrors.length === 0, pageErrors.join('; '));
   if (kiroFixture) {
+    const feature = await page.evaluate(async () => (await (await fetch('/api/v1/kiro-cli/status')).json()).companion_enabled);
+    pass('p3-kiro-companion-status', feature === true);
     const runs = await pool.query("SELECT r.status FROM kiro_generation_run r JOIN generation g ON g.id=r.generation_id WHERE g.runtime_snapshot ? 'call'");
     pass('p3-kiro-call-native-terminal', runs.rows.length === 1 && runs.rows[0].status === 'completed');
   }

@@ -121,6 +121,7 @@ async function fixturesForBook(enabled = true) {
 
 it('keeps companion operations closed by default with ordinary Kiro chat still working', async () => {
   await setup(false);
+  expect(await request('GET', '/kiro-cli/status')).toMatchObject({ enabled: true, companion_enabled: false });
   const { book } = await fixturesForBook(false);
   await request('POST', `/conversations/${main}/calls`, { operation_key: 'gate-call' }, 400);
   await request('POST', '/reading/rooms', { book_id: book, agent_ids: [agent], operation_key: 'gate-room' }, 400);
@@ -132,6 +133,7 @@ it('keeps companion operations closed by default with ordinary Kiro chat still w
 
 it('uses the actual ACP stream for split TTS and sticker tags and persists one voice job', async () => {
   await setup();
+  expect(await request('GET', '/kiro-cli/status')).toMatchObject({ enabled: true, companion_enabled: true });
   const providerRepo = new ProviderConnectionRepository(t.db);
   const provider = await providerRepo.create({
     provider: 'fish-audio', name: 'fixture voice', baseUrl: 'https://api.fish.audio/v1',
