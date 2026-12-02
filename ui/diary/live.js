@@ -1057,8 +1057,10 @@
     // tool catalog. A slow unrelated read previously made their buttons appear inert.
     const epoch = sessionEpoch;
     if (page === "providers") {
-      const [connections, externals] = await Promise.all([
-        api("/provider-connections"), api("/external-runtimes"),
+      const [connections, externals, kiroStatus] = await Promise.all([
+        api("/provider-connections"),
+        api("/external-runtimes"),
+        api("/kiro-cli/status").catch(() => null),
       ]);
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
       setProviders(connections, externals, kiroStatus);
@@ -1141,7 +1143,14 @@
           if (!row.deleted_at) state.conversations.push(mapConversation(row, old));
           if (row.id === state.last && !row.deleted_at) {await loadChat(row.id);chatChecked = true;}
         }
-        if (delta.providers?.length) setProviders(await api("/provider-connections"),await api("/external-runtimes"));
+        if (delta.providers?.length) {
+          const [connections, externals, kiroStatus] = await Promise.all([
+            api("/provider-connections"),
+            api("/external-runtimes"),
+            api("/kiro-cli/status").catch(() => null),
+          ]);
+          setProviders(connections, externals, kiroStatus);
+        }
         if (delta.mcps?.length) setServers(await api("/mcp-servers"));
         if (delta.preferences) {
           preferences=delta.preferences;

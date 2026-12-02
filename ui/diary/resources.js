@@ -164,6 +164,42 @@
       await pending;
       return;
     }
+    if (item.kind === "kiro-cli") {
+      root.innerHTML =
+        `<p class="fineprint">受管 Kiro CLI（单路按需，工具与自动操作已关闭）。</p><div data-kiro-status class="fineprint" role="status">正在读取状态…</div><div class="actions"><button type="button" data-kiro-refresh>刷新模型列表</button></div><div data-model-list></div>${status}`;
+      const statusBox = root.querySelector("[data-kiro-status]");
+      const listBox = root.querySelector("[data-model-list]");
+      const renderKiroStatus = (s) => {
+        if (!root.isConnected || !statusBox) return;
+        const authText = s?.auth_status === "ready" ? "已授权" : s?.auth_status || "未知";
+        const procText = s?.process_state === "running"
+          ? `运行中（PSS ${s.memory_pss_mb ?? "—"} MiB / 上限 ${s.memory_max_mb ?? "—"} MiB）`
+          : "按需待机（已回收）";
+        statusBox.textContent = `认证：${authText} · 进程：${procText}`;
+      };
+      const renderKiroModels = () => {
+        if (!root.isConnected || !listBox) return;
+        listBox.innerHTML =
+          item.models
+            .map((m) => `<div class="resource-model"><span>${esc(m.name)}</span><small>${esc(m.id)} · ${esc(m.status || "可用")}</small></div>`)
+            .join("") || '<p class="muted">尚未读取到可用模型。</p>';
+      };
+      const { bind } = context(root, host);
+      bind(root.querySelector("[data-kiro-refresh]"), "click", async () => {
+        await api("/kiro-cli/models:refresh", { method: "POST", body: {} });
+        await host.loadModels(item);
+        renderKiroModels();
+        renderKiroStatus(await api("/kiro-cli/status").catch(() => null));
+        return `已刷新 ${item.models.length} 个 Kiro 模型`;
+      });
+      await Promise.all([
+        api("/kiro-cli/status").then(renderKiroStatus).catch(() => {
+          if (root.isConnected && statusBox) statusBox.textContent = "Kiro 状态读取失败";
+        }),
+        host.loadModels(item).then(renderKiroModels),
+      ]);
+      return;
+    }
     root.innerHTML =
       scope +
       `<form class="form" data-edit-provider>${field("名称", "name", item.name)}${field("Base URL", "url", item.url, "url")}<button class="primary">保存连接</button></form><div data-provider-enabled><label class="switch">全局启用<input type="checkbox" name="enabled" ${item.enabled ? "checked" : ""}></label></div><p class="fineprint">API Key 由服务器加密保存，不回显。更换 Key 请添加新连接，历史快照仍保留原凭据版本。</p><div class="actions"><button type="button" data-models>读取模型列表</button><button type="button" data-test>连接测试</button>${item.kind === "openai-compatible" ? '<button type="button" data-manual>手动添加模型</button>' : ""}</div><div data-model-list></div>${status}`;
