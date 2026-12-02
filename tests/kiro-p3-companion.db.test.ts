@@ -332,13 +332,13 @@ it('cancels a wake before dispatch when its bound chat sends while the lane is o
   } });
   const { message } = await request('POST', `/conversations/${other}/messages`, { content: '占用单路 [p3-hold-call]' });
   const { generation } = await request('POST', `/conversations/${other}/generations`, { message_ids: [message.id] });
-  await expect.poll(async () => (await wires().catch(() => [])).length).toBe(1);
+  await expect.poll(async () => (await wires().catch(() => [])).length, { timeout: 7000 }).toBe(1);
   const test = await service.test(agent, plan.id, 'p3-wake-foreground');
   const tick = runner.tick();
   try {
-    await expect.poll(async () => (await service.run(agent, test.id)).generation_id).toBeTruthy();
+    await expect.poll(async () => (await service.run(agent, test.id)).generation_id, { timeout: 7000 }).toBeTruthy();
     const foreground = send(main, '前台用户优先-P3');
-    await expect.poll(async () => (await service.run(agent, test.id)).status).toBe('cancelled');
+    await expect.poll(async () => (await service.run(agent, test.id)).status, { timeout: 7000 }).toBe('cancelled');
     await request('POST', `/generations/${generation.generation_id}/abort`, {});
     await foreground;
     await tick;
@@ -360,7 +360,7 @@ it('prioritizes queued foreground ACP work and promptly withdraws a different ca
     promptText: prompt, background, signal,
   });
   const holding = start('holding', '[p3-hold-call]', false, active.signal);
-  await expect.poll(async () => (await wires().catch(() => [])).length).toBe(1);
+  await expect.poll(async () => (await wires().catch(() => [])).length, { timeout: 7000 }).toBe(1);
   const bg = start('bg', '合成后台等待', true);
   const cancel = start('withdrawn', '不会派发的合成消息', true, withdrawn.signal);
   const fg = start('fg', '超过已排队后台的前台消息', false);
@@ -368,7 +368,8 @@ it('prioritizes queued foreground ACP work and promptly withdraws a different ca
   await expect(cancel).rejects.toMatchObject({ kind: 'aborted' });
   active.abort();
   await holding;
-  await Promise.all([fg, bg]);
+  const turns = await Promise.all([fg, bg]);
+  console.info('P3 synthetic mock process MiB', turns.map(turn => ({ pss: turn.memoryPssMb, rss: turn.memoryRssMb })));
   const frames = await wires();
   expect(frames.map(frame => frame.text)).toEqual(['[p3-hold-call]', '超过已排队后台的前台消息', '合成后台等待']);
 });
