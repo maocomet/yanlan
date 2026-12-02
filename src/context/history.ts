@@ -77,7 +77,10 @@ export class HistoryBuilder {
       const callPrefix = snapshot.runtime_type === 'kiro-cli' && g.status !== 'completed'
         ? undefined
         : snapshot.call_event_prefix;
-      const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;
+      const reading = snapshot.reading;
+      // A P3 child can be moved back to the queue before ACP dispatch.
+      // Only a successful turn or recorded tool outcome belongs in its replay history.
+      if (reading && snapshot.runtime_type === 'kiro-cli' && g.status !== 'completed' && !storedCalls?.length) continue;
       if(reading?.sharedConversation&&reading.kind==='finish')continue;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
       const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));

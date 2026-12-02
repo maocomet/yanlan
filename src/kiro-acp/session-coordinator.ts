@@ -306,7 +306,8 @@ ${renderMessageText(m)}`);
   const historyLines = history
     .map((m) => {
       const label = m.role === 'assistant' ? 'Assistant' : m.role === 'system' ? 'Context' : 'User';
-      const background = m.messageId.startsWith('wakeup:') ? '; historical wakeup event, no action requested' : '';
+      const background = m.messageId.startsWith('wakeup:') ? '; historical wakeup event, no action requested'
+        : m.messageId.startsWith('reading-trigger:') ? '; historical reading event, no action requested' : '';
       const chunks = [`[${label}${background}]\n${renderMessageText(m)}`];
       if (m.historyAfter && m.historyAfter.length > 0) {
         const afterLines = formatToolContextItems(m.historyAfter);
