@@ -132,7 +132,9 @@ export function buildPartForAttachment(
   }
   // User voice is a frozen, per-attachment transcription, for both API and Claude P.
   const claimedVoice=derivatives.find(d=>d.kind==='audio_transcript'&&(d.metadata as Record<string,unknown>)?.voice_input_v1===true);
+  if(claimedVoice&&claimedVoice.status==='failed')throw new AppError('attachment_invalid',{message:'voice transcription failed',userMessage:'语音转写失败，请重新录音或输入文字'});
   if(claimedVoice&&claimedVoice.status!=='ready')throw new AppError('attachment_processing',{message:'voice transcription is not ready',userMessage:'语音转写尚未完成，请先处理录音草稿'});
+  if(claimedVoice&&!claimedVoice.textContent?.trim())throw new AppError('attachment_invalid',{message:'voice transcription is empty',userMessage:'语音转写结果为空，请重新录音或输入文字'});
   const voice=derivatives.find(d=>d.kind==='audio_transcript'&&d.status==='ready'&&(d.metadata as Record<string,unknown>)?.voice_input_v1===true);
   if(asset.kind==='audio'&&voice?.textContent?.trim()){
     const meta=voice.metadata as {tone?:{emotion?:string;hint?:string}};

@@ -1,4 +1,5 @@
 import type { DbClient, TransactionManager } from '../db/db.js';
+import { renderTimedModelContent } from '../context/message-time.js';
 import { MEMORY_TOOL_NAMES } from '../managed-memory/declarations.js';
 import { TODO_TOOL_NAMES } from '../memory-checkup/tools.js';
 import {
@@ -8,7 +9,6 @@ import {
   type KiroSessionBindingRepository,
 } from '../repository/index.js';
 import type {
-  NormalizedContentPart,
   NormalizedInputMessage,
   NormalizedToolContextMessage,
   RuntimeToolDeclaration,
@@ -244,10 +244,30 @@ function formatToolContextSection(toolContext: readonly NormalizedToolContextMes
 }
 
 function renderMessageText(m: NormalizedInputMessage): string {
-  const extraTextParts = (m.parts ?? [])
-    .filter((p): p is Extract<NormalizedContentPart, { type: 'text' }> => p.type === 'text' && typeof p.text === 'string' && p.text !== '')
-    .map((p) => p.text);
-  return extraTextParts.length > 0 ? `${m.content}${extraTextParts.join('')}` : m.content;
+  const lines: string[] = [];
+  if (m.content !== '') lines.push(m.content);
+  for (const p of m.parts ?? []) {
+    switch (p.type) {
+      case 'derived_text':
+        if (p.source === 'placeholder' && !p.text.includes('请勿假装看过')) {
+          lines.push(`[附件占位：${p.filename ?? p.text}；当前模型无法读取此附件，未提供附件内容。请勿假装看过。]`);
+        } else if (p.text !== '') {
+          lines.push(p.text);
+        }
+        break;
+      case 'text':
+        if (p.text !== '') lines.push(p.text);
+        break;
+      case 'image':
+      case 'file':
+      case 'audio':
+        lines.push(`[附件占位：${p.filename ?? p.attachmentId}；当前模型无法读取此附件，未提供附件内容。请勿假装看过。]`);
+        break;
+    }
+  }
+  const rendered = lines.join('\n');
+  if (rendered.trim() === '') return '';
+  return renderTimedModelContent(rendered, m.timeContext);
 }
 
 /**

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -437,6 +437,11 @@ rl.on('line', async (line) => {
       ? text.slice(text.lastIndexOf('</conversation_history>') + '</conversation_history>'.length)
       : text;
     state.turns += 1;
+    if (process.env.HOME) {
+      try {
+        appendFileSync(join(process.env.HOME, 'mock-wire-prompts.jsonl'), JSON.stringify({ sessionId, cwd: state.cwd, turn: state.turns, text }) + '\n');
+      } catch {}
+    }
 
     if (currentTurnText.includes('[scenario:invalid_model_server]') || state.model === 'forced-invalid-server-model') {
       send({

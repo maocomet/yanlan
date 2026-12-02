@@ -124,7 +124,7 @@ export class ContextAssembler {
           ...(h.historyAfter?{historyAfter:h.historyAfter}:{}),
           ...(h.recallReferences?{recallReferences:h.recallReferences}:{}),
           content: h.content,
-          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: input.unsupportedAttachments === "placeholder" ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
+          ...(h.parts !== undefined && h.parts.length > 0 ? { parts: (input.unsupportedAttachments === "placeholder" || input.unsupportedAttachments === "history-placeholder") ? downgradeUnsupportedParts(h.parts,caps,model) : h.parts } : {}),
           isTrigger: false,
         });
       }

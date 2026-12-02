@@ -138,6 +138,14 @@ export class KiroAcpRuntime implements ChatRuntime {
 
     const mode = plan?.mode ?? 'new';
     const promptText = buildKiroPromptText(req.messages, mode, req.toolContext);
+    if (!promptText.trim()) {
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: '消息内容为空，无法发送给 Kiro CLI' },
+      };
+    }
     const configuredTimeout = Number(req.params?.generation_timeout_ms);
     const turnTimeoutMs =
       Number.isSafeInteger(configuredTimeout) && configuredTimeout >= 1000 && configuredTimeout <= 1800000
