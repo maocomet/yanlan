@@ -10,11 +10,11 @@ import {
   type KiroSessionBindingRepository,
 } from '../repository/index.js';
 import type {
-  NormalizedContentPart,
   NormalizedInputMessage,
   NormalizedToolContextMessage,
   RuntimeToolDeclaration,
 } from '../runtime/types.js';
+import { messageTextContent } from '../runtime/types.js';
 import { agentWorkspaceDir, computeKiroConfigHash } from './steering.js';
 
 export interface FrozenKiroSessionPlan {
@@ -264,10 +264,11 @@ function formatToolContextSection(toolContext: readonly NormalizedToolContextMes
 }
 
 function renderMessageText(m: NormalizedInputMessage): string {
-  const extraTextParts = (m.parts ?? [])
-    .filter((p): p is Extract<NormalizedContentPart, { type: 'text' }> => p.type === 'text' && typeof p.text === 'string' && p.text !== '')
-    .map((p) => p.text);
-  const content = extraTextParts.length > 0 ? `${m.content}${extraTextParts.join('')}` : m.content;
+  // P3 sends verified extracted text and explicit historical placeholders as ACP text.
+  // The voice-input wire adaptation is tracked by the P2 release.
+  const parts = m.parts?.filter(part =>
+    part.type === 'text' || (part.type === 'derived_text' && part.metadata?.voice_input_v1 !== true));
+  const content = messageTextContent({ ...m, parts });
   return content ? renderTimedModelContent(content, m.timeContext) : content;
 }
 
