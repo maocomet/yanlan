@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { chromium } from '@playwright/test';
+import { resolve } from 'node:path';
+import { KiroProcessManager } from '../../dist/kiro-acp/index.js';
 import { createDb } from '../../dist/db/db.js';
 import { buildApp } from '../../dist/server/app.js';
 import { loadConfig } from '../../dist/config/load.js';
@@ -46,6 +48,7 @@ function makeMp3Frames(count = 6) {
   return Buffer.concat(Array.from({ length: count }, () => frame));
 }
 
+const kiroFixture = process.env.KIRO_P3_BROWSER === '1';
 const checks = [];
 function pass(name, condition, detail) {
   assert.ok(condition, detail ? `${name}: ${detail}` : name);
@@ -79,9 +82,9 @@ try {
   await new ProviderModelRepository(db).upsertMany(llmConn.id, [{ modelId: 'fixture-model', contextLength: 32768 }], new Date());
   await new RuntimeConfigRepository(db).create({
     agentId: actor.id,
-    runtimeType: 'openai-compatible',
-    providerConnectionId: llmConn.id,
-    model: 'fixture-model',
+    runtimeType: kiroFixture ? 'kiro-cli' : 'openai-compatible',
+    providerConnectionId: kiroFixture ? null : llmConn.id,
+    model: kiroFixture ? 'claude-sonnet-4.5' : 'fixture-model',
     params: {},
     capabilities: { tools: false },
   });
@@ -113,6 +116,11 @@ try {
     }),
   );
 
+  if (kiroFixture) await writeFile(`${dir}/mock-companion.json`, JSON.stringify({ callReply: '在呢，我听得很清楚。' }));
+  const manager = kiroFixture ? new KiroProcessManager({
+    enabled: true, binaryPath: process.execPath, binaryArgs: [resolve('tests/helpers/kiro-mock-acp.mjs')],
+    homeDir: dir, dataDir: `${dir}/data`, workspaceRoot: `${dir}/workspaces`,
+  }) : undefined;
   const mp3 = makeMp3Frames(8);
   let holdSecondChunk = true;
   const chunkGate = new Promise((r) => { releaseChunk = r; });
@@ -121,7 +129,7 @@ try {
     db,
     logger: false,
     secretStore: secret,
-    runtimeRegistry: registry,
+    ...(kiroFixture ? { kiroProcessManager: manager } : { runtimeRegistry: registry }),
     voiceInputTransport: {
       ears: { url: 'https://ears.fixture.example', token: 'fake-ears-token', protocol: 'authenticated-adapter' },
       fetchImpl: async () =>
@@ -144,6 +152,7 @@ try {
     },
     config: loadConfig({
       NODE_ENV: 'test',
+      KIRO_CLI_COMPANION_ENABLED: String(kiroFixture),
       LOG_LEVEL: 'silent',
       YANLAN_ATTACHMENT_DIR: dir,
       AVATAR_DATA_DIR: `${dir}/avatars`,
@@ -233,6 +242,10 @@ try {
   await page.click('.call-hangup-btn');
   await page.waitForSelector('article.message.user.call-record-message [data-call-bubble-toggle]', { timeout: 10000 });
   pass('v11-zero-page-errors', pageErrors.length === 0, pageErrors.join('; '));
+  if (kiroFixture) {
+    const runs = await pool.query("SELECT r.status FROM kiro_generation_run r JOIN generation g ON g.id=r.generation_id WHERE g.runtime_snapshot ? 'call'");
+    pass('p3-kiro-call-native-terminal', runs.rows.length === 1 && runs.rows[0].status === 'completed');
+  }
 
   console.log(JSON.stringify({ ok: true, checks: checks.length }));
 } finally {
