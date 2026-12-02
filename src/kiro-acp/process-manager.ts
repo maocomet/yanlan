@@ -222,9 +222,9 @@ export class KiroProcessManager {
     this.allowedModelsSet =
       opts.allowedModels && opts.allowedModels.length > 0 ? new Set(opts.allowedModels) : null;
     this.log = {
-      info: opts.log?.info ?? SILENT_LOGGER.info,
-      warn: opts.log?.warn ?? SILENT_LOGGER.warn,
-      error: opts.log?.error ?? SILENT_LOGGER.error,
+      info: opts.log?.info ? opts.log.info.bind(opts.log) : SILENT_LOGGER.info,
+      warn: opts.log?.warn ? opts.log.warn.bind(opts.log) : SILENT_LOGGER.warn,
+      error: opts.log?.error ? opts.log.error.bind(opts.log) : SILENT_LOGGER.error,
     };
   }
 

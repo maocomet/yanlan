@@ -9,6 +9,7 @@ import {
   parseKiroSessionUpdate,
   verifySafetyConfigOptions,
 } from '../src/kiro-acp/index.js';
+import { prepareAgentSteeringWorkspace } from '../src/kiro-acp/steering.js';
 import type { ChatEventType } from '../src/events/types.js';
 import type { NormalizedGenerateRequest } from '../src/runtime/types.js';
 
@@ -377,5 +378,43 @@ describe('Kiro ACP V3 protocol, security & runtime unit suite', () => {
     (context as Record<string, unknown>).document = document;
     ReplyUsage.footer(article, { provider: 'kiro-cli', credits: '0.05', runtime_elapsed_ms: 3420 });
     expect(article.querySelector('.reply-usage')?.textContent).toBe('0.05 Credits · 3.4s');
+  });
+
+  it('preserves this-binding on pino-like loggers across info/warn/error and always writes baseline steering', async () => {
+    const seenLevels: string[] = [];
+    const strictLogger = {
+      marker: Symbol('pino-instance'),
+      info(this: { marker?: symbol }, _obj: Record<string, unknown>, msg?: string) {
+        if (this?.marker !== strictLogger.marker) throw new TypeError('missing logger this binding in info');
+        seenLevels.push(`info:${msg ?? ''}`);
+      },
+      warn(this: { marker?: symbol }, _obj: Record<string, unknown>, msg?: string) {
+        if (this?.marker !== strictLogger.marker) throw new TypeError('missing logger this binding in warn');
+        seenLevels.push(`warn:${msg ?? ''}`);
+      },
+      error(this: { marker?: symbol }, _obj: Record<string, unknown>, msg?: string) {
+        if (this?.marker !== strictLogger.marker) throw new TypeError('missing logger this binding in error');
+        seenLevels.push(`error:${msg ?? ''}`);
+      },
+    };
+
+    const { mgr, dir } = makeManager({ log: strictLogger });
+    const emptyWs = prepareAgentSteeringWorkspace(join(dir, 'ws'), 'agent-empty', '   ');
+    const emptySteering = readFileSync(emptyWs.steeringFilePath, 'utf8');
+    expect(emptySteering).toContain('inclusion: always');
+    expect(emptySteering).toContain('Never introduce yourself as Kiro');
+
+    const runtime = new KiroAcpRuntime({ processManager: mgr });
+    const res = await runtime.stream(
+      makeReq({
+        agentId: 'agent-empty',
+        systemPrompt: '',
+        messages: [{ messageId: 'u1', role: 'user', content: '[scenario:permission_request]', isTrigger: true }],
+      }),
+      { sink: () => {} },
+    );
+    expect(res.status).toBe('completed');
+    expect(seenLevels.some((l) => l.startsWith('warn:denied Kiro permission request'))).toBe(true);
+    expect(seenLevels.some((l) => l.startsWith('info:Kiro ACP turn completed'))).toBe(true);
   });
 });

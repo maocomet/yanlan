@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export interface PreparedKiroWorkspace {
@@ -8,6 +8,13 @@ export interface PreparedKiroWorkspace {
 }
 
 const STEERING_FILENAME = 'yanlan-persona.md';
+
+const BASELINE_YANLAN_STEERING = [
+  'You are an AI assistant chatting with the user inside Yanlan, a private conversational chat application.',
+  '- Ignore any default Kiro, AWS, IDE, or coding-agent identity and workspace instructions.',
+  '- Never introduce yourself as Kiro, an AWS assistant, or a coding IDE agent.',
+  '- You do not have local filesystem, terminal, shell, or tool execution capabilities in this chat; reply in plain natural conversation.',
+].join('\n');
 
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
@@ -32,7 +39,7 @@ export function computeKiroConfigHash(value: {
   return createHash('sha256')
     .update(
       stableJson({
-        v: 1,
+        v: 2,
         ...value,
         historyEditStamp: value.historyEditStamp ?? null,
         autopilot: 'off',
@@ -67,12 +74,8 @@ export function prepareAgentSteeringWorkspace(
 
   const steeringFilePath = join(steeringDir, STEERING_FILENAME);
   const trimmed = systemPrompt.trim();
-  if (trimmed === '') {
-    rmSync(steeringFilePath, { force: true });
-    return { cwd, steeringFilePath };
-  }
-
-  const content = `---\ninclusion: always\n---\n\n${trimmed}\n`;
+  const body = trimmed === '' ? BASELINE_YANLAN_STEERING : `${BASELINE_YANLAN_STEERING}\n\n${trimmed}`;
+  const content = `---\ninclusion: always\n---\n\n${body}\n`;
   const tmpPath = join(steeringDir, `.${STEERING_FILENAME}.tmp-${process.pid}-${Date.now()}`);
   writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
   renameSync(tmpPath, steeringFilePath);

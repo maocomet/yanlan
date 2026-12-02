@@ -5,6 +5,8 @@ import {
   ACTIVE_GENERATION_STATUSES,
   GenerationEventRepository,
   GenerationRepository,
+  KiroGenerationRunRepository,
+  KiroSessionBindingRepository,
   MessageRepository,
   ToolCallRepository,
   type GenerationStatus,
@@ -108,6 +110,26 @@ export class GenerationAbortService {
       // 6.1：running tool_call 行 → cancelled（与 generation.aborted 同事务；已 completed 保留）。
       // abort 后的 in-flight 工具行终态由本事务裁决，不依赖迟到的 tool.completed（已被 active guard 抑制）。
       await new ToolCallRepository(client).cancelRunningByGeneration(generationId, finishedAt);
+
+      if ((gen.runtimeSnapshot as { runtime_type?: unknown } | null)?.runtime_type === 'kiro-cli') {
+        const kiroRunRepo = new KiroGenerationRunRepository(client);
+        const kiroRun = await kiroRunRepo.findByGeneration(generationId);
+        if (kiroRun !== undefined) {
+          await kiroRunRepo.update(generationId, {
+            status: 'aborted',
+            errorCode: null,
+            lastSeenAt: finishedAt,
+            updatedAt: finishedAt,
+          });
+        }
+        await new KiroSessionBindingRepository(client).finishIfActive(gen.conversationId, generationId, {
+          status: 'idle',
+          processId: null,
+          activeGenerationId: null,
+          lastSeenAt: finishedAt,
+          updatedAt: finishedAt,
+        });
+      }
 
       const evtRepo = new GenerationEventRepository(client);
       const row = await evtRepo.appendNext(generationId, 'generation.aborted', payload);
