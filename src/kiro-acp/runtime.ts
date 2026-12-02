@@ -253,7 +253,8 @@ export class KiroAcpRuntime implements ChatRuntime {
       const diagnostics = completionDiagnostics({}, req.outputTokenReserve, {
         finishReason, content: accumulated,
       }, 1, 0, 0, usage);
-      if (turn.turnStatus === 'failed' || ((req.backgroundWakeup || req.backgroundReading) && finishReason !== 'stop')) {
+      const needsCompleteReply = req.realtimeCall || req.backgroundWakeup || req.backgroundReading;
+      if (turn.turnStatus === 'failed' || !finishReason || (needsCompleteReply && finishReason !== 'stop')) {
         const error = { code: 'provider_error', message: 'Kiro CLI 未正常完成本轮生成' };
         await this.opts.coordinator?.finish(req.generationId, 'failed', {
           resolvedSessionId: turn.sessionId, errorCode: error.code, invalidateSession: true,

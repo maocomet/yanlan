@@ -1302,7 +1302,7 @@ export class KiroProcessManager {
         }
         await turn.chunkChain;
 
-        const stopReason = typeof promptRes.stopReason === 'string' ? promptRes.stopReason : 'end_turn';
+        const stopReason = typeof promptRes.stopReason === 'string' ? promptRes.stopReason : 'unknown';
         const mem = sampleProcessTreeMemoryMb(this.child?.pid);
         this.log.info(
           {

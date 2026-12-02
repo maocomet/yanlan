@@ -227,6 +227,7 @@ export interface RuntimeToolDeclaration {
 }
 
 export interface NormalizedGenerateRequest {
+  realtimeCall?: boolean;
   /** Trusted isolated reading context may deliberately finish silently with a reliable stop. */
   backgroundReading?:boolean;
   /** Internal wakeup keeps its existing response quota; never a model permission. */

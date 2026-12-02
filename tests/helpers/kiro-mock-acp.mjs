@@ -1143,7 +1143,9 @@ rl.on('line', async (line) => {
         },
       });
     }
-    send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+    const result = currentTurnText.includes('[scenario:no-terminal-reason]') ? {}
+      : { stopReason: currentTurnText.includes('[scenario:truncated-reply]') ? 'max_tokens' : 'end_turn' };
+    send({ jsonrpc: '2.0', id, result });
     return;
   }
 

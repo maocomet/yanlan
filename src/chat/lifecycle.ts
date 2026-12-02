@@ -865,6 +865,7 @@ export class GenerationLifecycleService {
     if (partsByMessage === null) return;
 
     const request: NormalizedGenerateRequest = {
+      ...(snapshot.runtime_type === 'kiro-cli' && snapshot.call ? { realtimeCall: true } : {}),
       maintenanceTask:!!snapshot.maintenance_task_id,
       backgroundReading:!!snapshot.reading,
       backgroundWakeup:!!snapshot.wakeup,
