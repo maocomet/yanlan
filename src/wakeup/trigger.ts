@@ -12,6 +12,8 @@ export interface WakeupTrigger {
   scheduledAt: string;
   actualAt: string;
   epochId?: string;
+  runtimeIdentity?: string;
+  timezone?: string;
   timeContext?: FrozenTimeContextV1;
 }
 /** User-editable text is quoted data subordinate to the unchanged partner/system rules. */

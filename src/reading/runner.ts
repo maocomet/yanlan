@@ -1,3 +1,6 @@
+import { filterKiroTools, planKiroSession } from '../kiro-acp/index.js';
+import { KiroGenerationRunRepository, KiroSessionBindingRepository, RuntimeConfigRepository } from '../repository/index.js';
+import { hasPendingUserSend } from '../chat/pending-send.js';
 import { frozenCatalog, toolboxPlan } from '../toolbox/core.js';
 import { NATIVE_MEMORY_TOOLS } from '../rotation/native-review.js';
 import { sql } from 'drizzle-orm';
@@ -31,6 +34,7 @@ interface Deps {
     assembler: ContextAssembler;
     memory: ManagedMemoryService;
     resolveTools: (agent: string) => Promise<RuntimeToolDeclaration[]>;
+    kiro?: { toolsEnabled: boolean; memoryEnabled: boolean; workspaceRoot: string };
     notify?: () => void;
     onDelivered?:(conversationId:string)=>Promise<void>;
 }
@@ -73,13 +77,30 @@ export class ReadingRunner {
         const snapshot = g.runtimeSnapshot as RuntimeSnapshot;
         if (snapshot.reading) {
             const task = await this.s.task(String((await this.s.db.execute(sql `SELECT owner_id FROM reading_task_v1 WHERE id=${snapshot.reading.taskId}`)).rows[0]?.owner_id ?? ''), snapshot.reading.taskId);
+            if (snapshot.runtime_type === 'kiro-cli') {
+                await this.s.db.transaction(async db => {
+                    await db.execute(sql`SELECT id FROM ai_actor WHERE id=${task.agent_id} FOR UPDATE`);
+                    const parent = task.parent_conversation_id && await new ConversationRepository(db).lockById(task.parent_conversation_id);
+                    const cfg = await new RuntimeConfigRepository(db).findByAgent(task.agent_id);
+                    if (!this.s.kiroCompanionEnabled || !parent || parent.deletedAt || parent.agentId !== task.agent_id || runtimeIdentity(cfg) !== task.runtime_identity)
+                        fail('共读绑定或模型配置已失效', 'version_conflict');
+                    const room = (await db.execute(sql`SELECT status FROM reading_room_v1 WHERE id=${task.room_id} FOR UPDATE`)).rows[0];
+                    if (room?.status === 'paused' || await this.busy(task, db) || await hasPendingUserSend(db, parent.id))
+                        throw new AppError('generation_in_progress', { message: '主聊天或通话优先，共读保留等待状态' });
+                    if (room?.status !== 'active' && !(room?.status === 'closing' && snapshot.reading?.kind === 'finish'))
+                        fail('共读已结束', 'invalid_state');
+                    const claimed = await db.execute(sql`UPDATE reading_work_v1 SET outbound_started_at=now() WHERE id=${snapshot.reading?.workId ?? ''} AND task_id=${task.id} AND generation_id=${id} AND status='running' AND lease_until>now() AND outbound_started_at IS NULL RETURNING id`);
+                    if (!claimed.rows.length) fail('共读租约已失效', 'invalid_state');
+                });
+                return;
+            }
             if (await this.busy(task))
                 fail('主聊天正在使用模型，共读保留等待状态', 'invalid_state');
             return;
         }
         // A foreground request may queue briefly behind an already submitted child call; never cancel another native Session.
         const deadline = Date.now() + 295000;
-        while ((await this.s.db.execute(sql `SELECT id FROM generation WHERE agent_id=${g.agentId} AND id<>${id} AND runtime_snapshot ? 'reading' AND status IN ${ACTIVE} LIMIT 1`)).rows.length) {
+        while ((await this.s.db.execute(sql `SELECT id FROM generation WHERE agent_id=${g.agentId} AND id<>${id} AND runtime_snapshot ? 'reading' AND NOT (${snapshot.runtime_type === 'kiro-cli'} AND runtime_snapshot->>'runtime_type'='kiro-cli') AND status IN ${ACTIVE} LIMIT 1`)).rows.length) {
             const current = await new GenerationRepository(this.s.db).findById(id);
             if (!current || !['pending', 'running', 'streaming'].includes(current.status))
                 return;
@@ -88,7 +109,12 @@ export class ReadingRunner {
             await new Promise(r => setTimeout(r, 200));
         }
     }
-    async busy(task: ReadingTask, db: DbClient = this.s.db) { return !!(await db.execute(sql `SELECT g.id FROM generation g JOIN conversation c ON c.id=g.conversation_id WHERE g.agent_id=${task.agent_id} AND g.status IN ${ACTIVE} AND (g.runtime_snapshot#>>'{reading,taskId}') IS DISTINCT FROM ${task.id} AND (c.internal_task_id IS NULL OR g.runtime_snapshot ? 'maintenance_task_id' OR (g.runtime_snapshot ? 'reading' AND g.runtime_snapshot#>>'{reading,taskId}'<>${task.id})) LIMIT 1`)).rows.length; }
+    async busy(task: ReadingTask, db: DbClient = this.s.db) {
+        if (this.s.kiroCompanionEnabled && task.binding_snapshot.execution_mode === 'isolated-v1' &&
+            (await new RuntimeConfigRepository(db).findByAgent(task.agent_id))?.runtimeType === 'kiro-cli' &&
+            (await db.execute(sql`SELECT id FROM call_session_v1 WHERE agent_id=${task.agent_id} AND status='active' LIMIT 1`)).rows.length)
+            return true;
+        return !!(await db.execute(sql `SELECT g.id FROM generation g JOIN conversation c ON c.id=g.conversation_id WHERE g.agent_id=${task.agent_id} AND g.status IN ${ACTIVE} AND (g.runtime_snapshot#>>'{reading,taskId}') IS DISTINCT FROM ${task.id} AND (c.internal_task_id IS NULL OR g.runtime_snapshot ? 'maintenance_task_id' OR (g.runtime_snapshot ? 'reading' AND g.runtime_snapshot#>>'{reading,taskId}'<>${task.id})) LIMIT 1`)).rows.length; }
     async tick() {
         if (this.working || this.stopping || !this.s.enabled)
             return;
@@ -169,6 +195,16 @@ export class ReadingRunner {
             if (!id)
                 return;
             await this.deps.lifecycle.run(id);
+            const gen = await new GenerationRepository(this.s.db).findById(id);
+            if ((gen?.runtimeSnapshot as RuntimeSnapshot | undefined)?.runtime_type === 'kiro-cli' &&
+                (gen?.errorCode === 'generation_in_progress' || gen?.status === 'aborted')) {
+                const requeued = await this.s.db.transaction(async db => {
+                    const row = (await db.execute(sql`UPDATE reading_work_v1 SET status='queued',generation_id=NULL,available_at=now()+interval '5 seconds',lease_token=NULL,lease_until=NULL WHERE id=${w.id} AND generation_id=${id} AND status='running' AND lease_token=${w.lease_token} AND outbound_started_at IS NULL RETURNING task_id`)).rows[0];
+                    if (row) await db.execute(sql`UPDATE reading_task_v1 SET model_calls=greatest(model_calls-1,0) WHERE id=${w.task_id}`);
+                    return Boolean(row);
+                });
+                if (requeued) return;
+            }
             await this.finalize(w, id);
         }
         catch (error) {
@@ -203,8 +239,12 @@ export class ReadingRunner {
         const authorized = await this.deps.resolveTools(task.agent_id), optional = authorized.filter(t => t.name.startsWith('skill_'));
         const memories = [...new Map([...authorized, ...frozenCatalog(authorized)].filter(t => NATIVE_MEMORY_TOOLS.has(t.name)).map(t => [t.name, t])).values()];
         const deep = memories;
-        const tools = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start' && permission.tools[t.name] !== false), ...optional, ...deep], {...permission.toolbox,...Object.fromEntries(READING_TOOLS.map(t=>[t.name,false]))});
-        const shared=task.binding_snapshot.execution_mode==='shared-conversation-v1'||(!task.child_conversation_id&&task.binding_snapshot.execution_mode!=='isolated-v1');
+        const runtime = await new RuntimeConfigRepository(this.s.db).findByAgent(task.agent_id);
+        const isKiro = runtime?.runtimeType === 'kiro-cli';
+        if (isKiro && (!this.s.kiroCompanionEnabled || !this.deps.kiro?.toolsEnabled)) fail('Kiro CLI 共读工具当前未启用', 'invalid_state');
+        const declared = w.kind === 'finish' || w.kind === 'checkpoint' ? [] : toolboxPlan([...READING_TOOLS.filter(t => t.name !== 'reading_start' && permission.tools[t.name] !== false), ...optional, ...deep], {...permission.toolbox,...Object.fromEntries(READING_TOOLS.map(t=>[t.name,false]))});
+        const tools = isKiro ? filterKiroTools(declared, { companion: 'reading', memoryEnabled: this.deps.kiro?.memoryEnabled }) : declared;
+        const shared=!isKiro&&(task.binding_snapshot.execution_mode==='shared-conversation-v1'||(!task.child_conversation_id&&task.binding_snapshot.execution_mode!=='isolated-v1'));
         if(shared){
             const upper=task.cutoff_seq??Number(room.event_seq);
             const pending=(await this.s.db.execute(sql`SELECT seq,actor_key,kind,content,data FROM reading_event_v1 WHERE room_id=${task.room_id} AND seq>${task.checkpoint_seq} AND seq<=${upper} AND actor_key<>${task.agent_id} AND (visible_to ? ${task.agent_id} OR (actor_key=${'human:'+task.owner_id} AND kind IN ('user_message','start') AND (task_id IS NULL OR task_id=${task.id}))) ORDER BY seq LIMIT 31`)).rows;
@@ -218,7 +258,7 @@ export class ReadingRunner {
         if (runtimeIdentity(frozen.config) !== task.runtime_identity)
             fail('模型配置已变化，请结束或重新邀请', 'version_conflict');
         const profile = await new AgentProfileRepository(this.s.db).getByAgent(task.agent_id);
-        const always = task.checkpoint.frozen_system ? null : await this.deps.memory.recall({ agentId: task.agent_id, conversationId: parent.id, triggerText: '', modeConfig: {}, toolDeclarations: tools, includeAlways: true, fullAlways: true });
+        const always = task.checkpoint.frozen_system || (isKiro && !this.deps.kiro?.memoryEnabled) ? null : await this.deps.memory.recall({ agentId: task.agent_id, conversationId: parent.id, triggerText: '', modeConfig: {}, toolDeclarations: tools, includeAlways: true, fullAlways: true });
         const system = typeof task.checkpoint.frozen_system === 'string' ? task.checkpoint.frozen_system : (profile?.systemPrompt ?? '') + (always?.promptSections?.always ?? '') + '\n' + instruction;
         const id = ulid(), child = task.child_conversation_id ?? ulid(), triggerId = 'reading-trigger:' + w.id;
         const rangeUpper = task.cutoff_seq ?? Number(room.event_seq);
@@ -273,22 +313,41 @@ export class ReadingRunner {
             else
                 fail('共读子 Session 状态不可确认，未复用父 Session', 'invalid_state');
         }
-        const snapshot: RuntimeSnapshot = { ...frozen.snapshot, reading: { taskId: task.id, workId: w.id, kind: w.kind, eventSeq }, conversation_id: child, context_messages: fit.messages, params: { ...frozen.snapshot.params, generation_timeout_ms: 300000 }, context_policy: { budget: frozen.budget, truncatedMessageCount: fit.droppedHistoryCount, runtimeContextMode: plan && plan.mode !== 'new' ? 'cli-managed-existing-session' : 'server-history-replay' }, ...(plan ? { cc: plan } : {}) };
+        const kiroBinding = isKiro ? await new KiroSessionBindingRepository(this.s.db).findByConversation(child) : undefined;
+        const childLastReply = kiroBinding?.kiroSessionId
+            ? (await this.s.db.execute<{ id: string }>(sql`SELECT id FROM message WHERE conversation_id=${child} AND role='assistant' AND status='complete' AND deleted_at IS NULL ORDER BY conversation_seq DESC LIMIT 1`)).rows[0]?.id
+            : undefined;
+        const kiroPlan = isKiro ? planKiroSession({
+            binding: kiroBinding,
+            workspaceRoot: this.deps.kiro!.workspaceRoot,
+            agentId: task.agent_id,
+            conversationId: child,
+            model: frozen.config.model,
+            systemPrompt: system,
+            currentEpochId: null,
+            expectedPreviousMessageId: childLastReply ?? null,
+            lastGenerationCompactedUnverified: previousNative?.native_context_visibility === 'compacted-unverified',
+            isRetryOrRebuild: Boolean(task.checkpoint.rebuild_native),
+            toolsEnabled: tools.length > 0,
+            tools,
+        }) : undefined;
+        const snapshot: RuntimeSnapshot = { ...frozen.snapshot, reading: { taskId: task.id, workId: w.id, kind: w.kind, eventSeq }, conversation_id: child, context_messages: fit.messages, params: { ...frozen.snapshot.params, generation_timeout_ms: 300000 }, context_policy: { budget: frozen.budget, truncatedMessageCount: fit.droppedHistoryCount, runtimeContextMode: (plan && plan.mode !== 'new') || (kiroPlan && kiroPlan.mode !== 'new') ? 'cli-managed-existing-session' : 'server-history-replay' }, ...(plan ? { cc: plan } : {}), ...(kiroPlan ? { kiro: kiroPlan } : {}) };
         await this.s.db.transaction(async (db) => {
+            if (isKiro) await db.execute(sql`SELECT id FROM ai_actor WHERE id=${task.agent_id} FOR UPDATE`);
             const currentParent = await new ConversationRepository(db).lockById(parent.id);
             if (!currentParent || currentParent.deletedAt || currentParent.status !== 'active' || currentParent.agentId !== task.agent_id)
                 fail('原聊天绑定已经失效', 'invalid_state');
-            if (plan?.mode === 'fork' && (currentParent.currentEpochId ?? null) !== (parent.currentEpochId ?? null))
+            if ((plan?.mode === 'fork' || isKiro && !task.child_conversation_id) && (currentParent.currentEpochId ?? null) !== (parent.currentEpochId ?? null))
                 fail('原聊天周期已经变化，未从旧周期 Fork', 'version_conflict');
-            await db.execute(sql `SELECT id FROM ai_actor WHERE id=${task.agent_id} FOR UPDATE`);
+            if (!isKiro) await db.execute(sql `SELECT id FROM ai_actor WHERE id=${task.agent_id} FOR UPDATE`);
             const roomState = (await db.execute(sql `SELECT status FROM reading_room_v1 WHERE id=${task.room_id} FOR UPDATE`)).rows[0];
             if (roomState?.status === 'paused' || roomState?.status === 'finished' || roomState?.status === 'closing' && w.kind !== 'finish')
                 fail('共读已暂停或正在结束，未发送新的模型请求', 'invalid_state');
             const locked = (await db.execute(sql `SELECT * FROM reading_work_v1 WHERE id=${w.id} FOR UPDATE`)).rows[0];
             if (locked?.status !== 'running' || locked.lease_token !== w.lease_token)
                 fail('共读租约已失效', 'invalid_state');
-            if (await this.busy(task, db))
-                fail('主聊天优先，本次共读尚未发起', 'invalid_state');
+            if (await this.busy(task, db) || (isKiro && await hasPendingUserSend(db, parent.id)))
+                throw new AppError(isKiro ? 'generation_in_progress' : 'invalid_state', { message: '主聊天优先，本次共读尚未发起' });
             if (!task.child_conversation_id)
                 await new ConversationRepository(db).create({ id: child, agentId: task.agent_id, title: '内部共读', internalTaskId: task.id, createdAt: new Date(), updatedAt: new Date() });
             await new GenerationRepository(db).create({ id, conversationId: child, agentId: task.agent_id, runtimeConfigId: frozen.config.id, runtimeSnapshot: snapshot, systemPromptSnapshot: system, status: 'pending', createdAt: new Date() });
@@ -301,8 +360,21 @@ export class ReadingRunner {
                 await new CcSessionBindingRepository(db).upsert({ conversationId: child, ccSessionId: plan.mode === 'resume' ? plan.requestedSessionId! : null, configHash: plan.configHash, status: plan.mode === 'resume' ? 'idle' : 'new', activeGenerationId: id, forkedFromConversationId: plan.mode === 'fork' ? parent.id : child, forkedFromSessionId: plan.forkedFromSessionId ?? null, lastSeenAt: new Date(), createdAt: new Date(), updatedAt: new Date() });
                 await new CcGenerationRunRepository(db).create({ generationId: id, conversationId: child, sessionMode: plan.mode, requestedSessionId: plan.requestedSessionId ?? null, forkedFromSessionId: plan.forkedFromSessionId ?? null, configHash: plan.configHash, status: 'planned', lastSeenAt: new Date(), createdAt: new Date(), updatedAt: new Date() });
             }
+            if (kiroPlan) {
+                const now = new Date();
+                await new KiroSessionBindingRepository(db).upsert({
+                    conversationId: child, kiroSessionId: kiroPlan.requestedSessionId ?? null, cwd: kiroPlan.cwd,
+                    configHash: kiroPlan.configHash, status: kiroPlan.mode === 'new' ? 'new' : 'idle',
+                    activeGenerationId: id, processId: null, lastMessageId: kiroPlan.previousMessageId ?? null,
+                    lastSeenAt: now, updatedAt: now,
+                });
+                await new KiroGenerationRunRepository(db).create({
+                    generationId: id, conversationId: child, sessionMode: kiroPlan.mode,
+                    requestedSessionId: kiroPlan.requestedSessionId ?? null, configHash: kiroPlan.configHash, status: 'planned',
+                });
+            }
             await db.execute(sql `UPDATE reading_task_v1 SET child_conversation_id=${child},status=CASE WHEN status='closing' THEN status ELSE 'active' END,model_calls=model_calls+1,checkpoint=(checkpoint-'rebuild_native')||${JSON.stringify({ frozen_system: system, ...(!task.child_conversation_id && frozen.snapshot.runtime_type !== 'external' ? { initial_context: historyRounds[0] } : {}) })}::jsonb,updated_at=now() WHERE id=${task.id}`);
-            await db.execute(sql `UPDATE reading_work_v1 SET generation_id=${id},outbound_started_at=now() WHERE id=${w.id}`);
+            await db.execute(sql `UPDATE reading_work_v1 SET generation_id=${id},outbound_started_at=CASE WHEN ${isKiro} THEN NULL ELSE now() END WHERE id=${w.id}`);
         });
         return id;
     }

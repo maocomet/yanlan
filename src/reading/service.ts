@@ -53,7 +53,7 @@ export interface ReadingTask extends Row {
     delivered_message_id: string | null;
 }
 export class ReadingService {
-    constructor(readonly db: DbClient, readonly enabled = false) { }
+    constructor(readonly db: DbClient, readonly enabled = false, readonly kiroCompanionEnabled = false) { }
     async authorize(user: string) { await new ManagedMemoryService(this.db).authorizeUser(user); }
     writable() {
         if (!this.enabled)
@@ -199,9 +199,10 @@ export class ReadingService {
                 const runtime = await new RuntimeConfigRepository(db).findByAgent(String(agent));
                 if (!runtime)
                     fail('伙伴尚未配置模型', 'invalid_state');
-                if (runtime.runtimeType === 'kiro-cli')
-                    fail('Kiro CLI 当前版本暂不支持后台共读', 'validation_error');
-                bindings.push({ agent: String(agent), binding: b, identity: runtimeIdentity(runtime) });
+                const isolated = runtime.runtimeType === 'kiro-cli';
+                if (isolated && !this.kiroCompanionEnabled)
+                    fail('Kiro CLI 的陪伴功能尚未启用', 'validation_error');
+                bindings.push({ agent: String(agent), binding: b, identity: runtimeIdentity(runtime), isolated });
             }
             if(existing?.status==='paused'&&bindings.length)fail('请先恢复共读再邀请新伙伴','invalid_state');
             if(invitation && !bindings.some(b=>b.agent===invitation.agentId&&b.binding.conversation_id===invitation.conversationId) && !(existing&&(await db.execute(sql`SELECT id FROM reading_task_v1 WHERE room_id=${String(existing.id)} AND agent_id=${invitation.agentId} AND parent_conversation_id=${invitation.conversationId}`)).rows.length)) fail('邀请与已绑定的伙伴聊天不符','invalid_state');
@@ -209,7 +210,7 @@ export class ReadingService {
             if (!existing) await db.execute(sql `INSERT INTO reading_room_v1(id,owner_id,book_id,config,expires_at,idle_deadline,next_random_at) VALUES(${room},${user},${book.id},${JSON.stringify({ minutes, idle_minutes: idle, random_enabled: raw.random_enabled === true })}::jsonb,${expires},${idleAt},${raw.random_enabled === true ? new Date(now.getTime() + (5 + Math.floor(Math.random() * 10)) * 60000) : null})`);
             for (const b of bindings) {
                 const task = ulid();
-                await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify({...b.binding,execution_mode:'shared-conversation-v1'})}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
+                await db.execute(sql `INSERT INTO reading_task_v1(id,room_id,owner_id,agent_id,parent_conversation_id,binding_snapshot,runtime_identity,max_calls) VALUES(${task},${room},${user},${b.agent},${String(b.binding.conversation_id)},${JSON.stringify({...b.binding,execution_mode:b.isolated?'isolated-v1':'shared-conversation-v1'})}::jsonb,${b.identity},${integer(raw.max_calls ?? 20, 2, 200)})`);
                 await this.enqueue(db, task, 'message', 'start:' + operation, null);
             }
             let invitationMessageId:string|undefined;

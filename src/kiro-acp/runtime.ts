@@ -1,3 +1,5 @@
+import { AppError } from '../errors/AppError.js';
+import { completionDiagnostics } from '../runtime/completion-diagnostics.js';
 import type { ChatRuntime, RuntimeStreamDeps } from '../runtime/interface.js';
 import type {
   AdapterEventSink,
@@ -104,15 +106,6 @@ export class KiroAcpRuntime implements ChatRuntime {
       };
     }
 
-    if (req.backgroundReading || req.backgroundWakeup) {
-      return {
-        status: 'error',
-        messageIds: [],
-        usage: null,
-        error: { code: 'validation_error', message: 'Kiro CLI 当前版本仅支持单用户主聊天文本对话与受控后台整理' },
-      };
-    }
-
     if (req.maintenanceTask && !this.opts.processManager.isRotationEnabled()) {
       return {
         status: 'error',
@@ -137,7 +130,12 @@ export class KiroAcpRuntime implements ChatRuntime {
     const cwd = plan?.cwd ?? agentWorkspaceDir(this.opts.processManager.getWorkspaceRoot(), req.agentId, req.conversationId);
 
     const mode = plan?.mode ?? 'new';
-    const promptText = buildKiroPromptText(req.messages, mode, req.toolContext);
+    const readingSummaryIds = req.params?.kiro_pending_summary_ids as string[] | undefined;
+    const promptText = buildKiroPromptText(req.messages, mode, req.toolContext, readingSummaryIds);
+    if (!promptText.trim()) {
+      return { status: 'error', messageIds: [], usage: null,
+        error: { code: 'validation_error', message: '此输入没有可发送给 Kiro CLI 的文本' } };
+    }
     const configuredTimeout = Number(req.params?.generation_timeout_ms);
     const turnTimeoutMs =
       Number.isSafeInteger(configuredTimeout) && configuredTimeout >= 1000 && configuredTimeout <= 1800000
@@ -184,7 +182,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         model: req.model,
         systemPrompt: req.systemPrompt,
         promptText,
-        buildPromptText: (effectiveMode) => buildKiroPromptText(req.messages, effectiveMode, req.toolContext),
+        buildPromptText: (effectiveMode) => buildKiroPromptText(req.messages, effectiveMode, req.toolContext, readingSummaryIds),
         tools: toolsEnabled ? req.tools : undefined,
         turnTimeoutMs,
         checkLiveAuthorization:
@@ -193,6 +191,8 @@ export class KiroAcpRuntime implements ChatRuntime {
                 this.opts.checkLiveAuthorization!(req.agentId, toolName, args, generationId ?? req.generationId)
             : undefined,
         signal: deps.signal,
+        beforePrompt: deps.beforePrompt,
+        background: req.backgroundReading || req.backgroundWakeup || req.maintenanceTask,
         onSessionResolved: async ({ sessionId, effectiveMode, pid }) => {
           resolvedSessionId = sessionId;
           await this.opts.coordinator?.capture(req.generationId, sessionId, effectiveMode, pid);
@@ -213,7 +213,7 @@ export class KiroAcpRuntime implements ChatRuntime {
 
       const elapsedMs = turn.elapsedMs ?? Date.now() - startedAtMs;
 
-      if (deps.signal?.aborted || turn.stopReason === 'cancelled' || turn.turnStatus === 'aborted') {
+      if (deps.signal?.aborted || turn.stopReason === 'cancelled' || ['aborted', 'cancelled'].includes(turn.turnStatus ?? '')) {
         const abortedUsage = buildUsageFromTurn(null, elapsedMs, {
           contextUsagePercent: turn.contextUsagePercent,
           sessionCumulativeCredits: turn.sessionCumulativeCredits,
@@ -236,15 +236,6 @@ export class KiroAcpRuntime implements ChatRuntime {
         return { status: 'aborted', messageIds, usage: abortedUsage };
       }
 
-      await ensureMessageStarted();
-      await deps.sink('message.completed', {
-        generation_id: req.generationId,
-        message_id: messageId,
-        role: 'assistant',
-        content: accumulated,
-        seq: 1,
-      });
-
       const usage = buildUsageFromTurn(turn.credits, elapsedMs, {
         contextUsagePercent: turn.contextUsagePercent,
         summarizationThreshold: turn.summarizationThreshold,
@@ -258,6 +249,33 @@ export class KiroAcpRuntime implements ChatRuntime {
         permissionApprovals: turn.permissionApprovals,
       });
 
+      const finishReason = mapKiroStopReasonToFinishReason(turn.stopReason);
+      const diagnostics = completionDiagnostics({}, req.outputTokenReserve, {
+        finishReason, content: accumulated,
+      }, 1, 0, 0, usage);
+      if (turn.turnStatus === 'failed' || ((req.backgroundWakeup || req.backgroundReading) && finishReason !== 'stop')) {
+        const error = { code: 'provider_error', message: 'Kiro CLI 未正常完成本轮生成' };
+        await this.opts.coordinator?.finish(req.generationId, 'failed', {
+          resolvedSessionId: turn.sessionId, errorCode: error.code, invalidateSession: true,
+        });
+        await deps.sink('generation.error', {
+          generation_id: req.generationId, status: 'failed', error, usage,
+          completion_diagnostics: diagnostics, finished_at: new Date().toISOString(),
+        });
+        return { status: 'error', messageIds, usage, error };
+      }
+
+      if (messageStarted || !req.backgroundWakeup) {
+        await ensureMessageStarted();
+        await deps.sink('message.completed', {
+          generation_id: req.generationId,
+          message_id: messageId,
+          role: 'assistant',
+          content: accumulated,
+          seq: 1,
+        });
+      }
+
       if (turn.compactionDetected) {
         await this.opts.onKiroControl?.({
           type: 'context.compacted',
@@ -265,11 +283,6 @@ export class KiroAcpRuntime implements ChatRuntime {
           reason: turn.compactionReason ?? 'native_summarization',
         });
       }
-
-      await this.opts.coordinator?.finish(req.generationId, 'completed', {
-        resolvedSessionId: turn.sessionId,
-        lastMessageId: messageId,
-      });
 
       const maintenanceDiagnostics = req.maintenanceTask
         ? {
@@ -292,6 +305,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         status: 'completed',
         message_ids: messageIds,
         usage,
+        ...(!maintenanceDiagnostics ? { completion_diagnostics: diagnostics } : {}),
         ...(maintenanceDiagnostics ? { maintenance_diagnostics: maintenanceDiagnostics } : {}),
         finished_at: new Date().toISOString(),
       });
@@ -323,7 +337,7 @@ export class KiroAcpRuntime implements ChatRuntime {
               'Kiro CLI 执行失败',
             );
       const code =
-        kiroErr.kind === 'disabled' || kiroErr.kind === 'auth'
+        err instanceof AppError ? err.code : kiroErr.kind === 'disabled' || kiroErr.kind === 'auth'
           ? 'provider_unconfigured'
           : kiroErr.kind === 'timeout'
             ? 'timeout'
@@ -335,7 +349,7 @@ export class KiroAcpRuntime implements ChatRuntime {
       await this.opts.coordinator?.finish(req.generationId, 'failed', {
         resolvedSessionId,
         errorCode: code,
-        invalidateSession: kiroErr.kind === 'session_not_found' || kiroErr.kind === 'provider_error',
+        invalidateSession: promptDispatched || kiroErr.kind === 'session_not_found',
       });
 
       await deps.sink('generation.error', {

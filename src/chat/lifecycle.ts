@@ -888,7 +888,7 @@ export class GenerationLifecycleService {
       params: {
         ...snapshot.params,
         ...(snapshot.cc !== undefined ? { cc_session: snapshot.cc } : {}),
-        ...(snapshot.kiro !== undefined ? { kiro_session: snapshot.kiro } : {}),
+        ...(snapshot.kiro !== undefined ? { kiro_session: snapshot.kiro, kiro_pending_summary_ids: snapshot.readingSummaryIds } : {}),
       },
     };
     if(snapshot.cc?.mode==='resume'&&snapshot.readingSummaryIds?.length)for(const message of request.messages)if(message.role==='assistant'&&snapshot.readingSummaryIds.includes(message.messageId))message.isTrigger=true;
@@ -998,7 +998,8 @@ export class GenerationLifecycleService {
         return;
       }
 
-      await this.deps.beforeExecute?.(generationId);
+      const beforeExecute = this.deps.beforeExecute;
+      if (snapshot.runtime_type !== 'kiro-cli') await beforeExecute?.(generationId);
       if (this.deps.bridgeRegistry !== undefined && this.deps.toolExecutor !== undefined) {
         this.deps.bridgeRegistry.register({
           generationId,
@@ -1019,6 +1020,7 @@ export class GenerationLifecycleService {
         result = await runtime.stream(request, {
           sink: sink.handle,
           signal: abortController.signal,
+          ...(snapshot.runtime_type === 'kiro-cli' && beforeExecute ? { beforePrompt: () => beforeExecute(generationId) } : {}),
           ...(this.deps.toolExecutor !== undefined ? { toolExecutor: this.deps.toolExecutor } : {}),
         });
       } catch (err) {

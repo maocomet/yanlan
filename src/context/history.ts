@@ -73,7 +73,10 @@ export class HistoryBuilder {
       const partsByMessage = this.partsByMessage(g.id, attachments);
       const firstTrigger=links.find(l=>l.isTrigger)?.messageId;
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
-      const callPrefix=(g.runtimeSnapshot as RuntimeSnapshot).call_event_prefix;
+      const snapshot = g.runtimeSnapshot as RuntimeSnapshot;
+      const callPrefix = snapshot.runtime_type === 'kiro-cli' && g.status !== 'completed'
+        ? undefined
+        : snapshot.call_event_prefix;
       const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;
       if(reading?.sharedConversation&&reading.kind==='finish')continue;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
@@ -114,7 +117,7 @@ export class HistoryBuilder {
           parseFrozenTimeContext(frozen.timeContext) ??
           parseFrozenTimeContext(wake.timeContext) ??
           (timeStore && wake.runId && wake.actualAt
-            ? await timeStore.resolveAndFreezeWakeup(conversationId, wake.runId, wake.actualAt)
+            ? await timeStore.resolveAndFreezeWakeup(conversationId, wake.runId, wake.actualAt, snapshot.runtime_type === 'kiro-cli' ? wake.timezone : undefined)
             : undefined);
         const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');
         messages.unshift({...structuredClone(frozen),...(wakeTimeContext?{timeContext:wakeTimeContext}:{}),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});

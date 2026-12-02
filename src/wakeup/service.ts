@@ -76,7 +76,7 @@ export function wakeRow<T extends Record<string, unknown>>(row: T): T {
 }
 export const ACTIVE_WAKE = ["queued", "waiting", "running"];
 export class WakeupService {
-  constructor(readonly db: Database) {}
+  constructor(readonly db: Database, readonly kiroCompanionEnabled = false) {}
   async authorize(agent: string, user: string) {
     const m = new ManagedMemoryService(this.db);
     await m.authorizeUser(user);
@@ -215,9 +215,9 @@ export class WakeupService {
           message: "wakeup operation rejected",
           userMessage: "唤醒需要先配置模型",
         });
-      if (c.enabled && runtime?.runtime_type === 'kiro-cli')
+      if (c.enabled && runtime?.runtime_type === 'kiro-cli' && !this.kiroCompanionEnabled)
         throw new AppError("validation_error", {
-          message: "kiro-cli P1 does not support background wakeup",
+          message: "Kiro CLI companion functions are disabled",
           userMessage: "Kiro CLI 当前版本暂不支持后台主动唤醒",
         });
       const pid = old?.id ?? ulid(),
@@ -258,7 +258,7 @@ export class WakeupService {
       );
       if (old)
         await db.execute(
-          sql`UPDATE wakeup_run_v1 SET status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,cancel_requested=CASE WHEN status='running' THEN cancel_requested OR ${!c.enabled || old.conversation_id !== c.conversation_id} ELSE true END,reason='plan_changed',finished_at=CASE WHEN status='running' THEN finished_at ELSE now() END WHERE plan_id=${pid} AND status IN ('queued','waiting','running')`,
+          sql`UPDATE wakeup_run_v1 SET status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,cancel_requested=CASE WHEN status='running' THEN cancel_requested OR ${!c.enabled || old.conversation_id !== c.conversation_id || runtime?.runtime_type === 'kiro-cli'} ELSE true END,reason='plan_changed',finished_at=CASE WHEN status='running' THEN finished_at ELSE now() END WHERE plan_id=${pid} AND status IN ('queued','waiting','running')`,
         );
       return this.plan(agent, pid, db);
     });
@@ -415,10 +415,13 @@ export class WakeupService {
       return "agent_busy";
     const runtime = (
       await db.execute(
-        sql`SELECT id FROM runtime_config WHERE agent_id=${r.agent_id}`,
+        sql`SELECT id,runtime_type FROM runtime_config WHERE agent_id=${r.agent_id}`,
       )
     ).rows[0];
-    if (!runtime) return "runtime_unavailable";
+    if (!runtime || (runtime.runtime_type === 'kiro-cli' && !this.kiroCompanionEnabled)) return "runtime_unavailable";
+    if (runtime.runtime_type === 'kiro-cli' &&
+      (await db.execute(sql`SELECT id FROM call_session_v1 WHERE agent_id=${r.agent_id} AND status='active' LIMIT 1`)).rows.length
+    ) return "chat_busy";
     if (await hasPendingUserSend(db,r.conversation_id)) return "chat_busy";
     if (inQuiet(r.config, now)) return "quiet_hours";
     const [start, end] = dayBounds(r.config, now);

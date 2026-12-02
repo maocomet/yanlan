@@ -19,6 +19,7 @@ export interface RuntimeStreamDeps {
   sink: AdapterEventSink;
   toolExecutor?: ToolExecutor;
   signal?: AbortSignal;
+  beforePrompt?: () => Promise<void>;
 }
 
 /**
