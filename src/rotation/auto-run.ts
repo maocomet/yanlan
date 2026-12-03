@@ -19,7 +19,7 @@ import {record} from './review.js';
 const instruction=`这是檐岚已经启动的后台上下文整理任务，不是猫猫的新聊天消息。
 现在上下文过长，请直接按照下方已提供的整理 Skill 回顾本周期的已有经历，无需再次询问猫猫是否开始。
 保持原来的身份与第一人称视角，不编造经历或未表达的感受。需要保存时使用已授权的记忆、社交工具；本次写操作只生成待审核建议，不直接修改正式记忆。
-使用新版记忆工具时无需填写版本号或操作标识：若收到 needs_read 或 conflict，请根据返回的最新卡片修正后重试；若查看最新卡片后确认无需修改，必须对对应记忆调用 update 工具并传入 no_change:true 明确放弃。
+记忆工具以当前工具定义为准。即使 Skill 或历史示例包含 expected_version 或 operation_key，也无需填写这两个旧字段。收到 needs_read 或 conflict 后，按返回的最新卡片修正仍需提交的建议；如果决定放弃某条记忆建议，请用 memory_get 读回该操作返回的每张目标卡片，或用 memory_update 对对应卡片传入 no_change:true 明确放弃。
 没有值得新增或修改的内容，可以零提案正常结束，并简短说明无需更新。不要为了完成任务凑记忆，不要向猫猫发送聊天、反问、告别或索取确认。`;
 export interface AutoRunDeps {create:GenerationCreateService;lifecycle:GenerationLifecycleService;resolveTools:(agent:string)=>Promise<RuntimeToolDeclaration[]>;kiroWorkspaceRoot?:string}
 
@@ -132,20 +132,34 @@ export async function validateAuto(service:RotationService,id:string){
   if(res?.ok===false)return false;
   return true;
  };
- const isReadResolve=(c:Record<string,unknown>,next:Record<string,unknown>)=>{
-  const res=c.result&&typeof c.result==='object'&&!Array.isArray(c.result)?c.result as Record<string,unknown>:null;
-  const status=typeof res?.status==='string'?res.status:'';
-  if(!['needs_read','conflict'].includes(status))return false;
-  const nn=name(next.tool_name);
-  return (nn==='memory_get'||nn==='social_person_get')&&next.status==='completed';
+ const checkedMemory=(next:Record<string,unknown>,id:string)=>{
+  const args=record(next.arguments),result=record(next.result),tool=name(next.tool_name);
+  if(next.status!=='completed'||args.id!==id||result.id!==id)return false;
+  if(tool==='memory_get')return result.ok!==false&&result.complete!==false;
+  return (tool==='memory_update'||tool==='memory_change_opinion')&&args.no_change===true
+   &&result.ok===true&&result.status==='skipped'&&result.changed===false;
+ };
+ const isReadResolved=(c:Record<string,unknown>,later:Record<string,unknown>[])=>{
+  const result=record(c.result),tool=name(c.tool_name);
+  if(c.status!=='completed'||result.ok!==false||(result.status!=='needs_read'&&result.status!=='conflict'))return false;
+  if(tool.startsWith('memory_')&&result.formal_memory_modified===false){
+   // A rejected relation may name several existing cards and have no top-level arguments.id.
+   const cards=Array.isArray(result.memories)?result.memories:[result.memory];
+   return cards.length>0&&cards.every(card=>{
+    const id=record(card).id;
+    return typeof id==='string'&&later.some(next=>checkedMemory(next,id));
+   });
+  }
+  const target=targetOf(c);
+  return later.some(next=>targetOf(next)===target&&name(next.tool_name)==='social_person_get'&&next.status==='completed');
  };
  for(const c of calls){
   if(['pending','running','cancelled'].includes(String(c.status)))throw new AppError('tool_error',{message:'后台仍有未完成或已取消工具，未执行轮换'});
   const n=name(c.tool_name);
   if((nativeWrite(n)||!reads.has(n))&&!isResolvedWrite(c)){
-   const tgt=targetOf(c);
-   const laterResolved=calls.some(next=>Number(next.call_seq)>Number(c.call_seq)&&targetOf(next)===tgt&&(((nativeWrite(name(next.tool_name))||!reads.has(name(next.tool_name)))&&isResolvedWrite(next))||isReadResolve(c,next)));
-   if(!laterResolved)throw new AppError('tool_error',{message:'后台存在未解决的记忆写入或待核对错误，草稿未发布，未执行轮换'});
+   const target=targetOf(c),later=calls.filter(next=>Number(next.call_seq)>Number(c.call_seq));
+   const writeResolved=later.some(next=>targetOf(next)===target&&!reads.has(name(next.tool_name))&&isResolvedWrite(next));
+   if(!writeResolved&&!isReadResolved(c,later))throw new AppError('tool_error',{message:'后台存在未解决的记忆写入或待核对错误，草稿未发布，未执行轮换'});
   }
  }
 }

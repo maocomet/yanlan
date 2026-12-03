@@ -113,22 +113,21 @@ export async function stageNativeWrite(service:RotationService,call:NormalizedTo
       await recordReadBasis(db,scope,'memory',baseId,{version:baseVer,appendEpoch:Number(base.append_epoch??0),contentHash:hashJson({content:base.content,appends:base.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:baseVer,append_epoch:base.append_epoch,delivered_up_to:String(base.content??'').length},complete:true});
       return{ok:true,status:'skipped',changed:false,id:baseId,reason:typeof args.reason==='string'?args.reason:'',formal_memory_modified:false};
      }
-     if(args.expected_version!==undefined){
-      if(args.expected_version!==baseVer||!Number.isSafeInteger(args.expected_version))throw new AppError('version_conflict',{message:'目标记忆已更新，请重新读取'});
-     }else{
-      const basis=await getReadBasis(db,scope,'memory',baseId);
+     const requestedVersion=args.expected_version;
+     if(requestedVersion!==baseVer){
+      const basis=requestedVersion===undefined?await getReadBasis(db,scope,'memory',baseId):undefined;
       const card=await memory.toolCardPayload(agent,baseId,db);
-      if(!basis||!basis.complete){
+      if(requestedVersion===undefined&&!basis?.complete){
        const projected=existingDraft?projectDraftCard(card as Record<string,unknown>,existingDraft):card;
        await recordReadBasis(db,scope,'memory',baseId,{version:baseVer,appendEpoch:Number(base.append_epoch??0),contentHash:hashJson({content:base.content,appends:base.appends??[]}),snapshot:{...(projected as Record<string,unknown>),version:baseVer,append_epoch:base.append_epoch,delivered_up_to:String((projected as Record<string,unknown>).content??'').length,...(existingDraft?{draft_id:existingDraft.id}:{})},complete:true});
        return{ok:false,status:'needs_read',reason:'暂存修改建议前尚未读取该记忆最新内容，已为你返回当前卡片，请查看后再决定或传入 no_change:true 放弃。',next_step:'请查看返回的 memory 后重新调用工具，无需填写版本号。',memory:sanitizeMemoryForModel(projected),formal_memory_modified:false};
       }
-      if(basis.read_version!==baseVer){
+      if(requestedVersion!==undefined||basis?.read_version!==baseVer){
        const meta=await latestMemoryChangeMeta(db,agent,baseId);
        await recordReadBasis(db,scope,'memory',baseId,{version:baseVer,appendEpoch:Number(base.append_epoch??0),contentHash:hashJson({content:base.content,appends:base.appends??[]}),snapshot:{...(card as Record<string,unknown>),version:baseVer,append_epoch:base.append_epoch,delivered_up_to:String(base.content??'').length},complete:true});
        return{ok:false,status:'conflict',reason:'目标记忆自读取后已被更新，已返回最新卡片，请核对后再决定或传入 no_change:true 放弃。',...(meta?{changes:meta}:{}),memory:sanitizeMemoryForModel(card),formal_memory_modified:false};
       }
-      if(existingDraft&&basis.snapshot?.draft_id!==existingDraft.id){
+      if(existingDraft&&basis?.snapshot?.draft_id!==existingDraft.id){
        const projected=projectDraftCard(card as Record<string,unknown>,existingDraft);
        await recordReadBasis(db,scope,'memory',baseId,{version:baseVer,appendEpoch:Number(base.append_epoch??0),contentHash:hashJson({content:base.content,appends:base.appends??[]}),snapshot:{...(projected as Record<string,unknown>),version:baseVer,append_epoch:base.append_epoch,delivered_up_to:String((projected as Record<string,unknown>).content??'').length,draft_id:existingDraft.id},complete:true});
        return{ok:false,status:'conflict',reason:'本轮整理已对该记忆暂存过草稿，已返回包含此前草稿的当前视图，请确认后再修改或传入 no_change:true 放弃。',memory:sanitizeMemoryForModel(projected),formal_memory_modified:false};

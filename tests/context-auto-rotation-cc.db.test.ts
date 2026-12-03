@@ -25,6 +25,13 @@ it.each(['fork','unsafe','recovery'] as const)('automatic Claude maintenance iso
   if(String(url).endsWith('/tool-results'))return Response.json({ok:true});const wire=JSON.parse(String(init?.body));wires.push(wire);round++;if(['new','fork'].includes(wire.params.cc_session.mode))session='fictional-session-'+round;else session=wire.params.cc_session.requestedSessionId??session;
   const frame=(type:string,data:unknown)=>`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;let events=frame('started',{cc_session_id:session});
   if(wire.system_prompt.includes('[后台上下文轮换权限]')){
+   if(unsafe){
+    const [candidate]=await memory.search(actor.id,{query:'fictional old recall'});
+    const rejected=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-related-create',toolName:'memory_create',arguments:{section:'DAILY',title:'fictional skipped relation',content:'fictional only',read_policy:'MANUAL',related_to:[{id:candidate!.id,kind:'same_topic'}]}});
+    expect(rejected).toMatchObject({status:'completed',result:{ok:false,status:'needs_read',formal_memory_modified:false}});
+    const reread=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-related-reread',toolName:'memory_get',arguments:{id:candidate!.id}});
+    expect(reread).toMatchObject({status:'completed',result:{id:candidate!.id}});
+   }
    const result=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-review-write',toolName:'memory_create',arguments:{section:'DAILY',title:'fictional native fork memory',content:'fictional only',read_policy:'MANUAL'}});expect(result.status).toBe('completed');
    const pins=await memory.anchors(actor.id),source=await memory.get(actor.id,pins[0]!.id),other=await memory.get(actor.id,pins[1]!.id);
    const linked=await privateTools.call({generationId:wire.generation_id,agentId:actor.id,externalToolCallId:'native-review-relation',toolName:'memory_link',arguments:{operation_key:'fictional-native-link',reason:'仅建立虚构关系，不改固定资料',from_id:source.id,from_version:source.version,to_id:other.id,to_version:other.version,kind:'same_topic'}});expect(linked.status).toBe('completed');expect(await memory.relations(actor.id)).toEqual([]);

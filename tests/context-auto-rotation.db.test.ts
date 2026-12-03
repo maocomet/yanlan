@@ -77,7 +77,10 @@ it('normal completion including zero proposals publishes an epoch without skill-
  const run=await task();expect(run.status).toBe('completed');expect(run.proposal_saved).toBe(true);expect(run.rotation_saved).toBe(true);expect(await currentEpoch(t.db,cid)).toBeTruthy();
  expect((await t.pool.query('SELECT count(*)::int n FROM memory_review_v1')).rows[0].n).toBe(0);
  const wire=wires.find(w=>String((w.messages as {content:string}[])[0].content).includes('[后台上下文轮换权限]'))!;
- const names=(wire.tools as {function:{name:string}}[]).map(t=>t.function.name);expect(names).toContain('memory_create');expect(names).not.toContain('maintenance_finish');expect(names).not.toContain('maintenance_propose');expect(JSON.stringify(wire)).toContain('无需重复读取以证明阅读');expect(maintenanceCalls).toBe(1);
+ const toolDefinitions=wire.tools as {function:{name:string;parameters:{properties:Record<string,unknown>}}}[];
+ const names=toolDefinitions.map(t=>t.function.name);expect(names).toContain('memory_create');expect(names).not.toContain('maintenance_finish');expect(names).not.toContain('maintenance_propose');expect(JSON.stringify(wire)).toContain('无需重复读取以证明阅读');expect(maintenanceCalls).toBe(1);
+ expect(Object.keys(toolDefinitions.find(t=>t.function.name==='memory_append')!.function.parameters.properties).sort()).toEqual(['content','id']);
+ expect((wire.messages as {content:string}[])[0]!.content).toContain('即使 Skill 或历史示例包含 expected_version 或 operation_key，也无需填写这两个旧字段');
 });
 it('actual normal completion hook queues only its bound conversation and ordinary chat native writes remain direct',async()=>{
  plans=[async()=>({name:'memory_create',args:{section:'DAILY',title:'虚构普通记忆',content:'虚构内容',read_policy:'MANUAL'}})];
@@ -120,6 +123,62 @@ it('fixed-card memory_append stages modify proposal in auto rotation without mut
  const pending=(await review.list(agent)).proposals;expect(pending).toHaveLength(1);expect(pending[0]!.kind).toBe('modify');
  await review.decide(agent,String(pending[0]!.id),{expected_version:1},uid,true);
  expect((await memory.get(agent,anchor.id)).content).toContain('虚构固定卡追加一行');
+});
+it.each(['all-read','partial-read','explicit-skip','retry'] as const)('checks every related card before completing an interrupted memory_create (%s)', async disposition=>{
+ const first=record(await memory.mutate(agent,'create',{section:'DAILY',title:'虚构关联来源甲',content:'虚构来源',read_policy:'MANUAL'},'user:fixture'));
+ const second=record(await memory.mutate(agent,'create',{section:'DAILY',title:'虚构关联来源乙',content:'虚构来源',read_policy:'MANUAL'},'user:fixture'));
+ const args={
+  section:'DAILY',title:'虚构关联新记忆',content:'虚构内容',read_policy:'MANUAL',
+  related_to:[{id:first.id,kind:'same_topic'},{id:second.id,kind:'same_topic'}],
+ };
+ plans=[
+  async()=>({name:'memory_create',args:{section:'DAILY',title:'虚构独立建议',content:'虚构内容',read_policy:'MANUAL'}}),
+  async()=>({name:'memory_create',args}),
+  async()=>({name:'memory_get',args:{id:first.id}}),
+ ];
+ if(disposition==='all-read'||disposition==='retry'){
+  plans.push(async()=>({name:'memory_get',args:{id:second.id}}));
+ }
+ if(disposition==='explicit-skip'){
+  plans.push(async()=>({name:'memory_update',args:{id:second.id,no_change:true}}));
+ }
+ if(disposition==='retry')plans.push(async()=>({name:'memory_create',args}));
+
+ await observeCompleted(service,await triggerRound());
+ await getRotationRunner(app)!.tick();
+
+ const run=await task();
+ const completed=disposition!=='partial-read';
+ expect(run).toMatchObject({status:completed?'completed':'failed',rotation_saved:completed});
+ expect(Boolean(await currentEpoch(t.db,cid))).toBe(completed);
+ const calls=(await t.pool.query('SELECT c.result FROM rotation_part_v1 p JOIN tool_call c ON c.generation_id=p.generation_id WHERE p.task_id=$1 ORDER BY c.call_seq',[run.id])).rows;
+ expect(calls[1]?.result).toMatchObject({ok:false,status:'needs_read',formal_memory_modified:false});
+ expect(await memory.search(agent,{query:args.title})).toEqual([]);
+ const reviews=(await t.pool.query('SELECT status FROM memory_review_v1 WHERE task_id=$1 ORDER BY id',[run.id])).rows;
+ expect(reviews).toEqual(disposition==='retry'?[{status:'pending'},{status:'pending'}]:[{status:completed?'pending':'draft'}]);
+});
+it.each(['reread','unrelated-read','retry'] as const)('handles a stale explicit append version without writing live memory (%s)', async disposition=>{
+ const [anchor,unrelated]=await memory.anchors(agent);
+ const current=record(await memory.mutate(agent,'update',{id:anchor!.id,expected_version:anchor!.version,content:'虚构的当前版本'},'user:fixture'));
+ const args={id:anchor!.id,expected_version:anchor!.version,content:'虚构追加建议'};
+ plans=[
+  async()=>({name:'memory_append',args}),
+  async()=>({name:'memory_get',args:{id:disposition==='unrelated-read'?unrelated!.id:anchor!.id}}),
+ ];
+ if(disposition==='retry')plans.push(async()=>({name:'memory_append',args:{id:anchor!.id,content:args.content}}));
+
+ await observeCompleted(service,await triggerRound());
+ await getRotationRunner(app)!.tick();
+
+ const run=await task();
+ const completed=disposition!=='unrelated-read';
+ expect(run).toMatchObject({status:completed?'completed':'failed',rotation_saved:completed});
+ expect(Boolean(await currentEpoch(t.db,cid))).toBe(completed);
+ const calls=(await t.pool.query('SELECT c.status,c.result FROM rotation_part_v1 p JOIN tool_call c ON c.generation_id=p.generation_id WHERE p.task_id=$1 ORDER BY c.call_seq',[run.id])).rows;
+ expect(calls[0]).toMatchObject({status:'completed',result:{ok:false,status:'conflict',formal_memory_modified:false,memory:{id:anchor!.id}}});
+ expect(await memory.get(agent,anchor!.id)).toMatchObject({version:current.version,content:current.content});
+ const reviews=(await t.pool.query('SELECT status,target_version FROM memory_review_v1 WHERE task_id=$1',[run.id])).rows;
+ expect(reviews).toEqual(disposition==='retry'?[{status:'pending',target_version:current.version}]:[]);
 });
 it('ordinary chat native writing stays direct with no review entry',async()=>{
  normalWrite=true;await service.save(agent,{auto_enabled:false});await chat('请记住虚构内容');expect(await memory.search(agent,{query:'虚构日常直接写入'})).toHaveLength(1);expect((await review.list(agent)).proposals).toHaveLength(0);
