@@ -13,7 +13,7 @@ import type { AttachmentCapabilities, NormalizedContentPart, NormalizedInputMess
 /** ContextAssembler 输入。 */
 export interface ContextAssembleInput {
   internalTrigger?:NormalizedInputMessage;
-  unsupportedAttachments?: "placeholder";
+  unsupportedAttachments?: "placeholder" | "history-placeholder";
   excludeTriggerRounds?: boolean;
   retainInterruptedTriggerHistory?:boolean;
   /** 目标 Agent（读取 `agent_profile.system_prompt`）。 */

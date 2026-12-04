@@ -1,5 +1,5 @@
-import { renderTimedModelContent } from '../context/message-time.js';
 import type { DbClient, TransactionManager } from '../db/db.js';
+import { renderTimedModelContent } from '../context/message-time.js';
 import { MEMORY_TOOL_NAMES } from '../managed-memory/declarations.js';
 import { TODO_TOOL_NAMES } from '../memory-checkup/tools.js';
 import {
@@ -14,7 +14,6 @@ import type {
   NormalizedToolContextMessage,
   RuntimeToolDeclaration,
 } from '../runtime/types.js';
-import { messageTextContent } from '../runtime/types.js';
 import { agentWorkspaceDir, computeKiroConfigHash } from './steering.js';
 
 export interface FrozenKiroSessionPlan {
@@ -264,12 +263,30 @@ function formatToolContextSection(toolContext: readonly NormalizedToolContextMes
 }
 
 function renderMessageText(m: NormalizedInputMessage): string {
-  // P3 sends verified extracted text and explicit historical placeholders as ACP text.
-  // The voice-input wire adaptation is tracked by the P2 release.
-  const parts = m.parts?.filter(part =>
-    part.type === 'text' || (part.type === 'derived_text' && part.metadata?.voice_input_v1 !== true));
-  const content = messageTextContent({ ...m, parts });
-  return content ? renderTimedModelContent(content, m.timeContext) : content;
+  const lines: string[] = [];
+  if (m.content !== '') lines.push(m.content);
+  for (const p of m.parts ?? []) {
+    switch (p.type) {
+      case 'derived_text':
+        if (p.source === 'placeholder' && !p.text.includes('请勿假装看过')) {
+          lines.push(`[附件占位：${p.filename ?? p.text}；当前模型无法读取此附件，未提供附件内容。请勿假装看过。]`);
+        } else if (p.text !== '') {
+          lines.push(p.text);
+        }
+        break;
+      case 'text':
+        if (p.text !== '') lines.push(p.text);
+        break;
+      case 'image':
+      case 'file':
+      case 'audio':
+        lines.push(`[附件占位：${p.filename ?? p.attachmentId}；当前模型无法读取此附件，未提供附件内容。请勿假装看过。]`);
+        break;
+    }
+  }
+  const rendered = lines.join('\n');
+  if (rendered.trim() === '') return '';
+  return renderTimedModelContent(rendered, m.timeContext);
 }
 
 /**

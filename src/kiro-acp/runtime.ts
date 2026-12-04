@@ -133,8 +133,12 @@ export class KiroAcpRuntime implements ChatRuntime {
     const readingSummaryIds = req.params?.kiro_pending_summary_ids as string[] | undefined;
     const promptText = buildKiroPromptText(req.messages, mode, req.toolContext, readingSummaryIds);
     if (!promptText.trim()) {
-      return { status: 'error', messageIds: [], usage: null,
-        error: { code: 'validation_error', message: '此输入没有可发送给 Kiro CLI 的文本' } };
+      return {
+        status: 'error',
+        messageIds: [],
+        usage: null,
+        error: { code: 'validation_error', message: '消息内容为空，无法发送给 Kiro CLI' },
+      };
     }
     const configuredTimeout = Number(req.params?.generation_timeout_ms);
     const turnTimeoutMs =

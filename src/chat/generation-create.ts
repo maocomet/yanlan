@@ -23,7 +23,7 @@ import { AppError } from '../errors/AppError.js';
 import { type MemoryRecallService } from '../memory-recall/index.js';
 import { activeSessionForPlan, computeCcConfigHash, planCcSession, type FrozenCcSessionPlan } from '../cc-worker/index.js';
 import { filterKiroTools, planKiroSession, type FrozenKiroSessionPlan } from '../kiro-acp/index.js';
-import { isAttachmentContentPart, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
+import { isAttachmentContentPart, messageTextContent, type AttachmentCapabilities, type RuntimeToolDeclaration } from '../runtime/types.js';
 import {
   CcGenerationRunRepository,
   CcSessionBindingRepository,
@@ -509,8 +509,8 @@ export class GenerationCreateService {
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
-      ...(isKiroRuntime && companionEnabled ? {unsupportedAttachments:'placeholder' as const} : {}),
       ...(runtimeConfig.runtimeType === 'external' && (runtimeConfig.params as Record<string, unknown> | null)?.adapter === 'claude-code' ? {unsupportedAttachments:'placeholder' as const} : {}),
+      ...(isKiroRuntime ? {unsupportedAttachments:'history-placeholder' as const} : {}),
       model: runtimeConfig.model,
       tokenBudget:contextBudget.inputTokens-(voice?256:0)-(useStickers?96:0),sourceGenerationId:generationId,
     });
@@ -531,7 +531,8 @@ export class GenerationCreateService {
 
     const triggerText = assembled.messages
       .filter((m) => m.isTrigger === true)
-      .map((m) => m.content)
+      .map((m) => messageTextContent(m))
+      .filter((t) => t.trim() !== '')
       .join('\n');
     const client=this.deps.contextClient!;
     const epoch=await currentEpoch(client,input.conversationId);

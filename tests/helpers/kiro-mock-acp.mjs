@@ -439,6 +439,11 @@ rl.on('line', async (line) => {
       ? text.slice(text.lastIndexOf('</conversation_history>') + '</conversation_history>'.length)
       : text;
     state.turns += 1;
+    if (process.env.HOME) {
+      try {
+        appendFileSync(join(process.env.HOME, 'mock-wire-prompts.jsonl'), JSON.stringify({ sessionId, cwd: state.cwd, turn: state.turns, text }) + '\n');
+      } catch {}
+    }
     if (captureCompanion) appendFileSync(join(process.env.HOME, 'mock-companion-wire.ndjson'), JSON.stringify({ sessionId, model: state.model, text }) + '\n');
     const companion = captureCompanion ? JSON.parse(readFileSync(companionFixture, 'utf8')) : {};
     const readingStart = currentTurnText.includes('本次工作 message。') && currentTurnText.includes('开始共读');

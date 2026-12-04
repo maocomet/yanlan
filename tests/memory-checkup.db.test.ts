@@ -211,7 +211,7 @@ it('applies daily edits, split and hard delete, retaining the original ID and ti
  const reset=async()=>{const [live]=await sources(t.db,a,[id]);await t.pool.query("UPDATE memory_todo_v2 SET status='pending',created_day=(now() AT TIME ZONE 'Asia/Shanghai')::date,memory_refs=$2::jsonb WHERE id=$1",[todo!.id,JSON.stringify([ref(live!)])]);};
  const timestamp=(await m.get(a,id)).created_at;
  for(let n=1;n<=4;n++){await reset();await s.apply(a,{id:todo!.id,action:'update',content:'新版'+n});}
- expect((await t.pool.query('SELECT old_content FROM memory_revision_v03 WHERE memory_id=$1 ORDER BY old_content',[id])).rows.map(r=>r.old_content)).toEqual(['新版1','新版2','新版3']);
+ const withRev=await m.get(a,id);expect((withRev.revisions??[]).map((r)=>((r as {old_content:string}).old_content)).sort()).toEqual(['新版1','新版2','新版3']);
  const current=await m.toolGet(a,{id});expect(current).toMatchObject({id,content:'新版4',created_at:timestamp});expect(current).not.toHaveProperty('revisions');
  await reset();await s.apply(a,{id:todo!.id,action:'split',parts:[{title:'一',content:'甲'},{title:'二',content:'乙',related:true}]});
  expect(await m.relations(a,[id])).toHaveLength(1);
