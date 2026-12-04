@@ -116,6 +116,7 @@ export class GenerationRepository extends BaseRepository {
       contextTranscript: generation.contextTranscript,
       runtimeSnapshot: sql<GenerationRow['runtimeSnapshot']>`(
         SELECT jsonb_build_object(
+          'runtime_type', source.runtime_type,
           'call_event_prefix', source.call_event_prefix,
           'memory_recall', source.memory_recall,
           'context_epoch_id', source.context_epoch_id,
@@ -138,7 +139,7 @@ export class GenerationRepository extends BaseRepository {
           ), '[]'::jsonb)
         )
         FROM jsonb_to_record(${snapshot}) AS source(
-          call_event_prefix jsonb, memory_recall jsonb, context_epoch_id jsonb,
+          runtime_type jsonb, call_event_prefix jsonb, memory_recall jsonb, context_epoch_id jsonb,
           reading jsonb, wakeup jsonb, context_messages jsonb
         )
       )`,

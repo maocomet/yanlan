@@ -12,7 +12,7 @@ export const DEFAULT_MESSAGE_INTERVAL=130;
 /** Safe proactive context threshold (70%) well below kiro-cli 3.8.0's 80% native summarizationThreshold. */
 export const KIRO_CONTEXT_USAGE_ROTATION_THRESHOLD_PERCENT=70;
 export function rotationThreshold(budget:Pick<ContextBudget,'inputTokens'>):number{return Math.max(1,Math.floor(budget.inputTokens*.8));}
-export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;context_usage_percent?:number;context_usage_threshold_percent?:number;source:'server-estimate'|'claude-message-usage'|'kiro-context-usage-percent';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';rotation_deferred?:boolean;post_call_text_rounds_completed?:number;post_call_text_rounds_required?:number;observed_at:string}
+export interface AutoObservation {generation_id:string;epoch_key:string;message_count:number;new_message_count:number;new_message_interval:number;latest_user_seq:number;message_interval:number;trigger_reason?:'message_count'|'context_window';tokens:number;threshold:number;context_usage_percent?:number;context_usage_threshold_percent?:number;source:'server-estimate'|'claude-message-usage'|'kiro-context-usage-percent';window_source:string;window_tokens:number;input_budget:number;upstream_input_reference?:number;truncated_before_trigger:boolean;basis_tokens:number;blocked_reason?:'retained_basis_at_threshold'|'configuration_unavailable';rotation_deferred?:boolean;deferred_trigger_reason?:'message_count'|'context_window';post_call_text_rounds_completed?:number;post_call_text_rounds_required?:number;observed_at:string}
 /** Current effective epoch, not cumulative invoice usage. CLI result usage is aggregated over calls,
  * so it is deliberately not presented as current native Session occupancy. */
 export async function measureContext(service:RotationService,conversationId:string):Promise<AutoObservation|null>{
@@ -71,6 +71,11 @@ export async function observeCompleted(service:RotationService,generationId:stri
   if((await db.execute(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows.length)return;
   const snap=g.runtimeSnapshot as RuntimeSnapshot;
   const wake=snap.wakeup;
+  const previous = saved.auto_observation as AutoObservation | null;
+  const deferredTrigger = snap.runtime_type === 'kiro-cli'
+    ? (previous?.epoch_key === observation.epoch_key ? previous.deferred_trigger_reason : undefined) ??
+      (snap.call && !observation.blocked_reason ? observation.trigger_reason : undefined)
+    : undefined;
   let activeCallId:string|undefined;
   let deferredCall:{id:string;post_call_text_rounds_required:number;post_call_text_rounds_completed:number;post_call_generation_ids:string[];deferred_epoch_key:string|null}|undefined;
   try{
@@ -86,6 +91,9 @@ export async function observeCompleted(service:RotationService,generationId:stri
       observation.post_call_text_rounds_required=2;
       observation.post_call_text_rounds_completed=0;
     }
+    if (snap.runtime_type === 'kiro-cli' && saved.auto_enabled) {
+      observation.deferred_trigger_reason = deferredTrigger ?? (!observation.blocked_reason ? observation.trigger_reason : undefined);
+    }
     await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
     return;
   }
@@ -93,7 +101,9 @@ export async function observeCompleted(service:RotationService,generationId:stri
     if(deferredCall.deferred_epoch_key&&deferredCall.deferred_epoch_key!==observation.epoch_key){
       await db.execute(sql`UPDATE call_session_v1 SET rotation_deferred=false,updated_at=now() WHERE id=${deferredCall.id}`);
     }else{
-      const isNormalTextRound=!wake&&!reading&&!snap.call;
+      const isVoice = snap.runtime_type === 'kiro-cli' && snap.context_messages?.some(message =>
+        message.isTrigger && message.parts?.some(part => part.type === 'derived_text' && part.source === 'audio' && part.metadata?.voice_input_v1 === true));
+      const isNormalTextRound=!wake&&!reading&&!snap.call&&!isVoice&&!(snap.runtime_type==='kiro-cli'&&g.parentGenerationId);
       const seenGens=Array.isArray(deferredCall.post_call_generation_ids)?[...deferredCall.post_call_generation_ids]:[];
       let completedRounds=Number(deferredCall.post_call_text_rounds_completed??0);
       const requiredRounds=Math.max(2,Number(deferredCall.post_call_text_rounds_required||2));
@@ -104,12 +114,14 @@ export async function observeCompleted(service:RotationService,generationId:stri
       }
       if(completedRounds<requiredRounds){
         observation.rotation_deferred=true;
+        observation.deferred_trigger_reason = deferredTrigger;
         observation.post_call_text_rounds_required=requiredRounds;
         observation.post_call_text_rounds_completed=completedRounds;
         await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);
         return;
       }
       await db.execute(sql`UPDATE call_session_v1 SET rotation_deferred=false,updated_at=now() WHERE id=${deferredCall.id}`);
+      if (!observation.trigger_reason && deferredTrigger) observation.trigger_reason = deferredTrigger;
     }
   }
   await db.execute(sql`UPDATE rotation_config_v1 SET auto_observation=${JSON.stringify(observation)}::jsonb WHERE agent_id=${g.agentId}`);

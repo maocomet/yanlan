@@ -3,6 +3,7 @@ import {CALL_STARTED_INSTRUCTION,CALL_ENDED_INSTRUCTION,buildCallInterruptedInst
 import {VOICE_PROMPT} from '../tts/service.js';
 import {STICKER_PROMPT} from '../stickers/parser.js';
 import {hasPendingUserSend} from './pending-send.js';
+import {runtimeIdentity} from '../rotation/service.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
@@ -123,6 +124,7 @@ export interface GenerationCreateDeps {
   ccGenerationRunRepoFactory?: (client: DbClient) => Pick<CcGenerationRunRepository, 'create'>;
   ccSessionBindingRepoFactory?: (client: DbClient) => Pick<CcSessionBindingRepository, 'upsert'>;
   kiroCliEnabled?: boolean;
+  kiroCompanionEnabled?: boolean;
   kiroToolsEnabled?: boolean;
   kiroMemoryEnabled?: boolean;
   kiroWorkspaceRoot?: string;
@@ -423,23 +425,23 @@ export class GenerationCreateService {
     const isKiroRuntime = backend.kind === 'kiro-cli';
 
     if (isKiroRuntime) {
-      if (input.wakeup) {
-        throw new AppError('validation_error', {
-          message: 'kiro-cli P1 does not support background wakeup',
-          userMessage: 'Kiro CLI 当前版本暂不支持后台主动唤醒',
-        });
+      if (!this.deps.kiroCompanionEnabled && (input.call || input.reading || input.wakeup)) {
+        throw new AppError('validation_error', { message: 'Kiro CLI companion functions are disabled', userMessage: 'Kiro CLI 的陪伴功能尚未启用' });
       }
-      if (input.reading) {
-        throw new AppError('validation_error', {
-          message: 'kiro-cli P1 does not support background reading',
-          userMessage: 'Kiro CLI 当前版本暂不支持后台共读',
-        });
-      }
-      if (input.call) {
-        throw new AppError('validation_error', {
-          message: 'kiro-cli P1 does not support voice call',
-          userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
-        });
+      if (input.call && this.deps.contextClient) {
+        const call = input.call;
+        const turn = (await this.deps.contextClient.execute(sql`
+          SELECT t.id FROM call_session_v1 c JOIN call_turn_v1 t ON t.id=c.active_turn_id AND t.call_id=c.id
+          WHERE c.id=${call.callId} AND c.conversation_id=${conv.id} AND c.agent_id=${conv.agentId} AND c.status='active'
+            AND t.id=${call.turnId} AND t.conversation_id=${conv.id} AND t.status='generating'
+            AND t.user_message_id=${input.triggerMessageIds?.[0] ?? ''} AND t.generation_id IS NULL
+          FOR UPDATE OF c,t
+        `)).rows[0];
+        if (!turn) throw new AppError('invalid_state', { message: 'Call turn no longer active' });
+      } else if (this.deps.kiroCompanionEnabled && this.deps.contextClient &&
+        (await this.deps.contextClient.execute(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${conv.id} AND status='active'`)).rows.length
+      ) {
+        throw new AppError('generation_in_progress', { message: 'Conversation is in a call', userMessage: '当前聊天正在通话，请挂断后继续发送。' });
       }
       if ((runtimeConfig.capabilities as Record<string, unknown> | null)?.tools === true && !this.deps.kiroToolsEnabled) {
         throw new AppError('validation_error', {
@@ -466,15 +468,17 @@ export class GenerationCreateService {
           : isKiroRuntime
             ? filterKiroTools(await this.deps.toolSetResolver(conv.agentId), {
                 memoryEnabled: Boolean(this.deps.kiroMemoryEnabled),
+                companion: this.deps.kiroCompanionEnabled ? (input.wakeup ? 'wakeup' : 'main') : undefined,
               })
             : await this.deps.toolSetResolver(conv.agentId);
     const toolDeclarations=(input.reading?.tools??resolvedTools).filter(t=>!(input.wakeup||input.reading)||!t.name.startsWith('artifact_')).map(t=>input.wakeup||input.reading?{...t,...(t.toolbox_catalog?{toolbox_catalog:t.toolbox_catalog.filter(d=>!d.name.startsWith('artifact_'))}:{})}:t);
     const modelMetadata=backend.kind==='provider'?await this.deps.providerModelRepo?.findByConnectionAndModel(backend.connection.id,runtimeConfig.model):undefined;
     const contextBudget=resolveContextBudget({runtimeType:runtimeConfig.runtimeType,model:runtimeConfig.model,baseUrl:backend.kind==='provider'?backend.connection.baseUrl:undefined,contextLength:modelMetadata?.contextLength,params:runtimeConfig.params as Record<string,unknown>??{},capabilities:runtimeConfig.capabilities as Record<string,unknown>??{},tools:toolDeclarations});
     const attachmentCapabilities = await this.resolveAttachmentCapabilities(runtimeConfig, backend, modelMetadata);
-    const voice=isKiroRuntime?undefined:await this.deps.voice?.freeze(conv.agentId);
+    const companionEnabled = !isKiroRuntime || this.deps.kiroCompanionEnabled === true;
+    const voice = companionEnabled ? await this.deps.voice?.freeze(conv.agentId) : undefined;
     const useStickers =
-      !isKiroRuntime &&
+      companionEnabled &&
       !input.call &&
       !input.wakeup &&
       !input.reading &&
@@ -490,6 +494,7 @@ export class GenerationCreateService {
                     input.conversationId,
                     input.wakeup.runId,
                     input.wakeup.actualAt,
+                    isKiroRuntime ? input.wakeup.timezone : undefined,
                   ),
                 }
               : {}),
@@ -500,7 +505,7 @@ export class GenerationCreateService {
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
-      ...(wakeupTrigger?{internalTrigger:wakeupMessage(wakeupTrigger)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
+      ...(wakeupTrigger?{internalTrigger:wakeupMessage(wakeupTrigger,isKiroRuntime)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
@@ -600,9 +605,13 @@ export class GenerationCreateService {
         try {
           if (assembled.triggerMessageIds.length > 0) {
             const triggerList = sql.join(assembled.triggerMessageIds.map((id) => sql`${id}`), sql`,`);
+            const retained = this.deps.kiroCompanionEnabled ? nonTriggerMessages.filter(m => m.role === 'assistant').map(m => m.messageId) : [];
+            const interveningSummary = retained.length ? sql`AND NOT (
+              coalesce(source_event->>'kind','')='reading_summary' AND id IN (${sql.join(retained.map(id=>sql`${id}`),sql`,`)})
+            )` : sql``;
             const prevRow = (
               await client.execute<{ id: string }>(
-                sql`SELECT id FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND hidden = false AND id NOT IN (${triggerList}) AND conversation_seq < (SELECT min(conversation_seq) FROM message WHERE conversation_id = ${input.conversationId} AND id IN (${triggerList})) ORDER BY conversation_seq DESC LIMIT 1`,
+                sql`SELECT id FROM message WHERE conversation_id = ${input.conversationId} AND deleted_at IS NULL AND hidden = false AND id NOT IN (${triggerList}) AND conversation_seq < (SELECT min(conversation_seq) FROM message WHERE conversation_id = ${input.conversationId} AND id IN (${triggerList})) ${interveningSummary} ORDER BY conversation_seq DESC LIMIT 1`,
               )
             ).rows[0];
             expectedPreviousMessageId = prevRow?.id ?? null;
@@ -705,22 +714,22 @@ export class GenerationCreateService {
       try{
         if(input.call){
           const cRow=(await client.execute<{id:string;started_event_injected_generation_id:string|null}>(sql`SELECT id,started_event_injected_generation_id FROM call_session_v1 WHERE id=${input.call.callId} AND conversation_id=${input.conversationId} FOR UPDATE`)).rows[0];
-          if(cRow&&!cRow.started_event_injected_generation_id){
+          if(cRow&&(!cRow.started_event_injected_generation_id || (isKiroRuntime && (await new GenerationRepository(client).findById(cRow.started_event_injected_generation_id))?.status !== 'completed'))){
             callEvents.push({id:`call-started:${cRow.id}`,kind:'call_started',callId:cRow.id,turnId:input.call.turnId,content:CALL_STARTED_INSTRUCTION});
             await client.execute(sql`UPDATE call_session_v1 SET started_event_injected_generation_id=${generationId},updated_at=now() WHERE id=${cRow.id}`);
           }
         }
-        const interruptedTurns=(await client.execute<{id:string;call_id:string;heard_text:string;unheard_text:string}>(sql`SELECT id,call_id,heard_text,unheard_text FROM call_turn_v1 WHERE conversation_id=${input.conversationId} AND interrupted=true AND interrupt_reminded_generation_id IS NULL ORDER BY turn_seq ASC,created_at ASC FOR UPDATE`)).rows;
+        const interruptedTurns=(await client.execute<{id:string;call_id:string;heard_text:string;unheard_text:string}>(sql`SELECT id,call_id,heard_text,unheard_text FROM call_turn_v1 WHERE conversation_id=${input.conversationId} AND interrupted=true AND (interrupt_reminded_generation_id IS NULL OR (${isKiroRuntime} AND NOT EXISTS(SELECT 1 FROM generation g WHERE g.id=interrupt_reminded_generation_id AND g.status='completed'))) ORDER BY turn_seq ASC,created_at ASC FOR UPDATE`)).rows;
         for(const t of interruptedTurns){
           callEvents.push({id:`call-interrupted:${t.id}`,kind:'call_interrupted',callId:t.call_id,turnId:t.id,content:buildCallInterruptedInstruction(String(t.heard_text??''),String(t.unheard_text??''))});
           await client.execute(sql`UPDATE call_turn_v1 SET interrupt_reminded_generation_id=${generationId},updated_at=now() WHERE id=${t.id}`);
         }
         if(!input.call){
-          const endedCalls=(await client.execute<{id:string}>(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${input.conversationId} AND status='ended' AND ended_event_pending=true AND ended_event_injected_generation_id IS NULL ORDER BY ended_at ASC,started_at ASC FOR UPDATE`)).rows;
+          const endedCalls=(await client.execute<{id:string}>(sql`SELECT id FROM call_session_v1 WHERE conversation_id=${input.conversationId} AND status='ended' AND (ended_event_pending=true AND ended_event_injected_generation_id IS NULL OR (${isKiroRuntime} AND EXISTS(SELECT 1 FROM generation g WHERE g.id=ended_event_injected_generation_id AND g.status IN ('aborted','failed')))) ORDER BY ended_at ASC,started_at ASC FOR UPDATE`)).rows;
           if(endedCalls.length>0){
             const latestEnded=endedCalls[endedCalls.length-1]!;
             callEvents.push({id:`call-ended:${latestEnded.id}`,kind:'call_ended',callId:latestEnded.id,content:CALL_ENDED_INSTRUCTION});
-            await client.execute(sql`UPDATE call_session_v1 SET ended_event_pending=false,ended_event_injected_generation_id=${generationId},updated_at=now() WHERE conversation_id=${input.conversationId} AND status='ended' AND ended_event_pending=true AND ended_event_injected_generation_id IS NULL`);
+            await client.execute(sql`UPDATE call_session_v1 SET ended_event_pending=false,ended_event_injected_generation_id=${generationId},updated_at=now() WHERE conversation_id=${input.conversationId} AND status='ended' AND id IN (${sql.join(endedCalls.map(call=>sql`${call.id}`),sql`,`)})`);
           }
         }
       }catch{/* table may not exist in minimal unit mocks */}
@@ -729,7 +738,7 @@ export class GenerationCreateService {
         runtimeSnapshot.call_event_prefix=callEvents.map(e=>e.content).join('\n');
       }
     }
-    if(wakeupTrigger){runtimeSnapshot.wakeup={...wakeupTrigger,epochId:epoch?.id};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${wakeupTrigger.runId}`);}
+    if(wakeupTrigger){runtimeSnapshot.wakeup={...wakeupTrigger,epochId:epoch?.id,...(isKiroRuntime?{runtimeIdentity:runtimeIdentity(runtimeConfig)}:{})};await client.execute(sql`UPDATE wakeup_run_v1 SET epoch_id=${epoch?.id??null} WHERE id=${wakeupTrigger.runId}`);}
     if(input.reading){const r=input.reading;runtimeSnapshot.reading={taskId:r.taskId,workId:r.workId,kind:r.kind,eventSeq:r.eventSeq,sharedConversation:true};runtimeSnapshot.params={...runtimeSnapshot.params,generation_timeout_ms:300000};}
     if(epoch)runtimeSnapshot.context_epoch_id=epoch.id;
     if(modelMetadata?.supportsStreaming===0)runtimeSnapshot.params={...runtimeSnapshot.params,stream:false};
@@ -757,7 +766,10 @@ export class GenerationCreateService {
       runtimeSnapshot.context_budget_notice=note;
       runtimeSnapshot.context_messages=runtimeSnapshot.context_messages.map(m=>m.messageId===lastTrigger?withMemoryReference(m,note):m);
     }
-    if(ccPlan?.requestedSessionId)runtimeSnapshot.readingSummaryIds=await this.deps.tx.tx(client=>pendingReadingSummaries(client,input.conversationId,runtimeSnapshot.context_messages!,ccPlan.requestedSessionId));
+    if(ccPlan?.requestedSessionId)runtimeSnapshot.readingSummaryIds=await pendingReadingSummaries(client,input.conversationId,runtimeSnapshot.context_messages!,ccPlan.requestedSessionId);
+    if(kiroPlan && this.deps.kiroCompanionEnabled) {
+      runtimeSnapshot.readingSummaryIds = await pendingReadingSummaries(client, input.conversationId, runtimeSnapshot.context_messages!, kiroPlan.requestedSessionId ? `kiro:${kiroPlan.requestedSessionId}` : null);
+    }
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
@@ -855,6 +867,9 @@ export class GenerationCreateService {
           });
         }
 
+        if (isKiroRuntime && input.call) {
+          await client.execute(sql`UPDATE call_turn_v1 SET generation_id=${generationId},updated_at=now() WHERE id=${input.call.turnId}`);
+        }
         const linkRepo = linkRepoFactory(client);
         const messageLinks: GenerationMessageLinkNew[] = [];
         if(input.wakeup)await client.execute(sql`UPDATE wakeup_run_v1 SET generation_id=${generationId} WHERE id=${input.wakeup.runId} AND status='running'`);

@@ -801,7 +801,8 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     registerArtifactRoutes(app,artifacts);
     app.addHook('onReady',async()=>{if(!config.readOnlyMode)await artifacts.cleanup();});
     if(config.nodeEnv!=='test'&&!config.readOnlyMode){const cleanup=setInterval(()=>void artifacts.cleanup().catch(()=>app.log.warn('artifact cleanup unavailable')),60000);cleanup.unref();app.addHook('onClose',async()=>clearInterval(cleanup));}
-    const reading=new ReadingService(opts.db,config.readingEnabled===true&&!config.readOnlyMode);
+    const kiroCompanionEnabled = kiroProcessManager.isEnabled() && config.kiroCliCompanionEnabled === true;
+    const reading=new ReadingService(opts.db,config.readingEnabled===true&&!config.readOnlyMode,kiroCompanionEnabled && kiroProcessManager.isToolsEnabled());
     registerReadingRoutes(app,reading);
     let readingRunner:ReadingRunner|undefined;
     const readingTools=new ReadingTools(reading);
@@ -833,6 +834,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     const rotation=new RotationService(opts.db,skills,managedMemory);
     let rotationRunner:RotationRunner|undefined;
     const callService:CallService=new CallService({
+      kiroCompanionEnabled,
       db:opts.db,
       connections:providerConnectionService,
       voice,
@@ -855,7 +857,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       registerAndroidPushRoutes(app,push);const loop=new AndroidPushLoop(push);
       (app as unknown as Record<symbol,unknown>)[APP_ANDROID_PUSH]={service:push,loop};app.addHook('onClose',()=>loop.close());
     }
-    const wakeup=new WakeupService(opts.db);let wakeupRunner:WakeupRunner|undefined;
+    const wakeup=new WakeupService(opts.db,kiroCompanionEnabled);let wakeupRunner:WakeupRunner|undefined;
     registerWakeupRoutes(app,wakeup,()=>wakeupRunner,push?.enabled?(user,id)=>push!.statuses(user,id):undefined);
     registerRotationRoutes(app,rotation,()=>rotationRunner);
     registerMemorySnapshotRoute(app,{db:opts.db,service:managedMemory});
@@ -1029,13 +1031,15 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             const liveRuntime = await new RuntimeConfigRepository(opts.db!).findByAgent(agentId);
             if (!liveRuntime || liveRuntime.runtimeType !== 'kiro-cli') return false;
             if ((liveRuntime.capabilities as Record<string, unknown> | null)?.tools === false) return false;
+            let bound: RuntimeSnapshot | undefined;
             if (generationId) {
               const genRow = (
                 await opts.db!.execute<{ runtime_snapshot: RuntimeSnapshot }>(
-                  sql`SELECT runtime_snapshot FROM generation WHERE id = ${generationId} AND agent_id = ${agentId} LIMIT 1`,
+                  sql`SELECT runtime_snapshot FROM generation WHERE id = ${generationId} AND agent_id = ${agentId} AND status IN ('pending','running','streaming') LIMIT 1`,
                 )
               ).rows[0];
-              const bound = genRow?.runtime_snapshot;
+              bound = genRow?.runtime_snapshot;
+              if (!bound || bound.runtime_type !== 'kiro-cli') return false;
               if (bound?.maintenance_task_id) {
                 if (!kiroProcessManager.isRotationEnabled()) return false;
                 const taskActive = (
@@ -1056,14 +1060,27 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
               }
             }
             const memoryEnabled = kiroProcessManager.isMemoryEnabled();
-            const allowed = filterKiroTools(await resolveTools(agentId), { memoryEnabled });
+            const companion = kiroCompanionEnabled ? (bound?.reading ? 'reading' : bound?.wakeup ? 'wakeup' : 'main') : undefined;
+            const scope = { memoryEnabled, companion } as const;
+            const allowed = filterKiroTools(await resolveTools(agentId), scope);
+            if (bound?.reading) {
+              const frozen = bound.tools ?? [];
+              if (!frozen.some(tool => tool.name === toolName) || !isKiroAllowedToolName(toolName, scope)) return false;
+              const work = (await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN reading_task_v1 t ON t.id=w.task_id JOIN reading_room_v1 r ON r.id=t.room_id WHERE w.id=${bound.reading.workId} AND t.id=${bound.reading.taskId} AND t.agent_id=${agentId} AND w.generation_id=${generationId} AND w.status='running' AND w.lease_until>now() AND r.status='active'`)).rows.length;
+              if (!work) return false;
+              if (toolName === 'toolbox_search') return true;
+              const target = toolName === 'toolbox_tool' ? (args as { tool_id?: string } | null)?.tool_id : toolName;
+              if (!target || !isKiroAllowedToolName(target, scope)) return false;
+              if (toolName === 'toolbox_tool' && !frozenCatalog(frozen).some(tool => tool.name === target)) return false;
+              return (await resolveAllTools(agentId)).some(tool => tool.name === target);
+            }
             if (!allowed.some((t) => t.name === toolName)) return false;
             if (toolName === 'toolbox_tool') {
               if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
               const rec = args as Record<string, unknown>;
               if (rec.action !== 'describe' && rec.action !== 'execute') return false;
               if (typeof rec.tool_id !== 'string' || rec.tool_id === '') return false;
-              if (protectedTool(rec.tool_id) || !isKiroAllowedToolName(rec.tool_id, { memoryEnabled })) return false;
+              if (protectedTool(rec.tool_id) || !isKiroAllowedToolName(rec.tool_id, scope)) return false;
               const catalog = allowed.find((t) => t.name === 'toolbox_search')?.toolbox_catalog ?? [];
               if (!catalog.some((c) => c.name === rec.tool_id)) return false;
             }
@@ -1135,8 +1152,10 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           const memoryEnabled=kiroProcessManager.isMemoryEnabled();
           const maintenanceMode=bound.maintenance_task_id?(bound.params?.auto_rotation_v1===true?'auto_v1':'legacy'):undefined;
           if(maintenanceMode&&!kiroProcessManager.isRotationEnabled())return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前版本暂不支持后台记忆整理或自动轮换'}};
-          if(!isKiroAllowedToolName(call.toolName,{memoryEnabled,maintenanceMode}))return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前阶段未授权此工具'}};
-          const inFrozenTools=bound.tools?.some(t=>t.name===call.toolName)||(!maintenanceMode&&frozenCatalog(bound.tools).some(c=>c.name===call.toolName&&isKiroAllowedToolName(c.name,{memoryEnabled})));
+          const companion = kiroCompanionEnabled ? (bound.reading ? 'reading' : bound.wakeup ? 'wakeup' : 'main') : undefined;
+          const scope = { memoryEnabled, maintenanceMode, companion } as const;
+          if(!isKiroAllowedToolName(call.toolName,scope))return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 当前阶段未授权此工具'}};
+          const inFrozenTools=bound.tools?.some(t=>t.name===call.toolName)||(!maintenanceMode&&frozenCatalog(bound.tools).some(c=>c.name===call.toolName&&isKiroAllowedToolName(c.name,scope)));
           if(!inFrozenTools)return{status:'failed',error:{code:'tool_error',message:'Kiro CLI 未在当前生成快照中授权此工具'}};
         }
         if(bound?.reading){const active=(await opts.db!.execute(sql`SELECT w.id FROM reading_work_v1 w JOIN generation g ON g.id=w.generation_id WHERE w.id=${bound.reading.workId} AND w.task_id=${bound.reading.taskId} AND g.agent_id=${ctx?.agentId??''} AND w.status='running' AND w.lease_until>now()`)).rows.length;if(!active)return{status:'failed',error:{code:'tool_error',message:'共读租约或身份已失效'}};if((TOOLBOX_NAMES as readonly string[]).includes(call.toolName))return toolbox.execute(call,ctx,runtimeToolExecutor!);const frozen=bound.tools?.some(t=>t.name===call.toolName||t.toolbox_catalog?.some(d=>d.name===call.toolName&&(NATIVE_MEMORY_TOOLS.has(d.name)||d.name.startsWith('reading_'))));if(!frozen||!call.toolName.startsWith('reading_')&&!call.toolName.startsWith('skill_')&&!NATIVE_MEMORY_TOOLS.has(call.toolName))return{status:'failed',error:{code:'tool_error',message:'共读仅允许已冻结的阅读、Skill 及经工具盒子授权的记忆工具'}};return delegate.execute(call,ctx);}
@@ -1314,7 +1333,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
         runRegistry,
         onOrphanRecovered: async(generationId) => {
           const orphan=await generationRepo.findById(generationId);
-          if((orphan?.runtimeSnapshot as RuntimeSnapshot)?.wakeup){
+          if((orphan?.runtimeSnapshot as RuntimeSnapshot)?.wakeup && (orphan?.runtimeSnapshot as RuntimeSnapshot).runtime_type==='external'){
             try{await cancelWakeupNative(generationId);}catch{app.log.warn('wakeup native cancellation unconfirmed; binding retained');}
             return;
           }
@@ -1329,13 +1348,24 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
             }catch{app.log.warn('orphan Worker cancellation unavailable; bounded Worker deadline retained');}
           }
         },
-        onCompletedInTransaction:async(db,id)=>{await linkFinalArtifacts(db,id);await push?.enqueueGeneration(db,id);await recordReadingSummaryDelivery(db,id);await recordEpochRecallDeliveries(db,id);},
+        onCompletedInTransaction:async(db,id)=>{
+          const generation = await new GenerationRepository(db).findById(id);
+          const snapshot = generation?.runtimeSnapshot as RuntimeSnapshot | undefined;
+          if (snapshot?.runtime_type === 'kiro-cli') {
+            const outputs = await new GenerationMessageLinkRepository(db).listOutputsByGeneration(id);
+            await kiroSessionCoordinator.recordCompletion(db, id, outputs.at(-1)?.messageId ?? null, Boolean(snapshot.wakeup));
+          }
+          await linkFinalArtifacts(db,id);
+          await push?.enqueueGeneration(db,id);
+          await recordReadingSummaryDelivery(db,id);
+          if (!(snapshot?.runtime_type === 'kiro-cli' && snapshot.wakeup)) await recordEpochRecallDeliveries(db,id);
+        },
         beforePrepare:async(id)=>{await prepareActiveRecall(reviewerWorker,assembler,id);},
         beforeExecute:async(id)=>{await wakeupRunner?.beforeExecute(id);await readingRunner?.beforeExecute(id);},
         onRunTerminated:async(generationId,status,errorCode)=>{
           if(status==='completed'&&!config.readOnlyMode)try{await memoryRetrieval.enqueueShadow(generationId);}catch{app.log.warn('memory shadow enqueue unavailable; chat completion preserved');}
           const terminal=await generationRepo.findById(generationId);
-          if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&status!=='completed'){
+          if((terminal?.runtimeSnapshot as RuntimeSnapshot)?.wakeup&&(terminal?.runtimeSnapshot as RuntimeSnapshot).runtime_type==='external'&&status!=='completed'){
             try{await cancelWakeupNative(generationId);}catch{app.log.warn('wakeup native cancellation unconfirmed; binding retained');}
             return;
           }
@@ -1398,6 +1428,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       ccGenerationRunRepoFactory: (client) => new CcGenerationRunRepository(client),
       ccSessionBindingRepoFactory: (client) => new CcSessionBindingRepository(client),
       kiroCliEnabled: kiroProcessManager.isEnabled(),
+      kiroCompanionEnabled,
       kiroToolsEnabled: kiroProcessManager.isToolsEnabled(),
       kiroMemoryEnabled: kiroProcessManager.isMemoryEnabled(),
       kiroWorkspaceRoot: kiroProcessManager.getWorkspaceRoot(),
@@ -1438,7 +1469,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
           })
         : undefined;
     // 5.6 retry：复用原 Generation 快照创建子 Generation（executor 缺省同上，commit 后调度）。
-    if(lifecycle&&reading.enabled){readingRunner=new ReadingRunner(reading,{create:generationCreateService,lifecycle,assembler,memory:managedMemory,resolveTools,notify:()=>syncNotifier.bump(),onDelivered:async cid=>{const row=(await opts.db!.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${cid} AND status='completed' ORDER BY created_at DESC,id DESC LIMIT 1`)).rows[0];if(row)await observeCompleted(rotation,row.id);}});(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]=readingRunner;if(config.nodeEnv!=='test')readingRunner.start();app.addHook('onClose',()=>readingRunner!.close());}
+    if(lifecycle&&reading.enabled){readingRunner=new ReadingRunner(reading,{kiro:{toolsEnabled:kiroProcessManager.isToolsEnabled(),memoryEnabled:kiroProcessManager.isMemoryEnabled(),workspaceRoot:kiroProcessManager.getWorkspaceRoot()},create:generationCreateService,lifecycle,assembler,memory:managedMemory,resolveTools,notify:()=>syncNotifier.bump(),onDelivered:async cid=>{const row=(await opts.db!.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${cid} AND status='completed' ORDER BY created_at DESC,id DESC LIMIT 1`)).rows[0];if(row)await observeCompleted(rotation,row.id);}});(app as unknown as Record<symbol,unknown>)[APP_READING_RUNNER]=readingRunner;if(config.nodeEnv!=='test')readingRunner.start();app.addHook('onClose',()=>readingRunner!.close());}
     const retryService = new GenerationRetryService({
       validateSnapshot: (agentId,snapshot,client)=>skills.validateRetry(agentId,snapshot,client),
       tx,
@@ -1516,6 +1547,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
     });
     registerKiroCliRoutes(app, {
       processManager: kiroProcessManager,
+      companionEnabled: kiroCompanionEnabled,
       auditRepo,
     });
     if (providerConnectionService !== undefined) {

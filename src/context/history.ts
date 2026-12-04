@@ -73,8 +73,14 @@ export class HistoryBuilder {
       const partsByMessage = this.partsByMessage(g.id, attachments);
       const firstTrigger=links.find(l=>l.isTrigger)?.messageId;
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
-      const callPrefix=(g.runtimeSnapshot as RuntimeSnapshot).call_event_prefix;
-      const reading=(g.runtimeSnapshot as RuntimeSnapshot).reading;
+      const snapshot = g.runtimeSnapshot as RuntimeSnapshot;
+      const callPrefix = snapshot.runtime_type === 'kiro-cli' && g.status !== 'completed'
+        ? undefined
+        : snapshot.call_event_prefix;
+      const reading = snapshot.reading;
+      // A P3 child can be moved back to the queue before ACP dispatch.
+      // Only a successful turn or recorded tool outcome belongs in its replay history.
+      if (reading && snapshot.runtime_type === 'kiro-cli' && g.status !== 'completed' && !storedCalls?.length) continue;
       if(reading?.sharedConversation&&reading.kind==='finish')continue;
       const wake=(g.runtimeSnapshot as RuntimeSnapshot).wakeup;
       const hiddenWake=!!wake&&(g.status!=='completed'||links.filter(l=>l.direction==='output').every(l=>l.messageHidden===true));
@@ -114,7 +120,7 @@ export class HistoryBuilder {
           parseFrozenTimeContext(frozen.timeContext) ??
           parseFrozenTimeContext(wake.timeContext) ??
           (timeStore && wake.runId && wake.actualAt
-            ? await timeStore.resolveAndFreezeWakeup(conversationId, wake.runId, wake.actualAt)
+            ? await timeStore.resolveAndFreezeWakeup(conversationId, wake.runId, wake.actualAt, snapshot.runtime_type === 'kiro-cli' ? wake.timezone : undefined)
             : undefined);
         const content=frozen.content+(hiddenWake?'\n[Historical background execution '+g.status+'; no visible reply was delivered. Any following tool results are historical outcomes, not a new human request.]':'');
         messages.unshift({...structuredClone(frozen),...(wakeTimeContext?{timeContext:wakeTimeContext}:{}),content,role:'system',recallReferences,sourceContent:content,isTrigger:true,seqInGeneration:0});

@@ -120,6 +120,7 @@ export interface CallServiceDeps {
   createGeneration: () => GenerationCreateService | undefined;
   abortGeneration: () => GenerationAbortService | undefined;
   rotation: () => RotationService | undefined;
+  kiroCompanionEnabled?: boolean;
   beforeNormal?: (conversationId: string) => Promise<void | (() => void)>;
   directory: string;
   voiceInputTransport?: VoiceTransport;
@@ -641,15 +642,15 @@ export class CallService {
         )
       ).rows;
       for (const c of candidates) {
-        const didEnd = await this.db.transaction(async (tx) => {
+        const outcome = await this.db.transaction(async (tx) => {
           const locked = (
             await tx.execute<CallSessionRow>(
               sql`SELECT * FROM call_session_v1 WHERE id = ${c.id} FOR UPDATE`,
             )
           ).rows[0];
-          if (!locked || locked.status !== 'active') return false;
+          if (!locked || locked.status !== 'active') return;
           const lastSpeech = new Date(locked.last_user_speech_at);
-          if (lastSpeech.getTime() > now.getTime() - this.idleTimeoutMs) return false;
+          if (lastSpeech.getTime() > now.getTime() - this.idleTimeoutMs) return;
 
           // Check if there is a non-stale active turn still in-flight
           const activeTurn = (
@@ -666,18 +667,27 @@ export class CallService {
             if (activeTurn.generation_id) {
               const gen = await new GenerationRepository(tx).findById(activeTurn.generation_id);
               if (gen && ['pending', 'running', 'streaming'].includes(gen.status)) {
-                return false;
+                return;
               }
             } else if (activeTurn.status === 'transcribing') {
-              return false;
+              return;
             }
           }
 
+          const prior = locked.active_turn_id ? (await tx.execute<CallTurnRow>(
+            sql`SELECT * FROM call_turn_v1 WHERE id=${locked.active_turn_id} AND call_id=${locked.id}`,
+          )).rows[0] : undefined;
+          const generation = prior?.generation_id ? await new GenerationRepository(tx).findById(prior.generation_id) : undefined;
+          const interruption = (generation?.runtimeSnapshot as RuntimeSnapshot | undefined)?.runtime_type === 'kiro-cli' &&
+            prior && ['generating', 'speaking'].includes(prior.status)
+            ? await this.interruptLocked(tx, locked, { turn_id: prior.id }, false)
+            : undefined;
           await this.finalizeCallEndInTx(tx, locked, 'idle_timeout', now);
-          return true;
+          return { interruption };
         });
-        if (didEnd) {
+        if (outcome) {
           endedCount += 1;
+          if (outcome.interruption) await this.finishInterrupt(c.id, outcome.interruption);
           this.cancelCallTts(c.id);
           await this.cleanupCallTtsFiles(c.id);
           this.publishCallEvent(c.id, 'call.ended', { call_id: c.id, reason: 'idle_timeout' });
@@ -840,22 +850,24 @@ export class CallService {
     const release = await this.deps.beforeNormal?.(conversationId);
     try {
       const row = await this.db.transaction(async (tx) => {
-        const conv = await new ConversationRepository(tx).lockById(conversationId);
-        if (!conv || conv.deletedAt !== null || conv.internalTaskId !== null) {
+        const conversations = new ConversationRepository(tx);
+        const seed = await conversations.findById(conversationId);
+        if (seed) await tx.execute(sql`SELECT id FROM ai_actor WHERE id = ${seed.agentId} FOR UPDATE`);
+        const conv = seed && await conversations.lockById(conversationId);
+        if (!conv || conv.agentId !== seed?.agentId || conv.deletedAt !== null || conv.internalTaskId !== null) {
           throw new AppError('not_found', {
             message: 'conversation unavailable for voice call',
             userMessage: '当前聊天不可发起通话',
           });
         }
-        await tx.execute(sql`SELECT id FROM ai_actor WHERE id = ${conv.agentId} FOR UPDATE`);
         const kiroRuntime = (
           await tx.execute<{ runtime_type: string }>(
             sql`SELECT runtime_type FROM runtime_config WHERE agent_id = ${conv.agentId} LIMIT 1`,
           )
         ).rows[0];
-        if (kiroRuntime?.runtime_type === 'kiro-cli') {
+        if (kiroRuntime?.runtime_type === 'kiro-cli' && !this.deps.kiroCompanionEnabled) {
           throw new AppError('validation_error', {
-            message: 'kiro-cli P1 does not support voice call',
+            message: 'Kiro CLI companion functions are disabled',
             userMessage: 'Kiro CLI 当前版本暂不支持语音通话',
           });
         }
@@ -1079,7 +1091,7 @@ export class CallService {
     return this.finishInterrupt(callId,result);
   }
 
-  private async interruptLocked(tx:DbClient,call:CallSessionRow,input:{turn_id?:string;played_segment_index?:number;played_char_offset?:number;heard_text?:string}) {
+  private async interruptLocked(tx:DbClient,call:CallSessionRow,input:{turn_id?:string;played_segment_index?:number;played_char_offset?:number;heard_text?:string}, touchSpeech = true) {
       const callId=call.id;
       const targetTurnId = input.turn_id ?? call.active_turn_id;
       const turn = targetTurnId
@@ -1095,14 +1107,14 @@ export class CallService {
           ).rows[0];
 
       const now = new Date();
-      const updatedCall = (
+      const updatedCall = touchSpeech ? (
         await tx.execute<CallSessionRow>(
           sql`UPDATE call_session_v1
               SET last_user_speech_at = ${now}, updated_at = ${now}
               WHERE id = ${callId}
               RETURNING *`,
         )
-      ).rows[0]!;
+      ).rows[0]! : call;
 
       if (!turn) {
         return { call: updatedCall, turn: null, generationToSettle: null as string | null };
@@ -1204,6 +1216,10 @@ export class CallService {
     const gen = await new GenerationRepository(this.db).findById(generationId);
     if (!gen || !['pending', 'running', 'streaming'].includes(gen.status)) return;
     const snap = gen.runtimeSnapshot as RuntimeSnapshot;
+    if (snap.runtime_type === 'kiro-cli') {
+      await this.deps.abortGeneration()?.abort(generationId);
+      return;
+    }
     const isExternal = snap.runtime_type === 'external';
 
     // Wait briefly for in-flight stream to finish naturally (especially fast mocks or near-complete responses)
@@ -2508,8 +2524,12 @@ export class CallService {
           playedCharOffset: input.played_char_offset ?? activeTurn.played_char_offset,
           heardText: input.heard_text ?? (activeTurn.heard_text || undefined),
         });
+        const generation = this.deps.kiroCompanionEnabled && activeTurn.generation_id
+          ? await new GenerationRepository(tx).findById(activeTurn.generation_id)
+          : undefined;
+        const isKiro = (generation?.runtimeSnapshot as RuntimeSnapshot | undefined)?.runtime_type === 'kiro-cli';
         const wasInterrupted =
-          reason === 'user_hangup' &&
+          (reason === 'user_hangup' || (isKiro && reason !== 'assistant_hangup')) &&
           (progress.unheardText.length > 0 || activeTurn.status === 'generating');
         await tx.execute(
           sql`UPDATE call_turn_v1

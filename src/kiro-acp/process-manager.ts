@@ -74,6 +74,8 @@ export interface KiroTurnInput {
   signal?: AbortSignal;
   onSessionResolved?: (info: { sessionId: string; effectiveMode: 'new' | 'load' | 'reuse'; pid: number | null }) => void | Promise<void>;
   onPromptDispatched?: () => void;
+  beforePrompt?: () => Promise<void>;
+  background?: boolean;
   onTextDelta?: (text: string) => void | Promise<void>;
 }
 
@@ -152,6 +154,7 @@ interface ActiveTurnState {
   executionId: string | null;
   turnId: string | null;
   hasTurnCompletion: boolean;
+  cancel?: () => void;
   permissionDenials: number;
   permissionApprovals: number;
   cancelRequested: boolean;
@@ -259,7 +262,8 @@ export class KiroProcessManager {
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRpc>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private laneChain: Promise<void> = Promise.resolve();
+  private laneBusy = false;
+  private readonly laneQueue: { run: () => Promise<void>; background: boolean }[] = [];
   private activeSessionId: string | null = null;
   private activeTurn: ActiveTurnState | null = null;
   private readonly sessionHandles = new Map<
@@ -409,21 +413,43 @@ export class KiroProcessManager {
     this.idleTimer.unref();
   }
 
-  private runInLane<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) {
-      return Promise.reject(new KiroAcpError('aborted', 'generation aborted before entering Kiro lane', '生成已中止'));
-    }
-    const task = this.laneChain.then(async () => {
-      if (signal?.aborted) {
-        throw new KiroAcpError('aborted', 'generation aborted before execution', '生成已中止');
-      }
-      return fn();
+  private runInLane<T>(fn: () => Promise<T>, signal?: AbortSignal, background = false): Promise<T> {
+    const aborted = () => new KiroAcpError('aborted', 'generation aborted before entering Kiro lane', '生成已中止');
+    if (signal?.aborted) return Promise.reject(aborted());
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        const index = this.laneQueue.indexOf(entry);
+        if (index < 0) return;
+        this.laneQueue.splice(index, 1);
+        reject(aborted());
+      };
+      const entry = {
+        background,
+        run: async () => {
+          signal?.removeEventListener('abort', onAbort);
+          try {
+            if (signal?.aborted) throw aborted();
+            resolve(await fn());
+          } catch (error) {
+            reject(error);
+          }
+        },
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.laneQueue.push(entry);
+      this.drainLane();
     });
-    this.laneChain = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+  }
+
+  private drainLane(): void {
+    if (this.laneBusy || !this.laneQueue.length) return;
+    const foreground = this.laneQueue.findIndex(entry => !entry.background);
+    const [entry] = this.laneQueue.splice(Math.max(0, foreground), 1);
+    this.laneBusy = true;
+    void entry!.run().finally(() => {
+      this.laneBusy = false;
+      this.drainLane();
+    });
   }
 
   private async ensureStarted(): Promise<void> {
@@ -1013,13 +1039,23 @@ export class KiroProcessManager {
       };
       this.activeTurn = turn;
 
+      let cancellationTimer: ReturnType<typeof setTimeout> | undefined;
+      let recycle: Promise<void> | undefined;
       const onAbort = () => {
+        if (turn.cancelRequested) return;
         turn.cancelRequested = true;
         this.bridgeBroker?.abortActiveTurn(turn.generationId);
         if (turn.sessionId) {
           this.sendNotification('session/cancel', { sessionId: turn.sessionId });
         }
+        if (turn.promptDispatched && !cancellationTimer) {
+          cancellationTimer = setTimeout(() => {
+            if (this.activeTurn === turn) recycle = this.stopChild('cancellation_unconfirmed');
+          }, 1500);
+          cancellationTimer.unref();
+        }
       };
+      turn.cancel = onAbort;
       input.signal?.addEventListener('abort', onAbort, { once: true });
 
       let boundHandleId: string | null = null;
@@ -1220,9 +1256,10 @@ export class KiroProcessManager {
           15_000,
         );
 
+        await input.beforePrompt?.();
         await input.onSessionResolved?.({ sessionId, effectiveMode, pid: childPid });
 
-        if (input.signal?.aborted) {
+        if (input.signal?.aborted || turn.cancelRequested) {
           turn.cancelRequested = true;
           this.sendNotification('session/cancel', { sessionId });
           throw new KiroAcpError('aborted', 'generation aborted before prompt dispatch', '生成已取消');
@@ -1243,6 +1280,7 @@ export class KiroProcessManager {
           ? input.buildPromptText(effectiveMode)
           : input.promptText;
 
+        if (!resolvedPromptText.trim()) throw new KiroAcpError('provider_error', 'empty Kiro prompt', '没有可发送的文本');
         turn.promptDispatched = true;
         input.onPromptDispatched?.();
         const effectiveTurnTimeoutMs = input.turnTimeoutMs ?? (turnToolsEnabled ? Math.max(this.turnTimeoutMs, 600_000) : this.turnTimeoutMs);
@@ -1264,7 +1302,7 @@ export class KiroProcessManager {
         }
         await turn.chunkChain;
 
-        const stopReason = typeof promptRes.stopReason === 'string' ? promptRes.stopReason : 'end_turn';
+        const stopReason = typeof promptRes.stopReason === 'string' ? promptRes.stopReason : 'unknown';
         const mem = sampleProcessTreeMemoryMb(this.child?.pid);
         this.log.info(
           {
@@ -1318,7 +1356,12 @@ export class KiroProcessManager {
           memoryRssMb: mem.rssMb,
           memoryPssMb: mem.pssMb,
         };
+      } catch (error) {
+        if (turn.promptDispatched && !recycle) recycle = this.stopChild('prompt_failed');
+        throw error;
       } finally {
+        clearTimeout(cancellationTimer);
+        await recycle;
         input.signal?.removeEventListener('abort', onAbort);
         if (boundHandleId) {
           this.bridgeBroker?.unbindActiveTurn(boundHandleId, input.generationId);
@@ -1328,17 +1371,14 @@ export class KiroProcessManager {
         }
         this.scheduleIdleTimer();
       }
-    }, input.signal);
+    }, input.signal, input.background);
   }
 
   async cancelTurn(generationId: string): Promise<boolean> {
     const turn = this.activeTurn;
     if (!turn || turn.generationId !== generationId) return false;
-    turn.cancelRequested = true;
-    this.bridgeBroker?.abortActiveTurn(generationId);
-    if (turn.sessionId) {
-      this.sendNotification('session/cancel', { sessionId: turn.sessionId });
-    }
+    if (!turn.cancel) return false;
+    turn.cancel();
     return true;
   }
 

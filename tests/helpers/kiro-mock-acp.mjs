@@ -6,6 +6,8 @@ import { createInterface } from 'node:readline';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const sessions = new Map();
+const companionFixture = join(process.env.HOME ?? '', 'mock-companion.json');
+const captureCompanion = existsSync(companionFixture);
 let sessionSeq = 1;
 let pendingServerReqId = 9000;
 const serverPending = new Map();
@@ -247,7 +249,7 @@ rl.on('line', async (line) => {
   }
 
   if (method === 'session/new') {
-    const sessionId = `mock-sess-${sessionSeq++}`;
+    const sessionId = `mock-sess-${captureCompanion ? process.pid + '-' : ''}${sessionSeq++}`;
     const state = {
       sessionId,
       cwd: params.cwd ?? '',
@@ -442,6 +444,10 @@ rl.on('line', async (line) => {
         appendFileSync(join(process.env.HOME, 'mock-wire-prompts.jsonl'), JSON.stringify({ sessionId, cwd: state.cwd, turn: state.turns, text }) + '\n');
       } catch {}
     }
+    if (captureCompanion) appendFileSync(join(process.env.HOME, 'mock-companion-wire.ndjson'), JSON.stringify({ sessionId, model: state.model, text }) + '\n');
+    const companion = captureCompanion ? JSON.parse(readFileSync(companionFixture, 'utf8')) : {};
+    const readingStart = currentTurnText.includes('本次工作 message。') && currentTurnText.includes('开始共读');
+    const readingFinish = currentTurnText.includes('本次工作 finish。');
 
     if (currentTurnText.includes('[scenario:invalid_model_server]') || state.model === 'forced-invalid-server-model') {
       send({
@@ -472,7 +478,7 @@ rl.on('line', async (line) => {
       return;
     }
 
-    if (currentTurnText.includes('[scenario:cancel]')) {
+    if (currentTurnText.includes('[scenario:cancel]') || currentTurnText.includes('[p3-hold-call]')) {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -480,7 +486,7 @@ rl.on('line', async (line) => {
           sessionId,
           update: {
             sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'partial-before-cancel' },
+            content: { type: 'text', text: currentTurnText.includes('[p3-hold-call]') ? '已播放的句子。尚未播放的句子。' : 'partial-before-cancel' },
           },
         },
       });
@@ -489,6 +495,7 @@ rl.on('line', async (line) => {
         activeCancel = {
           sessionId,
           cancel: () => {
+            if (currentTurnText.includes('[p3-ignore-cancel]')) return;
             clearTimeout(timer);
             resolve();
           },
@@ -632,12 +639,14 @@ rl.on('line', async (line) => {
         : null;
     const isMaintenancePrompt = Boolean(maintenanceSpecs && maintenanceSpecs.length > 0);
 
-    if (currentTurnText.includes('[scenario:mcp_spec:') || isMaintenancePrompt) {
+    if (currentTurnText.includes('[scenario:mcp_spec:') || isMaintenancePrompt || (readingStart && companion.readingTools)) {
       let specs = [];
       if (currentTurnText.includes('[scenario:mcp_spec:')) {
         const matches = [...currentTurnText.matchAll(/\[scenario:mcp_spec:([^\]]+)\]/g)];
         const m = matches[matches.length - 1];
         specs = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : [];
+      } else if (readingStart && companion.readingTools) {
+        specs = companion.readingTools;
       } else if (maintenanceSpecs) {
         specs = maintenanceSpecs;
       }
@@ -948,20 +957,19 @@ rl.on('line', async (line) => {
 
     const reply = `[session:${sessionId};turn:${state.turns};model:${state.model};prompt:${JSON.stringify(text)}]`;
     const half = Math.ceil(reply.length / 2);
-    send({
+    const wake = currentTurnText.includes('YANLAN_WAKEUP_TRIGGER_V1');
+    const chunks = captureCompanion && wake
+      ? currentTurnText.includes('p3-silent') ? ['YANLAN_WAKE', 'UP_SILENT'] : ['虚构唤醒回复-P3']
+      : captureCompanion && readingFinish ? ['虚构共读摘要-P3，读过第一段。']
+      : captureCompanion && companion.callReply && currentTurnText.includes('轻声问候测试') ? [companion.callReply]
+      : currentTurnText.includes('[p3-mixed-output]') ? ['前[voi', 'ce]语音文字[/voi', 'ce]中<表', '情：开心>后']
+      : [reply.slice(0, half), reply.slice(half)];
+    for (const chunk of chunks) send({
       jsonrpc: '2.0',
       method: 'session/update',
       params: {
         sessionId,
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, half) } },
-      },
-    });
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId,
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(half) } },
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } },
       },
     });
     const usageMatch = currentTurnText.match(/\[scenario:usage:(\d+(?:\.\d+)?)\]/);
@@ -1140,7 +1148,9 @@ rl.on('line', async (line) => {
         },
       });
     }
-    send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+    const result = currentTurnText.includes('[scenario:no-terminal-reason]') ? {}
+      : { stopReason: currentTurnText.includes('[scenario:truncated-reply]') ? 'max_tokens' : 'end_turn' };
+    send({ jsonrpc: '2.0', id, result });
     return;
   }
 

@@ -166,6 +166,20 @@ describe('Kiro ACP V3 protocol, security & runtime unit suite', () => {
     expect(steering).toContain('你是檐岚，严格保持人设。');
   });
 
+  it.each(['[scenario:no-terminal-reason]', '[scenario:truncated-reply]'])('does not complete an uncertain call %s', async (prompt) => {
+    const { mgr } = makeManager();
+    const runtime = new KiroAcpRuntime({ processManager: mgr });
+    const req = makeReq();
+    req.realtimeCall = true;
+    req.messages[0]!.content = prompt;
+    const events: ChatEventType[] = [];
+    const result = await runtime.stream(req, { sink: (type) => { events.push(type); } });
+    expect(result).toMatchObject({ status: 'error', usage: { credits: '0.04' } });
+    expect(events).toContain('text.delta');
+    expect(events).toContain('generation.error');
+    expect(events).not.toContain('message.completed');
+  });
+
   it('2 & 7) reuses live session with delta prompt and ignores replay frames after session/load reload', async () => {
     const { mgr } = makeManager();
     const runtime = new KiroAcpRuntime({ processManager: mgr });

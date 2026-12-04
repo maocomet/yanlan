@@ -208,6 +208,7 @@ export class MessageTimeStore {
     conversationId: string,
     runId: string,
     actualAtIso: string,
+    timezone?: string,
   ): Promise<FrozenTimeContextV1 | undefined> {
     let existingRow: { time_context_v1: unknown } | undefined;
     try {
@@ -252,6 +253,7 @@ export class MessageTimeStore {
     const computed = buildWakeupTimeContext({
       runId,
       actualAt: actualAtIso,
+      timezone,
       lastUserMessage: lastUser ? { id: lastUser.id, at: lastUser.created_at } : null,
     });
     if (!computed) return undefined;

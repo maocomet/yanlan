@@ -1,3 +1,6 @@
+import { recordEpochRecallDeliveries } from '../context/recall-epoch-ledger.js';
+import { runtimeIdentity } from '../rotation/service.js';
+import { RuntimeConfigRepository } from '../repository/index.js';
 import { sql } from "drizzle-orm";
 import { ulid } from "../types/ulid.js";
 import { AppError } from "../errors/AppError.js";
@@ -111,7 +114,9 @@ export class WakeupRunner {
       const r = await this.service.run(gen!.agentId!, w.runId, tx);
       const reason =
         (await this.service.eligibility(r, tx)) ??
-        (r.deadline < new Date() ? "max_delay_exceeded" : null);
+        (r.deadline < new Date() ? "max_delay_exceeded" : null) ??
+        (w.runtimeIdentity && w.runtimeIdentity !== runtimeIdentity(await new RuntimeConfigRepository(tx).findByAgent(r.agent_id))
+          ? "runtime_changed" : null);
       const epoch =
         (
           await tx.execute(
@@ -123,7 +128,7 @@ export class WakeupRunner {
         reason ||
         epoch !== r.epoch_id ||
         a.seq !== r.anchor_user_seq ||
-        r.status !== "running" ||
+        r.status !== "running" || r.generation_id !== gid ||
         r.outbound_started_at ||
         !r.lease_until ||
         new Date(r.lease_until as string | Date) <= new Date()
@@ -293,6 +298,7 @@ export class WakeupRunner {
         source: r.source,
         scheduledAt: r.scheduled_at.toISOString(),
         actualAt: now.toISOString(),
+        timezone: r.config.timezone,
       });
       this.active = result.generationId;
       heartbeat = setInterval(() => {
@@ -372,7 +378,14 @@ export class WakeupRunner {
         : null;
       const cancelled = r.cancel_requested || g?.status === "aborted";
       const available = conversation !== undefined && conversation.deletedAt === null;
-      const completed = available && !cancelled && g?.status === "completed";
+      const snapshot = g?.runtimeSnapshot as RuntimeSnapshot | undefined;
+      const livePlan = snapshot?.wakeup?.runtimeIdentity ? await this.service.plan(r.agent_id, r.plan_id, db) : undefined;
+      const staleKiro = livePlan && (
+        livePlan.version !== r.plan_version || livePlan.deleted_at || livePlan.conversation_id !== r.conversation_id ||
+        (conversation?.currentEpochId ?? null) !== r.epoch_id ||
+        snapshot?.wakeup?.runtimeIdentity !== runtimeIdentity(await new RuntimeConfigRepository(db).findByAgent(r.agent_id))
+      );
+      const completed = available && !cancelled && !staleKiro && g?.status === "completed";
       const sent = completed && (await db.execute(sql`
         UPDATE message m SET hidden=false
         FROM generation_message_link l
@@ -390,13 +403,14 @@ export class WakeupRunner {
         ? null
         : cancelled
           ? (r.reason ?? "cancel_requested")
-          : available ? (g?.errorCode ?? r.reason ?? "generation_not_completed") : "target_unavailable";
+          : staleKiro ? "preflight_changed" : available ? (g?.errorCode ?? r.reason ?? "generation_not_completed") : "target_unavailable";
       const finishedAt = new Date();
       await db.execute(
         sql`UPDATE wakeup_run_v1 SET status=${status},decision=${decision},reason=${reason},finished_at=${finishedAt},lease_until=NULL WHERE id=${id}`,
       );
       if (sent) {
         await conversationRepo.touch(r.conversation_id, finishedAt);
+        if (snapshot?.runtime_type === 'kiro-cli' && r.generation_id) await recordEpochRecallDeliveries(db, r.generation_id);
         await this.deps.onSent?.(db, id);
       } else
         await db.execute(

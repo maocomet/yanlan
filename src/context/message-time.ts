@@ -8,7 +8,7 @@
 export interface FrozenTimeContextV1 {
   version: 1;
   kind: 'user' | 'wakeup';
-  timezone: 'Asia/Shanghai';
+  timezone: string;
   /** Full UTC ISO-8601 instant of the event (message.created_at or wakeup actual_at). */
   at: string;
   mode: 'first' | 'gap' | 'after_wakeup' | 'wakeup';
@@ -25,15 +25,15 @@ export interface FrozenTimeContextV1 {
   rendered_prefix: string;
 }
 
-const SHANGHAI_FORMATTER = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Shanghai',
+const MINUTE_FORMAT = {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
-});
+} as const;
+const SHANGHAI_FORMATTER = new Intl.DateTimeFormat('en-CA', { ...MINUTE_FORMAT, timeZone: 'Asia/Shanghai' });
 
 export function toValidDate(value: Date | string | null | undefined): Date | null {
   if (value === null || value === undefined) return null;
@@ -43,9 +43,13 @@ export function toValidDate(value: Date | string | null | undefined): Date | nul
 
 /** Formats an instant into `YYYY-MM-DD HH:mm` in Asia/Shanghai regardless of host timezone. */
 export function formatShanghaiMinute(value: Date | string): string | null {
+  return formatMinute(value, SHANGHAI_FORMATTER);
+}
+
+function formatMinute(value: Date | string, formatter: Intl.DateTimeFormat): string | null {
   const date = toValidDate(value);
   if (!date) return null;
-  const parts = SHANGHAI_FORMATTER.formatToParts(date);
+  const parts = formatter.formatToParts(date);
   const map: Record<string, string> = {};
   for (const p of parts) {
     if (p.type !== 'literal') map[p.type] = p.value;
@@ -149,11 +153,14 @@ export function buildUserTimeContext(input: {
 export function buildWakeupTimeContext(input: {
   runId: string;
   actualAt: Date | string;
+  timezone?: string;
   lastUserMessage?: { id: string; at: Date | string } | null;
 }): FrozenTimeContextV1 | undefined {
   const actualDate = toValidDate(input.actualAt);
   if (!actualDate) return undefined;
-  const formattedAt = formatShanghaiMinute(actualDate);
+  const timezone = input.timezone ?? 'Asia/Shanghai';
+  const formattedAt = timezone === 'Asia/Shanghai' ? formatShanghaiMinute(actualDate)
+    : formatMinute(actualDate, new Intl.DateTimeFormat('en-CA', { ...MINUTE_FORMAT, timeZone: timezone }));
   if (!formattedAt) return undefined;
 
   const lastUserDate = toValidDate(input.lastUserMessage?.at);
@@ -169,7 +176,7 @@ export function buildWakeupTimeContext(input: {
   return {
     version: 1,
     kind: 'wakeup',
-    timezone: 'Asia/Shanghai',
+    timezone,
     at: actualDate.toISOString(),
     mode: 'wakeup',
     wakeup_run_id: input.runId,
@@ -186,7 +193,7 @@ export function parseFrozenTimeContext(raw: unknown): FrozenTimeContextV1 | unde
   if (
     obj.version !== 1 ||
     (obj.kind !== 'user' && obj.kind !== 'wakeup') ||
-    obj.timezone !== 'Asia/Shanghai' ||
+    (obj.kind === 'user' ? obj.timezone !== 'Asia/Shanghai' : typeof obj.timezone !== 'string' || !obj.timezone) ||
     typeof obj.at !== 'string' ||
     typeof obj.rendered_prefix !== 'string' ||
     obj.rendered_prefix.length === 0

@@ -113,6 +113,7 @@ export interface AppConfig {
   kiroCliMemoryEnabled?: boolean;
   /** Kiro CLI ACP V3 P2C 上下文轮换与后台整理开关（默认关闭，保护 P1/P2A/P2B 默认关闭态行为）。 */
   kiroCliRotationEnabled?: boolean;
+  kiroCliCompanionEnabled?: boolean;
   kiroCliBinaryPath?: string;
   kiroCliHomeDir?: string;
   kiroCliDataDir?: string;
