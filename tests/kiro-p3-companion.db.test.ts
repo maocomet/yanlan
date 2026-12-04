@@ -250,7 +250,13 @@ it('runs the fixed scheduler and silent test with isolated bindings and honest n
   await runner.tick(testTime);
   const settled = await service.run(agent, test.id);
   expect(settled.status, String(settled.reason)).toBe('silent');
+  expect((await wires()).at(-1)?.text).toContain('reply with exactly YANLAN_WAKEUP_SILENT');
   expect((await t.pool.query('SELECT id FROM message WHERE conversation_id=$1', [main])).rows).toHaveLength(0);
+  const silentOutput = await t.pool.query(
+    `SELECT event_type FROM generation_event WHERE generation_id=$1 AND event_type IN ('message.started','text.delta','message.completed')`,
+    [settled.generation_id],
+  );
+  expect(silentOutput.rows).toHaveLength(0);
   const usage = await t.pool.query('SELECT provider,credits FROM generation_usage WHERE generation_id=$1', [settled.generation_id]);
   expect(usage.rows).toMatchObject([{ provider: 'kiro-cli', credits: '0.04' }]);
   await send(main, '甲框的新文字');

@@ -11,6 +11,7 @@ import type {
   StreamResult,
 } from '../runtime/types.js';
 import { ulid } from '../types/ulid.js';
+import { KIRO_WAKEUP_SILENT } from '../wakeup/trigger.js';
 import type { KiroProcessManager } from './process-manager.js';
 import { KiroAcpError } from './protocol.js';
 import {
@@ -164,6 +165,15 @@ export class KiroAcpRuntime implements ChatRuntime {
       });
     };
 
+    const emitText = async (delta: string) => {
+      await ensureMessageStarted();
+      await deps.sink('text.delta', {
+        generation_id: req.generationId,
+        message_id: messageId,
+        delta,
+      });
+    };
+
     try {
       await deps.sink('generation.started', {
         generation_id: req.generationId,
@@ -205,13 +215,10 @@ export class KiroAcpRuntime implements ChatRuntime {
           promptDispatched = true;
         },
         onTextDelta: async (text) => {
-          await ensureMessageStarted();
           accumulated += text;
-          await deps.sink('text.delta', {
-            generation_id: req.generationId,
-            message_id: messageId,
-            delta: text,
-          });
+          // Wakeup replies are published only after the runner accepts the terminal result.
+          // Withhold text here so a split control marker never enters the message stream.
+          if (!req.backgroundWakeup) await emitText(text);
         },
       });
 
@@ -254,11 +261,16 @@ export class KiroAcpRuntime implements ChatRuntime {
       });
 
       const finishReason = mapKiroStopReasonToFinishReason(turn.stopReason);
+      const isSilentWakeup = req.backgroundWakeup &&
+        (accumulated.trim() === '' || accumulated.trim() === KIRO_WAKEUP_SILENT);
+      const malformedWakeup = req.backgroundWakeup && !isSilentWakeup &&
+        accumulated.includes(KIRO_WAKEUP_SILENT);
+      if (isSilentWakeup) accumulated = '';
       const diagnostics = completionDiagnostics({}, req.outputTokenReserve, {
-        finishReason, content: accumulated,
+        finishReason, content: malformedWakeup ? '' : accumulated,
       }, 1, 0, 0, usage);
       const needsCompleteReply = req.realtimeCall || req.backgroundWakeup || req.backgroundReading;
-      if (turn.turnStatus === 'failed' || !finishReason || (needsCompleteReply && finishReason !== 'stop')) {
+      if (turn.turnStatus === 'failed' || !finishReason || malformedWakeup || (needsCompleteReply && finishReason !== 'stop')) {
         const error = { code: 'provider_error', message: 'Kiro CLI 未正常完成本轮生成' };
         await this.opts.coordinator?.finish(req.generationId, 'failed', {
           resolvedSessionId: turn.sessionId, errorCode: error.code, invalidateSession: true,
@@ -270,6 +282,7 @@ export class KiroAcpRuntime implements ChatRuntime {
         return { status: 'error', messageIds, usage, error };
       }
 
+      if (req.backgroundWakeup && accumulated) await emitText(accumulated);
       if (messageStarted || !req.backgroundWakeup) {
         await ensureMessageStarted();
         await deps.sink('message.completed', {

@@ -959,7 +959,7 @@ rl.on('line', async (line) => {
     const half = Math.ceil(reply.length / 2);
     const wake = currentTurnText.includes('YANLAN_WAKEUP_TRIGGER_V1');
     const chunks = captureCompanion && wake
-      ? currentTurnText.includes('p3-silent') ? [] : ['虚构唤醒回复-P3']
+      ? currentTurnText.includes('p3-silent') ? ['YANLAN_WAKE', 'UP_SILENT'] : ['虚构唤醒回复-P3']
       : captureCompanion && readingFinish ? ['虚构共读摘要-P3，读过第一段。']
       : captureCompanion && companion.callReply && currentTurnText.includes('轻声问候测试') ? [companion.callReply]
       : currentTurnText.includes('[p3-mixed-output]') ? ['前[voi', 'ce]语音文字[/voi', 'ce]中<表', '情：开心>后']

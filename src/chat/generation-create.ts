@@ -505,7 +505,7 @@ export class GenerationCreateService {
       agentId: conv.agentId,
       conversationId: input.conversationId,
       triggerMessageIds: input.triggerMessageIds,
-      ...(wakeupTrigger?{internalTrigger:wakeupMessage(wakeupTrigger)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
+      ...(wakeupTrigger?{internalTrigger:wakeupMessage(wakeupTrigger,isKiroRuntime)}:input.reading?{internalTrigger:input.reading.trigger}:{}),
       attachmentCapabilities,
       retainInterruptedTriggerHistory:input.parentGenerationId===undefined,
       ...(backend.kind === 'provider' ? {unsupportedAttachments:'placeholder' as const,excludeTriggerRounds:true} : {}),
