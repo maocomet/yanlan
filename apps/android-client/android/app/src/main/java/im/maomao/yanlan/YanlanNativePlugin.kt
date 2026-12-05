@@ -3,6 +3,8 @@ package im.maomao.yanlan
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Intent
+import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.sqlite.SQLiteFullException
 import android.provider.Settings
 import android.security.keystore.UserNotAuthenticatedException
 import androidx.activity.result.ActivityResult
@@ -159,7 +161,16 @@ class YanlanNativePlugin: Plugin() {
     @PluginMethod fun read(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("chat:[A-Za-z0-9_-]{1,100}").matches(k));call.resolve(JSObject().put("value",if(vault.get("auth.loggedout")=="true")null else if(k=="ui.snapshot")vault.snapshotWithDrafts() else vault.get(k)))}
     @PluginMethod fun write(call: PluginCall)=task(call){val k=call.getString("key")?:error("key");require(k in setOf("ui.snapshot","send.pending","sync.cursor","sync.latest","storage.policy","diagnostics.events") || Regex("draft:[A-Za-z0-9_-]{1,100}").matches(k));val value=call.getString("value")?:error("value");if(k=="ui.snapshot")vault.snapshot(value)else vault.put(k,value);call.resolve()}
     @PluginMethod fun commitSync(call: PluginCall)=task(call){
-        vault.commitSnapshot(call.getString("snapshot")?:error("snapshot"),call.getString("cursor")?.let{JSONObject.quote(it)}?:"null");call.resolve()
+        val snapshot = call.getString("snapshot") ?: error("snapshot")
+        val cursor = call.getString("cursor")?.let { JSONObject.quote(it) } ?: "null"
+        try {
+            vault.commitSnapshot(snapshot, cursor)
+            call.resolve()
+        } catch (_: SQLiteFullException) {
+            call.reject("手机存储空间不足，同步进度尚未保存。", "NATIVE_SYNC_STORAGE_FULL")
+        } catch (_: SQLiteBlobTooBigException) {
+            call.reject("手机无法读取一条较大的本机记录，同步进度尚未保存。", "NATIVE_SYNC_RECORD_TOO_LARGE")
+        }
     }
     @PluginMethod fun cached(call: PluginCall)=task(call){
         require(vault.get("auth.loggedout")!="true");val path=NetworkPolicy.path(call.getString("path")?:error("path"));require(NetworkPolicy.cacheable(path))

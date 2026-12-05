@@ -140,6 +140,29 @@ class VaultKeystoreLifecycleTest {
             assertEquals(1, vault.journal("operations").length())
             assertEquals(1, vault.journal("memory_versions").length())
 
+            // An inactive chat can exceed the SQLite CursorWindow even though
+            // its encrypted record is within the vault's write limit.
+            val inactiveChat = "chat:large-fixture"
+            vault.put(inactiveChat, JSONArray().put("x".repeat(12 * 1024 * 1024)).toString())
+            fun inactiveRecordFingerprint(): Pair<Int, String> = vault.readableDatabase.rawQuery(
+                "SELECT length(value), hex(substr(value, 1, 32)) FROM records WHERE id=?",
+                arrayOf(sha256Hex(inactiveChat)),
+            ).use {
+                assertTrue(it.moveToFirst())
+                it.getInt(0) to it.getString(1)
+            }
+            val originalInactiveRecord = inactiveRecordFingerprint()
+            val compactSnapshot = JSONObject(snapshotJson).put(
+                "conversations",
+                JSONArray().put(JSONObject().put("id", "c1").put("messages", JSONArray()))
+                    .put(JSONObject().put("id", "large-fixture").put("messages", JSONArray())),
+            )
+            vault.commitSnapshot(compactSnapshot.toString(), JSONObject.quote("fixture-cursor"))
+            assertEquals("\"fixture-cursor\"", vault.get("sync.cursor"))
+            assertEquals(originalInactiveRecord, inactiveRecordFingerprint())
+            assertEquals(chatJson, vault.get("chat:c1"))
+            assertEquals(draftText, vault.get("draft:c1"))
+
             // Verify foreground > 5 min on injected monotonic clock stays unlocked
             fakeElapsed += 600_000L
             assertTrue(vault.unlocked)

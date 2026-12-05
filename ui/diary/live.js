@@ -1139,6 +1139,7 @@
       }
       await loginScreen();
     }
+    let syncStep = "local";
     try {
       const local = await window.YanlanNative.afterLogin();
       if (local && !state.partners.length) Object.assign(state, local);
@@ -1146,6 +1147,7 @@
       authenticated = true;
       document.body.dataset.auth = "ready";
       window.YanlanNative.status(true);
+      syncStep = "cloud";
       const delta = await window.YanlanNative.sync();
       let chatChecked = false;
       if (!state.partners.length || delta.reset || !delta.next_since) {
@@ -1198,6 +1200,7 @@
         // A reply may have completed while the process was dead; no active flag remains.
         await loadChat(state.last);
       }
+      syncStep = "save";
       await window.YanlanNative.commitSync(state,delta);
       ui?.render();
       window.YanlanNative.persist(state);
@@ -1206,7 +1209,14 @@
       authenticated = false;
       if (window.YanlanNative.isReady()) {
         window.YanlanNative.status(false);
-        report(error);
+        window.YanlanStatus?.set("sync-error");
+        if (syncStep === "save") {
+          if (["NATIVE_SYNC_STORAGE_FULL", "NATIVE_SYNC_RECORD_TOO_LARGE"].includes(error.code)) report(error);
+          else report(new Error("云端资料已读到，但手机保存同步进度失败。"));
+        }
+        else if (syncStep === "local") report(new Error("云端会话已验证，但手机无法读取本机资料。"));
+        else if (error.code === "NATIVE_OPERATION_FAILED") report(new Error("云端会话已验证，但手机无法读取同步资料。"));
+        else report(error);
       }
     }
   }

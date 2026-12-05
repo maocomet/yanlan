@@ -3,11 +3,12 @@
  const drawings={connected:'M4 17h15c6 0 6-9 0-9-2-7-11-7-13-1-6-1-8 9-2 10m5-5 3 3 6-6',offline:'M4 17h15c6 0 6-9 0-9-2-7-11-7-13-1-6-1-8 9-2 10M4 3l20 21'};
  function paint(){
   const connected=connection==='connected';
-  const canReconnect=connection==='offline'&&window.YanlanNative?.isReady();
+  const syncError=connection==='sync-error';
+  const canReconnect=(connection==='offline'||syncError)&&window.YanlanNative?.isReady();
   for(const b of document.querySelectorAll('[data-cloud-status]')){
    b.dataset.state=connection;
    b.innerHTML=`<svg viewBox="0 0 28 28" aria-hidden="true"><path d="${connected?drawings.connected:drawings.offline}"/></svg>`;
-   const label=connected?'云端已连接':connection==='checking'?'正在核对云端连接':'离线或尚未连接';
+   const label=connected?'云端已连接':connection==='checking'?'正在核对云端连接':syncError?'云端会话已验证，同步未完成':'离线或尚未连接';
    b.setAttribute('aria-label',canReconnect?label+'，可重新连接':label);
    b.title=label+(stamp?' · 最近成功连接 '+new Date(stamp).toLocaleString():'');
    b.onclick=()=>notice(b.title,canReconnect?{label:'重新连接',run:()=>void window.YanlanDiaryLive?.nativeReconnect()}:null);

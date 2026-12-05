@@ -334,12 +334,11 @@ class LocalVault(
                 val c = conversations.getJSONObject(i)
                 val id = c.getString("id")
                 val messages = c.optJSONArray("messages")
-                if (messages != null) {
+                // Empty arrays in compact snapshots leave cached pages alone.
+                if (messages != null && messages.length() > 0) {
                     val existing = get("chat:$id")
-                    if (messages.length() > 0 || existing == null) {
-                        val content = messages.toString()
-                        if (existing != content) put("chat:$id", content)
-                    }
+                    val content = messages.toString()
+                    if (existing != content) put("chat:$id", content)
                 }
                 c.put("messages", org.json.JSONArray())
             }

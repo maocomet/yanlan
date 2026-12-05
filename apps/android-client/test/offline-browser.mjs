@@ -22,6 +22,11 @@ try{
    window.__uploadedFile=o;
    return {status:201,body:'{"duplicate":false}'};
   }
+  if(m==='commitSync'){
+   if(window.__failSyncSave)throw Object.assign(Error('synthetic commit failure'),{code:'NATIVE_OPERATION_FAILED'});
+   window.__syncCommit=o;
+   return {};
+  }
   if(m==='stream'){window.__streamId=o.id;if(window.__rejectStream)throw Object.assign(Error('expired'),{code:'HTTP_401'});return await new Promise(resolve=>{window.__acceptStream=resolve;});}
   if(m==='request'){
    window.__requests.push(o);
@@ -33,8 +38,17 @@ try{
     }
     else if(o.path==='/api/v1/auth/login'){window.__expiredSession=false;data={user:{id:'fiction-user'}};}
     else if(o.path==='/api/v1/reading/library')data={enabled:true,books:window.__uploadedFile?[{id:'fiction-book',title:'虚构书籍'}]:[]};
-    else if(o.path==='/api/v1/me/preferences')data={preferences:{version:1,data:{}}};
-    else if(o.path.includes('/sync/'))data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};
+    else if(o.path==='/api/v1/me/preferences')data={preferences:{version:1,data:{diary_v1:{last:'fiction-c'}}}};
+    else if(o.path.includes('/sync/')){
+     if(window.__failSyncRead)throw Object.assign(Error('synthetic response failure'),{code:'NATIVE_OPERATION_FAILED'});
+     data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};
+    }
+    else if(o.path.startsWith('/api/v1/agents?'))data={agents:[{id:'fiction-p',name:'虚构伙伴',status:'active'}]};
+    else if(o.path.startsWith('/api/v1/conversations?'))data={conversations:[{id:'fiction-c',agent_id:'fiction-p',title:'虚构会话'}]};
+    else if(o.path==='/api/v1/agents/fiction-p')data={agent:{name:'虚构伙伴'}};
+    else if(o.path==='/api/v1/agents/fiction-p/settings')data={settings:{}};
+    else if(o.path.startsWith('/api/v1/avatar-assets?'))data={avatar_assets:[]};
+    else if(['/api/v1/provider-connections','/api/v1/external-runtimes','/api/v1/mcp-servers','/api/v1/me/avatar','/api/v1/function-models','/api/v1/kiro-cli/status','/api/v1/agents/fiction-p/tool-catalog','/api/v1/agents/fiction-p/mcp-links','/api/v1/agents/fiction-p/avatar'].includes(o.path))data={};
     else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};
     else if(o.path.endsWith('/last-turn'))data={supported:false};
     else if(o.path.endsWith('/generation-state'))data={active_generation:null};
@@ -121,10 +135,27 @@ try{
  await page.getByLabel('云端密码',{exact:true}).fill('fixture-only');
  await page.getByRole('button',{name:'登录',exact:true}).click();
  await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
+ await page.evaluate(async()=>{
+  window.__failSyncRead=true;
+  window.__requests=[];
+  await window.YanlanDiaryLive.nativeReconnect(false);
+  if(!window.__requests.some(r=>r.path.startsWith('/api/v1/agents?')))throw Error('native sync failure did not reload cloud resources');
+  if(window.__requests.some(r=>r.method!=='GET'))throw Error('recovery replayed a cloud write');
+  if(window.__syncCommit.cursor!==null)throw Error('failed delta advanced the sync cursor');
+  window.__failSyncRead=false;
+  window.__failSyncSave=true;
+  await window.YanlanDiaryLive.nativeReconnect(false);
+ });
+ await page.getByText('云端资料已读到，但手机保存同步进度失败。',{exact:true}).waitFor();
+ await page.evaluate(()=>{window.__failSyncSave=false;});
+ await page.getByRole('button',{name:'云端会话已验证，同步未完成，可重新连接',exact:true}).click();
+ await page.getByRole('button',{name:'重新连接',exact:true}).click();
+ await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
  assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.drafts['fiction-c']==='虚构未发送草稿'));
  assert.equal(remote,0);
  assert.equal(errors.length,0,errors.join('\n'));
  console.log('PASS: native foreground and cloud retry reconnect; local book staging failure preserves connection status, and retry reaches multipart.');
+ console.log('PASS: failed native sync response reloads authoritative data without replay, failed local commit displays its own retry, and the local draft survives.');
  console.log('PASS: reconnect reads the authoritative selected chat even with an unchanged metadata cursor and no active Generation; completed background reply is recovered.');
  console.log('PASS: actual bundled native bridge; failed storage queue recovers, failed SSE rejects, handshake precedes 200, bytes and terminal event preserved.');
  console.log('PASS: local UI cold launch with offline native mock; cached conversation/partner/draft; no remote assets, writes or model calls; no browser errors.');

@@ -161,7 +161,22 @@ if (window.Capacitor?.isNativePlatform()) {
   async readChat(cid){return (await get("chat:"+cid))||[];},
   async afterLogin(){const saved=await get("ui.snapshot");const pending=await get("send.pending");this.restoredPending=pending;return saved;},
   async commitSync(state,delta){writes=writes.catch(()=>undefined).then(()=>plugin.commitSync({snapshot:JSON.stringify(state),cursor:delta.reset?null:(delta.next_since||delta.wall)}));await writes;},
-  async sync(){if(!online)return;let cursor=await get('sync.cursor');const r=await fetch('/api/v1/sync/'+(cursor?'changes?since='+encodeURIComponent(cursor):'bootstrap'));if(!r.ok)throw new Error('同步未完成');const {sync}=await r.json();return sync;},
+  async sync(){
+   const cursor=await get('sync.cursor');
+   const path='/api/v1/sync/'+(cursor?'changes?since='+encodeURIComponent(cursor):'bootstrap');
+   let response;
+   try {
+    response=await fetch(path);
+   } catch(error) {
+    if(error.code!=='NATIVE_OPERATION_FAILED')throw error;
+    // Let the existing reset path reload authenticated resources through independent reads.
+    return {reset:true};
+   }
+   if(!response.ok)throw new Error('云端同步请求未完成（'+response.status+'）');
+   const {sync}=await response.json();
+   if(!sync||typeof sync!=='object')throw new Error('云端同步返回的资料无法读取');
+   return sync;
+  },
   openExternalUrl:url=>plugin.openExternalUrl({url}),
  };
  void plugin.addListener('transfer',e=>{if(e.total>0)message(`附件上传 ${Math.min(100,Math.floor(e.sent*100/e.total))}% · 上传完成仍需服务器确认`);});
