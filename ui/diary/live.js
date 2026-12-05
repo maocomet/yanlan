@@ -273,6 +273,10 @@
         data = {};
       }
     } catch (cause) {
+      if (cause.code === "NATIVE_UPLOAD_LOCAL" || cause.code === "LOCAL_LOCKED") {
+        diag?.end(observation, { failed: true, code: cause.code, source: "frontend" });
+        throw cause;
+      }
       window.YanlanStatus?.set("offline");
       if (cause.code === "invalid_api_response") { diag?.end(observation, { failed: true, status: response?.status, code: cause.code });throw cause; }
       const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
@@ -1111,22 +1115,37 @@
       await loadChat(next.cid,{navigation:true});
     }
   }
+  let nativeReconnectTask;
   async function nativeReconnect(interactive = true) {
+    if (!window.YanlanNative?.isReady()) return;
+    if (nativeReconnectTask) {
+      const loginRequired = await nativeReconnectTask;
+      if (interactive && loginRequired) await nativeReconnect(true);
+      return;
+    }
+    nativeReconnectTask = syncNativeConnection(interactive).finally(() => { nativeReconnectTask = null; });
+    await nativeReconnectTask;
+  }
+  async function syncNativeConnection(interactive) {
     window.YanlanStatus?.set("checking");
-    if (!window.YanlanNative) return;
     try {
       await api("/auth/session", {}, false);
     } catch (error) {
-      if (error.status !== 401 || !interactive) {authenticated = false;window.YanlanNative.status(false);return;}
+      if (!window.YanlanNative.isReady()) return;
+      if (error.status !== 401 || !interactive) {
+        authenticated = false;
+        window.YanlanNative.status(false);
+        return error.status === 401;
+      }
       await loginScreen();
     }
-    const local = await window.YanlanNative.afterLogin();
-    if (local && !state.partners.length) Object.assign(state, local);
-    restoreAttempts(window.YanlanNative.restoredPending);
-    authenticated = true;
-    document.body.dataset.auth = "ready";
-    window.YanlanNative.status(true);
     try {
+      const local = await window.YanlanNative.afterLogin();
+      if (local && !state.partners.length) Object.assign(state, local);
+      restoreAttempts(window.YanlanNative.restoredPending);
+      authenticated = true;
+      document.body.dataset.auth = "ready";
+      window.YanlanNative.status(true);
       const delta = await window.YanlanNative.sync();
       let chatChecked = false;
       if (!state.partners.length || delta.reset || !delta.next_since) {
@@ -1183,7 +1202,13 @@
       ui?.render();
       window.YanlanNative.persist(state);
       window.YanlanNative.afterSync?.();
-    } catch (error) {window.YanlanNative.status(false);report(error);}
+    } catch (error) {
+      authenticated = false;
+      if (window.YanlanNative.isReady()) {
+        window.YanlanNative.status(false);
+        report(error);
+      }
+    }
   }
   async function bootstrap() {
     if (window.YanlanNative) {

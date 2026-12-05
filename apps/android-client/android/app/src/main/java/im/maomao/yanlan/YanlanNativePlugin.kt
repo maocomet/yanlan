@@ -310,7 +310,14 @@ class YanlanNativePlugin: Plugin() {
         call.resolve(JSObject().put("nativeFileId",id))
     }
     @PluginMethod fun upload(call: PluginCall)=task(call){
-        vault.requireUnlocked();val id=call.getString("id")?:error("id");val path=call.getString("path")?:error("path");val turn=Regex("/api/v1/calls/[A-Za-z0-9_-]{1,100}/turns").matches(path);require(turn || path in setOf("/api/v1/attachments","/api/v1/avatar-assets","/api/v1/skills/import/upload","/api/v1/stickers"))
+        vault.requireUnlocked()
+        val id = call.getString("id") ?: error("id")
+        val path = call.getString("path") ?: error("path")
+        if (!NetworkPolicy.allowsFileUpload(path)) {
+            call.reject("当前应用版本不支持此上传入口", "NATIVE_UPLOAD_LOCAL")
+            return@task
+        }
+        val turn = NetworkPolicy.isCallTurnUpload(path)
         val fileId=call.getString("fileId")?:error("fileId");require(UUID.fromString(fileId).toString()==fileId)
         val metadata=JSONObject(vault.get("file:$fileId")?:error("file metadata"))
         val bytes=vault.decrypt("file:$fileId",File(context.filesDir,"pending-files/$fileId").readBytes())

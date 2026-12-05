@@ -8,11 +8,42 @@ try{
  await page.route('**/*',r=>{if(!r.request().url().startsWith(origin)){remote++;return r.abort();}return r.continue();});
  await page.addInitScript(()=>{
   window.androidBridge={};window.__requests=[];window.__records={'ui.snapshot':JSON.stringify({version:1,last:'fiction-c',partners:[{id:'fiction-p',name:'虚构伙伴',emoji:'☾',model:'离线测试模型',about:'',tools:{},servers:{}}],conversations:[{id:'fiction-c',partner:'fiction-p',title:'虚构离线会话',messages:[],archived:false}],providers:[],servers:[],avatars:[],memories:[],people:[],drafts:{'fiction-c':'虚构未发送草稿'},profile:{name:'虚构猫猫'},reduced:true})};
-  const methods=['unlock','read','write','request','commitSync','storageInfo','localFiles','pendingOperations','cancel','stream'];
+  const methods=['unlock','read','write','request','commitSync','storageInfo','localFiles','pendingOperations','cancel','stream','importFile','upload'];
   window.__records['chat:fiction-c']=JSON.stringify([{id:'fiction-m',role:'assistant',text:'虚构已缓存回复',thought:'公开摘要示例'}]);
   window.Capacitor={PluginHeaders:[{name:'YanlanNative',methods:[...methods.map(name=>({name,rtype:'promise'})),{name:'addListener',rtype:'callback'},{name:'removeListener',rtype:'promise'}]}],nativeCallback:(_p,m,o,callback)=>{window.__listeners??={};if(m==='addListener')window.__listeners[o.eventName]=callback;return 'listener';},nativePromise:async(_plugin,m,o)=>{if(m==='localFiles')return {files:[]};if(m==='storageInfo')return {databaseBytes:123,cacheBytes:45,pendingFileBytes:6};if(m==='pendingOperations')return {operations:[]};if(m==='read')return {value:window.__records[o.key]};if(m==='write'){if(window.__holdDraft && o.key.startsWith('draft:')){window.__draftStarted=true;await window.__holdDraft;}
   if(window.__holdSnapshot && o.key==='ui.snapshot')await window.__holdSnapshot;
-  if(window.__failWrite){window.__failWrite=false;throw Error('synthetic storage failure');}window.__records[o.key]=o.value;return {}};if(m==='stream'){window.__streamId=o.id;if(window.__rejectStream)throw Object.assign(Error('expired'),{code:'HTTP_401'});return await new Promise(resolve=>{window.__acceptStream=resolve;});};if(m==='request'){window.__requests.push(o);if(window.__onlineRoutes){let data;if(o.path.includes('/auth/session'))data={};else if(o.path.includes('/sync/'))data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};else if(o.path.endsWith('/last-turn'))data={supported:false};else if(o.path.endsWith('/generation-state'))data={active_generation:null};if(data)return {status:200,headers:{},body:JSON.stringify(data)};}throw new Error('offline synthetic network');}return {};}};
+  if(window.__failWrite){window.__failWrite=false;throw Error('synthetic storage failure');}window.__records[o.key]=o.value;return {}};
+  if(m==='importFile'){
+   if(window.__failImport)throw Error('synthetic local storage failure');
+   window.__selectedFile=o;
+   return {nativeFileId:'fiction-file'};
+  }
+  if(m==='upload'){
+   window.__uploadedFile=o;
+   return {status:201,body:'{"duplicate":false}'};
+  }
+  if(m==='stream'){window.__streamId=o.id;if(window.__rejectStream)throw Object.assign(Error('expired'),{code:'HTTP_401'});return await new Promise(resolve=>{window.__acceptStream=resolve;});}
+  if(m==='request'){
+   window.__requests.push(o);
+   if(window.__onlineRoutes){
+    let data;
+    if(o.path==='/api/v1/auth/session'){
+     if(window.__expiredSession)return {status:401,body:'{"error":{"code":"session_invalid"}}'};
+     data={};
+    }
+    else if(o.path==='/api/v1/auth/login'){window.__expiredSession=false;data={user:{id:'fiction-user'}};}
+    else if(o.path==='/api/v1/reading/library')data={enabled:true,books:window.__uploadedFile?[{id:'fiction-book',title:'虚构书籍'}]:[]};
+    else if(o.path==='/api/v1/me/preferences')data={preferences:{version:1,data:{}}};
+    else if(o.path.includes('/sync/'))data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};
+    else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};
+    else if(o.path.endsWith('/last-turn'))data={supported:false};
+    else if(o.path.endsWith('/generation-state'))data={active_generation:null};
+    if(data)return {status:200,headers:{},body:JSON.stringify(data)};
+   }
+   throw new Error('offline synthetic network');
+  }
+  return {};
+ }};
  });
  await page.goto(origin);try{await page.waitForSelector('.chat-layout',{timeout:8000});}catch(e){console.log('UI',await page.locator('body').innerText(),'ERRORS',errors);throw e;}await page.waitForTimeout(500);
  assert.ok((await page.locator('#app').innerText()).includes('虚构已缓存回复'));await page.locator('[data-action="home"]').click();await page.locator('.home').waitFor();assert.ok((await page.locator('#app').innerText()).includes('虚构猫猫'));assert.equal(remote,0);assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.drafts['fiction-c']==='虚构未发送草稿'));
@@ -49,7 +80,51 @@ try{
   const chunk=await reader.read();if(new TextDecoder().decode(chunk.value)!=='event: ping\ndata: {}\n\n')throw Error('stream bytes changed');
   window.__listeners.stream({id:window.__streamId,done:true});if(!(await reader.read()).done)throw Error('stream did not finish');
  });
- await page.evaluate(async()=>{window.__onlineRoutes=true;await window.YanlanDiaryLive.nativeReconnect(false);const chat=window.YanlanDiaryLive.state.conversations.find(c=>c.id==='fiction-c');if(!chat.messages.some(m=>m.id==='completed-while-killed'))throw Error('completed reply was lost because no active Generation remained');});
+ await page.evaluate(()=>{window.__onlineRoutes=true;window.__listeners.resumed({});});
+ await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
+ assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.conversations.find(c=>c.id==='fiction-c').messages.some(m=>m.id==='completed-while-killed')));
+ const reading=page.getByRole('button',{name:'书房',exact:true});
+ await reading.dispatchEvent('click');
+ await page.locator('[data-shortcut="reading"][aria-current="true"]').click();
+ await page.getByRole('button',{name:'导入新书',exact:true}).waitFor();
+ const book={name:'fiction.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic book')};
+ const picker=page.getByLabel('导入书籍',{exact:true});
+ await page.evaluate(()=>{window.__failImport=true;});
+ await picker.setInputFiles(book);
+ await page.getByText('无法读取或暂存文件，请重新选择文件',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>window.YanlanStatus.snapshot().connection),'connected');
+ assert.equal(await page.evaluate(()=>window.__uploadedFile),undefined);
+ await page.evaluate(()=>{window.__failImport=false;});
+ await picker.setInputFiles(book);
+ await page.getByText('虚构书籍',{exact:true}).waitFor();
+ const multipart=await page.evaluate(()=>({
+  name:window.__selectedFile.name,path:window.__uploadedFile.path,fileId:window.__uploadedFile.fileId
+ }));
+ assert.deepEqual(multipart,{name:'fiction.txt',path:'/api/v1/reading/import',fileId:'fiction-file'});
+ await page.goBack();
+ await page.locator('.home').waitFor();
+ await page.evaluate(async()=>{
+  window.__onlineRoutes=false;
+  await window.YanlanDiaryLive.nativeReconnect(false);
+  window.__onlineRoutes=true;
+ });
+ await page.getByRole('button',{name:'离线或尚未连接，可重新连接',exact:true}).click();
+ await page.getByRole('button',{name:'重新连接',exact:true}).click();
+ await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
+ await page.evaluate(async()=>{
+  window.__expiredSession=true;
+  await window.YanlanDiaryLive.nativeReconnect(false);
+ });
+ await page.getByRole('button',{name:'离线或尚未连接，可重新连接',exact:true}).click();
+ await page.getByRole('button',{name:'重新连接',exact:true}).click();
+ await page.getByLabel('账号',{exact:true}).fill('fiction-user');
+ await page.getByLabel('云端密码',{exact:true}).fill('fixture-only');
+ await page.getByRole('button',{name:'登录',exact:true}).click();
+ await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
+ assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.drafts['fiction-c']==='虚构未发送草稿'));
+ assert.equal(remote,0);
+ assert.equal(errors.length,0,errors.join('\n'));
+ console.log('PASS: native foreground and cloud retry reconnect; local book staging failure preserves connection status, and retry reaches multipart.');
  console.log('PASS: reconnect reads the authoritative selected chat even with an unchanged metadata cursor and no active Generation; completed background reply is recovered.');
  console.log('PASS: actual bundled native bridge; failed storage queue recovers, failed SSE rejects, handshake precedes 200, bytes and terminal event preserved.');
  console.log('PASS: local UI cold launch with offline native mock; cached conversation/partner/draft; no remote assets, writes or model calls; no browser errors.');

@@ -6,6 +6,9 @@ function encodeBytes(bytes){
 import { registerPlugin } from '@capacitor/core';
 import {notifications} from './notifications.js';
 import { apiPath, cacheable } from './policy.js';
+function localUploadError(message){
+ return Object.assign(new Error(message),{code:'NATIVE_UPLOAD_LOCAL'});
+}
 if (window.Capacitor?.isNativePlatform()) {
  const plugin=registerPlugin('YanlanNative'), originalFetch=window.fetch.bind(window);
  let writes=Promise.resolve(), ready=false, online=false, synced=false;const seenShared=new Set();
@@ -80,13 +83,20 @@ if (window.Capacitor?.isNativePlatform()) {
    let r;
    if(options.body instanceof FormData){
     const file=options.body.get('file');
-    if(method!=='POST'||!(file instanceof Blob)||file.size>20*1024*1024)throw new Error('无法上传文件或附件超过20MB限制');
+    if(method!=='POST'||!(file instanceof Blob)||file.size>20*1024*1024)throw localUploadError('无法上传文件或附件超过20MB限制');
     const fields={};
     for(const [name,value] of options.body)if(name!=='file'){
-     if(typeof value!=='string'||!['interrupt','vad_ms','vad_tail_ms'].includes(name))throw new Error('不支持的上传字段');
+     if(typeof value!=='string'||!['interrupt','vad_ms','vad_tail_ms'].includes(name))throw localUploadError('不支持的上传字段');
      fields[name]=value;
     }
-    const staged=await plugin.importFile({name:file.name,mime:file.type,base64:encodeBytes(new Uint8Array(await file.arrayBuffer())),uploadKey:headers['idempotency-key']||null});
+    let staged;
+    try {
+     staged=await plugin.importFile({name:file.name,mime:file.type,base64:encodeBytes(new Uint8Array(await file.arrayBuffer())),uploadKey:headers['idempotency-key']||null});
+    } catch(error) {
+     if(error.code==='LOCAL_LOCKED')throw error;
+     throw localUploadError('无法读取或暂存文件，请重新选择文件');
+    }
+    if(aborted)throw options.signal.reason;
     r=await plugin.upload({id,path,headers,fields,fileId:staged.nativeFileId});
    }
    else r=await plugin.request({id,path,method,headers,body:options.body||null});
@@ -157,9 +167,13 @@ if (window.Capacitor?.isNativePlatform()) {
  void plugin.addListener('transfer',e=>{if(e.total>0)message(`附件上传 ${Math.min(100,Math.floor(e.sent*100/e.total))}% · 上传完成仍需服务器确认`);});
  void plugin.addListener('locked',()=>{window.YanlanDiaryResources?.clearPrivateState?.({keepDraft:false});window.YanlanMemoryChecks?.clearPrivateState();window.YanlanRecallPanels?.clearPrivateState?.();document.querySelectorAll('dialog[open]').forEach(d=>d.close());window.YanlanStatus?.set('locked');ready=false;online=false;document.body.dataset.nativeLocked='true';message('本地资料已锁定',{label:'解锁',run:resumeUnlock});});
  void plugin.addListener('push',e=>void push.handle(e.eventId));
- void plugin.addListener('resumed',()=>{if(!ready)message('本地资料已锁定',{label:'解锁',run:resumeUnlock});window.dispatchEvent(new CustomEvent('yanlan:native-resumed'));});
+ void plugin.addListener('resumed',()=>{
+  if(!ready)message('本地资料已锁定',{label:'解锁',run:resumeUnlock});
+  else if(!synced||window.YanlanStatus?.snapshot().connection==='offline')void window.YanlanDiaryLive?.nativeReconnect(false);
+  window.dispatchEvent(new CustomEvent('yanlan:native-resumed'));
+ });
  document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(!a)return;const url=new URL(a.href,location.href);if(url.origin!==location.origin||!/^\/api\/v1\/attachments\/[A-Za-z0-9_-]+\/content$/.test(url.pathname))return;e.preventDefault();e.stopImmediatePropagation();void plugin.downloadFile({path:url.pathname}).then(()=>showFiles()).catch(()=>message('下载未完成；已保存的文件和云端原件不变'));},true);
- window.addEventListener('online',()=>window.YanlanDiaryLive?.nativeReconnect());
+ window.addEventListener('online',()=>void window.YanlanDiaryLive?.nativeReconnect(false));
  window.addEventListener('pagehide',()=>{if(ready&&window.YanlanDiaryLive)void put('ui.snapshot',window.YanlanDiaryLive.state);});
  document.addEventListener('focusin',e=>{if(e.target.matches?.('input[type=password]'))void plugin.captureSensitive({sensitive:true}).catch(()=>undefined);});
  document.addEventListener('focusout',()=>queueMicrotask(()=>void plugin.captureSensitive({sensitive:!!document.activeElement?.matches?.('input[type=password]')}).catch(()=>undefined)));

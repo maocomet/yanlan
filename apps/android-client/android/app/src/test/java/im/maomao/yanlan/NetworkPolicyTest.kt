@@ -2,6 +2,13 @@ package im.maomao.yanlan
 import org.junit.Assert.*
 import org.junit.Test
 class NetworkPolicyTest {
+ @Test fun readingImportIsAnExactMultipartUploadPath(){
+  assertTrue(NetworkPolicy.allowsFileUpload("/api/v1/reading/import"))
+  assertTrue(NetworkPolicy.allowsFileUpload("/api/v1/calls/fiction-call/turns"))
+  for (path in listOf("/api/v1/reading/library", "/api/v1/reading/import/", "/api/v1/reading/import?extra=1", "https://example.test/api/v1/reading/import")) {
+   assertFalse(path, NetworkPolicy.allowsFileUpload(path))
+  }
+ }
  @Test fun onlyFixedApiPaths(){
   assertEquals("/api/v1/agents",NetworkPolicy.path("/api/v1/agents"))
   for(p in listOf("https://evil.test/api/v1/agents","//evil.test","/api/v1/../secret","/api/v1/%2e%2e/secret","/api/v1/a%2f%2fsecret","/api/v1/a%5csecret","/api/v1/a\r\nHost:x")){
