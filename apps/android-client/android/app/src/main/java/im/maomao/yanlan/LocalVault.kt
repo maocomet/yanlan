@@ -1,6 +1,7 @@
 package im.maomao.yanlan
 
 import android.content.Context
+import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.SystemClock
@@ -334,13 +335,17 @@ class LocalVault(
                 val c = conversations.getJSONObject(i)
                 val id = c.getString("id")
                 val messages = c.optJSONArray("messages")
-                // Empty arrays in compact snapshots leave cached pages alone.
-                if (messages != null && messages.length() > 0) {
-                    val existing = get("chat:$id")
-                    val content = messages.toString()
-                    if (existing != content) put("chat:$id", content)
-                }
                 c.put("messages", org.json.JSONArray())
+                // Empty arrays in compact snapshots leave cached pages alone.
+                if (messages == null || messages.length() == 0) continue
+                val existing = try {
+                    get("chat:$id")
+                } catch (_: SQLiteBlobTooBigException) {
+                    // Preserve the older encrypted history in place.
+                    continue
+                }
+                val content = messages.toString()
+                if (existing != content) put("chat:$id", content)
             }
             put("ui.snapshot", data.toString())
             if (ownTransaction) db.setTransactionSuccessful()

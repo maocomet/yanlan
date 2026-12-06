@@ -1033,7 +1033,14 @@
     }
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
-      if (conversation && !conversation.messages?.length) conversation.messages = await window.YanlanNative.readChat(next.cid);
+      if (conversation && !conversation.messages?.length) {
+        try {
+          conversation.messages = await window.YanlanNative.readChat(next.cid);
+        } catch (error) {
+          if (error.code === "LOCAL_LOCKED") throw error;
+          if (!authenticated) throw new Error("这条对话的本机缓存暂时无法读取，请联网打开。");
+        }
+      }
       if (authenticated && conversation) setTimeout(async () => {
         if (ui?.route().page !== "chat" || ui.route().cid !== next.cid) return;
         const list = document.querySelector("#messages");

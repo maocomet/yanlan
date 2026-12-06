@@ -10,7 +10,10 @@ try{
   window.androidBridge={};window.__requests=[];window.__records={'ui.snapshot':JSON.stringify({version:1,last:'fiction-c',partners:[{id:'fiction-p',name:'虚构伙伴',emoji:'☾',model:'离线测试模型',about:'',tools:{},servers:{}}],conversations:[{id:'fiction-c',partner:'fiction-p',title:'虚构离线会话',messages:[],archived:false}],providers:[],servers:[],avatars:[],memories:[],people:[],drafts:{'fiction-c':'虚构未发送草稿'},profile:{name:'虚构猫猫'},reduced:true})};
   const methods=['unlock','read','write','request','commitSync','storageInfo','localFiles','pendingOperations','cancel','stream','importFile','upload'];
   window.__records['chat:fiction-c']=JSON.stringify([{id:'fiction-m',role:'assistant',text:'虚构已缓存回复',thought:'公开摘要示例'}]);
-  window.Capacitor={PluginHeaders:[{name:'YanlanNative',methods:[...methods.map(name=>({name,rtype:'promise'})),{name:'addListener',rtype:'callback'},{name:'removeListener',rtype:'promise'}]}],nativeCallback:(_p,m,o,callback)=>{window.__listeners??={};if(m==='addListener')window.__listeners[o.eventName]=callback;return 'listener';},nativePromise:async(_plugin,m,o)=>{if(m==='localFiles')return {files:[]};if(m==='storageInfo')return {databaseBytes:123,cacheBytes:45,pendingFileBytes:6};if(m==='pendingOperations')return {operations:[]};if(m==='read')return {value:window.__records[o.key]};if(m==='write'){if(window.__holdDraft && o.key.startsWith('draft:')){window.__draftStarted=true;await window.__holdDraft;}
+  window.Capacitor={PluginHeaders:[{name:'YanlanNative',methods:[...methods.map(name=>({name,rtype:'promise'})),{name:'addListener',rtype:'callback'},{name:'removeListener',rtype:'promise'}]}],nativeCallback:(_p,m,o,callback)=>{window.__listeners??={};if(m==='addListener')window.__listeners[o.eventName]=callback;return 'listener';},nativePromise:async(_plugin,m,o)=>{if(m==='localFiles')return {files:[]};if(m==='storageInfo')return {databaseBytes:123,cacheBytes:45,pendingFileBytes:6};if(m==='pendingOperations')return {operations:[]};if(m==='read'){
+   if(o.key==='chat:'+window.__unreadableChat)throw Object.assign(Error('synthetic chat cache read failure'),{code:'NATIVE_OPERATION_FAILED'});
+   return {value:window.__records[o.key]};
+  }if(m==='write'){if(window.__holdDraft && o.key.startsWith('draft:')){window.__draftStarted=true;await window.__holdDraft;}
   if(window.__holdSnapshot && o.key==='ui.snapshot')await window.__holdSnapshot;
   if(window.__failWrite){window.__failWrite=false;throw Error('synthetic storage failure');}window.__records[o.key]=o.value;return {}};
   if(m==='importFile'){
@@ -44,12 +47,15 @@ try{
      data={sync:{next_since:'2026-10-26T00:00:00Z',agents:[],conversations:[],providers:[],mcps:[]}};
     }
     else if(o.path.startsWith('/api/v1/agents?'))data={agents:[{id:'fiction-p',name:'虚构伙伴',status:'active'}]};
-    else if(o.path.startsWith('/api/v1/conversations?'))data={conversations:[{id:'fiction-c',agent_id:'fiction-p',title:'虚构会话'}]};
+    else if(o.path.startsWith('/api/v1/conversations?'))data={conversations:[{id:'fiction-c',agent_id:'fiction-p',title:'虚构会话'},...(window.__extraConversations||[])]};
     else if(o.path==='/api/v1/agents/fiction-p')data={agent:{name:'虚构伙伴'}};
     else if(o.path==='/api/v1/agents/fiction-p/settings')data={settings:{}};
     else if(o.path.startsWith('/api/v1/avatar-assets?'))data={avatar_assets:[]};
     else if(['/api/v1/provider-connections','/api/v1/external-runtimes','/api/v1/mcp-servers','/api/v1/me/avatar','/api/v1/function-models','/api/v1/kiro-cli/status','/api/v1/agents/fiction-p/tool-catalog','/api/v1/agents/fiction-p/mcp-links','/api/v1/agents/fiction-p/avatar'].includes(o.path))data={};
+    else if(o.path==='/api/v1/conversations/fiction-old-cache/messages?limit=50')data={messages:[{id:'cloud-latest',role:'assistant',content:'虚构长聊云端最新一条',conversation_seq:81}],next_cursor:'fixture-older'};
+    else if(o.path==='/api/v1/conversations/fiction-old-cache/messages?limit=50&cursor=fixture-older')data={messages:[{id:'cloud-earlier',role:'assistant',content:'虚构长聊较早一条',conversation_seq:31}],next_cursor:null};
     else if(o.path.includes('/messages'))data={messages:[{id:'completed-while-killed',role:'assistant',content:'虚构后台已完成回复',conversation_seq:2}],next_cursor:null};
+    else if(o.path.endsWith('/artifacts'))data={artifacts:[]};
     else if(o.path.endsWith('/last-turn'))data={supported:false};
     else if(o.path.endsWith('/generation-state'))data={active_generation:null};
     if(data)return {status:200,headers:{},body:JSON.stringify(data)};
@@ -152,10 +158,36 @@ try{
  await page.getByRole('button',{name:'重新连接',exact:true}).click();
  await page.getByRole('button',{name:'云端已连接',exact:true}).waitFor();
  assert.ok(await page.evaluate(()=>window.YanlanDiaryLive.state.drafts['fiction-c']==='虚构未发送草稿'));
+ await page.evaluate(()=>{
+  const state=window.YanlanDiaryLive.state;
+  const id='fiction-old-cache';
+  window.__unreadableChat=id;
+  window.__extraConversations=[{id,agent_id:'fiction-p',title:'虚构长聊'}];
+  state.conversations.push({id,partner:'fiction-p',title:'虚构长聊',archived:false,messages:[]});
+ });
+ await page.locator('[data-shortcut="chat"]').dispatchEvent('click');
+ const chatShortcut=page.locator('[data-shortcut="chat"][aria-current="true"]');
+ if(await chatShortcut.count())await chatShortcut.click();
+ await page.locator('[data-action="open-chat"][data-id="fiction-old-cache"]').click();
+ await page.getByText('虚构长聊云端最新一条',{exact:true}).waitFor();
+ const chatCalls=()=>page.evaluate(()=>window.__requests.filter(r=>r.path.startsWith('/api/v1/conversations/fiction-old-cache/messages')).map(r=>r.path));
+ assert.deepEqual(await chatCalls(),['/api/v1/conversations/fiction-old-cache/messages?limit=50']);
+ await page.getByRole('button',{name:'查看更早的消息',exact:true}).click();
+ await page.getByText('虚构长聊较早一条',{exact:true}).waitFor();
+ assert.equal((await chatCalls()).at(-1),'/api/v1/conversations/fiction-old-cache/messages?limit=50&cursor=fixture-older');
+ const restored=await page.evaluate(async()=>{
+  const snapshot={...window.YanlanDiaryLive.state,last:'fiction-old-cache'};
+  window.__records['ui.snapshot']=JSON.stringify(snapshot);
+  window.__records['send.pending']=JSON.stringify({version:2,attempts:[]});
+  const data=await window.YanlanNative.restore();
+  return {last:data?.last,draft:data?.drafts['fiction-c'],pending:window.YanlanNative.restoredPending};
+ });
+ assert.deepEqual(restored,{last:'fiction-old-cache',draft:'虚构未发送草稿',pending:{version:2,attempts:[]}});
  assert.equal(remote,0);
  assert.equal(errors.length,0,errors.join('\n'));
  console.log('PASS: native foreground and cloud retry reconnect; local book staging failure preserves connection status, and retry reaches multipart.');
  console.log('PASS: failed native sync response reloads authoritative data without replay, failed local commit displays its own retry, and the local draft survives.');
+ console.log('PASS: unreadable cache for one conversation does not block startup or cloud navigation; latest and earlier pages are delivered separately.');
  console.log('PASS: reconnect reads the authoritative selected chat even with an unchanged metadata cursor and no active Generation; completed background reply is recovered.');
  console.log('PASS: actual bundled native bridge; failed storage queue recovers, failed SSE rejects, handshake precedes 200, bytes and terminal event preserved.');
  console.log('PASS: local UI cold launch with offline native mock; cached conversation/partner/draft; no remote assets, writes or model calls; no browser errors.');

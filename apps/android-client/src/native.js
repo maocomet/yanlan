@@ -113,7 +113,31 @@ if (window.Capacitor?.isNativePlatform()) {
    await plugin.saveFile({fileId:staged.nativeFileId});
   },
   exportDiagnostics(report){return plugin.exportDiagnostics({report});},
-  async restore(){try{await plugin.unlock();ready=true;window.YanlanStatus?.dismiss();delete document.body.dataset.nativeLocked;try{window.YanlanNative.serviceOrigin=(await plugin.diagnosticContext()).origin;}catch{/* Older test bridges cannot attest the endpoint. */}await window.YanlanDiagnostics?.useStorage({load:async()=> (await plugin.read({key:'diagnostics.events'})).value,save:value=>plugin.write({key:'diagnostics.events',value})});const data=await get('ui.snapshot');if(data?.last){const c=data.conversations?.find(c=>c.id===data.last);if(c)c.messages=(await get('chat:'+data.last))||c.messages||[];}const pending=await get('send.pending');window.YanlanNative.restoredPending=pending;return data;}catch{message('本地资料已锁定',{label:'解锁',run:resumeUnlock});return null;}},
+  async restore(){
+   try{
+    await plugin.unlock();
+    ready=true;
+    window.YanlanStatus?.dismiss();
+    delete document.body.dataset.nativeLocked;
+    try{window.YanlanNative.serviceOrigin=(await plugin.diagnosticContext()).origin;}
+    catch{/* Older test bridges cannot attest the endpoint. */}
+    await window.YanlanDiagnostics?.useStorage({
+     load:async()=> (await plugin.read({key:'diagnostics.events'})).value,
+     save:value=>plugin.write({key:'diagnostics.events',value})
+    });
+    const data=await get('ui.snapshot');
+    const chat=data?.conversations?.find(c=>c.id===data.last);
+    if(chat){
+     try { chat.messages=(await get('chat:'+chat.id))||chat.messages||[]; }
+     catch(error) { if(error.code==='LOCAL_LOCKED')throw error; }
+    }
+    window.YanlanNative.restoredPending=await get('send.pending');
+    return data;
+   }catch{
+    message('本地资料已锁定',{label:'解锁',run:resumeUnlock});
+    return null;
+   }
+  },
   status(value){if(!ready){online=false;message('请先设置系统锁屏并解锁本地资料',{label:'解锁',run:resumeUnlock});return;}online=value;synced=false;if(value)void window.YanlanCall?.reconnectNative().catch(()=>{});if(value)void plugin.reconcileAudioCall().catch(()=>{});if(value)void plugin.consumeSharedFiles().then(({files=[]})=>{const fresh=files.filter(f=>!seenShared.has(f.nativeFileId));fresh.forEach(f=>seenShared.add(f.nativeFileId));if(fresh.length)message('已接收 '+fresh.length+' 个文件 · 尚未上传',{label:'本机文件',run:showFiles});}).catch(()=>undefined);window.YanlanStatus?.set(value?'checking':'offline');},
   persist(state){if(!ready)return;void put('ui.snapshot',state).catch(()=>message('本地保存失败，请勿关闭应用'));},
   saveDraft,

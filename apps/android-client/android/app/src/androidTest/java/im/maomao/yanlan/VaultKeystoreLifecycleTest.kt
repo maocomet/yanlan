@@ -2,6 +2,7 @@ package im.maomao.yanlan
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
@@ -152,14 +153,19 @@ class VaultKeystoreLifecycleTest {
                 it.getInt(0) to it.getString(1)
             }
             val originalInactiveRecord = inactiveRecordFingerprint()
+            assertThrows(SQLiteBlobTooBigException::class.java) { vault.get(inactiveChat) }
+            val newestPage = JSONArray().put(JSONObject().put("id", "fiction-cloud-message"))
             val compactSnapshot = JSONObject(snapshotJson).put(
                 "conversations",
                 JSONArray().put(JSONObject().put("id", "c1").put("messages", JSONArray()))
-                    .put(JSONObject().put("id", "large-fixture").put("messages", JSONArray())),
+                    .put(JSONObject().put("id", "large-fixture").put("messages", newestPage)),
             )
             vault.commitSnapshot(compactSnapshot.toString(), JSONObject.quote("fixture-cursor"))
             assertEquals("\"fixture-cursor\"", vault.get("sync.cursor"))
             assertEquals(originalInactiveRecord, inactiveRecordFingerprint())
+            val committedSnapshot = JSONObject(vault.get("ui.snapshot")!!)
+            val longChat = committedSnapshot.getJSONArray("conversations").getJSONObject(1)
+            assertEquals(0, longChat.getJSONArray("messages").length())
             assertEquals(chatJson, vault.get("chat:c1"))
             assertEquals(draftText, vault.get("draft:c1"))
 
