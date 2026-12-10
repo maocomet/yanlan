@@ -5,6 +5,26 @@ import{AppError}from'../errors/AppError.js';
 import{MemoryReviewService}from'./review.js';
 import type{RotationService}from'./service.js';
 import type{RotationRunner}from'./runner.js';
+export function sharedReadingResourceQuery(ids: string[]) {
+ return sql`
+  WITH requested AS MATERIALIZED (SELECT unnest(${sql.param(ids)}::text[]) AS id),
+  candidates AS MATERIALIZED (
+   SELECT id FROM requested
+   UNION SELECT t.generation_id FROM requested JOIN tool_call t ON t.id = requested.id
+   UNION SELECT l.generation_id FROM requested JOIN generation_message_link l ON l.message_id = requested.id
+     WHERE l.direction = 'output'
+  )
+  SELECT shared.id FROM candidates
+  CROSS JOIN LATERAL (
+   SELECT g.id FROM generation g WHERE g.id = candidates.id
+     AND CASE WHEN g.context_indexed THEN g.context_is_shared_reading
+       ELSE g.runtime_snapshot #>> '{reading,sharedConversation}' = 'true' END
+   LIMIT 1
+  ) AS shared
+  LIMIT 1
+ `;
+}
+
 export function registerRotationRoutes(app:FastifyInstance,service:RotationService,getRunner:()=>RotationRunner|undefined){
  const review=new MemoryReviewService(service.db),base='/api/v1/agents/:agentId';
  async function auth(req:FastifyRequest,reply:FastifyReply){const user=requireSession(req).userId,agent=(req.params as {agentId:string}).agentId;await service.authorize(agent,user);reply.header('cache-control','private, no-store').header('pragma','no-cache').header('vary','Cookie');return{agent,user};}
@@ -34,7 +54,7 @@ export function registerRotationRoutes(app:FastifyInstance,service:RotationServi
    if(uniqueIds.length){
     const values=sql.join(uniqueIds.map(id=>sql`${id}`),sql`,`);
     const hidden=await service.db.execute(sql`SELECT id FROM (SELECT c.id FROM conversation c WHERE c.id IN (${values}) AND c.internal_task_id IS NOT NULL UNION ALL SELECT c.id FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id IN (${values}) AND c.internal_task_id IS NOT NULL UNION ALL SELECT c.id FROM generation g JOIN conversation c ON c.id=g.conversation_id WHERE g.id IN (${values}) AND c.internal_task_id IS NOT NULL UNION ALL SELECT c.id FROM tool_call t JOIN generation g ON g.id=t.generation_id JOIN conversation c ON c.id=g.conversation_id WHERE t.id IN (${values}) AND c.internal_task_id IS NOT NULL) h LIMIT 1`);
-    const shared=await service.db.execute(sql`SELECT id FROM (SELECT g.id FROM generation g WHERE g.id IN (${values}) AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true' UNION ALL SELECT g.id FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id IN (${values}) AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true' UNION ALL SELECT g.id FROM generation_message_link l JOIN generation g ON g.id=l.generation_id WHERE l.message_id IN (${values}) AND l.direction='output' AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true') s LIMIT 1`);
+    const shared=await service.db.execute(sharedReadingResourceQuery(uniqueIds));
     if(hidden.rows.length||shared.rows.length)throw new AppError('not_found',{message:'资源不存在'});
    }
   }

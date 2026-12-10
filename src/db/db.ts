@@ -1,3 +1,4 @@
+import { startSendPhase } from '../diagnostics/send-latency.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgDatabase, PgTransaction } from 'drizzle-orm/pg-core';
@@ -47,7 +48,17 @@ export function createDb(pool: pg.Pool): Database {
 export class TransactionManager {
   constructor(private readonly db: Database) {}
 
-  async tx<T>(fn: (client: DbClient) => Promise<T>): Promise<T> {
-    return this.db.transaction(async (tx) => fn(tx));
+  async tx<T>(fn: (client: DbClient) => Promise<T>, sendOperation?: 'generation' | 'message'): Promise<T> {
+    if (!sendOperation) return this.db.transaction(async (tx) => fn(tx));
+    const begin = startSendPhase(`${sendOperation}_pool_and_begin`);
+    let commit: ReturnType<typeof startSendPhase>;
+    const result = await this.db.transaction(async (tx) => {
+      begin?.();
+      const value = await fn(tx);
+      commit = startSendPhase(`${sendOperation}_commit`);
+      return value;
+    });
+    commit?.();
+    return result;
   }
 }

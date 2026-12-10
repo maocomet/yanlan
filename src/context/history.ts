@@ -1,3 +1,5 @@
+import { startSendPhase } from '../diagnostics/send-latency.js';
+import { currentEpochHistory, type EpochHistoryBoundary } from '../rotation/epoch.js';
 import {sql} from 'drizzle-orm';
 import type {DbClient} from '../db/db.js';
 import {toolboxHistory} from '../toolbox/core.js';
@@ -66,10 +68,16 @@ export class HistoryBuilder {
    * 恢复该会话过去 **completed** Generation 的因果历史（旧轮在前）。
    * `excludeGenerationId` 防御排除指定 Generation（其 link 不计入历史）。
    */
-  async build(conversationId: string, excludeGenerationId?: string,triggerIds?:string[]): Promise<HistoryRound[]> {
+  async build(
+    conversationId: string, excludeGenerationId?: string, triggerIds?: string[], boundary?: EpochHistoryBoundary | null,
+  ): Promise<HistoryRound[]> {
+    const epoch = boundary === undefined && this.deps.client
+      ? await currentEpochHistory(this.deps.client, conversationId)
+      : boundary;
+    const buildPhase = startSendPhase('history_build');
     const rounds: HistoryRound[] = [];
     const timeStore = this.deps.client ? new MessageTimeStore(this.deps.client) : null;
-    for await (const { generation: g, links, visibleLinks, frozenMessages, backfilledUserTimes, attachments, storedCalls, events } of this.loadHistory(conversationId, timeStore, excludeGenerationId, triggerIds)) {
+    for await (const { generation: g, links, visibleLinks, frozenMessages, backfilledUserTimes, attachments, storedCalls, events } of this.loadHistory(conversationId, timeStore, excludeGenerationId, triggerIds, epoch)) {
       const partsByMessage = this.partsByMessage(g.id, attachments);
       const firstTrigger=links.find(l=>l.isTrigger)?.messageId;
       const lastTrigger=links.findLast(l=>l.isTrigger)?.messageId;
@@ -143,26 +151,47 @@ export class HistoryBuilder {
       }else rounds.push({...(reading?.sharedConversation?{sharedReading:true,readingTaskId:reading.taskId,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id??undefined}:{}),...(wake?{wakeup:true,contextEpochId:(g.runtimeSnapshot as RuntimeSnapshot).context_epoch_id??undefined,wakeupAt:wake.actualAt}:{}),visibleMessageIds:links.filter(l=>l.messageDeletedAt===null&&l.messageHidden!==true).map(l=>l.messageId), createdAt:g.createdAt.toISOString(),status:g.status,generationId: g.id, messages });
     }
     if(this.deps.client){
-      const summaries=(await this.deps.client.execute<{id:string;content:string;conversation_seq:number;created_at:Date;task_id:string}>(sql`SELECT m.id,m.content,m.conversation_seq,m.created_at,m.source_event->>'task_id' AS task_id FROM message m JOIN conversation c ON c.id=m.conversation_id LEFT JOIN context_epoch_v1 e ON e.id=c.current_epoch_id WHERE m.conversation_id=${conversationId} AND m.source_event->>'kind'='reading_summary' AND m.role='assistant' AND m.deleted_at IS NULL AND NOT m.hidden AND (e.id IS NULL OR m.conversation_seq>e.boundary_user_seq OR e.basis_message_ids ? m.id) ORDER BY m.conversation_seq`)).rows;
+      const visibleSummary = sql`m.conversation_id = ${conversationId} AND m.source_event->>'kind' = 'reading_summary'
+        AND m.role = 'assistant' AND m.deleted_at IS NULL AND NOT m.hidden`;
+      const summaryFields = sql`m.id, m.content, m.conversation_seq, m.created_at, m.source_event->>'task_id' AS task_id`;
+      const summaries = (await this.deps.client.execute<{
+        id: string; content: string; conversation_seq: number; created_at: Date; task_id: string;
+      }>(epoch ? sql`
+        SELECT ${summaryFields} FROM message m
+        WHERE ${visibleSummary} AND m.conversation_seq > ${epoch.boundary_user_seq}
+        UNION ALL
+        SELECT ${summaryFields} FROM message m
+        WHERE ${visibleSummary} AND m.conversation_seq <= ${epoch.boundary_user_seq}
+          AND m.id = ANY(${sql.param(epoch.basis_message_ids)}::text[])
+        ORDER BY conversation_seq
+      ` : sql`SELECT ${summaryFields} FROM message m WHERE ${visibleSummary} ORDER BY m.conversation_seq`)).rows;
       for(const m of summaries)rounds.push({generationId:'reading-summary:'+m.id,createdAt:new Date(m.created_at).toISOString(),readingSummary:{messageId:m.id,seq:m.conversation_seq},readingTaskId:m.task_id,visibleMessageIds:[m.id],status:'completed',messages:[{messageId:m.id,role:'assistant',content:m.content,isTrigger:false,seqInGeneration:0}]});
       rounds.sort((a,b)=>(a.createdAt??'').localeCompare(b.createdAt??''));
     }
+    buildPhase?.(rounds.length);
     return rounds;
   }
 
-  private async *loadHistory(conversationId: string, timeStore: MessageTimeStore | null, excludeGenerationId?: string, triggerIds?: string[]) {
+  private async *loadHistory(
+    conversationId: string, timeStore: MessageTimeStore | null, excludeGenerationId?: string,
+    triggerIds?: string[], epoch?: EpochHistoryBoundary | null,
+  ) {
     const { generations, links, attachmentLinks, toolCalls, events } = this.deps;
+    const queryPhase = startSendPhase('history_candidates_and_snapshot_query');
     const history = await (generations.listHistoryByConversation
-      ? generations.listHistoryByConversation(conversationId, triggerIds)
+      ? generations.listHistoryByConversation(conversationId, triggerIds, epoch)
       : generations.listCompletedByConversation(conversationId, triggerIds));
+    queryPhase?.(history.length);
     const included = history.filter(g => g.id !== excludeGenerationId);
     for (let offset = 0; offset < included.length; offset += HISTORY_BATCH_SIZE) {
       const batch = included.slice(offset, offset + HISTORY_BATCH_SIZE);
       const ids = batch.map(g => g.id);
       const messageRows = await (links.listContextLinksByGenerations?.(ids)
         ?? Promise.all(ids.map(id => links.listContextLinksByGeneration(id))).then(rows => rows.flat()));
+      const attachmentPhase = startSendPhase('history_attachment_query');
       const attachmentRows = await (attachmentLinks?.listByGenerations?.(ids)
         ?? (attachmentLinks ? Promise.all(ids.map(id => attachmentLinks.listByGeneration(id))).then(rows => rows.flat()) : []));
+      attachmentPhase?.(attachmentRows.length);
       const toolRows = await (toolCalls?.listHistoryByGenerations?.(ids)
         ?? (toolCalls ? Promise.all(ids.map(id => toolCalls.listByGeneration(id))).then(rows => rows.flat().filter(c => !c.parentCallId)) : []));
       const messagesByGeneration = groupByGeneration(messageRows);

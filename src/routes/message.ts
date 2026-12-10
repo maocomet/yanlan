@@ -1,3 +1,4 @@
+import { timeSendPhase, traceSend } from '../diagnostics/send-latency.js';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { TransactionManager } from '../db/db.js';
@@ -116,7 +117,7 @@ async function appendUserMessages(
       }
     }
 
-    const conv = await convRepo.lockById(conversationId);
+    const conv = await timeSendPhase('message_conversation_lock_query', () => convRepo.lockById(conversationId));
     if (conv === undefined) {
       throw new AppError('not_found', { message: `conversation not found: ${conversationId}` });
     }
@@ -161,7 +162,7 @@ async function appendUserMessages(
 
     await convRepo.update(conversationId, { lastMessageAt: now });
     return created;
-  });
+  }, 'message');
 }
 
 /**
@@ -244,7 +245,8 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
         sticker_bindings?: import('../stickers/service.js').StickerClientBinding[];
       };
       const ownerUserId = (body.attachment_ids?.length ?? 0) > 0 ? requireSession(req).userId : undefined;
-      const [message] = await appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }], ownerUserId);
+      const [message] = await traceSend(req, 'message', () => timeSendPhase('message_write', () =>
+        appendUserMessages(deps, id, [{ content: body.content, attachmentIds: body.attachment_ids }], ownerUserId)));
       const attachments = await loadAttachmentsByMessages(deps, [message!]);
       const stickerSegments = await deps.stickers?.resolveAndPersistMessage({
         messageId: message!.id,
@@ -303,12 +305,12 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
       const { id } = req.params as { id: string };
       const body = req.body as { messages: Array<{ content?: string; attachment_ids?: string[] }> };
       const ownerUserId = body.messages.some((m) => (m.attachment_ids?.length ?? 0) > 0) ? requireSession(req).userId : undefined;
-      const created = await appendUserMessages(
+      const created = await traceSend(req, 'message', () => timeSendPhase('message_write', () => appendUserMessages(
         deps,
         id,
         body.messages.map((m) => ({ content: m.content, attachmentIds: m.attachment_ids })),
         ownerUserId,
-      );
+      )));
       const attachments = await loadAttachmentsByMessages(deps, created);
       req.idemResourceId = created[0]!.id;
       deps.syncNotifier?.bump();

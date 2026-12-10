@@ -1,3 +1,4 @@
+import { traceSend } from '../diagnostics/send-latency.js';
 import type { FastifyInstance } from 'fastify';
 import {
   GENERATION_RESOURCE_TYPE,
@@ -163,11 +164,11 @@ export function registerGenerationRoutes(app: FastifyInstance, deps: GenerationR
       const body = req.body as { message_ids?: string[]; manual_memory_query?: string } | null;
       let result: GenerationCreateResult;
       try {
-        result = await deps.createService.create({
+        result = await traceSend(req, 'generation', () => deps.createService.create({
           conversationId: conversation_id,
           triggerMessageIds: body?.message_ids,
           manualMemoryQuery: body?.manual_memory_query,
-        });
+        }));
       } catch (err) {
         // 5.3 Review：Context budget 超限为 Chat/Context domain error，在 Generation API 层
         // 稳定映射为 `422 context_budget_exceeded`（独立错误码，不并入 Provider error 系列）。

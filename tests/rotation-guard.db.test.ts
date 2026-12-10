@@ -1,3 +1,4 @@
+import { sharedReadingResourceQuery } from '../src/rotation/routes.js';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { sql } from 'drizzle-orm';
@@ -488,14 +489,7 @@ it('uses index-only candidate lookups without table scans and improves guard que
     ) h LIMIT 1
   `);
   const newSharedExplain = await t.db.execute(sql`
-    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-    SELECT id FROM (
-      SELECT g.id FROM generation g WHERE g.id IN (${values}) AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true'
-      UNION ALL
-      SELECT g.id FROM tool_call t JOIN generation g ON g.id=t.generation_id WHERE t.id IN (${values}) AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true'
-      UNION ALL
-      SELECT g.id FROM generation_message_link l JOIN generation g ON g.id=l.generation_id WHERE l.message_id IN (${values}) AND l.direction='output' AND g.runtime_snapshot#>>'{reading,sharedConversation}'='true'
-    ) s LIMIT 1
+    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sharedReadingResourceQuery(testIds)}
   `);
 
   const oldHiddenExplain = await t.db.execute(sql`

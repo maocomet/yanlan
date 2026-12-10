@@ -181,6 +181,10 @@ export const message = pgTable(
   (t) => [
     uniqueIndex('message_conversation_seq_uq').on(t.conversationId, t.conversationSeq),
     index('message_conversation_created_at_idx').on(t.conversationId, t.createdAt),
+    index('message_time_user_predecessor_idx').on(t.conversationId, t.conversationSeq)
+      .where(sql`${t.authorKind} = 'user' AND ${t.role} = 'user' AND NOT ${t.hidden}`),
+    index('message_time_assistant_predecessor_idx').on(t.conversationId, t.conversationSeq)
+      .where(sql`${t.authorKind} = 'ai' AND ${t.role} = 'assistant' AND ${t.status} = 'complete' AND NOT ${t.hidden}`),
     index('message_agent_id_idx').on(t.agentId),
     check('message_author_kind_check', sql`${t.authorKind} in ('user','ai')`),
     check('message_role_check', sql`${t.role} in ('user','assistant')`),
@@ -211,6 +215,13 @@ export const generation = pgTable(
   'generation',
   {
     contextTranscript: jsonb('context_transcript'),
+    contextIndexed: boolean('context_indexed').notNull().default(false),
+    contextEpochId: text('context_epoch_id'),
+    contextIsWakeup: boolean('context_is_wakeup').notNull().default(false),
+    contextIsSharedReading: boolean('context_is_shared_reading').notNull().default(false),
+    contextIsMaintenance: boolean('context_is_maintenance').notNull().default(false),
+    contextHasRecall: boolean('context_has_recall').notNull().default(false),
+    contextCompacted: boolean('context_compacted').notNull().default(false),
     id: text('id').primaryKey(),
     conversationId: text('conversation_id').notNull().references(() => conversation.id, { onDelete: 'cascade' }),
     agentId: text('agent_id').references(() => aiActor.id, { onDelete: 'set null' }),
@@ -226,6 +237,19 @@ export const generation = pgTable(
   },
   (t) => [
     index('generation_conversation_created_at_idx').on(t.conversationId, t.createdAt),
+    index('generation_context_epoch_idx').on(t.conversationId, t.contextEpochId, t.createdAt, t.id)
+      .where(sql`${t.contextIndexed}`),
+    index('generation_context_unindexed_idx').on(t.conversationId, t.id).where(sql`NOT ${t.contextIndexed}`),
+    index('generation_context_backfill_idx').on(t.id).where(sql`NOT ${t.contextIndexed}`),
+    index('generation_context_compacted_idx')
+      .on(t.conversationId, sql`coalesce(nullif(btrim(${t.contextEpochId}), ''), '__initial__')`, t.createdAt, t.id)
+      .where(sql`${t.contextIndexed} AND ${t.contextCompacted}`),
+    index('generation_context_recall_idx')
+      .on(t.conversationId, sql`coalesce(nullif(btrim(${t.contextEpochId}), ''), '__initial__')`, t.createdAt, t.id)
+      .where(sql`${t.contextIndexed} AND ${t.contextHasRecall} AND NOT ${t.contextIsMaintenance} AND ${t.status} = 'completed'`),
+    index('generation_context_synthetic_idx')
+      .on(t.conversationId, sql`coalesce(${t.contextEpochId}, '')`, t.id)
+      .where(sql`${t.contextIndexed} AND (${t.contextIsWakeup} OR ${t.contextIsSharedReading})`),
     index('generation_status_idx').on(t.status),
     index('generation_agent_id_idx').on(t.agentId),
     index('generation_runtime_config_id_idx').on(t.runtimeConfigId),
@@ -254,6 +278,8 @@ export const generationMessageLink = pgTable(
     uniqueIndex('generation_message_link_message_uq').on(t.generationId, t.messageId),
     uniqueIndex('generation_message_link_seq_uq').on(t.generationId, t.direction, t.seqInGeneration),
     index('generation_message_link_message_id_idx').on(t.messageId),
+    index('generation_message_trigger_message_idx').on(t.messageId, t.generationId).where(sql`${t.isTrigger}`),
+    index('generation_message_trigger_generation_idx').on(t.generationId, t.messageId).where(sql`${t.isTrigger}`),
     check('generation_message_link_direction_check', sql`${t.direction} in ('input','output')`),
   ],
 );
@@ -803,6 +829,8 @@ export const ccGenerationRun = pgTable(
   (t) => [
     index('cc_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
     index('cc_generation_run_captured_session_idx').on(t.capturedSessionId),
+    index('cc_generation_run_requested_resume_idx').on(t.requestedSessionId, t.generationId)
+      .where(sql`${t.sessionMode} = 'resume'`),
     index('cc_generation_run_active_conversation_idx').on(t.conversationId, t.generationId)
       .where(sql`${t.status} IN ('planned','running')`),
     check('cc_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','resume','fork')`),
@@ -852,6 +880,8 @@ export const kiroGenerationRun = pgTable(
   },
   (t) => [
     index('kiro_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
+    index('kiro_generation_run_resolved_session_idx').on(t.resolvedSessionId, t.generationId)
+      .where(sql`${t.resolvedSessionId} IS NOT NULL`),
     check('kiro_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','load','reuse')`),
     check('kiro_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted')`),
   ],
@@ -984,7 +1014,10 @@ export const diagnosticErrorV1=pgTable('diagnostic_error_v1',{
 // Wakeup plans remain soft-deleted; execution provenance survives conversation deletion.
 export const wakeupPlanV1=pgTable('wakeup_plan_v1',{id:text('id').primaryKey(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),version:integer('version').notNull().default(1),config:jsonb('config').notNull(),enabled:boolean('enabled').notNull().default(false),deletedAt:timestamp('deleted_at',{withTimezone:true}),nextAt:timestamp('next_at',{withTimezone:true}),idleAnchor:timestamp('idle_anchor',{withTimezone:true}),idleUserSeq:integer('idle_user_seq').notNull().default(0),idleStopped:boolean('idle_stopped').notNull().default(false),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow()});
 export const wakeupRevisionV1=pgTable('wakeup_revision_v1',{planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),version:integer('version').notNull(),config:jsonb('config').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()},t=>[primaryKey({columns:[t.planId,t.version]})]);
-export const wakeupRunV1=pgTable('wakeup_run_v1',{id:text('id').primaryKey(),planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),planVersion:integer('plan_version').notNull(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),source:text('source').notNull(),scheduledAt:timestamp('scheduled_at',{withTimezone:true}).notNull(),availableAt:timestamp('available_at',{withTimezone:true}).notNull(),deadline:timestamp('deadline',{withTimezone:true}).notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('queued'),cancelRequested:boolean('cancel_requested').notNull().default(false),testKey:text('test_key'),decision:text('decision'),reason:text('reason'),anchorUserSeq:integer('anchor_user_seq').notNull().default(0),generationId:text('generation_id').references(()=>generation.id,{onDelete:'set null'}),epochId:text('epoch_id'),leaseToken:text('lease_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),outboundStartedAt:timestamp('outbound_started_at',{withTimezone:true}),startedAt:timestamp('started_at',{withTimezone:true}),finishedAt:timestamp('finished_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()});
+export const wakeupRunV1=pgTable('wakeup_run_v1',{id:text('id').primaryKey(),planId:text('plan_id').notNull().references(()=>wakeupPlanV1.id),planVersion:integer('plan_version').notNull(),ownerId:text('owner_id').notNull().references(()=>userAccount.id,{onDelete:'cascade'}),agentId:text('agent_id').notNull(),conversationId:text('conversation_id').notNull(),source:text('source').notNull(),scheduledAt:timestamp('scheduled_at',{withTimezone:true}).notNull(),availableAt:timestamp('available_at',{withTimezone:true}).notNull(),deadline:timestamp('deadline',{withTimezone:true}).notNull(),config:jsonb('config').notNull(),status:text('status').notNull().default('queued'),cancelRequested:boolean('cancel_requested').notNull().default(false),testKey:text('test_key'),decision:text('decision'),reason:text('reason'),anchorUserSeq:integer('anchor_user_seq').notNull().default(0),generationId:text('generation_id').references(()=>generation.id,{onDelete:'set null'}),epochId:text('epoch_id'),leaseToken:text('lease_token'),leaseUntil:timestamp('lease_until',{withTimezone:true}),outboundStartedAt:timestamp('outbound_started_at',{withTimezone:true}),startedAt:timestamp('started_at',{withTimezone:true}),finishedAt:timestamp('finished_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow()}, t => [
+  index('wakeup_run_time_predecessor_idx').on(t.conversationId, t.startedAt)
+    .where(sql`${t.startedAt} IS NOT NULL AND ${t.status} IN ('running','sent','silent','failed','cancelled')`),
+]);
 export const wakeupConversationV1=pgTable('wakeup_conversation_v1',{conversationId:text('conversation_id').primaryKey(),pauseUntil:timestamp('pause_until',{withTimezone:true}),lastStartedAt:timestamp('last_started_at',{withTimezone:true})});
 
 // TTS annotates existing assistant messages, never a second conversation/message store.

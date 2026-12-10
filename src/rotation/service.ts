@@ -111,7 +111,7 @@ export class RotationService{
    const hasNewTrigger=upper>Number(epoch?.boundary_user_seq??0);
    let hasNewSpecial=false;
    if(!hasNewTrigger){
-    const known=await history(db).build(conv.id,undefined,await epochTriggerIds(db,conv.id));
+    const known=await history(db).build(conv.id,undefined,await epochTriggerIds(db,conv.id,epoch??null),epoch??null);
     hasNewSpecial=known.some(r=>r.status==='completed'&&(Boolean(r.readingSummary&&(r.visibleMessageIds??[]).some(id=>!epoch?.basis_message_ids.includes(id)))||Boolean(r.wakeup&&(r.contextEpochId??null)===(epoch?.id??null)&&(r.visibleMessageIds??[]).some(id=>!epoch?.basis_message_ids.includes(id)))));
    }
    const activeGen=(await db.execute<{id:string}>(sql`SELECT id FROM generation WHERE conversation_id=${conv.id} AND status IN ('pending','running','streaming') LIMIT 1`)).rows[0]?.id;

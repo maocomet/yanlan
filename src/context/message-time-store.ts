@@ -20,10 +20,15 @@ interface CausalMessageRow extends Record<string, unknown> {
   time_context_v1: unknown;
 }
 
-interface WakeupTimeRow extends Record<string, unknown> {
+interface PriorMessageRow extends Record<string, unknown> {
   id: string;
-  started_at: Date | string;
-  status: string;
+  last_user_id: string | null;
+  last_user_at: string | null;
+  last_user_seq: number | null;
+  last_assistant_id: string | null;
+  last_assistant_at: string | null;
+  last_assistant_seq: number | null;
+  had_wakeup: boolean;
 }
 
 const EXCLUDED_USER_SOURCE_KINDS = new Set([
@@ -57,32 +62,22 @@ export function isRealUserMessageMeta(row: {
   return !EXCLUDED_USER_SOURCE_KINDS.has(sourceEventKind(row.sourceEvent));
 }
 
-function isRealVisibleAssistantMeta(row: {
-  authorKind?: string | null;
-  role?: string | null;
-  hidden?: boolean | null;
-  status?: string | null;
-  sourceEvent?: unknown;
-}): boolean {
-  if (row.authorKind && row.authorKind !== 'ai') return false;
-  if (row.role !== 'assistant') return false;
-  if (row.hidden === true) return false;
-  if (row.status !== 'complete') return false;
-  return !EXCLUDED_ASSISTANT_SOURCE_KINDS.has(sourceEventKind(row.sourceEvent));
-}
-
 function toTimestamp(value: Date | string | null | undefined): number | null {
   if (value === null || value === undefined) return null;
   const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
   return Number.isFinite(ms) ? ms : null;
 }
 
-function causallyVisibleAt(row: CausalMessageRow, atMs: number): boolean {
-  const createdMs = toTimestamp(row.created_at);
-  if (createdMs === null || createdMs > atMs) return false;
-  const deletedMs = toTimestamp(row.deleted_at);
-  return deletedMs === null || deletedMs > atMs;
-}
+// JavaScript's original comparisons used the millisecond floor of timestamps.
+const atMillisecondEnd = sql`date_trunc('milliseconds', target.created_at) + interval '1 millisecond'`;
+const causalPredecessor = sql`m.conversation_id = target.conversation_id
+  AND m.conversation_seq < target.conversation_seq AND NOT m.hidden
+  AND m.created_at < ${atMillisecondEnd}
+  AND (m.deleted_at IS NULL OR m.deleted_at >= ${atMillisecondEnd})`;
+const userKind = sql`m.author_kind = 'user' AND m.role = 'user'
+  AND coalesce(m.source_event->>'kind', '') <> ALL(${sql.param([...EXCLUDED_USER_SOURCE_KINDS])}::text[])`;
+const assistantKind = sql`m.author_kind = 'ai' AND m.role = 'assistant' AND m.status = 'complete'
+  AND coalesce(m.source_event->>'kind', '') <> ALL(${sql.param([...EXCLUDED_ASSISTANT_SOURCE_KINDS])}::text[])`;
 
 /**
  * Resolves and atomically freezes causal time-context metadata onto `message.time_context_v1`
@@ -100,16 +95,15 @@ export class MessageTimeStore {
     const uniqueIds = [...new Set(messageIds.filter(Boolean))];
     if (uniqueIds.length === 0) return out;
 
-    const allRows = (
+    const targets = (
       await this.db.execute<CausalMessageRow>(sql`
         SELECT id, conversation_seq, author_kind, role, hidden, status, source_event, created_at, deleted_at, time_context_v1
         FROM message
-        WHERE conversation_id = ${conversationId}
-        ORDER BY conversation_seq ASC
+        WHERE conversation_id = ${conversationId} AND id = ANY(${sql.param(uniqueIds)}::text[])
       `)
     ).rows;
 
-    const byId = new Map(allRows.map((r) => [r.id, r]));
+    const byId = new Map(targets.map((r) => [r.id, r]));
     const missingTargets: CausalMessageRow[] = [];
     for (const id of uniqueIds) {
       const row = byId.get(id);
@@ -135,64 +129,42 @@ export class MessageTimeStore {
     if (missingTargets.length === 0) return out;
     missingTargets.sort((a, b) => a.conversation_seq - b.conversation_seq);
 
-    let wakeups: WakeupTimeRow[] = [];
-    try {
-      wakeups = (
-        await this.db.execute<WakeupTimeRow>(sql`
-          SELECT id, started_at, status
-          FROM wakeup_run_v1
-          WHERE conversation_id = ${conversationId}
-            AND started_at IS NOT NULL
-            AND status IN ('running', 'sent', 'silent', 'failed', 'cancelled')
-          ORDER BY started_at ASC
-        `)
-      ).rows;
-    } catch {
-      wakeups = [];
-    }
-
+    const { rows: predecessors } = await this.db.execute<PriorMessageRow>(sql`
+      SELECT target.id, u.id AS last_user_id, u.created_at AS last_user_at, u.conversation_seq AS last_user_seq,
+        a.id AS last_assistant_id, a.created_at AS last_assistant_at, a.conversation_seq AS last_assistant_seq,
+        EXISTS (
+          SELECT 1 FROM wakeup_run_v1 w WHERE w.conversation_id = target.conversation_id
+            AND w.started_at IS NOT NULL AND w.status IN ('running', 'sent', 'silent', 'failed', 'cancelled')
+            AND w.started_at < ${atMillisecondEnd}
+            AND w.started_at >= coalesce(date_trunc('milliseconds', u.created_at) + interval '1 millisecond', '-infinity')
+        ) AS had_wakeup
+      FROM message target
+      LEFT JOIN LATERAL (
+        SELECT m.id, m.created_at, m.conversation_seq FROM message m
+        WHERE ${causalPredecessor} AND ${userKind}
+        ORDER BY m.conversation_seq DESC LIMIT 1
+      ) AS u ON true
+      LEFT JOIN LATERAL (
+        SELECT m.id, m.created_at, m.conversation_seq FROM message m
+        WHERE ${causalPredecessor} AND ${assistantKind}
+        ORDER BY m.conversation_seq DESC LIMIT 1
+      ) AS a ON true
+      WHERE target.conversation_id = ${conversationId}
+        AND target.id = ANY(${sql.param(missingTargets.map(target => target.id))}::text[])
+    `);
+    const priorById = new Map(predecessors.map(row => [row.id, row]));
     for (const target of missingTargets) {
-      const targetAtMs = toTimestamp(target.created_at);
-      if (targetAtMs === null) continue;
-
-      let priorVisible: { id: string; at: Date | string } | null = null;
-      let lastUser: { id: string; at: Date | string; ms: number } | null = null;
-      let lastAssistant: { id: string; at: Date | string } | null = null;
-
-      for (const candidate of allRows) {
-        if (candidate.conversation_seq >= target.conversation_seq) break;
-        if (!causallyVisibleAt(candidate, targetAtMs)) continue;
-        const candMeta = {
-          authorKind: candidate.author_kind,
-          role: candidate.role,
-          hidden: candidate.hidden,
-          status: candidate.status,
-          sourceEvent: candidate.source_event,
-        };
-        const isUser = isRealUserMessageMeta(candMeta);
-        const isAssistant = !isUser && isRealVisibleAssistantMeta(candMeta);
-        if (!isUser && !isAssistant) continue;
-        const candAtMs = toTimestamp(candidate.created_at);
-        if (candAtMs === null) continue;
-        priorVisible = { id: candidate.id, at: candidate.created_at };
-        if (isUser) {
-          lastUser = { id: candidate.id, at: candidate.created_at, ms: candAtMs };
-        } else if (isAssistant) {
-          lastAssistant = { id: candidate.id, at: candidate.created_at };
-        }
-      }
-
-      const lowerBoundMs = lastUser ? lastUser.ms : Number.NEGATIVE_INFINITY;
-      const hadWakeupSinceLastUser = wakeups.some((w) => {
-        const wMs = toTimestamp(w.started_at);
-        return wMs !== null && wMs > lowerBoundMs && wMs <= targetAtMs;
-      });
-
+      const prior = priorById.get(target.id);
+      if (!prior) continue;
+      const lastUser = prior.last_user_id && prior.last_user_at ? { id: prior.last_user_id, at: prior.last_user_at } : null;
+      const lastAssistant = prior.last_assistant_id && prior.last_assistant_at
+        ? { id: prior.last_assistant_id, at: prior.last_assistant_at } : null;
+      const priorVisible = (prior.last_user_seq ?? -1) > (prior.last_assistant_seq ?? -1) ? lastUser : lastAssistant;
       const computed = buildUserTimeContext({
         at: target.created_at,
-        hadWakeupSinceLastUser,
+        hadWakeupSinceLastUser: prior.had_wakeup,
         priorVisibleMessage: priorVisible,
-        lastUserMessage: lastUser ? { id: lastUser.id, at: lastUser.at } : null,
+        lastUserMessage: lastUser,
         lastAssistantMessage: lastAssistant,
       });
       if (!computed) continue;
@@ -226,29 +198,13 @@ export class MessageTimeStore {
     const actualAtMs = toTimestamp(actualAtIso);
     if (actualAtMs === null) return undefined;
 
-    const candidateUsers = (
-      await this.db.execute<CausalMessageRow>(sql`
-        SELECT id, conversation_seq, author_kind, role, hidden, status, source_event, created_at, deleted_at, time_context_v1
-        FROM message
-        WHERE conversation_id = ${conversationId}
-          AND author_kind = 'user'
-          AND role = 'user'
-          AND hidden = false
-          AND created_at <= ${new Date(actualAtMs)}
-        ORDER BY conversation_seq DESC
-      `)
-    ).rows;
-
-    const lastUser = candidateUsers.find(
-      (r) =>
-        causallyVisibleAt(r, actualAtMs) &&
-        isRealUserMessageMeta({
-          authorKind: r.author_kind,
-          role: r.role,
-          hidden: r.hidden,
-          sourceEvent: r.source_event,
-        }),
-    );
+    const cutoff = new Date(actualAtMs + 1);
+    const lastUser = (await this.db.execute<{ id: string; created_at: string }>(sql`
+      SELECT m.id, m.created_at FROM message m
+      WHERE m.conversation_id = ${conversationId} AND NOT m.hidden AND ${userKind}
+        AND m.created_at < ${cutoff} AND (m.deleted_at IS NULL OR m.deleted_at >= ${cutoff})
+      ORDER BY m.conversation_seq DESC LIMIT 1
+    `)).rows[0];
 
     const computed = buildWakeupTimeContext({
       runId,

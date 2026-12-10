@@ -20,7 +20,7 @@ export async function measureContext(service:RotationService,conversationId:stri
  if(!gen)return null;
  const row=await new GenerationRepository(service.db).findById(gen.id);if(!row)return null;
  const snap=row.runtimeSnapshot as RuntimeSnapshot,epoch=await currentEpoch(service.db,conversationId);
- const rounds=await history(service.db).build(conversationId,undefined,await epochTriggerIds(service.db,conversationId));
+ const rounds=await history(service.db).build(conversationId,undefined,await epochTriggerIds(service.db,conversationId,epoch??null),epoch??null);
  const config=await service.config(row.agentId!);
  const messageIds=[...new Set(rounds.filter(r=>r.status==='completed').flatMap(r=>r.visibleMessageIds??[]))];
  const retained=new Set(epoch?.basis_message_ids??[]);

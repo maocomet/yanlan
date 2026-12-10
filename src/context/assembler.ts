@@ -1,4 +1,5 @@
-import{filterEpochHistory,epochTriggerIds}from'../rotation/epoch.js';
+import { timeSendPhase } from '../diagnostics/send-latency.js';
+import { currentEpochHistory, filterEpochHistory, epochTriggerIds } from '../rotation/epoch.js';
 import{fitAttachmentMessages}from'./attachment-reference.js';
 import {AgentProfileRepository,MessageRepository,GenerationRepository,GenerationMessageLinkRepository,GenerationAttachmentLinkRepository,MessageAttachmentRepository,AttachmentAssetRepository,AttachmentDerivativeRepository,ToolCallRepository,GenerationEventRepository} from '../repository/index.js';
 import type {DbClient} from '../db/db.js';
@@ -84,8 +85,11 @@ export class ContextAssembler {
       triggerPartsByMessage = buildTriggerPartsByMessage(data, caps, model, input.unsupportedAttachments === "placeholder");
     }
 
-    const completeRounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId,this.deps.client?await epochTriggerIds(this.deps.client,input.conversationId):undefined);
-    const rounds=this.deps.client?await filterEpochHistory(this.deps.client,input.conversationId,completeRounds):completeRounds;
+    const client = this.deps.client;
+    const epoch = client ? await currentEpochHistory(client, input.conversationId) : null;
+    const epochTriggers = client ? await timeSendPhase('epoch_trigger_query', () => epochTriggerIds(client, input.conversationId, epoch)) : undefined;
+    const completeRounds = await this.deps.historyBuilder.build(input.conversationId, input.generationId, epochTriggers, epoch);
+    const rounds = client ? await filterEpochHistory(client, input.conversationId, completeRounds, epoch) : completeRounds;
     // Recover old omitted text internally only, from the hash-verified original; no extra model tool.
     if(this.deps.attachmentParts?.loadPlainText){
       const parts=rounds.flatMap(r=>r.messages.flatMap(m=>m.parts??[])).filter((p):p is Extract<NormalizedContentPart,{type:'derived_text'}>=>p.type==='derived_text'&&!!p.metadata?.raw_file_reference);

@@ -1,5 +1,6 @@
 import{freezeToolTranscript}from'../context/tool-transcript.js';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import type { EpochHistoryBoundary } from '../rotation/epoch.js';
 import { generation, generationMessageLink } from '../db/schema/index.js';
 import { ulid } from '../types/ulid.js';
 import { BaseRepository } from './base.js';
@@ -21,6 +22,42 @@ function normalizeLimit(limit?: number): number {
   if (limit === undefined) return 50;
   if (limit <= 0) return 1;
   return Math.min(limit, 200);
+}
+
+function epochIdQuery(conversationId: string, epoch: EpochHistoryBoundary | null | undefined) {
+  return epoch === undefined ? sql`coalesce((SELECT current_epoch_id FROM conversation WHERE id = ${conversationId}), '')`
+    : sql`${epoch?.id ?? ''}`;
+}
+
+function epochBasisQuery(conversationId: string, epoch: EpochHistoryBoundary | null | undefined) {
+  return epoch === undefined ? sql`
+    SELECT jsonb_array_elements_text(e.basis_generation_ids) AS id
+    FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id = e.id
+    WHERE c.id = ${conversationId}
+  ` : sql`SELECT unnest(${sql.param(epoch?.basis_generation_ids ?? [])}::text[]) AS id`;
+}
+
+/**
+ * Frozen bodies are never inspected during candidate discovery. Use a separate
+ * branch for rows that predate the projection so backfill can run alongside reads.
+ */
+export function generationHistoryCandidates(
+  conversationId: string, triggerIds: string[], epoch?: EpochHistoryBoundary | null,
+) {
+  return sql`
+    SELECT l.generation_id AS id FROM generation_message_link l
+    WHERE l.is_trigger AND l.message_id = ANY(${sql.param(triggerIds)}::text[])
+    UNION
+    ${epochBasisQuery(conversationId, epoch)}
+    UNION
+    SELECT id FROM generation
+    WHERE conversation_id = ${conversationId} AND context_indexed
+      AND (context_is_wakeup OR context_is_shared_reading)
+      AND coalesce(context_epoch_id, '') = ${epochIdQuery(conversationId, epoch)}
+    UNION
+    SELECT id FROM generation
+    WHERE conversation_id = ${conversationId} AND NOT context_indexed
+  `;
 }
 
 /**
@@ -90,7 +127,7 @@ export class GenerationRepository extends BaseRepository {
    * ContextAssembler 历史重建遍历过去 completed Generation（第三关 §6.8 / 顺序书 5.2）。
    */
   async listCompletedByConversation(conversationId: string, triggerIds?: string[], recentLimit?: number): Promise<GenerationRow[]> {
-    const query = this.db.select().from(generation).where(this.historyScope(conversationId, triggerIds));
+    const query = this.db.select().from(generation).where(this.historySelection(conversationId, undefined, triggerIds));
     if (recentLimit !== undefined) {
       return (await query.orderBy(desc(generation.createdAt), desc(generation.id)).limit(Math.max(1, Math.min(8, recentLimit)))).reverse();
     }
@@ -98,7 +135,9 @@ export class GenerationRepository extends BaseRepository {
   }
 
   /** Read only the fields used to reconstruct history. Older input copies remain in the audit snapshot. */
-  async listHistoryByConversation(conversationId: string, triggerIds?: string[]): Promise<HistoryGenerationRow[]> {
+  async listHistoryByConversation(
+    conversationId: string, triggerIds?: string[], boundary?: EpochHistoryBoundary | null,
+  ): Promise<HistoryGenerationRow[]> {
     const snapshot = generation.runtimeSnapshot;
     const linkedMessages = this.db.select({ messageId: generationMessageLink.messageId })
       .from(generationMessageLink)
@@ -109,12 +148,7 @@ export class GenerationRepository extends BaseRepository {
       'wakeup:' || (source.wakeup->>'runId'),
       'reading-trigger:' || (source.reading->>'workId')
     ))`;
-    return this.db.select({
-      id: generation.id,
-      createdAt: generation.createdAt,
-      status: generation.status,
-      contextTranscript: generation.contextTranscript,
-      runtimeSnapshot: sql<GenerationRow['runtimeSnapshot']>`(
+    const projectedSnapshot = sql<GenerationRow['runtimeSnapshot']>`(
         SELECT jsonb_build_object(
           'runtime_type', source.runtime_type,
           'call_event_prefix', source.call_event_prefix,
@@ -142,21 +176,56 @@ export class GenerationRepository extends BaseRepository {
           runtime_type jsonb, call_event_prefix jsonb, memory_recall jsonb, context_epoch_id jsonb,
           reading jsonb, wakeup jsonb, context_messages jsonb
         )
-      )`,
-    }).from(generation)
-      .where(this.historyScope(conversationId, triggerIds))
-      .orderBy(asc(generation.createdAt), asc(generation.id));
+      )`;
+    const scope = this.historyScope(conversationId, boundary, triggerIds);
+    if (triggerIds === undefined) {
+      return this.db.select({
+        id: generation.id,
+        createdAt: generation.createdAt,
+        status: generation.status,
+        contextTranscript: generation.contextTranscript,
+        runtimeSnapshot: projectedSnapshot,
+      }).from(generation).where(scope).orderBy(asc(generation.createdAt), asc(generation.id));
+    }
+
+    const result = await this.db.execute<Omit<HistoryGenerationRow, 'createdAt'> & { createdAt: string }>(sql`
+      WITH candidates AS MATERIALIZED (${generationHistoryCandidates(conversationId, triggerIds, boundary)})
+      SELECT qualified.* FROM candidates
+      CROSS JOIN LATERAL (
+        SELECT generation.id, generation.created_at AS "createdAt", generation.status,
+          generation.context_transcript AS "contextTranscript", ${projectedSnapshot} AS "runtimeSnapshot"
+        FROM generation
+        WHERE generation.id = candidates.id AND ${scope}
+        LIMIT 1
+      ) AS qualified
+      ORDER BY qualified."createdAt", qualified.id
+    `);
+    return result.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) }));
   }
 
-  private historyScope(conversationId: string, triggerIds?: string[]) {
+  private historySelection(
+    conversationId: string, epoch: EpochHistoryBoundary | null | undefined, triggerIds?: string[],
+  ) {
+    const scope = this.historyScope(conversationId, epoch, triggerIds);
+    if (triggerIds === undefined) return scope;
+    // LIMIT prevents PostgreSQL from pushing JSON predicates down into a scan
+    // over archived rows before the candidate IDs have been joined.
+    return sql`${generation.id} IN (
+      WITH candidates AS MATERIALIZED (${generationHistoryCandidates(conversationId, triggerIds, epoch)})
+      SELECT qualified.id FROM candidates
+      CROSS JOIN LATERAL (
+        SELECT generation.id FROM generation
+        WHERE generation.id = candidates.id AND ${scope}
+        LIMIT 1
+      ) AS qualified
+    )`;
+  }
+
+  private historyScope(conversationId: string, epoch: EpochHistoryBoundary | null | undefined, triggerIds?: string[]) {
     const snapshot = generation.runtimeSnapshot;
     const contextEpoch = sql`(
-      coalesce(${snapshot}->>'context_epoch_id','') = coalesce((
-        SELECT c.current_epoch_id FROM conversation c WHERE c.id = ${conversationId}
-      ),'') OR EXISTS (
-        SELECT 1 FROM context_epoch_v1 e JOIN conversation c ON c.current_epoch_id=e.id
-        WHERE c.id=${conversationId} AND e.basis_generation_ids ? ${generation.id}
-      )
+      coalesce(${snapshot}->>'context_epoch_id','') = ${epochIdQuery(conversationId, epoch)}
+      OR ${generation.id} IN (${epochBasisQuery(conversationId, epoch)})
     )`;
     const hasWakeup = sql`${snapshot} ? 'wakeup'`;
     const wakeupVisible = sql`(

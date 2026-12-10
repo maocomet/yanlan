@@ -16,7 +16,7 @@ export class SseEventTransport implements EventTransport {
   private readonly socket: NodeJS.WritableStream;
   private isClosed = false;
 
-  constructor(socket: NodeJS.WritableStream) {
+  constructor(socket: NodeJS.WritableStream, private onFirstWrite?: () => void) {
     this.socket = socket;
   }
 
@@ -27,6 +27,8 @@ export class SseEventTransport implements EventTransport {
     lines.push(`event: ${frame.event}`);
     lines.push(`data: ${JSON.stringify(frame.data)}`);
     this.socket.write(`${lines.join('\n')}\n\n`);
+    this.onFirstWrite?.();
+    this.onFirstWrite = undefined;
   }
 
   close(): void {

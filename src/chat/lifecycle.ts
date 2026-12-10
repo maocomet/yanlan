@@ -1,3 +1,4 @@
+import { markFirstPersistedText, markSendDispatch, startSendPhase, timeSendPhase } from '../diagnostics/send-latency.js';
 import {artifactAuditArguments} from '../artifacts/tools.js';
 import {toolboxHistory} from '../toolbox/core.js';
 import{captureDiagnostic,safeDiagnostic}from'../errors/diagnostic.js';
@@ -473,7 +474,10 @@ export class GenerationLifecycleSink {
       if(updated.rowCount!==1)return null;
       return new GenerationEventRepository(client).appendNext(this.genId,'text.delta',payload);
     });
-    if(event)this.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
+    if (event) {
+      markFirstPersistedText();
+      this.publish(this.genId,{id:event.seq,event:'text.delta',data:payload});
+    }
   }
 
   /** Generation 是否仍 active（非终态）。5.5 abort/complete 竞态下，终态后流事件不得再持久化。 */
@@ -843,7 +847,7 @@ export class GenerationLifecycleService {
     let gen = await this.deps.generationRepo.findById(generationId);
     if(gen&&(gen.runtimeSnapshot as RuntimeSnapshot).recall_active?.pending){
       const recallStart = performance.now();
-      await this.deps.beforePrepare?.(generationId);
+      await timeSendPhase('active_recall_prepare', () => this.deps.beforePrepare?.(generationId));
       const activeRecallMs = Math.round(performance.now() - recallStart);
       const callSnap = (gen.runtimeSnapshot as RuntimeSnapshot).call;
       if (callSnap?.turnId) {
@@ -861,7 +865,7 @@ export class GenerationLifecycleService {
     // Gate 4a：冻结附件快照（`generation_attachment_link.snapshot.content_part`，创建/retry 同源）
     // → 按 message_id 归位 parts。完整性校验失败（附件资源已物理缺失）→ sink terminal
     // `attachment_integrity_error`，不向上游发请求。
-    const partsByMessage = await this.loadFrozenParts(gen, snapshot, runLog ?? this.bindLog(gen));
+    const partsByMessage = await timeSendPhase('runtime_attachment_prepare', () => this.loadFrozenParts(gen, snapshot, runLog ?? this.bindLog(gen)));
     if (partsByMessage === null) return;
 
     const request: NormalizedGenerateRequest = {
@@ -1018,8 +1022,13 @@ export class GenerationLifecycleService {
       try {
         // 6.2：装配统一 ToolExecutor（6-1 桥）。RuntimeStreamDeps.toolExecutor 为 5.0 可选参数，
         // 未装配（缺省）→ runtime 按无工具执行器处理（tool_error fail-closed），5.x 行为不变。
+        const runtimeInitialized = startSendPhase('dispatch_to_runtime_started');
+        if (snapshot.runtime_type !== 'kiro-cli') markSendDispatch();
         result = await runtime.stream(request, {
-          sink: sink.handle,
+          sink: runtimeInitialized ? async (type, payload) => {
+            if (type === 'generation.started') runtimeInitialized();
+            return sink.handle(type, payload);
+          } : sink.handle,
           signal: abortController.signal,
           ...(snapshot.runtime_type === 'kiro-cli' && beforeExecute ? { beforePrompt: () => beforeExecute(generationId) } : {}),
           ...(this.deps.toolExecutor !== undefined ? { toolExecutor: this.deps.toolExecutor } : {}),

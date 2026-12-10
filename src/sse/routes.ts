@@ -1,3 +1,4 @@
+import { startStreamTiming } from '../diagnostics/send-latency.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SseFrame, TerminalEventType } from '../events/types.js';
 import { TERMINAL_EVENT_TYPES } from '../events/types.js';
@@ -258,6 +259,7 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
 
   app.get('/api/v1/generations/:generation_id/stream', async (req: FastifyRequest, reply: FastifyReply) => {
     const { generation_id } = req.params as { generation_id: string };
+    const streamTiming = startStreamTiming(req, generation_id);
 
     const gen = await deps.generationRepo.findById(generation_id);
     if (gen === undefined) {
@@ -281,7 +283,8 @@ export function registerSseRoutes(app: FastifyInstance, deps: SseRouteDeps): voi
       'X-Accel-Buffering': 'no',
     });
     socket.flushHeaders();
-    const transport = new SseEventTransport(socket);
+    streamTiming?.headers();
+    const transport = new SseEventTransport(socket, streamTiming?.frame);
 
     // 无 bus（未启用 5.4 编排）→ 退化为 4.8 行为（重放 + ping；终态关闭）
     if (deps.bus === undefined) {

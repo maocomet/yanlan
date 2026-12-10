@@ -1,3 +1,4 @@
+import { bindSendGeneration, startSendPhase, timeSendPhase } from '../diagnostics/send-latency.js';
 import type {HybridRecallService,HybridPrefetch} from '../memory-retrieval/hybrid.js';
 import {CALL_STARTED_INSTRUCTION,CALL_ENDED_INSTRUCTION,buildCallInterruptedInstruction} from '../call/service.js';
 import {VOICE_PROMPT} from '../tts/service.js';
@@ -7,6 +8,7 @@ import {runtimeIdentity} from '../rotation/service.js';
 import {pendingReadingSummaries} from '../reading/summaries.js';
 import { ccSupportsImages } from '../cc-worker/input.js';
 import { parseModelsByProvider } from '../provider-model/parsers.js';
+import { kiroSessionHasUnverifiedCompaction } from '../context/native-context-index.js';
 import{nativeRecallEntries,kiroNativeRecallEntries}from'../context/native-recall.js';
 import{fitDeduplicatedRecall}from'../context/recall-dedup.js';
 import{deliveredEpochRecallIds,MAX_RECALL_UNITS}from'../context/recall-epoch-ledger.js';
@@ -360,17 +362,22 @@ export class GenerationCreateService {
   }
   private async createNormal(input:GenerationCreateInput):Promise<GenerationCreateResult>{
     const hybridPrefetch=await this.deps.hybridRecall?.prepare(input);
-    const result=await this.deps.tx.tx(async client=>{
+    let releaseLocks: ReturnType<typeof startSendPhase>;
+    const result = await this.deps.tx.tx(async client => {
       const owner=await new ConversationRepository(client).findById(input.conversationId);
-      if(owner)await client.execute(sql`SELECT id FROM ai_actor WHERE id=${owner.agentId} FOR UPDATE`);
-      await new ConversationRepository(client).lockById(input.conversationId);
+      if (owner) {
+        await timeSendPhase('generation_actor_lock_query', () =>
+          client.execute(sql`SELECT id FROM ai_actor WHERE id=${owner.agentId} FOR UPDATE`));
+        releaseLocks = startSendPhase('generation_actor_lock_held');
+      }
+      await timeSendPhase('generation_conversation_lock_query', () => new ConversationRepository(client).lockById(input.conversationId));
       const nested=new GenerationCreateService({...this.deps,hybridPrefetch,contextClient:client,tx:{tx:fn=>fn(client)},
         conversationRepo:new ConversationRepository(client),generationRepo:new GenerationRepository(client),
         runtimeConfigRepo:new RuntimeConfigRepository(client),providerConnectionRepo:new ProviderConnectionRepository(client),
         externalRuntimeConfigRepo:new ExternalRuntimeConfigRepository(client),messageRepo:new MessageRepository(client),
         providerModelRepo:new ProviderModelRepository(client),assembler:this.deps.assembler.withClient(client),executor:undefined});
       return nested.createPrepared(input);
-    });
+    }, 'generation').finally(() => releaseLocks?.());
     if(!input.wakeup&&!input.reading&&this.deps.executor)try{await this.deps.executor(result.generationId);}catch{this.deps.log?.warn?.('Generation scheduling failed after durable creation');}
     return result;
   }
@@ -456,6 +463,7 @@ export class GenerationCreateService {
     //    422 unsupported_attachment（指出文件名/类型/模型，**不向上游发请求**）；派生文本未就绪等
     //    边界错误码见 attachment-parts.ts。ContextBudgetExceededError 由 API 层映射 422。
     const generationId=ulid();
+    if (!input.reading && !input.wakeup) bindSendGeneration(generationId);
     const kiroToolsAllowed =
       isKiroRuntime &&
       Boolean(this.deps.kiroToolsEnabled) &&
@@ -501,6 +509,7 @@ export class GenerationCreateService {
         }
       : undefined;
     const assembleStart = performance.now();
+    const assemblePhase = startSendPhase('context_assemble');
     let assembled = await this.deps.assembler.assemble({
       agentId: conv.agentId,
       conversationId: input.conversationId,
@@ -515,6 +524,7 @@ export class GenerationCreateService {
       tokenBudget:contextBudget.inputTokens-(voice?256:0)-(useStickers?96:0),sourceGenerationId:generationId,
     });
     const contextAssembleMs = Math.round(performance.now() - assembleStart);
+    assemblePhase?.(assembled.messages.length);
 
     // 无 Trigger → 本轮无可回答消息，拒绝创建（防空 Generation / 防误刷；fail-closed）。
     // 非空显式 message_ids 过滤后为空同样落到这里。
@@ -545,10 +555,12 @@ export class GenerationCreateService {
       triggerText,manualQuery:input.manualMemoryQuery,toolDeclarations};
     const skipMemoryForKiro = isKiroRuntime && !this.deps.kiroMemoryEnabled;
     const recallStart = performance.now();
+    const recallPhase = startSendPhase('classic_recall');
     let memoryRecall=skipMemoryForKiro?undefined:this.deps.hybridRecall
       ?await this.deps.hybridRecall.recall(recallRequest,this.deps.hybridPrefetch,client,assembled.triggerMessageIds,assembled.messages.map(m=>m.messageId))
       :await this.deps.memoryRecall?.recall(recallRequest,client);
     const memoryRecallMs = Math.round(performance.now() - recallStart);
+    recallPhase?.(memoryRecall?.items.length);
     const alwaysPrompt=memoryRecall?.promptSections?.always??'';
     const first=!skipMemoryForKiro && (!initialized||initialized.prompt!==alwaysPrompt);
     const init=first?{generationId,prompt:alwaysPrompt,items:(memoryRecall?.items??[]).filter(i=>i.policy==='ALWAYS'),legacy:false}:initialized;
@@ -625,7 +637,7 @@ export class GenerationCreateService {
           if (kiroBinding?.kiroSessionId) {
             const compactRow = (
               await client.execute<{ id: string }>(
-                sql`SELECT g.id FROM generation g JOIN kiro_generation_run r ON r.generation_id = g.id WHERE g.agent_id = ${conv.agentId} AND g.conversation_id = ${input.conversationId} AND r.resolved_session_id = ${kiroBinding.kiroSessionId} AND g.status = 'completed' AND g.runtime_snapshot->'maintenance_task_id' IS NULL AND g.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified' LIMIT 1`,
+                kiroSessionHasUnverifiedCompaction(conv.agentId, input.conversationId, kiroBinding.kiroSessionId),
               )
             ).rows[0];
             lastGenerationCompactedUnverified = Boolean(compactRow?.id);
@@ -667,9 +679,14 @@ export class GenerationCreateService {
       const nativeReferences=!hasRecallItems
         ? []
         : ccContinuation && ccPlan?.requestedSessionId
-          ? await nativeRecallEntries(client,ccPlan.requestedSessionId,{agentId:conv.agentId,conversationId:ccPlan.mode==='fork'?(ccBinding?.forkedFromConversationId??input.conversationId):input.conversationId})
+          ? await timeSendPhase('claude_native_recall', () => nativeRecallEntries(client, ccPlan.requestedSessionId!, {
+            agentId: conv.agentId, conversationId: ccPlan.mode === 'fork'
+              ? (ccBinding?.forkedFromConversationId ?? input.conversationId) : input.conversationId,
+          }))
           : kiroContinuation && kiroPlan?.requestedSessionId
-            ? await kiroNativeRecallEntries(client,kiroPlan.requestedSessionId,{agentId:conv.agentId,conversationId:input.conversationId})
+            ? await timeSendPhase('kiro_native_recall', () => kiroNativeRecallEntries(client, kiroPlan.requestedSessionId!, {
+              agentId: conv.agentId, conversationId: input.conversationId,
+            }))
             : [];
       const epochDeliveredIds=hasRecallItems
         ?await deliveredEpochRecallIds(client,{
@@ -694,6 +711,7 @@ export class GenerationCreateService {
       assembled=fitted.assembled;memoryRecall=fitted.snapshot;
     }
     // 5.8 Review D：冻结 conversation_id（最小稳定执行字段；OpenRouter sticky routing session key 派生用）。
+    const freezeSnapshot = startSendPhase('snapshot_prepare');
     const runtimeSnapshot = toRuntimeSnapshot(runtimeConfig, backend, {
       conversationId: input.conversationId,
       tools: toolDeclarations,
@@ -772,6 +790,8 @@ export class GenerationCreateService {
     }
     if(input.parentGenerationId!==undefined)runtimeSnapshot.last_turn_rebuild=true;
 
+    freezeSnapshot?.(runtimeSnapshot.context_messages?.length);
+
     // 6. 单事务：insert generation + 全部 input links（截断后最终实际输入）+
     //    Gate 4a generation_attachment_link（冻结本代实际使用的附件快照）。
     let now = new Date();
@@ -791,7 +811,7 @@ export class GenerationCreateService {
           if(!current || current.content!==(m.sourceContent??m.content))throw new AppError('version_conflict',{message:'trigger edited while assembling'});
         }
         const genRepo = new GenerationRepository(client);
-        await genRepo.create({
+        await timeSendPhase('snapshot_encode_and_insert', () => genRepo.create({
           id: generationId,
           conversationId: input.conversationId,
           agentId: conv.agentId,
@@ -800,7 +820,7 @@ export class GenerationCreateService {
           systemPromptSnapshot: assembled.systemPrompt,
           status: 'pending',
           parentGenerationId: input.parentGenerationId,
-        });
+        }));
 
         if (ccPlan !== undefined) {
           const runRepo = this.deps.ccGenerationRunRepoFactory?.(client) ?? new CcGenerationRunRepository(client);
@@ -887,8 +907,10 @@ export class GenerationCreateService {
           });
         }
 
+        const writeLinks = startSendPhase('input_link_write');
         if (linkRepo.createMany) await linkRepo.createMany(messageLinks);
         else for (const link of messageLinks) await linkRepo.create(link);
+        writeLinks?.(messageLinks.length);
 
         if(input.reading){const r=input.reading;await client.execute(sql`UPDATE reading_work_v1 SET generation_id=${generationId},outbound_started_at=now() WHERE id=${r.workId} AND status='running' AND lease_token=${r.leaseToken}`);await client.execute(sql`UPDATE reading_task_v1 SET status=CASE WHEN status='closing' THEN status ELSE 'active' END,model_calls=model_calls+1,updated_at=now() WHERE id=${r.taskId}`);}
         if(runtimeConfig.runtimeType!=='external') {

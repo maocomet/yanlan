@@ -1,3 +1,4 @@
+import { markSendDispatch, timeSendPhase } from '../diagnostics/send-latency.js';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -991,7 +992,7 @@ export class KiroProcessManager {
     }
 
     return this.runInLane(async () => {
-      await this.ensureStarted();
+      await timeSendPhase('kiro_acp_initialize', () => this.ensureStarted());
       const childPid = this.child?.pid ?? null;
       const agentId = input.agentId ?? 'default-agent';
       const conversationId = input.conversationId ?? input.generationId;
@@ -1139,11 +1140,11 @@ export class KiroProcessManager {
 
         const createFreshSession = async (): Promise<void> => {
           const { mcpServers, handleInfo } = await buildMcpServers();
-          const newRes = (await this.sendRequest(
+          const newRes = (await timeSendPhase('kiro_session_new', () => this.sendRequest(
             'session/new',
             { cwd: input.cwd, mcpServers },
             30_000,
-          )) as Record<string, unknown>;
+          ))) as Record<string, unknown>;
           if (typeof newRes.sessionId !== 'string' || newRes.sessionId === '') {
             if (handleInfo) this.bridgeBroker?.revokeSessionHandle(handleInfo.handleId);
             throw new KiroAcpError('provider_error', 'Kiro ACP session/new missing sessionId', 'Kiro CLI 未返回有效会话 ID');
@@ -1164,11 +1165,11 @@ export class KiroProcessManager {
           const { mcpServers, handleInfo } = await buildMcpServers();
           let loadedOk = false;
           try {
-            const loadRes = (await this.sendRequest(
+            const loadRes = (await timeSendPhase('kiro_session_load', () => this.sendRequest(
               'session/load',
               { sessionId: input.requestedSessionId, cwd: input.cwd, mcpServers },
               30_000,
-            )) as Record<string, unknown>;
+            ))) as Record<string, unknown>;
             const loadedEvents = parseKiroLoadTimingEventCount(loadRes);
             if (loadedEvents === 0) {
               this.log.warn(
@@ -1284,6 +1285,7 @@ export class KiroProcessManager {
         turn.promptDispatched = true;
         input.onPromptDispatched?.();
         const effectiveTurnTimeoutMs = input.turnTimeoutMs ?? (turnToolsEnabled ? Math.max(this.turnTimeoutMs, 600_000) : this.turnTimeoutMs);
+        markSendDispatch();
         const promptRes = (await this.sendRequest(
           'session/prompt',
           {

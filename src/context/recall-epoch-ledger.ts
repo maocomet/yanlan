@@ -1,6 +1,8 @@
+import { startSendPhase } from '../diagnostics/send-latency.js';
 import { sql } from 'drizzle-orm';
 import type { DbClient } from '../db/db.js';
 import type { FrozenMemoryItem, MemoryRecallSnapshot } from '../memory-recall/types.js';
+import { nativeCompactBoundary, ordinaryContextGeneration } from './native-context-index.js';
 import { deliveredRecallEntries } from './recall-dedup.js';
 
 export const MAX_RECALL_UNITS = 4;
@@ -154,53 +156,37 @@ export async function deliveredEpochRecallIds(
 
   let compactBoundaryIso: string | null = null;
   if (scope.ccSessionId) {
-    const boundaryRow = (
-      await db.execute<{ boundary: string | null }>(sql`
-        SELECT to_char(max(old.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
-        FROM generation old
-        JOIN cc_generation_run r ON r.generation_id = old.id
-        WHERE old.agent_id = ${scope.agentId}
-          AND old.conversation_id = ${scope.conversationId}
-          AND (r.captured_session_id = ${scope.ccSessionId} OR (r.session_mode = 'resume' AND r.requested_session_id = ${scope.ccSessionId}))
-          AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
-          AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
-      `)
-    ).rows[0];
-    compactBoundaryIso = boundaryRow?.boundary ?? null;
+    compactBoundaryIso = await nativeCompactBoundary(db, 'claude', scope.ccSessionId, scope);
   } else if (scope.kiroSessionId) {
-    const boundaryRow = (
-      await db.execute<{ boundary: string | null }>(sql`
-        SELECT to_char(max(old.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
-        FROM generation old
-        JOIN kiro_generation_run r ON r.generation_id = old.id
-        WHERE old.agent_id = ${scope.agentId}
-          AND old.conversation_id = ${scope.conversationId}
-          AND r.resolved_session_id = ${scope.kiroSessionId}
-          AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
-          AND (${scope.beforeGenerationId ?? ''} = '' OR old.id <> ${scope.beforeGenerationId ?? ''})
-          AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
-      `)
-    ).rows[0];
-    compactBoundaryIso = boundaryRow?.boundary ?? null;
+    compactBoundaryIso = await nativeCompactBoundary(db, 'kiro', scope.kiroSessionId, scope);
   } else if (scope.kiroCompactedRebuild) {
-    const boundaryRow = (
-      await db.execute<{ boundary: string | null }>(sql`
-        SELECT to_char(max(old.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
-        FROM generation old
-        JOIN kiro_generation_run r ON r.generation_id = old.id
-        WHERE old.agent_id = ${scope.agentId}
-          AND old.conversation_id = ${scope.conversationId}
-          AND coalesce(nullif(trim(old.runtime_snapshot->>'context_epoch_id'), ''), '__initial__') = ${epochKey}
-          AND old.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
-          AND (${scope.beforeGenerationId ?? ''} = '' OR old.id <> ${scope.beforeGenerationId ?? ''})
-          AND (${beforeIso}::timestamptz IS NULL OR old.created_at < ${beforeIso}::timestamptz)
-      `)
-    ).rows[0];
-    compactBoundaryIso = boundaryRow?.boundary ?? null;
+    const bounds = generationRecallBounds(scope.beforeGenerationId, beforeIso, null);
+    const { rows } = await db.execute<{ boundary: string | null }>(sql`
+      WITH compacted AS MATERIALIZED (
+        SELECT g.id, g.created_at FROM generation g
+        WHERE g.agent_id = ${scope.agentId} AND g.conversation_id = ${scope.conversationId}
+          AND g.context_indexed AND g.context_compacted
+          AND coalesce(nullif(btrim(g.context_epoch_id), ''), '__initial__') = ${epochKey}
+          ${bounds}
+        UNION ALL
+        SELECT g.id, g.created_at FROM generation g
+        WHERE g.agent_id = ${scope.agentId} AND g.conversation_id = ${scope.conversationId}
+          AND CASE WHEN NOT g.context_indexed THEN
+            coalesce(nullif(trim(g.runtime_snapshot->>'context_epoch_id'), ''), '__initial__') = ${epochKey}
+            AND g.runtime_snapshot->>'native_context_visibility' = 'compacted-unverified'
+            ELSE false END
+          AND NOT g.context_indexed
+          ${bounds}
+      )
+      SELECT to_char(max(compacted.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS boundary
+      FROM compacted JOIN kiro_generation_run r ON r.generation_id = compacted.id
+    `);
+    compactBoundaryIso = rows[0]?.boundary ?? null;
   }
 
   const delivered = new Set<string>();
 
+  const ledgerPhase = startSendPhase('epoch_delivery_index');
   const ledgerRows = (
     await db.execute<{ memory_id: string }>(sql`
       SELECT DISTINCT l.memory_id
@@ -210,37 +196,27 @@ export async function deliveredEpochRecallIds(
         AND l.conversation_id = ${scope.conversationId}
         AND l.epoch_key = ${epochKey}
         AND g.status = 'completed'
-        AND g.runtime_snapshot->'maintenance_task_id' IS NULL
+        AND ${ordinaryContextGeneration}
         AND (${scope.beforeGenerationId ?? ''} = '' OR l.generation_id <> ${scope.beforeGenerationId ?? ''})
         AND (${beforeIso}::timestamptz IS NULL OR g.created_at < ${beforeIso}::timestamptz)
         AND (${compactBoundaryIso}::timestamptz IS NULL OR g.created_at > ${compactBoundaryIso}::timestamptz)
     `)
   ).rows;
+  ledgerPhase?.(ledgerRows.length);
   for (const row of ledgerRows) delivered.add(row.memory_id);
 
-  // Also check pre-migration completed Generations (or those superseded in PK after native compaction) in the same Epoch.
-  const legacyRows = (
-    await db.execute<{
-      id: string;
-      created_at: Date | string;
-      memory_recall: MemoryRecallSnapshot | null;
-    }>(sql`
-      SELECT g.id, g.created_at, g.runtime_snapshot->'memory_recall' AS memory_recall
-      FROM generation g
-      WHERE g.agent_id = ${scope.agentId}
-        AND g.conversation_id = ${scope.conversationId}
-        AND g.status = 'completed'
-        AND g.runtime_snapshot->'maintenance_task_id' IS NULL
-        AND coalesce(nullif(trim(g.runtime_snapshot->>'context_epoch_id'), ''), '__initial__') = ${epochKey}
-        AND g.runtime_snapshot->'memory_recall'->>'renderedReference' IS NOT NULL
-        AND (${scope.beforeGenerationId ?? ''} = '' OR g.id <> ${scope.beforeGenerationId ?? ''})
-        AND (${beforeIso}::timestamptz IS NULL OR g.created_at < ${beforeIso}::timestamptz)
-        AND (${compactBoundaryIso}::timestamptz IS NULL OR g.created_at > ${compactBoundaryIso}::timestamptz)
-        AND NOT EXISTS (SELECT 1 FROM memory_recall_epoch_delivery_v1 d WHERE d.generation_id = g.id)
-      ORDER BY g.created_at, g.id
-    `)
-  ).rows;
+  // An indexed snapshot without a rendered reference has no legacy evidence.
+  // A rendered reference without a surviving delivery row still needs inspection:
+  // compaction or replay may have replaced the Generation referenced by the ledger.
+  const legacyPhase = startSendPhase('epoch_legacy_recall');
+  const legacyRows = (await db.execute<{
+    id: string;
+    created_at: Date | string;
+    memory_recall: MemoryRecallSnapshot | null;
+  }>(legacyEpochRecallQuery(scope.agentId, scope.conversationId, epochKey,
+    scope.beforeGenerationId, beforeIso, compactBoundaryIso))).rows;
 
+  legacyPhase?.(legacyRows.length);
   for (const row of legacyRows) {
     const entries = deliveredRecallEntries(row.memory_recall ?? undefined, {
       id: row.id,
@@ -254,4 +230,48 @@ export async function deliveredEpochRecallIds(
   }
 
   return delivered;
+}
+
+
+// Keep bounds as range predicates so PostgreSQL can use the narrow epoch index.
+function generationRecallBounds(beforeId: string | undefined, before: string | null, after: string | null) {
+  return sql`
+    ${beforeId ? sql`AND g.id <> ${beforeId}` : sql``}
+    ${before === null ? sql`` : sql`AND g.created_at < ${before}::timestamptz`}
+    ${after === null ? sql`` : sql`AND g.created_at > ${after}::timestamptz`}
+  `;
+}
+
+export function legacyEpochRecallQuery(
+  agentId: string, conversationId: string, epochKey: string,
+  beforeId?: string, before: string | null = null, after: string | null = null,
+) {
+  const scope = sql`g.agent_id = ${agentId} AND g.conversation_id = ${conversationId}
+    AND g.status = 'completed' ${generationRecallBounds(beforeId, before, after)}`;
+  return sql`
+    WITH missing_delivery AS MATERIALIZED (
+      SELECT candidates.id, candidates.created_at
+      FROM (
+        SELECT g.id, g.created_at FROM generation g
+        WHERE ${scope} AND g.context_indexed AND g.context_has_recall AND NOT g.context_is_maintenance
+          AND coalesce(nullif(btrim(g.context_epoch_id), ''), '__initial__') = ${epochKey}
+        UNION ALL
+        SELECT g.id, g.created_at FROM generation g
+        WHERE ${scope} AND NOT g.context_indexed
+          AND CASE WHEN NOT g.context_indexed THEN
+            g.runtime_snapshot->'maintenance_task_id' IS NULL
+            AND coalesce(nullif(trim(g.runtime_snapshot->>'context_epoch_id'), ''), '__initial__') = ${epochKey}
+            AND g.runtime_snapshot->'memory_recall'->>'renderedReference' IS NOT NULL
+            ELSE false END
+      ) AS candidates
+      WHERE NOT EXISTS (SELECT 1 FROM memory_recall_epoch_delivery_v1 d WHERE d.generation_id = candidates.id)
+    )
+    SELECT missing_delivery.id, missing_delivery.created_at, source.memory_recall
+    FROM missing_delivery
+    CROSS JOIN LATERAL (
+      SELECT g.runtime_snapshot->'memory_recall' AS memory_recall FROM generation g
+      WHERE g.id = missing_delivery.id LIMIT 1
+    ) AS source
+    ORDER BY missing_delivery.created_at, missing_delivery.id
+  `;
 }

@@ -1,3 +1,4 @@
+import { reportSendResponse, timeSendPhase } from '../diagnostics/send-latency.js';
 import {prepareActiveRecall} from '../memory-retrieval/reviewer/active.js';
 import { recordEpochRecallDeliveries } from '../context/recall-epoch-ledger.js';
 import { registerRecallCompareRoutes } from '../memory-retrieval/reviewer/compare.js';
@@ -539,6 +540,7 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   const checkDb = opts.dbCheck ?? (dbPool !== null ? () => checkDatabase(dbPool) : undefined);
 
   applyRequestId(app);
+  app.addHook('onResponse', (req, reply, done) => { reportSendResponse(req, reply); done(); });
   const diagnosticErrors = new DiagnosticErrors();
   applyErrorHandler(app, diagnosticErrors);
   // v0.2 Gate 6 §8.5：所有 /api/ 响应统一 no-store（Service Worker / 公共缓存不缓存私密数据）。
@@ -841,7 +843,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       createGeneration:()=>generationCreateService,
       abortGeneration:()=>abortService,
       rotation:()=>rotation,
-      beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
+      beforeNormal:async(conversationId)=>{
+        await timeSendPhase('reading_preflight', () => readingRunner?.beforeNormal(conversationId));
+        await timeSendPhase('wakeup_preflight', () => wakeupRunner?.beforeNormal(conversationId));
+        return timeSendPhase('rotation_preflight', () => rotationRunner?.beforeNormal(conversationId));
+      },
       directory:(config.attachmentDir??DEFAULT_ATTACHMENT_DIR)+'/call',
       voiceInputTransport:opts.voiceInputTransport,
       idleTimeoutMs:opts.callIdleTimeoutMs,
@@ -1406,7 +1412,11 @@ export function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
       hybridRecall:new HybridRecallService(memoryRetrieval,(...args)=>recallReviewer.observe(...args)),
       voice,
       stickers,
-      beforeNormal:async(conversationId)=>{await readingRunner?.beforeNormal(conversationId);await wakeupRunner?.beforeNormal(conversationId);return rotationRunner?.beforeNormal(conversationId);},
+      beforeNormal:async(conversationId)=>{
+        await timeSendPhase('reading_preflight', () => readingRunner?.beforeNormal(conversationId));
+        await timeSendPhase('wakeup_preflight', () => wakeupRunner?.beforeNormal(conversationId));
+        return timeSendPhase('rotation_preflight', () => rotationRunner?.beforeNormal(conversationId));
+      },
       tx,
       conversationRepo,
       generationRepo,
