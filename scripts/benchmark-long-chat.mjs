@@ -19,9 +19,13 @@ import { DeviceSessionService } from '../dist/auth/device-session.js';
 const url = new URL(process.env.TEST_DATABASE_URL ?? '');
 assert.equal(url.hostname, '127.0.0.1');
 assert.equal(url.pathname, '/yanlan_latency_bench_test');
-const baselinePath = process.env.YANLAN_BASELINE_APP;
-assert.ok(baselinePath, 'set YANLAN_BASELINE_APP to the built production baseline app.js');
-const { buildApp: buildBaseline } = await import(pathToFileURL(resolve(baselinePath)).href);
+const candidateOnly = process.env.YANLAN_BENCH_CANDIDATE_ONLY === '1';
+let buildBaseline;
+if (!candidateOnly) {
+  const baselinePath = process.env.YANLAN_BASELINE_APP;
+  assert.ok(baselinePath, 'set YANLAN_BASELINE_APP to the built production baseline app.js');
+  ({ buildApp: buildBaseline } = await import(pathToFileURL(resolve(baselinePath)).href));
+}
 const sampleCount = Number(process.env.YANLAN_BENCH_SAMPLES ?? 30);
 assert.ok(Number.isInteger(sampleCount) && sampleCount >= 1);
 const archiveSizes = (process.env.YANLAN_BENCH_ARCHIVE ?? '0,500,2000,5000').split(',').map(Number);
@@ -186,9 +190,9 @@ try {
   const opts = { logger: false, db, config,
     secretStore: new InMemorySecretStore(Buffer.alloc(32, 9).toString('base64')),
     generationExecutor: () => undefined };
-  baseline = buildBaseline(opts);
+  baseline = buildBaseline?.(opts);
   candidate = buildCandidate(opts);
-  await baseline.ready();
+  await baseline?.ready();
   await candidate.ready();
   await seedRounds({ ...seed, prefix: 'base', first: 1, last: 15, seqOffset: 0, epoch: 'basis' });
   const basis = Array.from({ length: 15 }, (_, i) => 'base-g-' + (i + 1));
@@ -249,7 +253,10 @@ try {
   }
 
   for (const archiveSize of archiveSizes) {
-    await seedRounds({ ...seed, prefix: 'archive', first: archive + 1, last: archiveSize, seqOffset: 50, epoch: 'archive' });
+    for (let first = archive + 1; first <= archiveSize; first += 500) {
+      await seedRounds({ ...seed, prefix: 'archive', first, last: Math.min(first + 499, archiveSize),
+        seqOffset: 50, epoch: 'archive' });
+    }
     archive = archiveSize;
     for (const current of currentSizes) {
       if (currentSeeded > current) {
@@ -266,7 +273,8 @@ try {
       const cold = {};
       const pipelineOrder = (archiveSizes.indexOf(archive) + currentSizes.indexOf(current)) % 2;
       for (let i = 0; i <= sampleCount; i++) {
-        const keys = (i + pipelineOrder) % 2 ? ['candidate', 'baseline'] : ['baseline', 'candidate'];
+        const keys = candidateOnly ? ['candidate'] :
+          (i + pipelineOrder) % 2 ? ['candidate', 'baseline'] : ['baseline', 'candidate'];
         for (const key of keys) {
           const result = await sample(key === 'baseline' ? baseline : candidate, current, i === sampleCount);
           if (i === 0) cold[key] = result.elapsed;
@@ -274,8 +282,10 @@ try {
         }
       }
       console.log(JSON.stringify({ archive, current, firstAfterAnalyzeMs: cold, rssMiB: process.memoryUsage().rss / 1048576,
-        baseline: { latency: stat(samples.baseline.map(s => s.elapsed)), cpu: stat(samples.baseline.map(s => s.cpu)),
-          plans: samples.baseline.at(-1).plans, slowQueries: samples.baseline.at(-1).slowQueries },
+        ...(!candidateOnly ? {
+          baseline: { latency: stat(samples.baseline.map(s => s.elapsed)), cpu: stat(samples.baseline.map(s => s.cpu)),
+            plans: samples.baseline.at(-1).plans, slowQueries: samples.baseline.at(-1).slowQueries },
+        } : {}),
         candidate: { latency: stat(samples.candidate.map(s => s.elapsed)), cpu: stat(samples.candidate.map(s => s.cpu)),
           plans: samples.candidate.at(-1).plans, slowQueries: samples.candidate.at(-1).slowQueries },
       }));
