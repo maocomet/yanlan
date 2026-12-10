@@ -57,7 +57,10 @@ runIfDb('long-chat context index', () => {
     const plan = (await t.db.execute(sql`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) ${activeSharedReadingQuery(conversation)}`))
       .rows.map(row => row['QUERY PLAN']).join('\n');
     expect(plan).toContain('active_reading_candidates');
-    expect(plan).toMatch(/Index Scan using generation_pkey[\s\S]*never executed/);
+    expect(plan).toMatch(/CTE Scan on active_reading_candidates[\s\S]*actual rows=0 loops=1/);
+    const payloadScan = plan.split('\n').findIndex(line => line.includes('runtime_snapshot'));
+    expect(payloadScan).toBeGreaterThan(0);
+    expect(plan.split('\n').slice(Math.max(0, payloadScan - 4), payloadScan).join('\n')).toContain('never executed');
     expect((await active()).rows).toEqual([]);
   });
 
