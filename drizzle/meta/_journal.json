@@ -372,6 +372,13 @@
       "when": 1795867200000,
       "tag": "0052_kiro_cli_provider_p1",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796860800000,
+      "tag": "0053_reading_active_run_lookup",
+      "breakpoints": true
     }
   ]
 }

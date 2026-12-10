@@ -803,6 +803,8 @@ export const ccGenerationRun = pgTable(
   (t) => [
     index('cc_generation_run_conversation_created_idx').on(t.conversationId, t.createdAt),
     index('cc_generation_run_captured_session_idx').on(t.capturedSessionId),
+    index('cc_generation_run_active_conversation_idx').on(t.conversationId, t.generationId)
+      .where(sql`${t.status} IN ('planned','running')`),
     check('cc_generation_run_session_mode_check', sql`${t.sessionMode} in ('new','resume','fork')`),
     check('cc_generation_run_status_check', sql`${t.status} in ('planned','running','completed','failed','aborted','interrupted')`),
   ],
