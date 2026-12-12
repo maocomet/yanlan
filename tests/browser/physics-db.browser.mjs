@@ -21,7 +21,7 @@ import {
 } from "../../dist/repository/index.js";
 import { DeviceSessionService } from "../../dist/auth/device-session.js";
 import { ManagedMemoryService } from "../../dist/managed-memory/service.js";
-import { makeConnectedServer } from "../../ui/diary/serve.mjs";
+const {makeConnectedServer,makeReviewServer}=await import(process.env.PHYSICS_SERVER || "../../ui/diary/serve.mjs");
 
 const seed = new URL(process.env.TEST_DATABASE_URL || "");
 assert.match(seed.pathname, /_test$/);
@@ -89,7 +89,7 @@ try {
   });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const backendPort = app.server.address().port;
-  server = makeConnectedServer({ backendPort });
+  server = (makeReviewServer || makeConnectedServer)({ backendPort });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
@@ -149,8 +149,22 @@ try {
   await card.locator('textarea').fill('虚构附注');
   await card.locator('button[type=submit]').click();
   await card.getByText('虚构附注').waitFor();
+  await card.getByText('记录与历史',{exact:true}).click();
+  await card.locator('[data-edit]').click();
+  await card.locator('textarea[name=content]').fill('白塔第二版');
+  await card.locator('button[type=submit]').click();
+  await card.locator('.memory-text').filter({hasText:'白塔第二版'}).waitFor();
+  await card.getByText('记录与历史',{exact:true}).click();
+  const deletion=page.waitForResponse(r=>r.url().endsWith('/memories/delete'));
+  page.once('dialog',d=>d.accept());
+  await card.locator('[data-delete]').click();
+  const response=await deletion;
+  assert(response.ok());
+  assert(response.request().postDataJSON().expected_version>=2);
+  await card.getByText('记忆已删除',{exact:true}).waitFor();
+  await card.getByText('已保存',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('PASS authenticated Physics agent, memory, search, append');
+  console.log('PASS authenticated Physics agent, memory, search, append, edit and versioned delete');
 } catch(e) {
  const page=browser?.contexts()[0]?.pages()[0];
  console.log((await page?.locator('body').innerText())?.slice(-400));

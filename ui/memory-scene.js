@@ -556,6 +556,11 @@
             method: "POST",
             body: { id: m.id, expected_version:m.version },
           }),
+          embedded && !anchor ? () => {
+            // A successful delete no longer has a readable detail resource.
+            embeddedMemoryId = undefined;
+            showCard("记忆已删除");
+          } : undefined,
         );
     });
     if(zone==='sky'&&!anchor)decorateSkyCard(body,m,historical);

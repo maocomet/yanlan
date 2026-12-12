@@ -24,7 +24,9 @@ try{
  f.reset(600);
  if(process.env.STATIC)await p.addInitScript(()=>{const raw=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,...args){return k.startsWith('webgl')?null:raw.call(this,k,...args)}});
  await p.goto(f.url);
+ await el('#yl-splash').waitFor({state:'detached'});
  await el('.composer textarea').fill('保留草稿');
+ assert.equal(await p.evaluate(()=>YanlanDiaryLive.state.drafts[document.querySelector('#messages').dataset.cid]),'保留草稿');
  await tap('.chat-header [data-action=home]');
  await el('[data-shortcut=appearance]').evaluate(b=>b.click());await p.waitForTimeout(700);await el('[data-shortcut=appearance]').evaluate(b=>b.click());
  await el('[data-ui-choice=physics]').waitFor();await snap('paper');
