@@ -1,0 +1,33 @@
+paper GET /api/v1/auth/session GET /api/v1/agents?limit=100 GET /api/v1/avatar-assets?limit=100 GET /api/v1/me/avatar GET /api/v1/me/preferences GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100 GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000001&limit=100 GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000002&limit=100 GET /api/v1/agents/ID GET /api/v1/conversations/ID/artifacts GET /api/v1/conversations/ID/messages?limit=50 GET /api/v1/conversations/ID/last-turn GET /api/v1/conversations/ID/generation-state GET /api/v1/me/usage/today?timezone=UTC GET /api/v1/reading/parent/ID GET /api/v1/voice-input/status GET /api/v1/stickers GET /api/v1/me/preferences PUT /api/v1/me/preferences GET /api/v1/me/preferences PUT /api/v1/me/preferences
+appearance GET /physics/REV/physics.css GET /physics/REV/physics.js GET /physics/REV/chunk-M7CTKKDI.js GET /physics/REV/chunk-MUXPFZQ5.js
+style
+home
+profile
+privacy GET /api/v1/attachments/storage
+model-connections GET /api/v1/provider-connections GET /api/v1/external-runtimes GET /api/v1/kiro-cli/status GET /api/v1/function-models GET /api/v1/function-models/stt GET /api/v1/function-models/memory GET /api/v1/function-models/stickers
+mcp-skill GET /api/v1/mcp-servers POST /api/v1/mcp-servers/ID/oauth/discover GET /api/v1/skills
+connection GET /api/v1/diagnostics/errors
+events
+records
+partners GET /api/v1/agents?limit=100
+assistant GET /physics/REV/renderer-BWSODDBP.js GET /physics/REV/chunk-5FPJ3OLO.js GET /physics/REV/chunk-YCCT4XJL.js
+basic GET /api/v1/provider-connections GET /api/v1/external-runtimes GET /api/v1/kiro-cli/status GET /api/v1/agents/ID GET /api/v1/agents/ID/avatar GET /api/v1/provider-connections/ID/models?limit=100 GET /api/v1/agents/ID/voice
+prompt GET /api/v1/agents/ID GET /api/v1/android-push/unread
+tools GET /api/v1/mcp-servers GET /api/v1/agents/ID GET /api/v1/agents/ID/tool-catalog GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/mcp-links GET /api/v1/agents/ID/avatar
+partner-skills GET /api/v1/agents/ID/skills POST /api/v1/me/usage/heartbeat GET /api/v1/me/usage/today?timezone=UTC
+wakeups GET /api/v1/agents/ID/wakeups
+local-tools GET /api/v1/agents/ID/rotation GET /api/v1/agents/ID GET /api/v1/agents/ID/tool-catalog GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/artifacts
+history GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100
+model GET /api/v1/agents/ID
+field GET /physics/REV/field.css GET /physics/REV/field-J2SESIXM.js GET /physics/REV/chunk-7RBZ766A.js GET /api/v1/agents/ID/memories/page GET /api/v1/agents/ID/memories/anchors GET /api/v1/agents/ID/memory-relations/page GET /api/v1/agents/ID/memory-todos/today POST /api/v1/agents/ID/social/person_search
+memory-recall GET /api/v1/agents/ID/memory-recall-reviewer
+memory-diagnostics GET /api/v1/agents/ID/memory-recall-reviewer
+memory-review GET /api/v1/agents/ID/memory-checks
+memory-schedule GET /api/v1/agents/ID/memory-checks
+memory-runs GET /api/v1/agents/ID/memory-checks
+memory-created POST /api/v1/agents/ID/memories/create GET /api/v1/agents/ID/memories/page GET /api/v1/agents/ID/memories/anchors GET /api/v1/agents/ID/memory-relations/page GET /api/v1/agents/ID/memory-todos/today POST /api/v1/agents/ID/social/person_search GET /api/v1/agents/ID/memories/ID GET /api/v1/agents/ID/memories?query=%E6%9C%88%E5%85%89%E7%BB%8F%E8%BF%87 GET /api/v1/agents/ID/memories/ID
+return
+room GET /physics/REV/study-room-ZFXS5C7L.js GET /api/v1/reading/library GET /api/v1/android-push/unread
+reader GET /api/v1/reading/books/ID PUT /api/v1/reading/books/ID/progress GET /api/v1/reading/books/ID/notes
+sessions GET /api/v1/agents?limit=100 GET /api/v1/me/preferences GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100 GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000001&limit=100 GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000002&limit=100
+chat GET /api/v1/conversations/ID/artifacts GET /api/v1/conversations/ID/messages?limit=50 GET /api/v1/conversations/ID/last-turn GET /api/v1/conversations/ID/generation-state GET /api/v1/reading/parent/ID GET /api/v1/voice-input/status GET /api/v1/me/preferences POST /api/v1/me/usage/heartbeat PUT /api/v1/me/preferences GET /api/v1/me/usage/today?timezone=UTC

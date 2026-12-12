@@ -1,0 +1,329 @@
+
+chat-performance-preview12
+PASS Idle chat for >6s sends 0 messages?order=desc&limit=1 polling requests
+PASS Resized Clawd GIF loads at 324x218 with flush composer border placement
+PASS Multi-output generation renders server timestamps on all outputs and usage+regenerate only on final output with history sync blocked
+PASS Fast next turn is not overwritten when earlier blocked history sync settles
+PASS Switching to another chat keeps unrelated conversation isolated
+PASS Switching back displays completed reply metadata and regenerate control
+PASS Foreground 15s unread poll surfaces completed proactive message via local reconcile while keeping focus, selection, draft and history DOM
+PASS Returning to foreground (visibilitychange) reconciles proactive message locally without losing focus, selection, draft or history DOM
+PASS Preserved 5s send-receipt recovery confirms saved message reply automatically
+PASS Resized Clawd viewport width 360px has zero horizontal overflow
+PASS Resized Clawd viewport width 390px has zero horizontal overflow
+PASS Resized Clawd viewport width 430px has zero horizontal overflow
+PASS Resized Clawd viewport width 1024px has zero horizontal overflow
+PASS Zero page errors
+
+chat-sticker-voice-ui-fixes
+PASS Mobile chat scrolls internally without moving the document at the boundary
+PASS User voice bubble top is flush with avatar at 12px font
+PASS User voice transcript font equals 12px and tone analysis is smaller
+PASS No horizontal overflow at 12px font
+PASS User voice bubble top is flush with avatar at 16px font
+PASS User voice transcript font equals 16px and tone analysis is smaller
+PASS No horizontal overflow at 16px font
+PASS User voice bubble top is flush with avatar at 22px font
+PASS User voice transcript font equals 22px and tone analysis is smaller
+PASS No horizontal overflow at 22px font
+PASS Both user and assistant voice capsules grow smoothly with appearance font size (12px < 16px < 22px)
+PASS Sticker drawer inserts <表情：开心> syntax
+PASS Mixed message optimistic preview matches formal message (exact 2 lines for "123\n456", 1 line for "789", no <p>/<br>, no trailing blank line)
+PASS Plain "123" renders as exact 1 line with zero trailing blank line (optimistic === formal)
+PASS Live model reply renders both stickers around the pending voice capsule
+PASS Voice polling preserves both images after audio becomes playable
+PASS Reload hydration preserves exact 2 lines & 1 line without markdown <p> or trailing newline
+PASS Reloaded model reply keeps both stickers around its voice capsule
+PASS Viewport 360px has zero horizontal overflow
+PASS Viewport 390px has zero horizontal overflow
+PASS Viewport 430px has zero horizontal overflow
+PASS Viewport 1024px has zero horizontal overflow
+PASS Zero browser page errors
+
+joint-ui-20261127
+PASS Unauthenticated /api/v1/android-screen-usage/sync returns 401 via connected server
+PASS Authenticated /api/v1/android-screen-usage/sync succeeds via connected server proxy
+PASS PWA hides 原生功能授权 in Settings
+PASS Local tools renders 设备工具 group
+PASS get_screen_usage group switch defaults OFF
+PASS get_screen_usage green enable and yellow toolbox switch both ON when enabled
+PASS Tool modal fits 360px at enlarged font without horizontal overflow
+PASS Android Settings places 原生功能授权 between 消息通知 and 功能模型
+PASS Native permissions page shows ONLY 读取屏幕使用时长 + ON/OFF without extra status badges
+PASS Switch remains OFF when Android system Usage Access is denied
+PASS Switch reflects granted state upon return from Android settings
+PASS Offline toggle-off displays honest pending-clear notice
+
+mcp-oauth-ui-20261130
+{"ok":true,"viewports_checked":[360,390,430,1280],"sheet_ratio_390":0.64,"decision_posts":2,"screenshots":6,"page_errors":0}
+
+memory-body-revisions
+PASS mobile: all four fixed cards edit original text, CAS version retained, no append entry, three body-revision labels, ordinary append preserved
+
+physics-db
+PASS real TXT import, book detail, reader and back
+PASS authenticated Physics agent, memory, search, append, edit and versioned delete
+
+pwa-viewport-composer-pet
+PASS Codex static idle mounts cleanly on composer upper-left border without overlapping + button or overflowing
+PASS Unread refresh preserves the focused composer, draft and selection
+PASS Poking Codex immediately starts GIF, keeps textarea focus/draft, sends zero messages, and rapid tap switches action
+PASS Latest message stays in view when keyboard opens on a long chat
+PASS Keyboard preserves the reading position in older messages
+PASS resizes-content cycle 1 open sticks composer flush to 520px with anchored pet and clamped spark
+PASS resizes-content cycle 1 close recovers full 844px while textarea focused & preserves scrollTop/spark
+PASS resizes-content cycle 2 open sticks composer flush to 520px with anchored pet and clamped spark
+PASS resizes-content cycle 2 close recovers full 844px while textarea focused & preserves scrollTop/spark
+PASS resizes-content cycle 3 open sticks composer flush to 520px with anchored pet and clamped spark
+PASS resizes-content cycle 3 close recovers full 844px while textarea focused & preserves scrollTop/spark
+PASS resizes-visual + offsetTop cycle 1 keeps composer flush at visual bottom (595px) with zero gap
+PASS resizes-visual cycle 1 restores full screen and never corrupts spark localStorage
+PASS resizes-visual + offsetTop cycle 2 keeps composer flush at visual bottom (595px) with zero gap
+PASS resizes-visual cycle 2 restores full screen and never corrupts spark localStorage
+PASS resizes-visual + offsetTop cycle 3 keeps composer flush at visual bottom (595px) with zero gap
+PASS resizes-visual cycle 3 restores full screen and never corrupts spark localStorage
+PASS Multiline composer growth keeps pet seated flush on top border
+PASS Sticker drawer opens cleanly with composer bottom flush at 844
+PASS Landscape orientation updates --app-vh to 390px and keeps composer flush
+PASS Sending and streaming leave historical reply panels untouched
+PASS Completed stream clears indicator before history synchronization
+PASS Final usage, server timestamp and regenerate control appear with history still blocked
+PASS History sync failure leaves completed text visible and stop control cleared
+PASS SSE streaming tokens never rebuild pet DOM or reset active animation generation
+PASS Voice mode hides composer pet
+PASS Leaving voice mode restores composer pet
+PASS Leaving chat removes composer pet
+PASS Appearance page places 小宠物 [ Codex | Clawd ] below 字体大小 with single equal-width segmented control
+PASS Clawd persists across reload, works independently with Spark OFF, and sits flush in static SVG idle
+PASS Normal and pressed pet use the adjusted form anchor
+PASS Width 360px has zero horizontal overflow and composer bottom flush at 800px
+PASS Width 390px has zero horizontal overflow and composer bottom flush at 800px
+PASS Width 430px has zero horizontal overflow and composer bottom flush at 800px
+PASS Width 1024px has zero horizontal overflow and composer bottom flush at 800px
+PASS All /pets/* requests use stable rev query only
+PASS Zero page errors
+
+reading-avatar
+PASS one partner replaces plus with that partner avatar
+PASS authenticated real avatar image loads
+PASS multiple partners show one actual participant
+PASS background room refresh retains selected avatar
+PASS avatar retains keyboard invitation action
+PASS balanced avatars and heart fit 360
+PASS balanced avatars and heart fit 390
+PASS balanced avatars and heart fit 430
+PASS balanced avatars and heart fit 1024
+PASS book without partners retains circled plus
+PASS no model calls or paid generations
+
+reading-notes
+PASS single bubble tap leaves conversation visible
+PASS double-tapping actual bubble returns to reading
+PASS only selected text opens quote and author comment
+PASS annotation bubbles fit 360
+PASS annotation bubbles fit 390
+PASS annotation bubbles fit 430
+PASS annotation bubbles fit 1024
+PASS tap outside bubbles returns to reading without opening chat
+PASS ordinary center tap still opens discussion
+PASS annotation keyboard open and Escape return work
+PASS new co-reading annotations default to shared visibility
+PASS no paid model generations
+
+reading
+PASS home carousel opens real private library while retaining old shortcuts
+PASS shelf header uses back on the left and settings on the right
+PASS three evenly spaced books and trailing import fit 360
+PASS three evenly spaced books and trailing import fit 390
+PASS three evenly spaced books and trailing import fit 430
+PASS three evenly spaced books and trailing import fit 1024
+PASS trailing plus opens the real EPUB/TXT picker
+PASS settings has just binding and folded reading records
+PASS binding rows omit avatars and save buttons
+PASS binding persists the selected immutable conversation
+PASS reader is one viewport without previous/next controls
+PASS opening book and toolbar does not create a generation
+PASS server progress keeps the Unicode anchor
+PASS turn preserves a Unicode character offset inside a long paragraph
+PASS invitation first requires the compact configuration
+PASS co-reading numeric controls remain reachable 360x844
+PASS co-reading numeric controls remain reachable 390x460
+PASS co-reading numeric controls remain reachable 430x844
+PASS font reflow keeps paragraph and Unicode anchor
+PASS double tap closes discussion before reading gestures
+PASS viewport pagination fits 360
+PASS viewport pagination fits 390
+PASS viewport pagination fits 430
+PASS viewport pagination fits 1024
+PASS page follows the finger before release
+PASS normal-motion release uses the gentle page transition
+PASS system-back edge is not captured
+PASS short swipe rebounds without changing page
+PASS pagination fetches the next paragraph batch at its boundary
+PASS backwards pagination restores the preceding batch
+PASS TOC opens as a narrow right drawer
+PASS book sharing requires no grant rows
+PASS inviting another partner retains the same room
+PASS message is broadcast once to every participant and has no recipient controls
+PASS confirmed human bubble has an avatar on the right
+PASS assistant fixture bubble is left and human bubble is right
+PASS closing tools preserves the unsent draft
+PASS annotation editor fits a keyboard-sized viewport
+PASS selection survives editing and persists immutable paragraph offsets
+PASS pause controls existing room
+PASS reopening book restores the server paragraph and Unicode offset
+PASS history is three aligned columns without row arrows
+PASS private books still require authentication
+PASS no real models or private storage copies
+PASS durable invitation renders with the real book and room
+PASS invitation is a navigation card without reasoning or recall controls
+PASS invitation card is touchable and fits 360
+PASS invitation card is touchable and fits 390
+PASS invitation card is touchable and fits 430
+PASS invitation survives a real page refresh
+PASS one tap opens the same reading room with discussion visible
+PASS opening an invitation never starts another model generation
+PASS opening a different book clears the prior invitation room
+PASS all local groups appear before delayed rotation response
+PASS rotation response updates existing row without moving co-reading
+PASS co-reading group persists all actual backend tool grants
+PASS co-reading opens existing compact tool card with eight tools
+PASS rotation starts with a real message progress bar and editable default 100
+PASS custom message interval saves to the authenticated backend
+PASS message interval and progress fit 360
+PASS message interval and progress fit 390
+PASS message interval and progress fit 430
+
+recall-chat-performance-20261128
+BENCHMARK_REPORT {"shortChat":{"sendToBubbleMs":{"n":5,"median":164.2,"p95":164.3,"min":83.9,"max":165.7},"firstTokenMs":{"n":5,"median":214,"p95":217.6,"min":105.5,"max":645},"totalFinishMs":{"n":5,"median":739.1,"p95":764.4,"min":687.9,"max":907.9},"recallRequestsWhileCollapsed":0,"historyFullFetches":0},"mediumChat":{"sendToBubbleMs":{"n":5,"median":94.4,"p95":109.7,"min":72.8,"max":147.7},"firstTokenMs":{"n":5,"median":118.9,"p95":188.2,"min":84,"max":560.1},"totalFinishMs":{"n":5,"median":689.8,"p95":764.2,"min":546.3,"max":882.8},"recallRequestsWhileCollapsed":0,"historyFullFetches":0},"longChat":{"sendToBubbleMs":{"n":5,"median":87,"p95":137.8,"min":70.5,"max":171.6},"firstTokenMs":{"n":5,"median":151.7,"p95":227.4,"min":84.4,"max":1613.8},"totalFinishMs":{"n":5,"median":1545,"p95":1578.6,"min":998.7,"max":2018.2},"recallRequestsWhileCollapsed":0,"historyFullFetches":0},"recallChecks":["pwa_cold_click_1_request","pwa_warm_refresh_cache_hit_0_requests","mid_sse_expand_nonblocking","old_apk_fail_closed","native_offline_cached_compare_and_detail","native_locked_fail_closed"],"rotationUiChecks":["viewport_360_ok","viewport_390_ok","viewport_430_ok","retry_button_visible_on_failed"],"pageErrors":[]}
+
+rotation-local
+PASS local rotation row 320px: layout, switch, keyboard, navigation, save rollback
+PASS local rotation row 390px: layout, switch, keyboard, navigation, save rollback
+PASS local rotation row 768px: layout, switch, keyboard, navigation, save rollback
+
+rotation
+PASS real chat rename persists the custom title
+PASS chat custom title survives reload
+PASS local tool rotation matches permission rows without helper copy
+PASS local tool auto capability is separate and initially off
+PASS manual trigger and midnight prompt controls are retired
+PASS rotation selector preserves renamed chat title
+PASS unsaved B does not change saved A
+PASS network save failure retains server A binding
+PASS saved B uses immutable ID suffix
+PASS B binding survives reload
+PASS auto rotation details fit 320
+PASS auto rotation details fit 390
+PASS auto rotation details fit 768
+PASS switch stays on local tools without navigating
+PASS automatic switch persists backend capability
+PASS auto task processes B and rotates only B
+PASS history includes actual auto completion
+PASS four real pending kinds appear with distinct shapes and accessible targets
+PASS overflow proposals have a second stable, accessible lake batch
+PASS lake fits 320
+PASS lake fits 390
+PASS lake fits 768
+PASS lake fits 1280
+PASS same proposal coordinates remain stable after reload
+PASS human approval applies edited content to actual formal memory
+PASS reject leaves original formal memory intact
+PASS private proposal/source bodies never enter diagnostics or web storage
+PASS review APIs reject anonymous access
+
+skills
+PASS new setting owns the real authenticated Skill library
+PASS native multipart upload creates a persistent real backend package
+PASS Skill content is inert text, not HTML or executable UI
+PASS GitHub UI integrates importer using an explicit simulated official upstream
+PASS partner grant changes actual backend permission
+PASS another partner remains unauthorized
+PASS re-entering the partner page restores its saved grant
+PASS global disable is effective without discarding partner choice
+PASS Skill library fits 320
+PASS Skill library fits 390
+PASS Skill library fits 768
+PASS Skill library fits 1280
+PASS wheel deletion removes only selected library item while retaining immutable bytes
+PASS Skill body never enters diagnostics, localStorage or sessionStorage
+PASS preview cannot expose library without authentication
+
+voice-input
+PASS mic folds real composer and preserves text
+PASS keyboard icon and exact speak label
+PASS keyboard button restores and focuses the original draft
+PASS speak bar fits a keyboard-sized viewport
+PASS denied microphone never records or sends
+PASS real touch pointer capture supports slide cancellation
+PASS slide cancel leaves no recording or ASR request
+PASS cancel stops all actual microphone tracks
+PASS storage failure retains playable in-memory recording and reports it
+PASS release makes playable preview without creating messages
+PASS real recorded audio can play
+PASS preview fits 360
+PASS four icon buttons stay in one row at 360
+PASS preview fits 390
+PASS four icon buttons stay in one row at 390
+PASS preview fits 430
+PASS four icon buttons stay in one row at 430
+PASS preview fits 1024
+PASS four icon buttons stay in one row at 1024
+PASS IndexedDB Blob survives refresh even when voice status is unreachable
+PASS pure STT appends editable draft without sending
+PASS pure STT never calls full ears
+PASS unknown upload response replays original upload idempotently
+PASS voice send uses normal generation and binds one clip to one user turn
+PASS real frozen provider request contains user transcript and bounded tone
+PASS voice plus text preserves the existing text bubble
+PASS transcript initially folded
+PASS user transcript control precedes capsule in DOM and geometry
+PASS private transcript is lazily readable per clip
+PASS transcript second click folds without playing
+PASS private audio supports Range
+PASS anonymous audio denied
+PASS cleanup failure + reload + send does not create a second message or paid generation
+PASS different conversation never gets prior clip
+PASS return to original conversation restores unsent clip
+PASS recording honors reduced motion
+PASS background interruption stops hardware without sending
+PASS whitespace-only cannot create a fake empty message
+PASS image only body after real history reload
+PASS audio only body after real history reload
+PASS file only body after real history reload
+PASS image and text body after real history reload
+PASS audio and text body after real history reload
+PASS file and text body after real history reload
+PASS pure STT has no tone line even if stray tone payload exists
+PASS processing transcript has no invented tone
+PASS failed lazy read preserves playable audio and retry
+PASS lazy transcript can recover after processing and network failure
+PASS logout cleanup clears private cached blobs
+
+wakeup
+PASS new plan asks mode before revealing settings
+PASS time and date use keyboard text fields without native pickers
+PASS single fixed schedule allows manually entered date/time
+PASS repeat accordion supports keyboard radio navigation
+PASS weekly hides single date and reveals weekday accordion
+PASS daily hides weekday and date controls
+PASS idle shows only idle fields without overwriting custom prompt
+PASS switching mode preserves typed settings
+PASS unsaved plan cannot run
+PASS reuses accessible paper switches before history fetch completes
+PASS real backend persisted stable conversation ID
+PASS saved mode and manual time survive reload
+PASS dirty binding blocks test against old target
+PASS detail fits width 320
+PASS detail fits width 390
+PASS detail fits width 768
+PASS real-use confirmation shown
+PASS trigger is safe text and reply stays in same conversation
+PASS private prompt is absent from browser diagnostics and storage
+PASS unauthenticated management denied
+✓ tests/generation-retry.test.ts (12 tests) 20507ms
+✓ tests/generation-abort.test.ts (9 tests) 13172ms
+✓ tests/generation-abort-race.test.ts (3 tests) 4735ms
+✓ tests/tool-call-retry.test.ts (4 tests) 4662ms
+✓ tests/chat-transport.test.ts (6 tests) 31ms
+Tests  34 passed (34)

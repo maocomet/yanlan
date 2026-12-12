@@ -1,0 +1,92 @@
+{
+ "shortChat": {
+  "sendToBubbleMs": {
+   "n": 5,
+   "median": 164.2,
+   "p95": 164.3,
+   "min": 83.9,
+   "max": 165.7
+  },
+  "firstTokenMs": {
+   "n": 5,
+   "median": 214,
+   "p95": 217.6,
+   "min": 105.5,
+   "max": 645
+  },
+  "totalFinishMs": {
+   "n": 5,
+   "median": 739.1,
+   "p95": 764.4,
+   "min": 687.9,
+   "max": 907.9
+  },
+  "recallRequestsWhileCollapsed": 0,
+  "historyFullFetches": 0
+ },
+ "mediumChat": {
+  "sendToBubbleMs": {
+   "n": 5,
+   "median": 94.4,
+   "p95": 109.7,
+   "min": 72.8,
+   "max": 147.7
+  },
+  "firstTokenMs": {
+   "n": 5,
+   "median": 118.9,
+   "p95": 188.2,
+   "min": 84,
+   "max": 560.1
+  },
+  "totalFinishMs": {
+   "n": 5,
+   "median": 689.8,
+   "p95": 764.2,
+   "min": 546.3,
+   "max": 882.8
+  },
+  "recallRequestsWhileCollapsed": 0,
+  "historyFullFetches": 0
+ },
+ "longChat": {
+  "sendToBubbleMs": {
+   "n": 5,
+   "median": 87,
+   "p95": 137.8,
+   "min": 70.5,
+   "max": 171.6
+  },
+  "firstTokenMs": {
+   "n": 5,
+   "median": 151.7,
+   "p95": 227.4,
+   "min": 84.4,
+   "max": 1613.8
+  },
+  "totalFinishMs": {
+   "n": 5,
+   "median": 1545,
+   "p95": 1578.6,
+   "min": 998.7,
+   "max": 2018.2
+  },
+  "recallRequestsWhileCollapsed": 0,
+  "historyFullFetches": 0
+ },
+ "recallChecks": [
+  "pwa_cold_click_1_request",
+  "pwa_warm_refresh_cache_hit_0_requests",
+  "mid_sse_expand_nonblocking",
+  "old_apk_fail_closed",
+  "native_offline_cached_compare_and_detail",
+  "native_locked_fail_closed"
+ ],
+ "rotationUiChecks": [
+  "viewport_360_ok",
+  "viewport_390_ok",
+  "viewport_430_ok",
+  "retry_button_visible_on_failed"
+ ],
+ "pageErrors": []
+}

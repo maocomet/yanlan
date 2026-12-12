@@ -1,0 +1,16 @@
+PASS failed preference rollback, create conversation and partner
+{"step":"assistant","contexts":1,"canvases":1,"nodes":207,"heap":8050380}
+{"step":"memory","contexts":1,"canvases":4,"nodes":511,"heap":8745628}
+{"step":"exit","contexts":0,"canvases":1,"nodes":204,"heap":8435456}
+{"step":"room","contexts":1,"canvases":3,"nodes":254,"heap":11018504}
+{"step":"exit-room","contexts":0,"canvases":1,"nodes":204,"heap":8874516}
+{"step":"assistant","contexts":1,"canvases":1,"nodes":207,"heap":9128028}
+{"step":"memory","contexts":1,"canvases":4,"nodes":511,"heap":9328580}
+{"step":"exit","contexts":0,"canvases":1,"nodes":204,"heap":9008004}
+{"step":"room","contexts":1,"canvases":3,"nodes":254,"heap":11409856}
+{"step":"exit-room","contexts":0,"canvases":1,"nodes":204,"heap":9249048}
+{"step":"assistant","contexts":1,"canvases":1,"nodes":207,"heap":9491844}
+{"step":"memory","contexts":1,"canvases":4,"nodes":511,"heap":9682432}
+{"step":"exit","contexts":0,"canvases":1,"nodes":204,"heap":9349344}
+{"step":"room","contexts":1,"canvases":3,"nodes":254,"heap":11622088}
+{"step":"exit-room","contexts":0,"canvases":1,"nodes":204,"heap":9448836}

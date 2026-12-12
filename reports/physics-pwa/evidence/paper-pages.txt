@@ -1,0 +1,26 @@
+boot GET /api/v1/auth/session GET /api/v1/agents?limit=100 GET /api/v1/avatar-assets?limit=100 GET /api/v1/me/avatar GET /api/v1/me/preferences GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100 GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000001&limit=100 GET /api/v1/agents/ID/avatar GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000002&limit=100 GET /api/v1/agents/ID GET /api/v1/conversations/ID/artifacts GET /api/v1/conversations/ID/messages?limit=50 GET /api/v1/conversations/ID/last-turn GET /api/v1/conversations/ID/generation-state GET /api/v1/me/usage/today?timezone=UTC GET /api/v1/reading/parent/ID GET /api/v1/voice-input/status GET /api/v1/stickers GET /api/v1/me/preferences PUT /api/v1/android-push/read/ID PUT /api/v1/me/preferences
+home
+appearance
+settings
+account
+storage GET /api/v1/attachments/storage
+providers GET /api/v1/provider-connections GET /api/v1/external-runtimes GET /api/v1/kiro-cli/status
+function-models GET /api/v1/function-models GET /api/v1/function-models/stt GET /api/v1/function-models/memory GET /api/v1/function-models/stickers
+servers GET /api/v1/mcp-servers POST /api/v1/mcp-servers/ID/oauth/discover
+skills GET /api/v1/skills
+diagnostics GET /api/v1/diagnostics/errors
+partners GET /api/v1/agents?limit=100 GET /api/v1/agents/ID GET /api/v1/agents/ID GET /api/v1/agents/ID
+partner GET /api/v1/agents/ID GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/avatar GET /api/v1/agents/ID/memory-review?limit=1 GET /api/v1/android-push/unread
+basic GET /api/v1/provider-connections GET /api/v1/external-runtimes GET /api/v1/kiro-cli/status GET /api/v1/agents/ID GET /api/v1/agents/ID/avatar GET /api/v1/provider-connections/ID/models?limit=100 GET /api/v1/agents/ID/voice
+prompt GET /api/v1/agents/ID
+tools GET /api/v1/mcp-servers GET /api/v1/agents/ID GET /api/v1/agents/ID/tool-catalog GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/mcp-links GET /api/v1/agents/ID/avatar
+partner-skills GET /api/v1/agents/ID/skills POST /api/v1/me/usage/heartbeat
+wakeups GET /api/v1/me/usage/today?timezone=UTC GET /api/v1/agents/ID/wakeups
+local-tools GET /api/v1/agents/ID/rotation GET /api/v1/agents/ID GET /api/v1/agents/ID/tool-catalog GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/artifacts
+history GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100
+model GET /api/v1/agents/ID
+memory GET /api/v1/agents/ID GET /api/v1/agents/ID/settings GET /api/v1/agents/ID/memory-review?limit=1
+memory-retrieval GET /api/v1/agents/ID/memory-recall-reviewer GET /api/v1/agents/ID/memory-checks
+reading GET /api/v1/reading/library GET /api/v1/reading/books/ID/cover
+sessions GET /api/v1/agents?limit=100 GET /api/v1/me/preferences GET /api/v1/conversations?agent_id=00000000-0000-4000-8000-000000000001&limit=100 GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000001&limit=100 GET /api/v1/conversations?agent_id=00000000-0000-4000-8001-000000000002&limit=100
+chat GET /api/v1/conversations/ID/artifacts GET /api/v1/conversations/ID/messages?limit=50 GET /api/v1/conversations/ID/last-turn GET /api/v1/conversations/ID/generation-state GET /api/v1/reading/parent/ID GET /api/v1/voice-input/status GET /api/v1/me/preferences PUT /api/v1/me/preferences
