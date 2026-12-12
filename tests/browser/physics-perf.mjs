@@ -2,7 +2,7 @@ import {fixture} from './physics-fixture.mjs';
 import assert from 'node:assert/strict';
 const f=await fixture();
 try {
-for(const n of [6,600,5000]){
+for(const n of (process.env.SIZES || '6,600,5000').split(',').map(Number)){
  const p=await f.browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce',serviceWorkers:'block'});
  p.setDefaultTimeout(6000);
  const errors=[];p.on('pageerror',e=>errors.push(e.message));p.on('response',r=>{if(r.status()>=400)console.error(r.status(),r.url())});

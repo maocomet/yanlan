@@ -163,6 +163,29 @@ try {
   assert(response.request().postDataJSON().expected_version>=2);
   await card.getByText('记忆已删除',{exact:true}).waitFor();
   await card.getByText('已保存',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await el('#memory-stage[data-card-phase=idle]').waitFor();
+  await page.waitForTimeout(250);
+  await page.keyboard.press('Escape');
+  await el('#memory-stage').waitFor({state:'detached'});
+  await click('#assistant-space .physics-heading button');
+  await open('reading');
+  await el('#physics-study[data-phase=room]').waitFor();
+  const chooser=page.waitForEvent('filechooser');
+  await el('[data-catalog-id="folio:import"]').press('Enter');
+  const result=page.waitForResponse(r=>r.url().endsWith('/reading/import'));
+  await (await chooser).setFiles({name:'灯塔.txt',mimeType:'text/plain',
+    buffer:Buffer.from(Array.from({length:36},(_,i)=>'第'+(i+1)+'段。风吹过虚构的灯塔，海面波光粼粼。'.repeat(4)).join('\n\n'))});
+  const uploaded=await result;
+  assert(uploaded.ok());
+  const book=await uploaded.json();
+  assert(book.id && !book.duplicate);
+  await el('[data-catalog-id="'+book.id+'"]').press('Enter');
+  await el('#physics-study[data-phase=paper]').waitFor();
+  await page.getByText(/风吹过虚构的灯塔/).first().waitFor({state:'attached'});
+  await page.goBack();
+  await el('#physics-study[data-phase=room]').waitFor();
+  console.log('PASS real TXT import, book detail, reader and back');
   assert.deepEqual(errors,[]);
   console.log('PASS authenticated Physics agent, memory, search, append, edit and versioned delete');
 } catch(e) {

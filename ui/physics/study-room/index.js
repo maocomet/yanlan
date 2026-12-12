@@ -463,7 +463,10 @@ export function createStudy(math, { onClose, started = performance.now() }) {
       form.append('file',file);
       const result=await api(path+'/import',{method:'POST',body:form});
       if (!alive) return;
-      if (await loadLibrary(result.book.id)) feedback(result.duplicate ? '书架中已有《'+result.book.title+'》' : '已导入《'+result.book.title+'》');
+      if (await loadLibrary(result.id)) {
+        const title=library.find(book=>book.id===result.id)?.title || file.name;
+        feedback((result.duplicate ? '书架中已有《' : '已导入《')+title+'》');
+      }
     } catch (error) {
       if (alive) feedback(errors(error));
     } finally { upload.value=''; uploading=false; catalog.inert=!alive||!!session; }
