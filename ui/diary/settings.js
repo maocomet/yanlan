@@ -5,6 +5,8 @@
   const button=(text,run,cls)=>{const b=node('button',text,cls);b.type='button';b.onclick=run;return b;};
   // A single source of selection state, with native details navigation and keyboard radios.
   function choice(root, label, values, initial) {
+    const inline = window.YanlanTheme?.inline;
+    if (root.closest(".anchored-body") && inline?.choice) return inline.choice(root, label, values, initial);
     const d = node("details", undefined, "paper-choice"),
       summary = node("summary"), group = node("div", undefined, "paper-choices");
     d.name = "paper-plan-choices";

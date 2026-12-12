@@ -1,0 +1,578 @@
+@import './study-room/room.css';
+@import './study-room/paper.css';
+html[data-physics-space] {
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  --physics-inset: clamp(18px, 4.4vw, 64px);
+  --physics-sans: system-ui, sans-serif;
+  --physics-mono: ui-monospace, "DejaVu Sans Mono", monospace;
+  --physics-line: #767676;
+}
+html[data-physics-space] body { min-height: 100%; }
+html[data-physics-space] :is(#app, #floatingSpark) { display: none; }
+#physics-stage[hidden], #physics-stage [hidden] { display:none; }
+
+#physics-stage {
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  background: #000;
+  color: #f3f3f3;
+  font: 14px/1.4 var(--physics-sans);
+}
+.physics-diagram, .physics-nodes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.physics-surface { position: absolute; inset: 0; touch-action: none; }
+.physics-grid-line, .physics-axes, .physics-curve, .physics-connector { fill: none; }
+.physics-grid-line { stroke: #2b2b2b; stroke-width: .8; }
+.physics-axes { stroke: #666; stroke-width: .8; }
+.physics-ticks { fill: #858585; font: 10px var(--physics-mono); }
+.physics-ticks .axis-name { fill: #b3b3b3; font: italic 15px Georgia, serif; }
+.physics-curve { stroke: #f8f8f8; stroke-width: 1.45; stroke-linejoin: round; stroke-linecap: round; }
+.physics-connector { stroke: #aaa; stroke-width: 1; }
+
+.physics-heading, .physics-footer {
+  position: absolute;
+  left: max(var(--physics-inset), env(safe-area-inset-left));
+  right: max(var(--physics-inset), env(safe-area-inset-right));
+  z-index: 1;
+  pointer-events: none;
+}
+.physics-heading {
+  top: max(6px, env(safe-area-inset-top));
+  right: max(104px, calc(env(safe-area-inset-right) + 104px));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  font: 400 18px/1.24 var(--physics-mono);
+}
+.physics-ancestors { display: contents; }
+.physics-segment { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.physics-slash { color: #818181; }
+.physics-crumb, .physics-utility {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  border-radius: 0;
+  background: #000;
+  color: #c2c2c2;
+  font: 13px var(--physics-sans);
+  pointer-events: auto;
+}
+.physics-crumb { padding: 0; min-width: 0; font: inherit; overflow-wrap: anywhere; text-align: start; }
+.physics-heading h2 {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  min-width: 0;
+  color: #f3f3f3;
+  background: #000;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.physics-heading h2:focus-visible, .physics-mode:focus-visible { outline: 1px dashed #ddd; outline-offset: 3px; }
+.physics-footer {
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 8px;
+}
+.physics-curve-name, .physics-empty {
+  width: fit-content;
+  margin: 2px 0;
+  padding-inline: 2px;
+  background: #000;
+  color: #a8a8a8;
+  font: 12px/1.4 var(--physics-mono);
+  letter-spacing: .06em;
+}
+.physics-curve-name, .physics-mode {
+  color: #c8c8c8;
+  font: 15px/1.32 'Cambria Math', 'STIX Two Math', Georgia, serif;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+.physics-mode {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: start;
+  pointer-events: auto;
+}
+.physics-empty:empty { display: none; }
+.physics-utilities { display: flex; gap: 8px; }
+.physics-utility:hover, .physics-crumb:hover { color: #fff; text-decoration: underline; text-underline-offset: .25em; }
+
+.physics-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: transparent;
+  pointer-events: auto;
+  color: #eee;
+  animation: physics-node-in var(--physics-node-ms) ease-out;
+  transition: opacity var(--physics-node-ms) ease-out;
+}
+@keyframes physics-node-in { from { opacity: 0; } }
+.physics-node::before, .physics-node::after {
+  position: absolute;
+  content: "";
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  transition: background var(--physics-node-ms) ease, border-color var(--physics-node-ms) ease, box-shadow var(--physics-node-ms) ease;
+}
+.physics-node::before { width: 17px; height: 17px; border: 1px solid #777; background: #060606; }
+.physics-node::after { width: 5px; height: 5px; background: #e2e2e2; box-shadow: 0 0 6px 1px #ffffff66; }
+.physics-node[aria-expanded="true"]::before, .physics-node:hover::before { border-color: white; }
+.physics-node[aria-expanded="true"]::after { width: 7px; height: 7px; background: #fff; box-shadow: 0 0 8px 2px #ffffff88; }
+.physics-node-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  padding: 1px 2px;
+  box-sizing: border-box;
+  color: #c6c6c6;
+  background: #000;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: start;
+  font: 12px/15px system-ui, sans-serif;
+  z-index: 1;
+}
+#physics-stage.has-selection .physics-node-label,
+.assistant-space:has(.anchored-card:not([inert])) .physics-node-label { visibility: hidden; }
+#physics-stage.has-selection .physics-node[aria-expanded="false"] { opacity: .38; }
+#physics-stage .physics-node:focus-visible { outline: 1px dashed #fff; outline-offset: -5px; opacity: 1; }
+
+.physics-card {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  width: max-content;
+  min-width: min(176px, calc(100% - 20px));
+  max-width: min(248px, calc(100% - 20px));
+  color: #fff;
+  background: #000;
+  border: 1px solid #aaa;
+  touch-action: auto;
+}
+.physics-card.is-catalog { width: min(248px, calc(100% - 20px)); }
+.physics-card-button, .physics-action, .physics-option {
+  display: block;
+  padding: 8px 10px;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 0;
+  font: 14px/1.3 var(--physics-sans);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.physics-action + .physics-action { border-top: 1px solid #4d4d4d; }
+.physics-card-button:hover, .physics-action:hover, .physics-option:hover { background: #1b1b1b; }
+.physics-placeholder { padding: 12px 10px; color: #c1c1c1; }
+.physics-control { padding: 5px 9px; }
+.physics-control > .physics-control { padding: 0; }
+.physics-control-status { color: #c3c3c3; font-size: 12px; overflow-wrap: anywhere; }
+.physics-control-status:not(:empty) { margin: 4px 0; }
+.physics-field-label { padding: 3px 0 5px; }
+.physics-switch-row, .physics-scrub-row {
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+}
+.physics-switch {
+  width: 37px;
+  height: 20px;
+  flex: 0 0 auto;
+  position: relative;
+  border: 1px solid #929292;
+}
+.physics-switch::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 12px;
+  height: 12px;
+  background: #666;
+  transition: transform 120ms ease, background 120ms ease;
+}
+[aria-checked="true"] .physics-switch::before { transform: translateX(17px); background: #f8f8f8; }
+
+.physics-scrub {
+  display: inline-grid;
+  min-width: 7ch;
+  min-height: 44px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #656565;
+  padding: 0 5px;
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+  font: 14px var(--physics-mono);
+  font-variant-numeric: tabular-nums;
+}
+.physics-scrub.dragging { border-color: #fff; background: #222; }
+.physics-segments {
+  display: flex;
+  border: 1px solid var(--physics-line);
+}
+.physics-segments .physics-option { flex: 1 1 0; min-width: 0; text-align: center; }
+.physics-segments .physics-option + .physics-option { border-left: 1px solid var(--physics-line); }
+.physics-segments [aria-checked="true"] { color: #000; background: #fff; }
+.physics-option-list {
+  max-height: min(37dvh, 288px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #777 #000;
+}
+.physics-option-list .physics-option {
+  position: relative;
+  border-top: 1px solid #444;
+  padding-inline: 25px 5px;
+}
+.physics-option-list .physics-option::before {
+  position: absolute;
+  top: 16px;
+  left: 5px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid #929292;
+  content: "";
+}
+.physics-option-list [aria-checked="true"]::before { background: #fff; outline: 1px solid #000; outline-offset: -2px; }
+.physics-option-detail { display: block; color: #b0b0b0; font: 11px var(--physics-sans); }
+.physics-readout { margin: 6px 10px; }
+.physics-readout > div { padding: 4px 0; }
+.physics-readout dt { font-size: 12px; color: #bbb; }
+.physics-readout dd { margin: 0; }
+#physics-stage :is(.physics-card, .physics-card *, .physics-crumb, .physics-utility):focus-visible {
+  outline: 1px solid #fff;
+  outline-offset: -2px;
+}
+#physics-stage[data-reduced="true"] *, #physics-stage[data-reduced="true"] *::before, #physics-stage[data-reduced="true"] *::after {
+  animation: none;
+  transition: none;
+}
+
+html[data-physics-space] body > #notice {
+  border: 1px solid #8a8a8a;
+  border-radius: 0;
+  background: #000;
+  color: #eee;
+  font-family: var(--physics-sans);
+}
+
+/* Candidate tokens for the shared card and Physics system UI. */
+html[data-ui-style="physics"] {
+  --p3-paper: #050505;
+  --p3-ink: #ededeb;
+  --p3-secondary: #b6b6b4;
+  --p3-rule: #5d5d5b;
+  --physics-inset: clamp(18px, 4.4vw, 64px);
+  --p3-gutter: clamp(16px, 4vw, 45px);
+  --p3-sans: system-ui, sans-serif;
+  --physics-sans: var(--p3-sans);
+  --physics-mono: ui-monospace, monospace;
+}
+html[data-physics-assistant],
+html[data-ui-style="physics"]:has(.login-page, .boot-page) {
+  background: var(--p3-paper);
+  color-scheme: dark;
+}
+html[data-physics-assistant] { overflow: hidden; min-height: 100%; }
+html[data-physics-assistant] body { min-height: 100dvh; }
+html[data-physics-assistant] #app { display: none; }
+html[data-physics-assistant] #floatingSpark { display: none; }
+.assistant-space[hidden], .assistant-space [hidden], .anchored-body [hidden] { display: none !important; }
+.assistant-space {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  isolation: isolate;
+  overflow: hidden;
+  background: #000;
+  color: var(--p3-ink);
+  font: 14px/1.4 var(--p3-sans);
+}
+.assistant-space canvas, .assistant-still, .assistant-leaders, .assistant-orbit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.assistant-still { object-fit: contain; }
+.assistant-leaders { pointer-events: none; fill: none; stroke: #797977; stroke-width: 1px; }
+.assistant-source { stroke: #eee; stroke-width: 1.35px; }
+.assistant-connector { stroke: #ddd; }
+.assistant-orbit { touch-action: none; cursor: grab; }
+.assistant-orbit:active { cursor: grabbing; }
+.assistant-space .physics-heading { z-index: 1; }
+.assistant-space .physics-heading h2 { letter-spacing: .01em; }
+.assistant-space .physics-footer { z-index: 1; }
+.assistant-space .physics-node-label { display: block; font-size: 11px; color: #e5e5e3; padding: 2px 4px; }
+.assistant-space .physics-node[aria-expanded="true"] .physics-node-label { color: #000; background: #eee; }
+.assistant-space.has-selection .physics-node:not([data-selected]) { opacity: .30; }
+.assistant-space.tilting :is(.physics-heading,.physics-footer) { opacity: 0; }
+.assistant-notice { margin: 0; color: var(--p3-secondary); }
+.assistant-space[data-layer="4"] .physics-heading { visibility: hidden; }
+
+html[data-ui-style="physics"] :is(.login-page, .boot-page, #yl-splash) {
+  color: var(--p3-ink);
+  background: var(--p3-paper);
+  color-scheme: dark;
+  font-family: var(--p3-sans);
+  --ink: var(--p3-ink);
+  --paper: var(--p3-paper);
+}
+.physics-diagnostics { max-height: min(49dvh, 390px); overflow: auto; overscroll-behavior: contain; }
+.physics-diagnostics select { width: calc(100% - 18px); min-height: 44px; margin: 0 9px; background: #080808; color: #fff; }
+.physics-diagnostics summary { min-height: 44px; padding: 12px 9px; cursor: pointer; }
+.physics-directory-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid #515151; }
+.physics-directory-row .physics-action { border: 0; }
+.physics-tech { position: fixed; inset: 0; margin: auto; width: min(760px, 100%); max-height: 100dvh; background: #080808; color: #eee; border: 1px solid #666; }
+.physics-tech h2 { margin: 14px 10px; font: 550 24px var(--p3-sans); }
+.physics-tech .physics-readout dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.physics-tech::backdrop { background: #000d; }
+@media (max-width: 700px) {
+  .assistant-space .physics-node-label { max-width: 71px; font-size: 10px; }
+}
+
+.physics-node-leaders { fill: none; stroke: #727272; stroke-width: .8; }
+#physics-stage[data-page="partners"]:not(.has-selection) .physics-node[data-node^="partner-"] .physics-node-label {
+  display: block;
+}
+
+.anchored-drawing {
+  position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none;
+}
+.anchored-edge { fill: #050505; stroke: #a1a19d; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.anchored-line { stroke: #c0c0bd; }
+.anchored-card.physics-card {
+  --ink: #ededeb;
+  --paper: #050505;
+  --muted: #aaa;
+  --line: #676765;
+  --card-unit: 10px;
+  --card-title-size: 17px;
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  max-width: none;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: 14px/1.43 system-ui, sans-serif;
+  box-shadow: none;
+}
+.anchored-card[inert] { pointer-events: none; }
+.anchored-scroll { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; color-scheme: dark; }
+.anchored-body { display: flow-root; padding: var(--card-unit); overflow-wrap: anywhere; }
+.anchored-body h2, .anchored-body h3 { font-family: inherit; }
+.anchored-body h2 { margin: 0; font-size: var(--card-title-size); font-weight: 610; }
+.anchored-body h3 { margin: 0; font-size: 13px; font-weight: 560; color: #ccc; }
+.anchored-body :is(.physics-workspace-head, .scope) { display: none; }
+.anchored-body :is(.paper-fold, .paper-settings, .paper-fold-body, .permission-list, .form, .account-summary, .pwa-info) {
+  border: 0; border-radius: 0; box-shadow: none; background: transparent; margin: 0; min-width: 0;
+}
+.anchored-body :is(.row, .permission-row, .resource-name, .mcp-connection-row, .picker-trigger, .picker-panel) {
+  background: transparent; border-radius: 0; box-shadow: none; border-color: #545452;
+  color: var(--ink); min-width: 0; overflow-wrap: anywhere;
+}
+.anchored-body .picker-body { display: none; transition: none; }
+.anchored-body .picker-body.open { display: block; }
+.anchored-body .picker-scroll { background: transparent; padding: 0; overflow: auto; max-height: 230px; }
+.anchored-body :is(.picker-current, .picker-scroll small) { color: #b9b9b5; }
+.anchored-body :is(.sketch-field, .sketch-field::before, .sketch-field::after) { background: transparent; box-shadow: none; }
+.anchored-body .sketch-field::before, .anchored-body .sketch-field::after { display: none; }
+.anchored-body :is(input:not([type=checkbox],[type=radio],[type=file]), select, textarea) {
+  width: 100%; min-width: 0; max-width: 100%; min-height: 44px; padding: 8px;
+  border: 1px solid var(--line); border-radius: 0; background: #121212;
+  color: var(--ink); font: inherit; box-shadow: none;
+}
+.anchored-body textarea { min-height: clamp(132px, 26dvh, 270px); resize: vertical; }
+.anchored-body :is(button, summary) { min-height: 44px; font-family: inherit; border-radius: 0; }
+.anchored-body :is(.primary, button[type=submit], .anchored-primary) {
+  background: #ededeb; color: #111; border: 1px solid #ededeb; box-shadow: none;
+}
+.anchored-body .anchored-primary { min-height: 44px; padding: 0 9px; font-size: 12px; }
+.anchored-body :is(.fineprint, .muted, small) { color: #b9b9b5; }
+.anchored-body :is(.quiet, .physics-action) { border-radius: 0; background: transparent; color: var(--ink); }
+.anchored-body :focus-visible { outline: 1px solid #fff; outline-offset: -1px; }
+.anchored-body :is(details > summary, .anchored-section-head) {
+  min-height: 44px; padding-block: 4px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border-bottom: 1px solid #51514e;
+}
+.anchored-body summary { cursor: pointer; list-style: none; }
+.anchored-body summary::marker { content: ""; }
+.anchored-body summary::-webkit-details-marker { display: none; }
+.anchored-body details > summary::after { content: "+"; min-width: 1em; text-align: center; }
+.anchored-body details[open] > summary::after { content: "−"; }
+.anchored-body .physics-option-list { max-height: min(42dvh, 348px); }
+.anchored-body .physics-diagnostics { max-height: none; overflow: visible; }
+.anchored-body .anchored-choice .physics-option { padding-block: 9px; }
+.anchored-business > :last-child { margin-bottom: 0; }
+.anchored-inline-editor { margin-block: 6px; padding: 2px 0 1px 8px; border-left: 1px solid #747472; }
+.anchored-business:has(> .anchored-inline-editor:only-child) > .anchored-inline-editor { margin: 0; padding: 0; border: 0; }
+.anchored-inline-editor .mcp-sheet-scroll { overflow: visible; max-height: none; }
+.anchored-body .anchored-import {
+  position: relative; display: grid; place-items: center; min-height: 72px; padding: 10px;
+  border: 1px dashed #aaa; cursor: pointer; text-align: center;
+}
+.anchored-body .anchored-import input[type=file] { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.anchored-body .anchored-import:focus-within { outline: 1px solid #fff; }
+.anchored-event-detail dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.physics-mode[hidden], .anchored-body [hidden] { display: none !important; }
+#physics-stage .physics-footer .physics-curve-name { max-width: min(72vw, 32rem); overflow-wrap: anywhere; }
+#physics-stage[data-card-phase]:not([data-card-phase="idle"]) :is(.physics-utilities, .physics-mode) { visibility: hidden; }
+.assistant-space [data-node] { touch-action: manipulation; }
+
+#physics-stage, .assistant-space { -webkit-tap-highlight-color: transparent; }
+.anchored-scroll { scrollbar-gutter: stable; }
+.anchored-body .sketch-field { border: 0; outline: 0; padding: 0; }
+.anchored-body form[data-form="prompt"] textarea { min-height: 132px; }
+.anchored-body .pencil-switch .switch-track {
+  border-radius: 0; border: 1px solid #999; background: #060606; box-shadow: none; transform: none;
+}
+.anchored-body .pencil-switch .switch-thumb {
+  border-radius: 0; border: 0; background: #777; box-shadow: none;
+}
+.anchored-body .pencil-switch .switch-track::after { content: none; }
+.anchored-body .pencil-switch input:checked ~ .switch-track { background: #3c3c3a; }
+.anchored-body .pencil-switch input:checked ~ .switch-thumb { background: #eee; }
+.anchored-body .pencil-switch :is(.switch-state, input:checked ~ .switch-state) { color: #ddd; font: 9px/20px var(--physics-mono); }
+.anchored-body .pencil-switch input:focus-visible ~ .switch-track { outline: 1px solid #fff; }
+.anchored-body .anchored-legacy-choice :is(.picker-option, [data-action="choose-provider"], [data-action="choose-model"]) {
+  position: relative; padding-inline-start: 27px;
+}
+.anchored-body .anchored-legacy-choice :is([data-action="choose-provider"], [data-action="choose-model"])::before {
+  content: ""; position: absolute; left: 7px; top: 15px; width: 11px; height: 11px; border: 1px solid #aaa;
+}
+.anchored-body .anchored-legacy-choice :is([aria-selected="true"], [aria-checked="true"], .selected)::before { background: #fff; }
+.physics-mode { max-width: min(72vw, 32rem); }
+.physics-curve-name:empty { display: none; }
+
+.anchored-spine { fill: none; stroke: #a1a19d; stroke-width: 1; }
+
+.physics-study-ignition { fill: none; stroke: #eeeadd; stroke-width: 2.4px; stroke-linecap: round; }
+#physics-stage[data-study-ignition] .physics-curve { opacity: .25; }
+
+#assistant-space[data-memory-focus] .assistant-node:not([data-node="memory"]),
+#assistant-space[data-memory-focus] .physics-heading,
+#assistant-space[data-memory-focus] .assistant-node .physics-node-label { visibility: hidden; }
+#assistant-space[data-memory-focus] .assistant-node[data-node="memory"]::before {
+  background: #fff;
+  box-shadow: 0 0 13px #fff9;
+}
+.assistant-space .assistant-memory-still {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+
+/* The connected chat owns its layout, fonts, scrolling and native sheets. */
+html[data-ui-style="physics"][data-page="chat"] {
+  --paper: #090a0c;
+  --ink: #eaebef;
+  --muted: #a8acb5;
+  --rule: #3d4149;
+  --sage: #303640;
+  --blue: #1d222c;
+  --rose: #382b30;
+  --gold: #d6bd85;
+  --danger: #edb1ae;
+  --chat-surface: #14171c;
+  --chat-hover: #20252e;
+  --chat-link: #b7c8de;
+  --voice-paper: #1d222c;
+  --voice-transcript-paper: #14171c;
+  color: var(--ink);
+  color-scheme: dark;
+  background-color: #060709;
+
+  & #app::before {
+    opacity: 1;
+    background-image:
+      linear-gradient(to right, #15181d 1px, transparent 1px),
+      linear-gradient(to bottom, #15181d 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+
+  & :is(.chat-header, .page-margin) { background-color: var(--paper); }
+  & .chat-header .home-icon svg { stroke: var(--ink); }
+  & :is(.page-margin .day, .tiny-flower, .composer-note, .ink-status, .thought-trigger, .message-head .recall-trigger,
+        .message-text blockquote, .code-head, .thought, .live-attachment, .cloud-status[data-state=connected]) { color: var(--muted); }
+  & .message.user .message-text { background-color: var(--blue); }
+  & :is(.message-text a, .thought a, .recall-detail-card a) { color: var(--chat-link); }
+  & .message-text blockquote { border-color: var(--rule); }
+  & :is(.message-text code, .message-text .code-block, .thought pre, .mcp-approval-message) { background-color: var(--chat-surface); }
+  & .message-text pre code { background-color: transparent; }
+  & .hljs { color: var(--ink); }
+  & .hljs :is(.hljs-comment, .hljs-quote) { color: var(--muted); }
+  & .hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-tag, .hljs-name, .hljs-deletion) { color: #e9acab; }
+  & .hljs :is(.hljs-string, .hljs-attribute, .hljs-addition, .hljs-regexp) { color: #b9ca9e; }
+  & .hljs :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-variable) { color: #b6c7e7; }
+  & .hljs :is(.hljs-title, .hljs-type, .hljs-built_in, .hljs-attr) { color: #e0c595; }
+
+  & .composer.voice-composer form {
+    color: var(--ink);
+    background: var(--chat-surface);
+    border-color: var(--rule);
+    box-shadow: none;
+  }
+  & :is(.composer textarea, .composer input, .sheet-body input, .sheet-body textarea) { caret-color: var(--ink); }
+  & :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+  & .load-older-trigger {
+    color: var(--ink);
+    background: var(--chat-surface);
+    border-color: var(--rule);
+  }
+  & .load-older-trigger:hover:not(:disabled) { background: var(--chat-hover); }
+  & :is(.chat-header button, .composer button, #sheet button, .recall-detail-card button):focus-visible {
+    outline-color: var(--chat-link);
+  }
+  & :is(.file-attachment, .composer-more-panel, .voice-preview, .voice-input-player, .html-artifact-code) {
+    background-color: var(--chat-surface);
+    border-color: var(--rule);
+    color: var(--ink);
+  }
+
+  & :is(.composer-more-icon, .call-back-btn, .call-manual-send-btn) { background-color: var(--chat-hover); }
+  & .composer.voice-composer .composer-tools .send[data-mode="paw"][aria-expanded="true"] { background: var(--chat-hover); }
+  & #sheet { color: var(--ink); }
+  & #sheet::backdrop { background: #020306b8; }
+  & :is(#sheet .sheet-surface, .recall-detail-card, .voice-recording-center, .yanlan-call-screen,
+        #notice, .navigation-status) {
+    color: var(--ink);
+    background: var(--chat-surface);
+    border-color: var(--rule);
+    box-shadow: 0 4px 24px #0007;
+  }
+  & #sheet .sheet-surface::after { border-color: var(--rule); }
+  & :is(#sheet, .recall-detail-card) :is(input:not([type="file"]), textarea, select, pre, code, .picker-trigger, .picker-scroll) {
+    color: var(--ink);
+    background: var(--paper);
+    border-color: var(--rule);
+  }
+  & :is(#sheet, .recall-detail-card) :is(.danger, [role="alert"]) { color: var(--danger); }
+}

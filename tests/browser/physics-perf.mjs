@@ -5,7 +5,7 @@ try {
 for(const n of [6,600,5000]){
  const p=await f.browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce',serviceWorkers:'block'});
  p.setDefaultTimeout(6000);
- p.on('pageerror',e=>console.error(e.message));p.on('response',r=>{if(r.status()>=400)console.error(r.status(),r.url())});
+ const errors=[];p.on('pageerror',e=>errors.push(e.message));p.on('response',r=>{if(r.status()>=400)console.error(r.status(),r.url())});
  await p.addInitScript(mode=>{
   if(mode==='physics')localStorage.setItem('yanlan.ui.style.v1','physics');
   window.logs=[];window.tasks=[];
@@ -41,6 +41,7 @@ for(const n of [6,600,5000]){
   await p.getByText('你想先从哪里说起？',{exact:true}).waitFor();
   const result=await p.evaluate(()=>({dom,fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime,pageMs:window.pageMs,shift:window.shift,inputMs,post:logs.find(l=>l.method==='POST'&&l.path.endsWith('/messages')).time-sendTime,token:delta-sendTime,tasks,heap:performance.memory.usedJSHeapSize,nodes:document.querySelectorAll('*').length,logs,assets:performance.getEntriesByType('resource').filter(r=>r.name.includes('/physics')).map(r=>[new URL(r.name).pathname,r.transferSize])}));
   assert.equal(result.logs.filter(l=>l.path.endsWith('/stream')).length,1);
+  assert.deepEqual(errors,[]);
   console.log(JSON.stringify({n,i,...result}));
  }
  await p.close()

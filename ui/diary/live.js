@@ -277,6 +277,10 @@
         diag?.end(observation, { failed: true, code: cause.code, source: "frontend" });
         throw cause;
       }
+      if (cause.name === "AbortError" && options.signal?.aborted) {
+        diag?.end(observation, { failed:true, cancelled:true, source:"frontend" });
+        throw cause;
+      }
       window.YanlanStatus?.set("offline");
       if (cause.code === "invalid_api_response") { diag?.end(observation, { failed: true, status: response?.status, code: cause.code });throw cause; }
       const timedOut = cause.name === "TimeoutError" || signal.reason?.name === "TimeoutError";
@@ -495,21 +499,23 @@
   }
   async function loadResources() {
     const epoch = sessionEpoch;
+    const native = Boolean(window.YanlanNative);
+    const existing = new Map(state.partners.map(p => [p.id,p]));
     const [agents, connections, externals, servers, avatars, me, pref, functionModels, kiroStatus] =
       await Promise.all([
         all("/agents", "agents"),
-        api("/provider-connections"),
-        api("/external-runtimes"),
-        api("/mcp-servers"),
+        native && api("/provider-connections"),
+        native && api("/external-runtimes"),
+        native && api("/mcp-servers"),
         all("/avatar-assets", "avatar_assets"),
         api("/me/avatar"),
         api("/me/preferences"),
-        api("/function-models").catch(() => ({})),
-        api("/kiro-cli/status").catch(() => null),
+        native && api("/function-models").catch(() => ({})),
+        native && api("/kiro-cli/status").catch(() => null),
       ]);
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
-    cachedFunctionModels = functionModels;
+    if (native) cachedFunctionModels = functionModels;
     preferences = pref.preferences;
     state.profile = {
       name: prefs().profile?.name || "猫猫",
@@ -531,24 +537,27 @@
       label: a.original_name || "头像",
       src: "/api/v1/avatar-assets/" + enc(a.id) + "/content",
     }));
-    setProviders(connections, externals, kiroStatus);
-    setServers(servers);
+    if (native) { setProviders(connections, externals, kiroStatus); setServers(servers); }
     state.partners = agents
       .filter((a) => a.status === "active")
       .map((a) => ({
         id: a.id,
-        name: a.name,
         emoji: a.name.slice(0, 1),
         about: "",
         prompt: "",
         model: "尚未配置",
         tools: {},
         servers: {},
-        _agent: a,
+        ...(!native && existing.get(a.id)), name: a.name, _agent: a,
       }));
     await pMap(
       state.partners,
-      (p) => Promise.all([loadPartner(p.id), loadConversations(p.id)]),
+      async p => {
+        if (native) return Promise.all([loadPartner(p.id), loadConversations(p.id)]);
+        const [avatar] = await Promise.all([api("/agents/" + enc(p.id) + "/avatar"), loadConversations(p.id)]);
+        if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+        p.avatar = avatar.avatar?.avatar_asset_id;
+      },
       2,
     );
     state.last =
@@ -556,19 +565,23 @@
         ? prefs().last
         : state.conversations[0]?.id || "";
   }
-  async function loadPartner(id) {
+  async function loadPartner(id, scope = "tools", signal) {
     const epoch = sessionEpoch;
     const p = state.partners.find((p) => p.id === id);
     if (!p) return;
     const base = "/agents/" + enc(id);
+    const tools = scope === "tools" || scope === "local-tools";
+    const needSettings = tools || scope === "partner" || scope === "memory";
+    const read = path => api(path, signal ? {signal} : {});
     const [d, catalog, settings, links, avatar, functionModels] = await Promise.all([
-      api(base),
-      api(base + "/tool-catalog"),
-      api(base + "/settings"),
-      api(base + "/mcp-links"),
-      api(base + "/avatar"),
-      cachedFunctionModels ? Promise.resolve(cachedFunctionModels) : api("/function-models").catch(() => ({})),
+      read(base),
+      tools && read(base + "/tool-catalog"),
+      needSettings && read(base + "/settings"),
+      scope === "tools" ? read(base + "/mcp-links") : {},
+      ["partner","basic","tools"].includes(scope) ? read(base + "/avatar") : {avatar:{avatar_asset_id:p.avatar}},
+      tools && (cachedFunctionModels || read("/function-models").catch(() => ({}))),
     ]);
+    signal?.throwIfAborted();
     if (epoch !== sessionEpoch || !authenticated)
       throw new Error("旧会话读取已取消");
     const r = d.runtime_config,
@@ -594,14 +607,18 @@
       modelId: r?.model || "",
       connection: provider?.name || "尚未选择",
       connectionId: provider?.id || "",
-      memory: settings.settings.memory === "managed",
+      _agent: d.agent, _runtime: r, _profile: d.profile,
+    });
+    if (needSettings) {
+      p.memory = settings.settings.memory === "managed";
+      p._settings = settings.settings;
+    }
+    if (!tools) return p;
+    Object.assign(p, {
       tools: {},
       servers: {},
       localGroups: {},
-      _agent: d.agent,
-      _runtime: r,
-      _profile: d.profile,
-      _settings: settings.settings,
+
       _toolboxReady:functionModels.available===true,
       toolboxModes:Object.fromEntries((catalog.tools||[]).map(t=>[t.name,settings.settings.toolbox?.[t.name]??((t.kind==="mcp"||(t.name.startsWith('reading_')&&!['reading_send_message','reading_finish'].includes(t.name))||t.name.startsWith('artifact_')||t.name==='get_screen_usage')&&functionModels.available===true)])),
       _catalog: catalog.tools || [],
@@ -659,7 +676,7 @@
       try{const saved=await api('/agents/'+enc(pid)+'/artifacts',{method:'PUT',body:{enabled:wanted,version:data.version}});data=saved;
         const partner=state.partners.find(p=>p.id===pid);if(partner?._localView)partner._localView.artifact={data:saved};
         if(!root.isConnected||ui.route().pid!==pid)return;
-        input.checked=saved.enabled===true;await loadPartner(pid);
+        input.checked=saved.enabled===true;await loadPartner(pid,window.YanlanNative?"tools":"local-tools");
       }catch(e){if(root.isConnected){input.checked=!wanted;if(note)note.textContent=e.message;}}
       finally{if(root.isConnected){input.disabled=!data.available&&!data.enabled;window.YanlanPencilSwitch?.sync(input);}}
     };
@@ -1019,17 +1036,30 @@
     };
     await api("/agents/" + enc(p.id) + "/runtime", { method: "PUT", body });
   }
-  async function beforeNavigate(page, next) {
+  async function refreshProviders(signal) {
+      const epoch = sessionEpoch;
+      const [connections, externals, kiroStatus] = await Promise.all([
+        api("/provider-connections", {signal}),
+        api("/external-runtimes", {signal}),
+        api("/kiro-cli/status", {signal}).catch(() => null),
+      ]);
+      signal?.throwIfAborted();
+      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+      setProviders(connections, externals, kiroStatus);
+  }
+  async function beforeNavigate(page, next, inline = false, signal) {
+    if (!inline) {
     window.YanlanVoiceInput?.leave();
     window.YanlanStickers?.leave();
     window.YanlanCall?.leave();
     if (page !== "chat" || next?.cid !== ui?.route?.()?.cid) {
       window.YanlanComposerPet?.leave?.();
     }
+    }
     if (page === "sessions") return;
     if (page === "chat" && authenticated) {
       const partner = state.partners.find(p=>p.id===state.conversations.find(c=>c.id===next.cid)?.partner);
-      if (partner && !partner._profile) await loadPartner(partner.id);
+      if (partner && !partner._profile) await loadPartner(partner.id, window.YanlanNative ? "tools" : "chat");
     }
     if (window.YanlanNative && page === "chat") {
       const conversation = state.conversations.find(c => c.id === next.cid);
@@ -1063,34 +1093,48 @@
     } // Local diagnostics must remain reachable offline.
     await flushName();
     await serial.catch(() => {});
-    window.YanlanReading?.close();
-    window.YanlanMemoryScene?.clearPrivateState();
-    window.YanlanMemoryChecks?.clearPrivateState();
-    window.YanlanV03?.clearPrivateState();
+    if (!inline) {
+      window.YanlanReading?.close();
+      window.YanlanMemoryScene?.clearPrivateState();
+      window.YanlanMemoryChecks?.clearPrivateState();
+      window.YanlanV03?.clearPrivateState();
+    }
     // These global lists must not depend on every partner's history, avatar or
     // tool catalog. A slow unrelated read previously made their buttons appear inert.
     const epoch = sessionEpoch;
-    if (page === "providers") {
-      const [connections, externals, kiroStatus] = await Promise.all([
-        api("/provider-connections"),
-        api("/external-runtimes"),
-        api("/kiro-cli/status").catch(() => null),
-      ]);
-      if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
-      setProviders(connections, externals, kiroStatus);
-    } else if (page === "servers" || page === "server") {
-      const servers = await api("/mcp-servers");
+    if (!inline && window.YanlanTheme?.owns(page) && page !== "partners") return;
+    if (page === "providers" || (!window.YanlanNative && page === "basic")) {
+      await refreshProviders(signal);
+    } else if (page === "servers" || page === "server" || (!window.YanlanNative && page === "tools")) {
+      const servers = await api("/mcp-servers",{signal});
+      signal?.throwIfAborted();
       if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
       setServers(servers);
     } else if (page === "partners") {
-      await loadResources();
+      if (window.YanlanNative) await loadResources();
+      else {
+        const agents = await all("/agents", "agents");
+        signal?.throwIfAborted();
+        if (epoch !== sessionEpoch || !authenticated) throw new Error("旧会话读取已取消");
+        const previous = new Map(state.partners.map(p => [p.id,p]));
+        state.partners = agents.filter(a=>a.status==="active").map(a=>Object.assign(
+          previous.get(a.id) || {emoji:a.name.slice(0,1),about:"",prompt:"",tools:{},servers:{}},
+          {id:a.id,name:a.name,_agent:a}));
+        if (!window.YanlanTheme?.owns(page))
+          await pMap(state.partners, p=>loadPartner(p.id,"list"),2);
+      }
     }
     if (page === "local-tools" && next.pid) {
       const ticket=++localLoadTicket;
       const safe=promise=>promise.then(data=>({data}),error=>({error:error.message||'读取失败'}));
-      const [partner,rotation,artifact]=await Promise.all([loadPartner(next.pid),safe(api('/agents/'+enc(next.pid)+'/rotation')),safe(api('/agents/'+enc(next.pid)+'/artifacts'))]);
+      const base = '/agents/'+enc(next.pid);
+      const rotation = safe(api(base+'/rotation',{signal}));
+      const [partner, artifact] = await Promise.all([
+        loadPartner(next.pid, window.YanlanNative ? "tools" : page, signal),
+        safe(api(base+'/artifacts',{signal})),
+      ]);
       if(ticket!==localLoadTicket||epoch!==sessionEpoch||!authenticated)throw new Error('旧页面读取已取消');
-      partner._localView={rotation,artifact};
+      partner._localView={rotation:{pending:rotation},artifact};
     }
     if (
       next.pid &&
@@ -1101,10 +1145,10 @@
         "tools",
         "memory",
         "model",
-        "history",
+        ...(window.YanlanNative ? ["history"] : []),
       ].includes(page)
     )
-      await loadPartner(next.pid);
+      await loadPartner(next.pid, window.YanlanNative ? "tools" : page, signal);
     if (page === "basic") {
       // The model picker only displays this partner's selected provider.
       // Choosing another provider already loads its models in choose-provider.
@@ -1272,6 +1316,10 @@
     remembered = JSON.stringify([state.partnerMode, state.homeShortcut]);
     if (state.last) {
       window.YanlanSplash?.status('正在恢复上次聊天…');
+      if (!window.YanlanNative) {
+        const pid = state.conversations.find(c=>c.id===state.last)?.partner;
+        if (pid) await loadPartner(pid, "chat");
+      }
       await loadChat(state.last);
     }
     window.YanlanStatus?.set("connected");
@@ -1384,7 +1432,10 @@
           body: { name: task.value },
         });
         const p = state.partners.find((p) => p.id === task.pid);
-        if (p) p.name = d.agent.name;
+        if (p) {
+          p.name = d.agent.name;
+          document.dispatchEvent(new CustomEvent("yanlan:assistant-name", { detail: { id: p.id, name: p.name } }));
+        }
       });
       if (task.input.isConnected && task.input.value.trim() === task.value)
         document.getElementById("basic-status").textContent = "已保存到服务器";
@@ -1425,7 +1476,9 @@
         await queue(async () => {
           const p = state.partners.find((p) => p.id === pid);
           if (type === "memory") {
-            const names = p._catalog.filter((t) =>
+            // A memory page can open without ever visiting either tools card.
+            const catalog = (await api("/agents/" + enc(pid) + "/tool-catalog")).tools || [];
+            const names = catalog.filter((t) =>
               /^(memory_|social_)|^(list_memory_todos|get_memory_todo|apply_memory_todo|resolve_memory_todo)$/.test(t.name),
             );
             await saveGrants(
@@ -1478,7 +1531,8 @@
             );
             item.enabled = desired;
           }
-          if (p) await loadPartner(pid);
+          if (p && (window.YanlanNative || ["memory","tools","local-tools"].includes(type)))
+            await loadPartner(pid, window.YanlanNative ? "tools" : type);
         });
       if (status) status.textContent = input.closest('dialog[data-kind="tool-card"]') ? "" : "已保存到服务器";
     } catch (e) {
@@ -1608,17 +1662,26 @@
             .join("") || "<p>先到伙伴页添加一位伙伴，再选择连接和模型。</p>",
         ),
       );
-    if (a === "start-chat")
+    if (a === "start-chat") {
+      const creation = window.YanlanTheme?.inline.beginCreation(b, "new-chat");
+      if (creation?.busy) return true;
       return handled(async () => {
-        const r = await api("/conversations", {
-          method: "POST",
-          headers: { "Idempotency-Key": crypto.randomUUID() },
-          body: { agent_id: id, title: "新的一页" },
-        });
-        state.conversations.unshift(mapConversation(r.conversation));
-        await ui.closeSheet();
-        await ui.go("chat", { cid: r.conversation.id, pid: id });
+        try {
+          const r = await api("/conversations", {
+            method: "POST",
+            headers: { "Idempotency-Key": crypto.randomUUID() },
+            body: { agent_id: id, title: "新的一页" },
+          });
+          state.conversations.unshift(mapConversation(r.conversation));
+          const target = { cid: r.conversation.id, pid: id };
+          if (creation) await creation.complete("chat", target);
+          else {
+            await ui.closeSheet();
+            await ui.go("chat", target);
+          }
+        } finally { creation?.release(); }
       });
+    }
     if (a === "choose-provider" || a === "choose-model")
       return handled(async () => {
         await flushName();
@@ -1648,7 +1711,7 @@
               method: "POST",
               body: {},
             });
-          await loadPartner(p.id);
+          await loadPartner(p.id,window.YanlanNative ? "tools" : "basic");
         });
         ui.render();
       });
@@ -1661,7 +1724,7 @@
           method: "PUT",
           body: { avatar_asset_id: id },
         });
-        if (pid) await loadPartner(pid);
+        if (pid) await loadPartner(pid,window.YanlanNative ? "tools" : "basic");
         else state.profile.avatar = id;
         await ui.closeSheet();
         ui.render();
@@ -1670,6 +1733,10 @@
       return handled(async () => {
         await ui.go("provider", { rid: id });
       });
+    if (document.documentElement.dataset.uiStyle === "physics" && ui.route().page === "servers") {
+      if (a === "server") return handled(() => ui.go("server", { sid: id }));
+      if (a === "new-server") return handled(() => ui.go("server-new", { sid: null }));
+    }
     if (a === "server")
       return handled(() => {
         const target = state.servers.find((s) => s.id === id);
@@ -1878,6 +1945,9 @@
       get = (n) => String(fd.get(n) || "").replace(/\r\n?/g, "\n").trim(),
       p = state.partners.find((p) => p.id === ui.route().pid),
       type = f.dataset.form;
+    const creation = type === "identity" && f.dataset.create === "true"
+      ? window.YanlanTheme?.inline.beginCreation(f, "create-partner") : undefined;
+    if (creation?.busy) return;
     let navigateAfter = null;
     try {
       if (type === "send") return await send(get("message"));
@@ -1955,8 +2025,8 @@
             method: "PATCH",
             body: { avatar_emoji: get("emoji") || null, about: get("about") },
           });
-          await loadPartner(r.agent.id);
-          await ui.closeSheet();
+          if (window.YanlanNative) await loadPartner(r.agent.id);
+          if (!creation) await ui.closeSheet();
           navigateAfter = r.agent.id;
           return;
         } else if (type === "model") {
@@ -2015,13 +2085,14 @@
             f.elements.key.value = "";
           }
           await ui.closeSheet();
-          await loadResources();
+          if (window.YanlanNative) await loadResources();
+          else if (!window.YanlanTheme?.inline.active()) await refreshProviders();
           ui.render();
           return;
         } else if (type === "provider" || type === "server")
           throw new Error("请使用真实连接管理表单");
         else throw new Error("该操作尚未接线，不会写入示例数据");
-        if (p) await loadPartner(p.id);
+        if (p) await loadPartner(p.id, window.YanlanNative ? "tools" : type);
         ui.clearDirty();
         if (type === "live-emoji") {
           await ui.closeSheet();
@@ -2031,12 +2102,16 @@
           if (status) status.textContent = "已保存到服务器";
         }
       }, f);
-      if (navigateAfter) await ui.go("basic", { pid: navigateAfter });
+      if (navigateAfter) {
+        const target = { pid: navigateAfter };
+        if (creation) await creation.complete("basic", target);
+        else await ui.go("basic", target);
+      }
     } catch (e) {
       const status = f.querySelector(".saved,[role=status]");
       if (status) status.textContent = "未全部保存，请检查并重试";
       report(e);
-    }
+    } finally { creation?.release(); }
   }
   async function avatarUpload(input, target) {
     const owner =
@@ -2755,14 +2830,17 @@
         setTimeout(() => void recoverConnection(), 0);
     }
   }
-  async function rendered(route) {
-    if(route.page==="sessions")refreshSessions();
-    window.YanlanNative?.onRendered?.(route);
-    window.YanlanNewMessages?.rendered(route);
+  async function rendered(route, inlineRoot) {
+    if (!inlineRoot) {
+      if(route.page==="sessions")refreshSessions();
+      window.YanlanNative?.onRendered?.(route);
+      window.YanlanNewMessages?.rendered(route);
+      if (window.YanlanTheme?.owns(route.page)) return;
+    }
     if (!authenticated) {if(route.page==='chat'){const appRoot=document.querySelector('#app');window.YanlanVoiceInput?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanStickers?.mount(appRoot,{cid:route.cid,epoch:sessionEpoch,api,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanCall?.mount(appRoot,{cid:route.cid,pid:route.pid,epoch:sessionEpoch,api,ui,notice:ui.notice,live:window.YanlanDiaryLive});window.YanlanComposerPet?.mount?.(appRoot,{cid:route.cid,character:state.composerPet});}return;}
     const p = state.partners.find((p) => p.id === route.pid),
       root =
-        document.querySelector("#app main") ||
+        inlineRoot || document.querySelector("#app main") ||
         document.querySelector("#app .conversation");
     if (route.page === "home") {
       const time = document.querySelector(".home-time");
@@ -2874,8 +2952,19 @@
         .forEach((n) => n.remove());
     }
     if (route.page === "local-tools") {
-      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui,view:p?._localView?.rotation});
-      fileCreationRow(root,route.pid,p?._localView?.artifact);
+      const view = p?._localView;
+      fileCreationRow(root,route.pid,view?.artifact);
+      if (view?.rotation?.pending) {
+        const result = await view.rotation.pending;
+        if (!root.isConnected || p._localView !== view) return;
+        view.rotation = result;
+        if (result.error) {
+          const retry = root.querySelector('[data-local-rotation] button');
+          if (retry) { retry.textContent="读取失败，重试"; retry.disabled=false; retry.dataset.action="local-tools"; }
+          return;
+        }
+      }
+      if(window.YanlanRotation)await window.YanlanRotation.local(root,route.pid,{api,ui,view:view?.rotation});
       root
         .querySelectorAll('.resource-name small:not([role="status"])')
         .forEach((n) => n.remove());
@@ -2914,6 +3003,22 @@
             (n.textContent = n.textContent.replace("示例连接", "共享连接")),
         );
     }
+    if (document.documentElement.dataset.uiStyle === "physics" && ["server", "server-new"].includes(route.page)) {
+      const target = state.servers.find(item => item.id === route.sid);
+      const holder = document.createElement("div");
+      root.append(holder);
+      for (const previous of [...root.children]) {
+        if (previous !== holder && !previous.classList.contains("physics-workspace-head")) previous.hidden = true;
+      }
+      if (route.page === "server" && !target) {
+        holder.textContent = "该 MCP 连接不存在或已删除。";
+        return;
+      }
+      await window.YanlanDiaryResources.openServerSheet({
+        mode: target ? "edit" : "create", item: target, host: serverSheetHost(), targetEl: holder,
+      });
+      return;
+    }
     if (route.page === "server") {
       const target = state.servers.find((s) => s.id === route.sid);
       await ui.go("servers");
@@ -2936,9 +3041,15 @@
     }
 
     window.YanlanVoice?.configure({api,ui});
-    if(route.page==='basic')await window.YanlanVoice?.settings(root,route.pid);
-    if(route.page==="function-models"){const epoch=sessionEpoch;await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui,isCurrent:()=>authenticated&&sessionEpoch===epoch&&ui.route().page==='function-models'});}
+    if (route.page === 'basic') {
+      const connections = window.YanlanNative ? undefined : {
+        provider_connections: state.providers.filter(r => r.id.startsWith('p:')).map(r => r._raw)
+      };
+      await window.YanlanVoice?.settings(root, route.pid, connections);
+    }
+    if(["function-models","function-model-editor"].includes(route.page)){const epoch=sessionEpoch;await window.YanlanDiaryResources.functionModels(root.querySelector("[data-function-models]"),{api,ui,isCurrent:()=>authenticated&&sessionEpoch===epoch&&ui.route()===route},route.function);}
     if (route.page === "storage") await window.YanlanDiaryResources.storage(root, {api,ui});
+    if (inlineRoot) return;
 
     if(route.page==='chat')window.YanlanRecallPanels?.configure({api,notice:ui.notice,isCurrent:cid=>ui.route().page==='chat'&&ui.route().cid===cid,animate:ui.animatePanel,scope:article=>{
       if(article.classList.contains('call-record-message')||article.classList.contains('call-turn-continuation'))return null;
@@ -3319,6 +3430,22 @@
     loadOlderMessages,
     decorateChat,
     accountEpoch:()=>sessionEpoch,
+    inlineOpenMcp: targetEl => window.YanlanDiaryResources.openServerSheet({ mode: 'create', host: serverSheetHost(), targetEl }),
+    inlineUsage:() => usageTracker?.label() || '',
+    inlinePreferences: {
+      read(key) {
+        if (key === 'inAppNotifications') return prefs().inAppNotifications !== false;
+        if (key === 'sparkEnabled') return state.sparkEnabled !== false;
+        return state[key];
+      },
+      preview(key, value) {
+        if (key === 'inAppNotifications' || state[key] === value) return;
+        state[key] = value;
+        if (key === 'partnerMode') { if (ui.route().page === 'partners') ui.render(); }
+        else ui.applyAppearance();
+      },
+      save(key, value) { return savePreferences({ [key]: value }); },
+    },
     notificationPreference:()=>prefs().inAppNotifications,
     flowRunning:(cid)=>flows.has(cid)||attempts.has(cid),
     hasPendingUploads:(cid)=>Boolean((uploads.get(cid)||[]).length),

@@ -267,7 +267,7 @@
   const partner = () =>
     state.partners.find((p) => p.id === route.pid) || state.partners[0];
   const conv = () =>
-    state.conversations.find((c) => c.id === route.cid) ||
+    state.conversations.find((c) => c.id === (window.YanlanTheme?.inline.route() ?? route).cid) ||
     state.conversations[0];
   function persist() {
     if (live) {
@@ -331,8 +331,17 @@
   let pendingDestination = null;
   let backPending = false;
   let navigationStatus = null;
-  async function prepareNavigation(destination, ticket) {
-    if(window.YanlanStatus){const release=window.YanlanStatus.opening();try{await live.beforeNavigate(destination.page,destination);}finally{release();}return;}
+  async function prepareNavigation(destination, ticket, signal) {
+    if (window.YanlanStatus) {
+      const release = window.YanlanStatus.opening();
+      signal?.addEventListener("abort", release, { once: true });
+      try { await live.beforeNavigate(destination.page, destination, false, signal); }
+      finally {
+        signal?.removeEventListener("abort", release);
+        release();
+      }
+      return;
+    }
     navigationStatus?.remove();
     const status = document.createElement("div");
     status.className = "navigation-status";
@@ -345,14 +354,15 @@
       }
     }, 150);
     try {
-      await live.beforeNavigate(destination.page, destination);
+      await live.beforeNavigate(destination.page, destination, false, signal);
     } finally {
       clearTimeout(timer);
       status.remove();
       if (navigationStatus === status) navigationStatus = null;
     }
   }
-  async function go(pageName, opts = {}, replace = false) {
+  async function go(pageName, opts = {}, replace = false, signal, beforeCommit) {
+    if (window.YanlanTheme?.inline.navigate(pageName, opts)) return;
     if (
       dirty &&
       !confirm(
@@ -364,27 +374,32 @@
       return;
     const destination = { ...route, page: pageName, ...opts };
     const key = JSON.stringify(destination);
-    if (key === pendingDestination) return;
+    if (signal?.aborted || key === pendingDestination) return;
     pendingDestination = key;
     const ticket = ++navigationEpoch;
+    const clearPending = () => { if (ticket === navigationEpoch) pendingDestination = null; };
     if (live) {
+      signal?.addEventListener("abort", clearPending, { once: true });
       try {
-        await prepareNavigation(destination, ticket);
+        await prepareNavigation(destination, ticket, signal);
       } catch (error) {
-        if (ticket === navigationEpoch) notice(error.message);
+        if (ticket === navigationEpoch && !signal?.aborted) notice(error.message);
         return;
       } finally {
-        if (ticket === navigationEpoch) pendingDestination = null;
+        signal?.removeEventListener("abort", clearPending);
+        clearPending();
       }
     } else pendingDestination = null;
-    if (ticket !== navigationEpoch) return;
+    await beforeCommit?.();
+    if (ticket !== navigationEpoch || signal?.aborted) return;
+    const replaceInline = window.YanlanTheme?.inline.leaving();
     dirty = false;
     scrolls.set(JSON.stringify(route), window.scrollY);
     if (!replace) stack.push({ ...route });
     route = destination;
     zone = "";
     if (pageName === "chat") markOpened();
-    history[replace ? "replaceState" : "pushState"](route, "", "#" + pageName);
+    history[replace || replaceInline ? "replaceState" : "pushState"](route, "", "#" + pageName);
     render();
     window.scrollTo(0, 0);
   }
@@ -404,6 +419,7 @@
     else go("home", {}, true);
   }
   window.addEventListener("popstate", async (e) => {
+    if (window.YanlanTheme?.inline.onPopState(e)) return;
     backPending = false;
     pendingDestination = null;
     if(window.YanlanReading?.back()){history.pushState(route,"","#"+route.page);return;}
@@ -612,6 +628,7 @@
   const reduced = () =>
     state.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
   function showSheet(title, html, kind = "") {
+    if (window.YanlanTheme?.inline.showSheet(title, html, kind)) return;
     if (sheet.open) {
       window.YanlanDiaryResources?.clearPrivateState?.({ keepDraft: true });
       sheet.close();
@@ -627,6 +644,7 @@
     (kind==="tool-card"?sheetBody.querySelector("input:not(:disabled),button:not(:disabled)"):sheet.querySelector("input,textarea,[data-close]"))?.focus();
   }
   async function closeSheet() {
+    if (window.YanlanTheme?.inline.closeSheet()) return;
     if (!sheet.open) return;
     if (
       !reduced() &&
@@ -1517,6 +1535,7 @@
   }
   function localRotationRow() {
     const view=partner()._localView?.rotation;
+    if(view?.pending)return '<div class="permission-row rotation-task-row" data-local-rotation><button type="button" disabled class="resource-name">上下文轮换</button><span role="status">读取中…</span></div>';
     if(!view?.data)return `<div class="permission-row" data-local-rotation><span>上下文轮换</span><button type="button" class="quiet" data-action="local-tools">读取失败，重试</button></div>`;
     return `<div class="permission-row rotation-task-row" data-local-rotation data-rotation-ready><button class="resource-name" data-action="local-rotation" type="button">上下文轮换</button>${grantSwitch("rotation-auto",!!view.data.config.auto_enabled,"自动上下文轮换")}</div>`;
   }
@@ -1723,7 +1742,7 @@
     return page(
       "外观",
       "",
-      `<form class="form appearance-form" data-form="appearance"><label class="switch">Spark<input type="checkbox" name="sparkEnabled" ${state.sparkEnabled !== false ? "checked" : ""}></label><label class="appearance-row">字体大小<span class="sketch-field"><input type="number" name="fontSize" data-inline-save="font-size" min="1" max="100" step="1" value="${state.fontSize || 16}" aria-label="聊天字体大小"></span></label><div class="appearance-pet-row"><span id="composer-pet-label">小宠物</span><div class="pet-segmented" role="radiogroup" aria-labelledby="composer-pet-label" data-composer-pet-control><button type="button" role="radio" data-action="choose-composer-pet" data-pet="codex" aria-checked="${pet === "codex"}" tabindex="${pet === "codex" ? "0" : "-1"}">Codex</button><button type="button" role="radio" data-action="choose-composer-pet" data-pet="clawd" aria-checked="${pet === "clawd"}" tabindex="${pet === "clawd" ? "0" : "-1"}">Clawd</button></div></div><span class="inline-status" role="status"></span></form>`,
+      `<form class="form appearance-form" data-form="appearance"><label class="switch">Spark<input type="checkbox" name="sparkEnabled" ${state.sparkEnabled !== false ? "checked" : ""}></label><label class="appearance-row">字体大小<span class="sketch-field"><input type="number" name="fontSize" data-inline-save="font-size" min="1" max="100" step="1" value="${state.fontSize || 16}" aria-label="聊天字体大小"></span></label><div class="appearance-pet-row"><span id="composer-pet-label">小宠物</span><div class="pet-segmented" role="radiogroup" aria-labelledby="composer-pet-label" data-composer-pet-control><button type="button" role="radio" data-action="choose-composer-pet" data-pet="codex" aria-checked="${pet === "codex"}" tabindex="${pet === "codex" ? "0" : "-1"}">Codex</button><button type="button" role="radio" data-action="choose-composer-pet" data-pet="clawd" aria-checked="${pet === "clawd"}" tabindex="${pet === "clawd" ? "0" : "-1"}">Clawd</button></div></div>${window.YanlanTheme && !window.YanlanNative ? '<div class="appearance-pet-row"><span>UI 风格</span><div class="pet-segmented" role="group" aria-label="UI 风格"><button type="button" aria-pressed="true" data-ui-choice="paper">原版手绘</button><button type="button" aria-pressed="false" data-ui-choice="physics">Physics</button></div></div>' : ""}<span class="inline-status" role="status"></span></form>`,
     );
   }
   function account() {
@@ -1852,6 +1871,7 @@
   let carouselCleanup = null,
     modeCleanup = null;
   function render() {
+    if (window.YanlanTheme?.inline.refresh()) return;
     if (live && !live.isAuthenticated() && !window.YanlanNative) return;
     if (live) live.committed(route);
     const previousList = document.getElementById("messages"),
@@ -1864,6 +1884,13 @@
     carouselCleanup = null;
     annotated.forEach((a) => a.remove());
     annotated = [];
+    const markup = window.YanlanTheme?.owns(route.page) ? "" : viewMarkup(route);
+    renderCurrent(markup, previousList, previousScroll, previousCid);
+  }
+  function viewMarkup(next) {
+    const previous = route;
+    route = next;
+    try {
     const views = {
       chat,
       sessions,
@@ -1882,10 +1909,12 @@
       "memory-todos":()=>page("记忆待办","",'<div data-memory-todos></div>'),
       "memory-retrieval":()=>page("记忆设置","",'<div data-memory-retrieval></div>'),
       "function-models":()=>page("功能模型","",'<div data-function-models></div>'),
+      "function-model-editor":()=>page("功能模型","",'<div data-function-models></div>'),
       providers,
       provider,
       servers,
       server,
+      "server-new":()=>page("添加 MCP 连接","",''),
       appearance,
       storage,
       account,
@@ -1909,12 +1938,18 @@
       "partner-skills": () => page("Skill", "", '<div data-skills-root role="region" aria-label="伙伴 Skill 授权">连接后读取授权。</div>'),
       diagnostics: () => header("诊断与反馈") + (window.YanlanDiagnostics?.page() || '<main class="page"><p>诊断模块尚未加载。</p></main>'),
     };
+    return (views[route.page] || chat)();
+    } finally { route = previous; }
+  }
+  function renderCurrent(markup, previousList, previousScroll, previousCid) {
     if (window.YanlanViewport?.setPage) {
       window.YanlanViewport.setPage(route.page || "chat");
     } else {
       document.documentElement.dataset.page = route.page || "chat";
     }
-    app.innerHTML = (views[route.page] || chat)();
+    app.dispatchEvent(new Event("yanlan:before-view"));
+    app.innerHTML = markup;
+    app.dispatchEvent(new Event("yanlan:view"));
     document.documentElement.dataset.reduced = String(state.reduced);
     applyAppearance();
     if (!live) {
@@ -2132,7 +2167,7 @@
       !e.target.value.trim()
     ) {
       e.target.value = partner().name;
-      app.querySelector("#basic-status").textContent = "已保留原来的名字";
+      (e.target.closest(".anchored-body") || app).querySelector("#basic-status").textContent = "已保留原来的名字";
     }
   });
   function refreshServerInputs(sid) {
@@ -2374,7 +2409,7 @@
       return go(a);
     if (a === "picker") {
       const expanded = b.getAttribute("aria-expanded") !== "true";
-      app.querySelectorAll(".picker-trigger").forEach((trigger) => {
+      (b.closest(".anchored-body") || app).querySelectorAll(".picker-trigger").forEach((trigger) => {
         const open = trigger === b && expanded;
         trigger.setAttribute("aria-expanded", String(open));
         const panel = document.getElementById(
@@ -2579,7 +2614,7 @@
     if (a === "explain-account")
       return notice("此原型未接入真实账号，不修改正式配置。");
     if (a === "conversation-actions") {
-      if (id) route.cid = id;
+      if (id) (window.YanlanTheme?.inline.route() ?? route).cid = id;
       return showSheet(
         "这一页聊天",
         row("重命名", "仅修改当前示例会话", "rename") +
@@ -2808,7 +2843,7 @@
     live.attach({
       state,
       applyAppearance,
-      route: () => route,
+      route: () => window.YanlanTheme?.inline.route() ?? route,
       go,
       back,
       render,
@@ -3016,6 +3051,27 @@
         if (chatFollow) list.scrollTop = list.scrollHeight;
       },
     });
+  window.YanlanTheme?.attachNavigation((page, signal, options = {}, beforeCommit) => {
+    if (page === "sessions") filterPartner = "";
+    if (page !== route.page || Object.keys(options).length) return go(page, options, false, signal, beforeCommit);
+  }, () => route, back, render);
+  window.YanlanTheme?.inline.attach({
+    isDirty: () => dirty,
+    clean: () => { dirty = false; },
+    async mount({ route: next, target, signal }) {
+      await live.beforeNavigate(next.page, next, true, signal);
+      signal.throwIfAborted();
+      const template = document.createElement("template");
+      template.innerHTML = viewMarkup(next);
+      const main = template.content.querySelector("main");
+      if (!main) throw new Error("该栏目尚不可用");
+      main.querySelector(".page-intro")?.remove();
+      main.className = "physics-business-view";
+      target.replaceChildren(main);
+      window.YanlanPencilSwitch?.enhance(main);
+      await live.rendered(next, main);
+    }
+  });
   markOpened();
   render();
   if (live) window.YanlanSplash?.ready();

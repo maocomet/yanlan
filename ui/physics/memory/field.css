@@ -1,0 +1,159 @@
+#memory-stage {
+  color-scheme: dark;
+  --physics-inset: clamp(18px, 3.2vw, 38px);
+  --physics-sans: system-ui, sans-serif;
+  --physics-mono: ui-monospace, monospace;
+  --physics-line: #767676;
+  --ink: #ececec;
+  --paper: #080808;
+}
+#memory-stage * { box-sizing: border-box; }
+#memory-stage [hidden] { display: none !important; }
+#memory-stage button { color: inherit; border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; }
+#memory-stage button:focus-visible, #memory-stage a:focus-visible, #memory-view:focus-visible { outline: 1px dashed #eee; outline-offset: 2px; }
+#memory-stage a { color: inherit; text-underline-offset: 3px; }
+#memory-stage { height: 100dvh; position: relative; isolation: isolate; overflow: hidden; }
+#memory-view { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+#memory-view:active { cursor: grabbing; }
+html[data-render="fallback"] #memory-view, #memory-stage.has-selection #memory-view { cursor: default; }
+#memory-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#memory-stage .physics-heading { z-index: 4; }
+#memory-stage :is(#memory-options) { color: #ddd; }
+#memory-stage :is(#memory-options) summary { padding: .58rem; }
+#memory-stage :is(#memory-options)[open] { background: #111; border-radius: 0; }
+#memory-stage :is(#memory-options) select { border-radius: 0; color: inherit; padding: 0 6px; background: #111; }
+.memory-footer {
+  z-index: 4; justify-content: flex-start; align-items: center; bottom: max(12px,env(safe-area-inset-bottom));
+}
+
+#memory-stage #memory-return {
+  min-width: 56px; min-height: 44px; padding-inline: 10px; pointer-events: auto;
+  border: 1px solid #858991; border-radius: 0; background: #080a0e;
+  color: #f3f3f3; font-size: 14px;
+}
+#memory-stage #memory-return:focus-visible { outline: 1px solid #f3f3f3; outline-offset: 2px; }
+#memory-stage #memory-return:active { background: #efebdf; color: #121315; }
+#memory-notice {
+  position: absolute; bottom: max(65px,calc(env(safe-area-inset-bottom) + 52px)); left: var(--physics-inset);
+  margin: 0; padding: 2px 4px; color: #a8a8a8; background: #080a0e; font-size: 11px; pointer-events: none;
+}
+#memory-stage .physics-node { animation: none; transition: none; pointer-events: auto; }
+#memory-stage .physics-node::before, #memory-stage .physics-node::after { display: none; }
+#memory-stage .physics-node:is(:hover,:focus-visible,[aria-expanded="true"])::before {
+  display: block; width: 17px; height: 17px; background: transparent; border-color: var(--point-ink,#e9e4d6);
+}
+#memory-stage .physics-node[data-kind="todo"]::before { border-radius: 1px; rotate: 45deg; width: 13px; height: 13px; }
+#memory-stage .physics-node[data-kind="todo"] { --point-ink:#c7de9b; }
+#memory-stage .physics-node[data-done] { --point-ink:#898d7b; }
+#memory-stage .physics-node[data-kind="setting"] { --point-ink:#fff; }
+#memory-stage.has-selection .physics-node-label { display: none; }
+#memory-stage .physics-node-label:not([style*="width"]) { display: none; }
+#memory-directory {
+  position: absolute; z-index: 5; left: var(--physics-inset);
+  bottom: max(64px,calc(env(safe-area-inset-bottom) + 52px));
+  width: min(312px,calc(100% - 36px)); max-height: min(58dvh,490px);
+  overflow: auto; overscroll-behavior: contain; background: #080808;
+  border: 1px solid #777; padding: 2px 10px 8px;
+}
+#memory-directory h3 { margin: 10px 0 0; font: 500 12px/1.4 var(--physics-mono); color: #bfbfbf; }
+#memory-directory button { width: 100%; min-height: 44px; border-bottom: 1px solid #282828; text-align: left; }
+#memory-directory button:focus-visible, #memory-directory button:hover { color: #fff; background: #212121; }
+#memory-directory p { margin: 6px 0; color: #aaa; }
+#memory-stage .anchored-card { margin: 0; }
+#memory-stage .anchored-card .physics-control { padding-inline: 0; }
+#memory-stage .anchored-card .physics-action { padding: 0 9px; }
+#memory-stage .anchored-card .physics-scrub { touch-action: none; }
+#memory-stage .anchored-card .memory-meta { color: #b6b6b6; font-size: 12px; margin: 1px 0 5px; }
+.memory-copy { margin: 6px 0 8px; white-space: pre-wrap; }
+.memory-card-content > :last-child { margin-bottom: 0; }
+.memory-fold .memory-copy { padding-inline-start: 6px; }
+.memory-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#memory-stage .memory-review-actions .physics-action { border: 1px solid #656565; }
+#memory-stage.has-selection :is(.memory-footer,#memory-notice) { visibility: hidden; }
+.memory-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#memory-stage .memory-card-content .physics-field-label { margin-block: 4px 6px; }
+#memory-stage :is(button,a,summary) { touch-action: manipulation; }
+
+
+#memory-fan {
+  position: absolute; z-index: 5; right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom), var(--memory-keyboard,0px));
+  overflow: visible; pointer-events: none; touch-action: none;
+}
+.memory-sector { fill: #121315ee; stroke: #8e8e88; stroke-width: 1; pointer-events: fill; }
+.memory-sector-icon { fill: none; stroke:#edede6; stroke-width:1.25; pointer-events:none; }
+#memory-fan [role=button] { cursor:pointer; outline:none; touch-action:none; }
+#memory-fan [role=button]:focus-visible .memory-sector { stroke:#fff; stroke-width:1.7; }
+#memory-fan :is([aria-pressed=true],[aria-expanded=true],[data-pressed]) .memory-sector { fill:#efebdf; stroke:#efebdf; }
+#memory-fan :is([aria-pressed=true],[aria-expanded=true],[data-pressed]) .memory-sector-icon { stroke:#141414; }
+#memory-stage[data-selected-kind="form"] #memory-fan [data-sector]:not([data-sector=add]),
+#memory-stage[data-search] #memory-fan [data-sector]:not([data-sector=search]) { visibility:hidden; }
+#memory-fan [aria-disabled=true] { visibility:hidden; }
+#memory-stick {
+  position:absolute; z-index:4; left:var(--stick-x); top:var(--stick-y); width:99px; height:99px;
+  border:1px solid #d0d0d0; border-radius:50%; background:#1118;
+  transform:translate(-50%,-50%); pointer-events:none;
+}
+#memory-stick::after {
+  content:''; position:absolute; inset:31px; border:1px solid #eee; border-radius:50%;
+  background:#777a; transform:translate(var(--knob-x),var(--knob-y));
+}
+#memory-enter { z-index:4; }
+#memory-enter span { position:absolute; left:35px; top:15px; white-space:nowrap; font-size:12px; }
+#memory-function-formula {
+  position:absolute; bottom:max(18px,env(safe-area-inset-bottom)); left:var(--physics-inset);
+  margin:0; color:#ddd; font:15px Georgia,serif;
+}
+#memory-stage[data-mode=function] #memory-notice { visibility:hidden; }
+#memory-search-panel { max-height: min(50dvh,400px); overflow: auto; overscroll-behavior: contain; }
+.memory-search-row { display: flex; align-items: stretch; gap: 5px; }
+#memory-query { min-width: 0; flex: 1; }
+#memory-stage :is(#memory-query,.memory-editor input,.memory-editor textarea) {
+  background: #0e0f12; color: #f0f0eb; border: 1px solid #747474; border-radius: 0;
+  font: inherit; font-size: 16px; padding: 7px 8px; min-height: 44px;
+}
+#memory-clear { min-width: 48px; }
+#memory-search-status { margin: 7px 0 0; color: #bfc0bd; font-size: 12px; }
+#memory-results button {
+  display: block; width: 100%; min-height: 48px; padding: 5px 1px; border-bottom: 1px solid #3a3b40; text-align: left;
+}
+#memory-results button:is(:hover,:focus-visible) { background: #1a1d23; }
+#memory-results small { display: block; color: #b6b9be; }
+#memory-stage .memory-editor :is(input,textarea) { width: 100%; margin-block: 5px; }
+#memory-stage .memory-editor textarea { min-height: 92px; }
+.memory-editor h2 { margin: 0 0 4px; }
+#memory-stage #memory-notice[data-feedback] { color: #eee9d4; }
+#memory-stage .physics-node-label { background: #080a0ed9; }
+#memory-fan, #memory-search-panel { -webkit-tap-highlight-color: transparent; }
+
+#memory-stage[data-embedded] { position:fixed; inset:0; width:100%; height:100dvh; z-index:20; background:#080a0e; }
+#memory-stage[data-embedded] #memory-options { z-index:7; }
+#memory-stage[data-embedded] #memory-options nav { display:none; }
+#memory-stage[data-handoff] :is(.physics-heading,#memory-notice,#memory-options) { visibility:hidden; }
+#memory-stage[data-mode=flight] .memory-footer { display:none; }
+#memory-stage #memory-directory { left:auto; right:max(12px,env(safe-area-inset-right)); bottom:calc(var(--memory-fan-size) + 18px); max-height:min(54dvh,490px); }
+#memory-stage .memory-editor :is(input,textarea,select) { margin:0; }
+#memory-stage .memory-editor :is(textarea,.memory-card textarea) { min-height:70px; }
+#memory-stage .memory-editor { display:grid; gap:5px; }
+#memory-stage :is(.memory-editor,#memory-search-panel) { --ink:#eee; }
+#memory-stage[data-selected-kind=form] .anchored-body,#memory-stage[data-selected-kind=query] .anchored-body { padding:7px; }
+#memory-stage #memory-clear { min-width:44px; min-height:44px; }
+#memory-stage .memory-business .memory-card { position:static; width:auto; max-width:none; height:auto; max-height:none; overflow:visible; background:transparent; border:0; padding:0; box-shadow:none; color:#eee; transform:none; }
+#memory-stage .memory-business .memory-card-mask,#memory-stage .memory-business .memory-todo-mask { position:static; display:block; background:none; padding:0; }
+#memory-stage .memory-business :is(select,input:not([type=checkbox],[type=radio]),textarea) { max-width:100%; background:#080a0e; color:#eee; }
+#memory-stage .memory-business :is(form,details) { margin:0; }
+#memory-stage .memory-business button { max-width:100%; white-space:normal; }
+#memory-stage .memory-directory-filters { position:sticky; top:0; padding:3px 0; background:#080a0e; }
+#memory-stage .memory-directory-filters :is(input,select) { width:100%; min-height:44px; background:#111; color:#eee; border:1px solid #555; }
+
+#memory-options { position:absolute; top:max(8px,env(safe-area-inset-top)); right:max(8px,env(safe-area-inset-right)); z-index:7; font-size:12px; }
+#memory-options summary { cursor:pointer; }
+#memory-options section { display:grid; gap:8px; padding:8px; }
+#memory-options select { min-height:44px; }
+#memory-stage [data-memory-retry] { position:absolute; bottom:42px; left:var(--physics-inset); z-index:7; min-height:44px; border:1px solid #777; background:#111; color:#eee; }
+#memory-stage .memory-editor form { display:grid; gap:5px; }
+#memory-stage .memory-editor :is(label,fieldset) { margin:0; padding:0; }
+#memory-stage .memory-editor input:not([type=checkbox],[type=radio]),#memory-stage .memory-editor select { min-height:44px; }
+#memory-stage .memory-editor textarea { min-height:76px; }
+#memory-stage .memory-editor button[type=submit] { padding:4px 9px; min-height:44px; justify-self:start; }
+#memory-stage .memory-editor button[type=submit] { border:1px solid #888; }

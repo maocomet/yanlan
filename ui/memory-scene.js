@@ -2,7 +2,8 @@
   "use strict";
   const host = window.YanlanV03Host;
   if (!host) return;
-  const api = host.api,
+  let embedded;
+  const api = (path, options) => embedded ? embedded.api(path, options) : host.api(path, options),
     enc = encodeURIComponent;
   const esc = (v) =>
     String(v ?? "").replace(
@@ -63,6 +64,8 @@
     query = "";
     people = [];
     busy = false;
+    embedded = undefined;
+    embeddedMemoryId = undefined;
   }
   function status(text, error = false) {
     const el = (card || panel)?.querySelector("[data-status]");
@@ -73,11 +76,7 @@
   }
   async function write(
     fn,
-    done = async () => {
-      card?.remove();
-      card = null;
-      await render();
-    },
+    done,
   ) {
     if (busy) return;
     busy = true;
@@ -89,9 +88,24 @@
     controls.forEach((e) => (e.disabled = true));
     status("保存中…");
     try {
-      await fn();
+      const result=await fn();
       if (panel === current && ticket === epoch) {
-        await done();
+        await embedded?.changed();
+        if (panel !== current || ticket !== epoch) return;
+        if (done) await done();
+        else if (embedded) {
+          if(result?.memory?.deleted_at) await deletedMemories();
+          else if(result?.memory?.id) await memoryCard(result.memory.id);
+          else if(result?.memories?.length) await memoryCard(result.memories[0].id);
+          else if(result?.result?.person_id) await personCard(result.result.person_id,"events");
+          else if(result?.result?.data?.name&&!result.result.deleted_at) await personCard(result.result.id);
+          else if(result?.result?.deleted_at) showCard("人物已删除");
+          else if(embeddedMemoryId) await memoryCard(embeddedMemoryId);
+        } else {
+          card?.remove();
+          card=null;
+          await render();
+        }
         status("已保存");
       }
     } catch (e) {
@@ -122,6 +136,7 @@
     else if(options.memoryId)await memoryCard(options.memoryId);
   }
   async function render() {
+    if (embedded) { relations = embedded.relations(); allMemories = embedded.records(); return; }
     skyCleanup?.();skyCleanup=null;skyGraph=null;
     starCleanup?.();starCleanup=null;
     let memoryEnabled = false;
@@ -383,6 +398,21 @@
     cardEpoch++;
     card?.remove();
     card = document.createElement("section");
+    if (embedded) {
+      const article = document.createElement("article");
+      article.className = "memory-card memory-inline-card";
+      const heading = document.createElement("h2");
+      heading.textContent = title;
+      const feedback = document.createElement("p");
+      feedback.dataset.status = "";
+      feedback.setAttribute("role", "status");
+      const body = document.createElement("div");
+      body.dataset.cardBody = "";
+      article.append(heading, feedback, body);
+      card.append(article);
+      panel.append(card);
+      return body;
+    }
     card.className = "memory-card-mask";
     card._opener = opener;
     card.setAttribute("role", "dialog");
@@ -399,7 +429,9 @@
     card.querySelector(".memory-card").focus();
     return card.querySelector("[data-card-body]");
   }
+  let embeddedMemoryId;
   async function memoryCard(memoryId) {
+    if (embedded) embeddedMemoryId=memoryId;
     selectStar(memoryId);
     const request = ++cardEpoch;
     const ticket = epoch;
@@ -427,9 +459,24 @@
         : m.title,
       { plain: !!anchor },
     );
-    const historical = m.lifecycle_state === "superseded";
+    const historical = m.lifecycle_state === "superseded" || Boolean(m.deleted_at);
     body.innerHTML = `${!anchor && !historical ? `<button type="button" class="memory-policy policy-${m.read_policy.toLowerCase()}" data-policy aria-label="读取规则：${m.read_policy}；点击切换" title="MANUAL → RECALL → ALWAYS"><span></span><small>${m.read_policy}</small></button>` : ""}<div class="memory-text" ${historical ? 'data-readonly="true"' : 'tabindex="0" role="button" aria-label="双击编辑记忆"'}></div>${(m.appends || []).map((a) => `<p class="memory-append">${esc(a.content)}</p>`).join("")}${`<details class="memory-card-actions"><summary>记录与历史</summary>${!anchor&&!historical?'<button type="button" data-edit>编辑</button><button type="button" data-append>追加</button>':''}${historical?"":`<button type="button" data-delete>${anchor ? "清空内容" : "删除记忆"}</button>`}<button type="button" data-history>完整历史</button></details>`}<div data-revisions></div><div data-relations></div>`;
-    await relationDetails(body,m);
+    if (embedded) {
+      const fold = document.createElement("details");
+      fold.innerHTML = "<summary>关联记忆</summary>";
+      body.querySelector("[data-relations]").append(fold);
+      fold.addEventListener("toggle", async () => {
+        if (!fold.open || fold.dataset.loaded) return;
+        fold.dataset.loaded = "true";
+        try {
+          relations = await embedded.readRelations(m.id);
+          if (!fold.isConnected) return;
+          await relationDetails(body,m);
+          body.querySelector("[data-relations] details:not([data-loaded])")?.setAttribute("open","");
+          fold.remove();
+        } catch (error) {delete fold.dataset.loaded; status(error.message,true);}
+      });
+    } else await relationDetails(body,m);
     body.querySelector("[data-history]").onclick=()=>void memoryHistory(m.id);
     const text = body.querySelector(".memory-text");
     text.textContent = m.content || (historical ? "（空）" : "双击开始记录");
@@ -519,7 +566,7 @@
     const links=relations.filter(r=>r.from_memory_id===m.id||r.to_memory_id===m.id);
     const fold=document.createElement('details');fold.className='memory-card-actions';fold.innerHTML='<summary>关联记忆'+(links.length?' · '+links.length:'')+'</summary>';root.append(fold);
     for(const r of links){const other=r.from_memory_id===m.id?r.to_memory_id:r.from_memory_id,title=r.from_memory_id===m.id?r.to_title:r.from_title;
-      const row=document.createElement('div'),b=document.createElement('button');b.type='button';b.textContent=relationLabels[r.kind]+' · '+title;b.onclick=async()=>{const target=allMemories.find(n=>n.id===other)||anchors.find(n=>n.id===other);if(target){zone=['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(target.section)?'sky':'stars';await render();}void memoryCard(other);};row.append(b);
+      const row=document.createElement('div'),b=document.createElement('button');b.type='button';b.textContent=relationLabels[r.kind]+' · '+title;b.onclick=async()=>{const target=allMemories.find(n=>n.id===other)||anchors.find(n=>n.id===other);if (!embedded && target) {zone=['DAILY','AI_OPINIONS','USER_OPINIONS'].includes(target.section)?'sky':'stars';await render();}void memoryCard(other);};row.append(b);
       if(m.lifecycle_state!=='superseded'&&r.from_state!=='superseded'&&r.to_state!=='superseded'){const remove=document.createElement('button');remove.type='button';remove.textContent='解除';remove.setAttribute('aria-label','解除与'+title+'的关联');remove.onclick=()=>void write(()=>api(base()+'/memories/link',{method:'POST',body:{operation_key:crypto.randomUUID(),reason:'用户解除关系',from_id:r.from_memory_id,to_id:r.to_memory_id,from_version:(r.from_memory_id===m.id?m.version:r.from_current_version),to_version:(r.to_memory_id===m.id?m.version:r.to_current_version),kind:r.kind,remove:true,relation_version:r.version}}));remove.dataset.relationManage='';row.append(remove);}const note=document.createElement('small');note.textContent=(r.reason||'')+' · '+new Date(r.created_at).toLocaleDateString();row.append(note);fold.append(row);
     }
     for(const [action,label]of [['link','建立关联'],['create_related','新建关联记忆'],['split','拆分'],['merge','合并']]){
@@ -533,6 +580,35 @@
     const selection=available.map(n=>`<label><input type="${action==='merge'?'checkbox':'radio'}" name="target" value="${esc(n.id)}">${esc(n.title)}</label>`).join('');
     body.innerHTML=`<form class="memory-relation-form">${['link','merge'].includes(action)?'<details open><summary>选择记忆</summary>'+selection+'</details>':''}${action==='link'?'<details open><summary>关系</summary>'+Object.entries(relationLabels).map(([k,v])=>`<label><input type="radio" name="kind" value="${k}" ${k==='same_topic'?'checked':''}>${v}</label>`).join('')+'</details>':''}${action==='split'?'<div data-parts>'+[0,1].map(n=>field('标题 '+(n+1),'title'+n)+area('正文 '+(n+1),'content'+n)).join('')+'</div><button type="button" data-more-part>再加一条</button>':action!=='link'?field('标题','title')+area('正文','content'):''}${['split','merge'].includes(action)?'<label><input type="checkbox" name="retain" checked>同时保留来源为当前有效记忆</label>':''}${field('原因','reason')}<button type="submit">保存</button></form>`;
     let partCount=2;body.querySelector('[data-more-part]')?.addEventListener('click',e=>{body.querySelector('[data-parts]').insertAdjacentHTML('beforeend',field('标题 '+(partCount+1),'title'+partCount)+area('正文 '+(partCount+1),'content'+partCount));partCount++;if(partCount>=8)e.currentTarget.disabled=true;});
+    if (embedded && ["link","merge"].includes(action)) {
+      const options = body.querySelector("details");
+      const search = document.createElement("input");
+      search.type = "search";search.placeholder = "查找关联目标";
+      search.setAttribute("aria-label","查找关联目标");
+      const trigger = document.createElement("button");
+      trigger.type = "button";trigger.textContent = "查找";
+      const list = document.createElement("div");
+      const original = [...options.querySelectorAll("label")];
+      list.append(...original);
+      options.append(search,trigger,list);
+      trigger.onclick = async () => {
+        if (!search.value.trim()) return;
+        trigger.disabled = true;
+        try {
+          const found = await embedded.find(search.value.trim());
+          if (!list.isConnected) return;
+          const known = new Set(available.map(row => row.id));
+          const picked = new Set([...list.querySelectorAll("input:checked")].map(input=>input.value));
+          const rows = found.filter(row=>row.id!==m.id&&(action!=="merge"||row.section===m.section&&!row.important));
+          for(const row of rows) if(!known.has(row.id)) available.push(row);
+          list.replaceChildren(...available.filter(row=>picked.has(row.id)||rows.some(match=>match.id===row.id)).map(row=>{
+            const label=document.createElement("label"), input=document.createElement("input");
+            input.type=action==="merge"?"checkbox":"radio"; input.name="target";input.value=row.id;
+            input.checked=picked.has(row.id);label.append(input,row.title);return label;
+          }));
+        } catch(error) {status(error.message,true);} finally {trigger.disabled=false;}
+      };
+    }
     const operationKey=crypto.randomUUID();
     body.querySelector('form').onsubmit=e=>{e.preventDefault();const f=e.currentTarget,args={operation_key:operationKey,reason:f.elements.reason.value},entry=(title,content)=>({title,content,keywords:m.keywords,read_policy:m.read_policy});let method=action;
       if(action==='link'){const chosen=available.find(n=>n.id===f.elements.target?.value);if(!chosen){status('请选择记忆',true);return;}Object.assign(args,{from_id:m.id,from_version:m.version,to_id:chosen.id,to_version:chosen.version,kind:f.elements.kind.value});}
@@ -651,7 +727,7 @@
   }
   function newMemory() {
     const body = showCard("留下一条记忆");
-    const sections =
+    const sections = embedded ? [["DAILY","日常"],["AI_OPINIONS","AI 观点"],["USER_OPINIONS","猫猫观点"],["AGREEMENTS","约定"],["INTIMACY","具体亲密记录"]] :
       zone === "stars"
         ? [
             ["AGREEMENTS", "约定"],
@@ -663,6 +739,18 @@
             ["USER_OPINIONS", "猫猫观点"],
           ];
     body.innerHTML = `<form><label>分类<select name="section">${sections.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>${field("标题", "title")}${area("记忆", "content")}<label>读取规则<select name="policy"><option value="MANUAL">MANUAL · 手动读取</option><option value="RECALL">RECALL · 条件召回</option><option value="ALWAYS">ALWAYS · 必读</option></select></label>${field("召回关键词（逗号分隔）", "keywords")}<button type="submit">保存记忆</button></form>`;
+    if (embedded) {
+      for (const control of body.querySelectorAll("input,textarea")) {
+        const label=control.closest("label");
+        const labelText=label.textContent.trim();
+        const span=document.createElement("span");
+        span.className="memory-sr";
+        span.textContent=labelText;
+        label.replaceChildren(span,control);
+        control.placeholder=labelText;
+        control.required=control.name==="title"||control.name==="content";
+      }
+    }
     body.querySelector("form").onsubmit = (e) => {
       e.preventDefault();
       const f = e.currentTarget;
@@ -737,7 +825,7 @@
       );
     };
   }
-  async function personCard(personId) {
+  async function personCard(personId, initialTab="profile") {
     const request = ++cardEpoch;
     const ticket = epoch;
     let p;
@@ -839,7 +927,17 @@
     };
     body.onpointercancel = () => {drag=null;};
     body.onlostpointercapture = (e) => {if (e.target === body) drag=null;};
-    show("profile");
+    if (embedded) {
+      const region = document.createElement("nav");
+      for (const [tab,label] of [["profile","人物资料"],["events","人物事件"]]) {
+        const control = document.createElement("button");
+        control.type = "button";control.textContent = label;
+        control.onclick = () => show(tab);
+        region.append(control);
+      }
+      body.prepend(region);
+    }
+    show(initialTab);
   }
   function eventForm(personId, event) {
     const body = showCard(event ? "编辑事件" : "记录事件");
@@ -877,5 +975,30 @@
         );
     });
   }
-  window.YanlanMemoryScene = Object.freeze({ open, clearPrivateState });
+  function mountInline(agentId, entry, root, options) {
+    clearPrivateState();
+    embedded = options;
+    id=agentId;
+    zone="field";
+    panel=document.createElement("div");
+    const feedback=document.createElement("p");
+    feedback.dataset.status="";
+    feedback.setAttribute("role","status");
+    panel.append(feedback);
+    root.append(panel);
+    const target = panel;
+    relations=options.relations();
+    allMemories=options.records();
+    options.signal.addEventListener("abort",()=>{
+      if (panel===target) clearPrivateState();
+    },{once:true});
+    if (entry.action==="proposals") void opinionProposals();
+    else if (entry.action==="history") void deletedMemories();
+    else if (entry.action==="new-person") personForm();
+    else if (entry.action==="versions") void memoryHistory(entry.id);
+    else if (entry.kind==="person") void personCard(entry.id);
+    else if (entry.kind==="form") newMemory();
+    else void memoryCard(entry.id);
+  }
+  window.YanlanMemoryScene = Object.freeze({ open, clearPrivateState, mountInline });
 })();

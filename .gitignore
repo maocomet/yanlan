@@ -43,3 +43,5 @@ apps/android-client/android/.kotlin/
 .artifact-runtime/
 
 ops/artifacts/__pycache__/
+/ui/diary/physics-assets/*.js
+/ui/diary/physics-assets/*.css

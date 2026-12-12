@@ -25,7 +25,7 @@
    const body=el('span',undefined,'row-body');body.append(el('strong',skill.name),el('small',skill.enabled?'已启用':'已停用'));main.append(body);
    const wheel=el('div',undefined,'archive-wheel skill-wheel');wheel.setAttribute('role','group');wheel.setAttribute('aria-label',skill.name+'的 Skill 操作');
    for(const [label,value]of [['启用',true],['禁用',false],['删除','delete']]){
-    const b=button(label,()=>void busy(b,status,async()=>{await host.api('/skills/'+enc(skill.id),{method:value==='delete'?'DELETE':'PATCH',...(value==='delete'?{}:{body:{enabled:value}})});if(root.isConnected)await library(root,host);}),value==='delete'?'danger':'quiet');
+    const b=button(label,()=>{if(value==='delete'&&root.closest('.anchored-body')&&!confirm('删除这项 Skill 及其授权？'))return;void busy(b,status,async()=>{await host.api('/skills/'+enc(skill.id),{method:value==='delete'?'DELETE':'PATCH',...(value==='delete'?{}:{body:{enabled:value}})});if(root.isConnected)await library(root,host);});},value==='delete'?'danger':'quiet');
     b.setAttribute('aria-label',label+' '+skill.name);if(value!=='delete')b.setAttribute('aria-pressed',String(skill.enabled===value));wheel.append(b);
    }
    row.append(main,wheel);list.append(row);

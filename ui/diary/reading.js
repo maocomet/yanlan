@@ -68,7 +68,7 @@
         root.append(list);
         for (const b of data.books) {
             const row = button('', () => host.ui.go('reading-reader', { bid: b.id, rid:null, showDiscussion:false }), 'reading-book');
-            const cover = node('span', '▱', 'reading-cover');
+            row.dataset.bookId=b.id;const cover = node('span', '▱', 'reading-cover');
             if (b.has_cover) {
                 const img = node('img');
                 img.alt = '';
@@ -177,13 +177,13 @@
         cleanup(); root.replaceChildren(); root.classList.add('reading-reader', 'paper-settings'); root.dataset.readingRoom = route.rid || '';
         root.setAttribute('aria-busy', 'true');
         await progressWrites.get(route.bid);
-        const feedback = status(root), book = await host.api(path + '/books/' + enc(route.bid));
-        if (!root.isConnected) return;
+        const feedback = status(root), book = host.paper?.preloaded ?? await host.api(path + '/books/' + enc(route.bid));
+        if (!root.isConnected || host.paper?.isCurrent() === false) return;
         const controller = new AbortController(), signal = controller.signal;
         let stopped = false, room = route.rid ? await host.api(path + '/rooms/' + enc(route.rid)) : null;
-        if(!root.isConnected)return;
+        if(!root.isConnected || host.paper?.isCurrent() === false)return;
         if(room&&String(room.room.book_id)!==String(route.bid))throw Error('共读房间与书籍不一致，请返回重新打开');
-        let prefs = { font:18, line_height:1.8, theme:'paper', anchor_offset:0, ...book.progress.settings };
+        let prefs = { font:18, line_height:1.8, theme:'paper', anchor_offset:0, ...host.paper?.defaults, ...book.progress.settings };
         let currentAnchor = { ordinal:Number(book.progress.current_ordinal || 0), offset:Number(prefs.anchor_offset || 0) };
         let batch = book, batchStart = 0, index = 0, count = 1, stride = 0, moving = false, loadTicket = 0;
         let chrome = false, popover = null, notes = [], lastSeq = 0, polling = false, noteAnchors = [], noteEditing = false, noteVisibility = 'shared';
@@ -193,7 +193,7 @@
         let pendingProgress = null, saving = null, resizeFrame = 0, selectionFrame = 0, drag = null, ignoreClick = false, releasePoint = null;
         document.body.classList.add('reading-immersive');
         const stage = node('div', undefined, 'reading-pages'), article = node('article', undefined, 'reading-text');
-        stage.tabIndex = 0; stage.setAttribute('role','region'); stage.setAttribute('aria-roledescription','书页'); stage.setAttribute('aria-label', book.title); article.setAttribute('aria-label', book.title); stage.append(article); root.append(stage);
+        stage.tabIndex = 0; stage.setAttribute('role','region'); stage.setAttribute('aria-roledescription','书页'); stage.setAttribute('aria-label', book.title); article.setAttribute('aria-label', book.title); stage.append(article); root.append(stage); host.paper?.mount(root, stage, book);
         const dim = node('div', undefined, 'reading-dim'); root.append(dim);
         function icon(label, drawing, run, cls = '') {
             const b = button('', run, 'reading-icon ' + cls); b.setAttribute('aria-label', label); b.title = label;
@@ -205,7 +205,7 @@
         top.setAttribute('aria-label', '阅读工具栏'); bottom.setAttribute('aria-label', '共读工具栏');
         const exit = icon('返回书房', drawings.back, () => { setChrome(false); closePopover(); closeNote(); host.ui.back(); });
         const position = node('small', '', 'reading-position'), tocButton = icon('目录', drawings.toc, () => openToc()); top.append(exit, position, tocButton);
-        const end = icon('结束共读', drawings.end, () => void control(end, 'finish'));
+        const end = icon('结束共读', drawings.end, () => { if (!host.paper || confirm('结束本轮共读并把摘要送回主聊天？')) void control(end, 'finish'); });
         const pause = icon('暂停共读', drawings.pause, () => void control(pause, room?.room.status === 'paused' ? 'resume' : 'pause'));
         const left = node('span', undefined, 'reading-controls'); left.append(end, pause);
         const heart = icon('添加书签', drawings.heart, () => void busy(heart, feedback, async () => {
@@ -250,7 +250,7 @@
         const middle = node('span', undefined, 'reading-companions'); middle.append(mine, heart, plus);
         const settingsButton = icon('共读设置', drawings.settings, () => openOptions(false)); bottom.append(left, middle, settingsButton); root.append(top, bottom);
         const panel = node('section', undefined, 'reading-chat-panel'); panel.id = 'reading-chat-panel'; panel.setAttribute('aria-label','共读消息');
-        const chatLog = node('div', undefined, 'reading-chat-log'); chatLog.setAttribute('role','log'); panel.append(chatLog); root.append(panel);
+        const chatLog = node('div', undefined, 'reading-chat-log'); chatLog.setAttribute('role','log'); panel.append(chatLog); root.append(panel); const paperHint=host.paper?.chrome(root,panel,chatLog);
         let noteViewer = null;
         function closeNoteViewer() {
             if (!noteViewer) return;
@@ -279,14 +279,14 @@
         }
         const composer = node('form', undefined, 'reading-composer'), input = node('textarea'); input.rows = 1; input.setAttribute('aria-label','共读消息'); input.placeholder = '说给同行的伙伴听…';
         input.value = drafts.get(route.rid) || ''; input.oninput = () => drafts.set(route.rid, input.value);
-        const send = icon('发送', drawings.send, () => composer.requestSubmit()); composer.append(input, send); root.append(composer);
+        const send = icon('发送', drawings.send, () => composer.requestSubmit()); composer.append(input, send); root.append(composer); const studyDiscussion=host.paper?.discussion(root,{panel,log:chatLog,composer,input,top,bottom},signal);
         composer.onsubmit = e => { e.preventDefault(); void busy(send, feedback, async () => {
             const content = input.value.trim(); if (!content || !room) return;
             const key = 'send:' + route.rid, prior = attempts.get(key), operation = prior?.content === content ? prior.operation : crypto.randomUUID(); attempts.set(key,{content,operation});
             const confirmed = await host.api(path + '/rooms/' + enc(route.rid) + '/send', { method:'POST', body:{content, operation_key:operation} });
             renderChatEvent(confirmed);
-            if (input.value.trim() === content) { input.value = ''; drafts.delete(route.rid); } attempts.delete(key); await refresh();
-        }); };
+            if (input.value.trim() === content) { input.value = ''; drafts.delete(route.rid); studyDiscussion?.resizeInput(); } attempts.delete(key); await refresh();
+        }).finally(()=>{if(host.paper&&!stopped)updateRoom();}); };
         const annotation = node('div', undefined, 'reading-annotation'); annotation.hidden = true; annotation.setAttribute('aria-label','选区操作');
         const noteInput = node('textarea'); noteInput.rows = 1; noteInput.setAttribute('aria-label','批注内容'); noteInput.placeholder = '写在页边…';
         const highlight = icon('划线', drawings.mark, () => void saveNote('highlight'));
@@ -310,7 +310,7 @@
         function closePopover() { if (popover) { const old = popover; popover = null; old.remove(); old.trigger?.focus({preventScroll:true}); } tocButton.setAttribute('aria-expanded','false'); plus.setAttribute('aria-expanded','false'); settingsButton.setAttribute('aria-expanded','false'); mine.setAttribute('aria-expanded','false'); }
         function openPopover(label, trigger, cls = '') {
             closePopover(); const box = node('section', undefined, 'reading-popover ' + cls); box.setAttribute('role','dialog'); box.setAttribute('aria-label',label); box.trigger = trigger;
-            trigger.setAttribute('aria-expanded','true'); box.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closePopover();}},{signal}); root.append(box); popover = box; requestAnimationFrame(()=>{if(popover===box)box.querySelector('summary,button,input,textarea')?.focus({preventScroll:true});}); return box;
+            trigger.setAttribute('aria-expanded','true'); box.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closePopover();}},{signal}); if(host.paper)box.append(node('h2',label));root.append(box); popover = box; requestAnimationFrame(()=>{if(popover===box)box.querySelector('summary,button,input,textarea')?.focus({preventScroll:true});}); return box;
         }
         function openToc() {
             if (popover?.classList.contains('reading-toc')) { closePopover(); return; }
@@ -321,7 +321,7 @@
         function typography(box) {
             const size = field(box,'字号',prefs.font,'number'); size.min=12;size.max=40;
             const line = field(box,'行距',prefs.line_height,'number'); line.min=1.4;line.max=2.4;line.step=.1;
-            const theme = choice(box,'纸页',[['paper','纸白'],['sage','浅绿'],['night','夜读']],prefs.theme);
+            const theme = host.paper?.theme(box,prefs.theme) ?? choice(box,'纸页',[['paper','纸白'],['sage','浅绿'],['night','夜读']],prefs.theme);
             const apply = () => {
                 const font=Number(size.value),height=Number(line.value); if(!Number.isInteger(font)||font<12||font>40||height<1.4||height>2.4)return;
                 prefs={...prefs,font,line_height:height,theme:theme.value}; layout(currentAnchor); void persist();
@@ -338,17 +338,17 @@
             const idle = number('空闲结束',configuration.idle_minutes,'分钟',5,120);
             const calls = number('唤醒上限',configuration.max_calls,'次',2,200);
             const label = node('label','偶尔自主阅读','switch'), random=node('input');random.type='checkbox';random.checked=configuration.random_enabled;label.append(random);box.append(label);
-            const appearance=fold(box,'阅读');typography(appearance);
+            const appearance=host.paper ? node('section',undefined,'study-type-options') : fold(box,'阅读'); if(host.paper){appearance.append(node('h2','阅读排版'));box.append(appearance);} typography(appearance);
             if(room){const visibility=choice(appearance,'批注可见',[['private','仅自己'],['shared','共读伙伴']],noteVisibility);visibility.onchange=()=>{noteVisibility=visibility.value;};}
             for(const f of [minutes,idle,calls,random]) f.disabled=!!room;
             if(room) {
-                for(const t of room.tasks.filter(t=>t.failed_work_id&&['error','closing'].includes(t.status))) { const retry=button(t.name+' · 重试',()=>void busy(retry,feedback,async()=>{await host.api(path+'/tasks/'+enc(t.id)+'/retry',{method:'POST',body:{work_id:t.failed_work_id,confirm_cost:true,operation_key:crypto.randomUUID()}});await refresh();closePopover();}));box.append(retry); }
+                for(const t of room.tasks.filter(t=>t.failed_work_id&&['error','closing'].includes(t.status))) { const retry=button(t.name+' · 重试',()=>{if(host.paper&&!confirm('重新尝试会产生新的模型用量。继续吗？'))return;void busy(retry,feedback,async()=>{await host.api(path+'/tasks/'+enc(t.id)+'/retry',{method:'POST',body:{work_id:t.failed_work_id,confirm_cost:true,operation_key:crypto.randomUUID()}});await refresh();closePopover();});});box.append(retry); }
             }
-            const done=icon('完成设置',drawings.check,()=>{
+            const apply=()=>{
                 const value={minutes:Number(minutes.value),idle_minutes:Number(idle.value),max_calls:Number(calls.value),random_enabled:random.checked};
                 if(!Number.isInteger(value.minutes)||value.minutes<5||value.minutes>240||!Number.isInteger(value.idle_minutes)||value.idle_minutes<5||value.idle_minutes>120||!Number.isInteger(value.max_calls)||value.max_calls<2||value.max_calls>200){feedback.textContent='请检查时间与次数';return;}
                 configuration=value;configured=true;closePopover();if(inviteAfter)void openInvite();
-            });box.append(done); window.YanlanPencilSwitch?.enhance(box);
+            };if(host.paper){const actions=node('div',undefined,'study-pop-actions');actions.append(button('取消',closePopover),button('完成',apply));box.append(actions);}else {box.append(icon('完成设置',drawings.check,apply));window.YanlanPencilSwitch?.enhance(box);}
         }
         async function openInvite() {
             const box=openPopover('邀请共读',plus,'reading-invite-picker'), loading=node('p','正在读取…','fineprint');box.append(loading);
@@ -358,13 +358,13 @@
                 const available=data.agents.filter(a=>a.reading_enabled!==false);
                 if(!available.length)list.append(node('p','暂无可共读的伙伴','fineprint'));
                 for(const a of available){const label=node('label',undefined,'reading-invite-row'),check=node('input');check.type='checkbox';check.value=a.id;check.setAttribute('aria-label','邀请 '+a.name);check.checked=!!room?.tasks.some(t=>t.agent_id===a.id);check.disabled=check.checked;label.append(avatar(host.ui.state.partners.find(p=>p.id===a.id)||a),node('span',a.name),check);list.append(label);}
-                const start=icon('开始共读',drawings.check,()=>void busy(start,feedback,async()=>{
+                const updateInvite=()=>{if(host.paper&&!list.inert)start.disabled=!list.querySelector('input:checked:not(:disabled)');};const start=icon('开始共读',drawings.check,()=>void busy(start,feedback,async()=>{if(host.paper)list.inert=true;
                     const agents=[...list.querySelectorAll('input:checked:not(:disabled)')].map(c=>c.value);if(!agents.length)return;
                     const payload={book_id:route.bid,agent_ids:agents,...configuration,...(room?{room_id:route.rid}:{})};
                     const key='invite:'+route.bid+':'+(route.rid||''),content=JSON.stringify(payload),prior=attempts.get(key),operation=prior?.content===content?prior.operation:crypto.randomUUID();attempts.set(key,{content,operation});
                     const result=await host.api(path+'/rooms',{method:'POST',body:{...payload,operation_key:operation}});attempts.delete(key);
                     if(room){await refresh();closePopover();}else{await persist();await host.ui.go('reading-reader',{bid:route.bid,rid:result.id,showDiscussion:false},true);}
-                }));box.append(start);list.querySelector('input:not(:disabled)')?.focus({preventScroll:true});
+                }).finally(()=>{if(host.paper){list.inert=false;updateInvite();}}));box.append(start);if(host.paper){start.classList.add('study-invite-confirm');list.addEventListener('change',updateInvite,{signal});updateInvite();}list.querySelector('input:not(:disabled)')?.focus({preventScroll:true});
             }catch(e){loading.textContent=e.message;}
         }
         function openNotes() {
@@ -373,12 +373,13 @@
             if(!notes.length)box.append(node('p','还没有笔记','fineprint'));
             if(notesCursor){const more=button('更多',()=>void busy(more,feedback,async()=>{await loadNotes(notesCursor);openNotes();}));box.append(more);}
         }
-        async function control(b, action) { if(!room)return; await busy(b,feedback,async()=>{await host.api(path+'/rooms/'+enc(route.rid)+'/control',{method:'POST',body:{action}});await refresh();}); }
+        async function control(b, action) { if(!room)return; await busy(b,feedback,async()=>{await host.api(path+'/rooms/'+enc(route.rid)+'/control',{method:'POST',body:{action}});await refresh();}); if(host.paper)updateRoom(); }
         function updateRoom() {
             updateCompanionAvatar();
             const active=room?.room.status==='active'; end.disabled=!room||['finished','closing'].includes(room.room.status);pause.disabled=!room||!['active','paused'].includes(room.room.status);
             const paused=room?.room.status==='paused';pause.setAttribute('aria-label',paused?'继续共读':'暂停共读');pause.querySelector('path').setAttribute('d',paused?drawings.play:drawings.pause);
-            const canReceive=active&&room.tasks.some(t=>['queued','active'].includes(t.status));
+            const canReceive=active&&room.tasks.some(t=>['queued','active'].includes(t.status) && (!host.paper || Number(t.model_calls ?? 0) < Number(t.max_calls ?? Infinity)));
+            if (host.paper) { root.dataset.readingRoomStatus=room?.room.status || 'private'; paperHint.textContent=canReceive?'':active?'伙伴暂不可回复':room ? ({paused:'本轮已暂停',closing:'正在生成摘要',finished:'本轮已结束',error:'共读任务失败，请查看设置'}[room.room.status] || '共读暂不可用') : '邀请伙伴一起共读'; }
             input.disabled=send.disabled=!canReceive; input.placeholder=active&&!canReceive?'伙伴暂不可回复，请查看共读状态':active?'说给同行的伙伴听…':room?.room.status==='paused'?'本轮已暂停':room?'本轮已结束':'邀请伙伴一起共读';plus.disabled=!!room&&!active;
         }
         // Paragraph IDs and Unicode offsets are the only durable reading anchors, never screen/page numbers.
@@ -398,15 +399,15 @@
             }
             return currentAnchor;
         }
-        function translate(extra=0,animate=false) {article.style.transition=animate&&!reduced.matches?'transform 220ms ease-out':'none';article.style.transform=`translate3d(${-index*stride+extra}px,0,0)`;root.dataset.readingPage=String(index);root.dataset.readingPageCount=String(count);}
+        function translate(extra=0,animate=false) {article.style.transition=animate&&!host.paper&&!reduced.matches?'transform 220ms ease-out':'none';article.style.transform=`translate3d(${-index*stride+extra}px,0,0)`;root.dataset.readingPage=String(index);root.dataset.readingPageCount=String(count);}
         function layout(anchor=currentAnchor) {
             if(stopped||!batch.paragraphs.length)return;
             article.style.transition='none';article.style.transform='none';article.style.fontSize=prefs.font+'px';article.style.lineHeight=prefs.line_height;root.dataset.readingTheme=prefs.theme;
-            stride=stage.clientWidth;article.style.columnWidth=Math.max(1,stride-48)+'px';
-            count=Math.max(1,Math.ceil((article.scrollWidth+48)/stride));
+            host.paper?.layout(stage);stride=stage.clientWidth;const inset=host.paper?54:48;article.style.columnWidth=Math.max(1,stride-inset)+'px';
+            count=Math.max(1,Math.ceil((article.scrollWidth+inset)/stride));
             const p=[...article.querySelectorAll('[data-paragraph]')].find(p=>Number(p.dataset.ordinal)===anchor.ordinal),r=p&&rangeAt(p,anchor.offset)?.getBoundingClientRect();
             index=r?Math.max(0,Math.min(count-1,Math.floor((r.left-article.getBoundingClientRect().left+1)/stride))):Math.min(index,count-1);
-            translate();currentAnchor={...anchor};position.textContent=book.toc.findLast(c=>c.ordinal<=currentAnchor.ordinal)?.title||book.title;root.dataset.readingOrdinal=String(currentAnchor.ordinal);root.dataset.readingOffset=String(currentAnchor.offset);
+            translate();currentAnchor={...anchor};position.textContent=book.toc.findLast(c=>c.ordinal<=currentAnchor.ordinal)?.title||book.title;host.paper?.position(index,count,position,currentAnchor.ordinal);root.dataset.readingOrdinal=String(currentAnchor.ordinal);root.dataset.readingOffset=String(currentAnchor.offset);
         }
         function renderText() {
             article.replaceChildren();
@@ -431,13 +432,14 @@
         async function turn(direction) {
             if(moving||stopped)return;moving=true;closeNote();getSelection()?.removeAllRanges();
             try {
-                if(index+direction>=0&&index+direction<count){const from=getComputedStyle(article).transform;index+=direction;translate();currentAnchor=visibleAnchor();article.style.transform=from;void article.offsetWidth;requestAnimationFrame(()=>translate(0,true));position.textContent=book.toc.findLast(c=>c.ordinal<=currentAnchor.ordinal)?.title||book.title;void persist();}
-                else if(direction>0&&batch.next_ordinal!==null){previousBatches.push(batchStart);await navigate(batch.next_ordinal);article.style.transition='none';translate(Math.min(64,stride*.18));requestAnimationFrame(()=>translate(0,true));}
-                else if(direction<0&&batchStart>0){const previous=previousBatches.pop();if(previous!==undefined)await navigate(previous,0,true);else{const anchor={...currentAnchor};await navigate(Math.max(0,batchStart-1));layout(anchor);index=Math.max(0,index-1);translate();currentAnchor=visibleAnchor();await persist();}}
+                if(index+direction>=0&&index+direction<count){host.paper?.turn(root,direction);const from=getComputedStyle(article).transform;index+=direction;translate();currentAnchor=visibleAnchor();article.style.transform=from;void article.offsetWidth;requestAnimationFrame(()=>translate(0,true));position.textContent=book.toc.findLast(c=>c.ordinal<=currentAnchor.ordinal)?.title||book.title;host.paper?.position(index,count,position,currentAnchor.ordinal);void persist();}
+                else if(direction>0&&batch.next_ordinal!==null){host.paper?.turn(root,direction);previousBatches.push(batchStart);await navigate(batch.next_ordinal);article.style.transition='none';translate(Math.min(64,stride*.18));requestAnimationFrame(()=>translate(0,true));}
+                else if(direction<0&&batchStart>0){host.paper?.turn(root,direction);const previous=previousBatches.pop();if(previous!==undefined)await navigate(previous,0,true);else{const anchor={...currentAnchor};await navigate(Math.max(0,batchStart-1));layout(anchor);index=Math.max(0,index-1);translate();currentAnchor=visibleAnchor();await persist();}}
                 else translate(0,true);
-            }finally{setTimeout(()=>{moving=false;},reduced.matches?0:220);}
+            }finally{setTimeout(()=>{moving=false;},reduced.matches?0:host.paper?440:220);}
         }
         function persist() {
+            if(host.paper)heart.setAttribute('aria-pressed',String(notes.some(n=>n.kind==='bookmark'&&n.ordinal===currentAnchor.ordinal)));
             if(currentAnchor.ordinal>lastReadOrdinal){lastReadOrdinal=currentAnchor.ordinal;lastSeq=0;}
             root.dataset.readingOrdinal=String(currentAnchor.ordinal);root.dataset.readingOffset=String(currentAnchor.offset);
             pendingProgress={ordinal:currentAnchor.ordinal,settings:{...prefs,anchor_offset:currentAnchor.offset}};
@@ -445,7 +447,7 @@
             return saving;
         }
         let notesCursor=null;
-        async function loadNotes(after) {const data=await host.api(path+'/books/'+enc(route.bid)+'/notes'+(after?'?after='+enc(after):''));if(stopped)return;notes=after?[...notes,...data.notes]:data.notes;notesCursor=data.notes.length===50?data.notes.at(-1).id:null;paintNotes();layout(currentAnchor);}
+        async function loadNotes(after) {const data=await host.api(path+'/books/'+enc(route.bid)+'/notes'+(after?'?after='+enc(after):''));if(stopped)return;notes=after?[...notes,...data.notes]:data.notes;notesCursor=Object.hasOwn(data,'next_cursor')?data.next_cursor:data.notes.length===50?data.notes.at(-1).id:null;paintNotes();layout(currentAnchor);if(host.paper)heart.setAttribute('aria-pressed',String(notes.some(n=>n.kind==='bookmark'&&n.ordinal===currentAnchor.ordinal)));}
         function selectionChanged() {
             if(stopped||noteEditing||drag?.swiping)return;
             const selection=getSelection();if(!selection?.rangeCount||selection.isCollapsed){annotation.hidden=true;return;}
@@ -465,24 +467,24 @@
         document.addEventListener('selectionchange',()=>{cancelAnimationFrame(selectionFrame);selectionFrame=requestAnimationFrame(selectionChanged);},{signal});article.addEventListener('pointerup',selectionChanged,{signal});
         // Only commit a horizontal gesture after intent is clear. Edge swipes and long presses stay native.
         stage.addEventListener('pointerdown',e=>{if(e.button!==0||e.clientX<24||e.clientX>innerWidth-24||!getSelection()?.isCollapsed)return;drag={x:e.clientX,y:e.clientY,t:performance.now(),id:e.pointerId,swiping:false,dx:0};},{signal});
-        stage.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.swiping){if(performance.now()-drag.t>350||Math.abs(dy)>12||!getSelection()?.isCollapsed){drag=null;return;}if(Math.abs(dx)<12||Math.abs(dx)<Math.abs(dy)*1.4)return;drag.swiping=true;stage.setPointerCapture(e.pointerId);}e.preventDefault();drag.dx=dx;const boundary=dx>0?index===0&&batchStart===0:index===count-1&&batch.next_ordinal===null;translate(boundary?dx*.25:dx);},{signal});
-        const finishDrag=e=>{if(!drag||drag.id!==e.pointerId)return;const value=drag;drag=null;if(value.swiping){releasePoint={x:e.clientX,y:e.clientY};ignoreClick=true;setTimeout(()=>ignoreClick=false,350);if(Math.abs(value.dx)>stride*.22)void turn(value.dx<0?1:-1);else translate(0,true);}};
+        stage.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.swiping){if(performance.now()-drag.t>350||Math.abs(dy)>12||!getSelection()?.isCollapsed){drag=null;return;}if(Math.abs(dx)<12||Math.abs(dx)<Math.abs(dy)*1.4)return;drag.swiping=true;stage.setPointerCapture(e.pointerId);}e.preventDefault();drag.dx=dx;const boundary=dx>0?index===0&&batchStart===0:index===count-1&&batch.next_ordinal===null;if(!host.paper)translate(boundary?dx*.25:dx);},{signal});
+        const finishDrag=e=>{if(!drag||drag.id!==e.pointerId)return;const value=drag;drag=null;if(host.paper&&e.pointerType==='touch'&&!value.swiping&&performance.now()-value.t<300&&Math.hypot(e.clientX-value.x,e.clientY-value.y)<8){paperTap(e);paperClickUntil=performance.now()+360;}if(value.swiping){releasePoint={x:e.clientX,y:e.clientY};ignoreClick=true;setTimeout(()=>ignoreClick=false,350);if(Math.abs(value.dx)>stride*.22)void turn(value.dx<0?1:-1);else translate(0,true);}};
         stage.addEventListener('pointerup',finishDrag,{signal});stage.addEventListener('pointercancel',()=>{drag=null;translate(0,true);},{signal});
-        stage.addEventListener('click',e=>{if(ignoreClick&&releasePoint&&Math.abs(e.clientX-releasePoint.x)<12&&Math.abs(e.clientY-releasePoint.y)<12)return;if(!getSelection()?.isCollapsed)return;if(chrome)return;const marked=e.target.closest('[data-notes]');if(marked){showNoteViewer(marked);return;}const x=e.clientX-stage.getBoundingClientRect().left;if(x<stride*.28)void turn(-1);else if(x>stride*.72)void turn(1);else setChrome(true);},{signal});
+        let paperClickUntil=0;const paperTap=e=>{if(ignoreClick&&releasePoint&&Math.abs(e.clientX-releasePoint.x)<12&&Math.abs(e.clientY-releasePoint.y)<12)return;if(!getSelection()?.isCollapsed)return;if(chrome || performance.now()<ignorePaperUntil)return;const marked=e.target.closest('[data-notes]');if(marked){showNoteViewer(marked);return;}const x=e.clientX-stage.getBoundingClientRect().left;if(x<stride*.28)void turn(-1);else if(x>stride*.72)void turn(1);else setChrome(true);};stage.addEventListener('click',e=>{if(!host.paper||performance.now()>=paperClickUntil)paperTap(e);},{signal});
         stage.addEventListener('keydown',e=>{if(e.target!==stage||!getSelection()?.isCollapsed)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();void turn(e.key==='ArrowRight'?1:-1);}if(e.key==='Enter'||e.key===' '){e.preventDefault();setChrome(!chrome);}},{signal});
         // A double tap anywhere in the discussion (including bubbles) returns to reading.
         // Ignore controls/editors and drags; a single tap keeps the discussion open.
-        let discussionTap = null, lastDiscussionTap = null;
+        let discussionTap = null, lastDiscussionTap = null, ignorePaperUntil = 0;
         root.addEventListener('pointerdown',e=>{
-            if(!chrome || !e.isPrimary || e.button!==0 || e.target.closest('button,input,textarea,.reading-popover,.reading-annotation')){discussionTap=null;lastDiscussionTap=null;return;}
+            if(!chrome || !e.isPrimary || e.button!==0 || e.target.closest('button,input,textarea,.reading-popover,.reading-annotation'+(host.paper?',nav,form':''))){discussionTap=null;lastDiscussionTap=null;return;}
             discussionTap={x:e.clientX,y:e.clientY,t:performance.now()};
         },{signal});
         root.addEventListener('pointermove',e=>{if(discussionTap&&Math.hypot(e.clientX-discussionTap.x,e.clientY-discussionTap.y)>12){discussionTap=null;lastDiscussionTap=null;}},{signal});
         root.addEventListener('pointerup',e=>{
             if(!discussionTap || !chrome)return;
             const tap=discussionTap,now=performance.now();discussionTap=null;
-            if(now-tap.t>300 || Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>12){lastDiscussionTap=null;return;}
-            if(lastDiscussionTap && now-lastDiscussionTap.t<350 && Math.hypot(e.clientX-lastDiscussionTap.x,e.clientY-lastDiscussionTap.y)<28){lastDiscussionTap=null;getSelection()?.removeAllRanges();setChrome(false);}
+            if(now-tap.t>300 || (host.paper && !getSelection()?.isCollapsed) || Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>12){lastDiscussionTap=null;return;}
+            if(lastDiscussionTap && now-lastDiscussionTap.t<350 && Math.hypot(e.clientX-lastDiscussionTap.x,e.clientY-lastDiscussionTap.y)<28){lastDiscussionTap=null;if(host.paper)ignorePaperUntil=now+450;getSelection()?.removeAllRanges();setChrome(false);}
             else lastDiscussionTap={x:e.clientX,y:e.clientY,t:now};
         },{signal});
         root.addEventListener('pointercancel',()=>{discussionTap=null;lastDiscussionTap=null;},{signal});
@@ -493,24 +495,24 @@
             if(seen.has(e.id))return;seen.add(e.id);
             if(!['user_message','assistant_message'].includes(e.kind))return;
             const isHuman=e.actor_key.startsWith('human:'),person=isHuman?host.ui.state.profile:host.ui.state.partners.find(p=>p.id===e.actor_key)||{name:room.tasks.find(t=>t.agent_id===e.actor_key)?.name||'伙伴'};
-            const row=node('div',undefined,'reading-chat-event '+(isHuman?'human':'assistant')),bubble=node('p',e.content,'reading-bubble');row.dataset.seq=String(e.seq);row.append(avatar(person),bubble);
+            const row=node('div',undefined,'reading-chat-event '+(isHuman?'human':'assistant')),bubble=node('p',e.content,'reading-bubble');row.dataset.seq=String(e.seq);if(host.paper){const block=node('div',undefined,'study-chat-message');block.append(node('div',isHuman?'我':person.name,'study-chat-name'),bubble);row.append(avatar(person),block);}else row.append(avatar(person),bubble);
             const near=chatLog.scrollHeight-chatLog.scrollTop-chatLog.clientHeight<60,next=[...chatLog.children].find(n=>Number(n.dataset.seq)>Number(e.seq));chatLog.insertBefore(row,next||null);
-            if(near)chatLog.scrollTop=chatLog.scrollHeight;if(!chrome&&!isHuman)heart.classList.add('unread');
+            if(!host.paper&&near)chatLog.scrollTop=chatLog.scrollHeight;if(!chrome&&!isHuman&&(!host.paper||e.seq>(room.room.seen_seq??0)))heart.classList.add('unread');
         }
         async function refresh() {
-            if(!room||stopped||polling)return;polling=true;
+            if(!room||stopped||polling||(host.paper&&document.hidden))return;polling=true;
             try {
                 const data=await host.api(path+'/rooms/'+enc(route.rid)+'/events?after='+lastSeq);if(stopped)return;
                 let changedNotes=false;
                 for(const e of data.events){lastSeq=Math.max(lastSeq,e.seq);if(e.kind==='annotation'&&!seen.has(e.id))changedNotes=true;renderChatEvent(e);}
-                room=await host.api(path+'/rooms/'+enc(route.rid));if(stopped)return;updateRoom();if(changedNotes&&!noteEditing&&getSelection()?.isCollapsed)await loadNotes();
+                room=await host.api(path+'/rooms/'+enc(route.rid));if(stopped)return;updateRoom();if(host.paper&&chrome&&(room.room.event_seq??0)>(room.room.seen_seq??0))void host.api(path+'/rooms/'+enc(route.rid)+'/control',{method:'POST',body:{action:'seen'}}).catch(()=>{});if(changedNotes&&!noteEditing&&getSelection()?.isCollapsed)await loadNotes();
             }catch(e){if(!stopped)feedback.textContent=e.message;}finally{polling=false;}
         }
         function viewport() {root.style.setProperty('--reading-height',(window.visualViewport?.height||innerHeight)+'px');root.style.setProperty('--reading-top',(window.visualViewport?.offsetTop||0)+'px');if(noteEditing)annotation.style.top=Math.max(8,root.clientHeight-64)+'px';cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(()=>layout(currentAnchor));}
         const observer=new ResizeObserver(()=>{cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(()=>layout(currentAnchor));});observer.observe(stage);
         document.fonts.ready.then(()=>{if(!stopped)layout(currentAnchor);});
         window.visualViewport?.addEventListener('resize',viewport,{signal});window.visualViewport?.addEventListener('scroll',viewport,{signal});window.addEventListener('resize',viewport,{signal});
-        const timer=setInterval(()=>void refresh(),3000);
+        const timer=setInterval(()=>{if(!host.paper||room?.room.status!=='finished')void refresh();},3000);
         cleanup=()=>{stopped=true;noteViewer?.remove();noteViewer=null;controller.abort();clearInterval(timer);observer.disconnect();cancelAnimationFrame(resizeFrame);cancelAnimationFrame(selectionFrame);readerBack=()=>false;document.body.classList.remove('reading-immersive');};
         setChrome(false);updateRoom();viewport();await navigate(currentAnchor.ordinal,currentAnchor.offset);await loadNotes();await refresh();
         if(!stopped){if(route.showDiscussion&&room)setChrome(true);root.setAttribute('aria-busy','false');}

@@ -29,8 +29,8 @@
   for(const child of [...root.children])if(!retained.has(child))child.remove();
   paintPlaying();if(segments.some(s=>s.kind==='voice'&&['pending','processing'].includes(s.status)))poll(message);
  }
- async function settings(root,partner){
-  const [config,connections]=await Promise.all([api('/agents/'+encodeURIComponent(partner)+'/voice'),api('/provider-connections')]);if(!root.isConnected)return;
+ async function settings(root,partner,providerDirectory){
+  const [config,connections]=await Promise.all([api('/agents/'+encodeURIComponent(partner)+'/voice'),providerDirectory ?? api('/provider-connections')]);if(!root.isConnected)return;
   const box=el('section',undefined,'voice-settings form');root.append(box);
   const providers=connections.provider_connections.filter(c=>['elevenlabs','fish-audio'].includes(c.provider)&&c.enabled),note=el('p','','inline-status');let version=config.version,pending=Promise.resolve();
   const current=providers.find(c=>c.id===config.connection_id);

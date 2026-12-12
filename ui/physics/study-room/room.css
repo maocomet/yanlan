@@ -1,0 +1,188 @@
+#physics-study {
+  --room-edge: 16px;
+  position: fixed;
+  z-index: 54;
+  inset: 0;
+  height: 100dvh;
+  color: #eee;
+  font: 14px/1.45 system-ui,sans-serif;
+  isolation: isolate;
+}
+#physics-study [hidden] { display: none !important; }
+#physics-study[data-phase="waiting"], #physics-study[data-phase="entry"], #physics-study[data-phase="leaving"] { pointer-events: auto; }
+#physics-study .study-room-world { position:absolute; inset:0; background:#090909; }
+#physics-study[data-phase="waiting"] .study-room-world,
+#physics-study[data-phase="entry"] .study-room-world,
+#physics-study[data-phase="leaving"] .study-room-world { visibility:hidden; }
+#physics-study #study-stage { position:absolute; inset:0; }
+#physics-study #study-stage canvas, #physics-study #study-still { display:block; width:100%; height:100%; }
+#physics-study #study-still { object-fit:contain; }
+#physics-study [data-style="print"] canvas { image-rendering:pixelated; }
+#physics-study #study-look {
+  position:absolute;
+  inset:0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+  touch-action:none;
+}
+#physics-study [data-render="live"] #study-look { cursor:grab; }
+#physics-study #study-stick {
+  position:absolute;
+  left:var(--stick-x); top:var(--stick-y);
+  width:99px; height:99px;
+  border:1px solid #d0d0d0;
+  border-radius:50%;
+  background:#1118;
+  transform:translate(-50%,-50%);
+  pointer-events:none;
+}
+#physics-study #study-stick::after {
+  content:"";
+  position:absolute;
+  inset:31px;
+  border:1px solid #eee;
+  border-radius:50%;
+  background:#777a;
+  transform:translate(var(--knob-x),var(--knob-y));
+}
+#physics-study .study-room-bar, #physics-study .study-room-foot {
+  position:absolute;
+  z-index:1;
+  left:max(var(--room-edge),env(safe-area-inset-left));
+  right:max(var(--room-edge),env(safe-area-inset-right));
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  pointer-events:none;
+}
+#physics-study .study-room-bar { z-index:3; top:max(8px,env(safe-area-inset-top)); }
+#physics-study .study-room-foot { bottom:max(12px,env(safe-area-inset-bottom)); align-items:flex-end; }
+#physics-study .study-room-tools { position:absolute; top:48px; right:0; display:flex; gap:4px; }
+#physics-study .study-room-control {
+  pointer-events:auto;
+  min-width:44px;
+  min-height:44px;
+  padding:0 9px;
+  border:1px solid #747474;
+  border-radius:0;
+  color:#eee;
+  background:#141414;
+  font:inherit;
+  touch-action:manipulation;
+}
+#physics-study .study-room-control[aria-pressed="true"] { color:#111; background:#efebdf; border-color:#efebdf; }
+#physics-study .study-room-control:disabled { opacity:.6; cursor:default; }
+#physics-study .study-room-control:focus-visible { outline:1px solid #efebdf; outline-offset:3px; }
+#physics-study .study-room-foot p { padding:6px 8px; margin:0; color:#ddd; background:#141414; }
+#physics-study #study-exit {
+  position:absolute;
+  height:1px;
+  width:1px;
+  padding:0;
+  overflow:hidden;
+  clip-path:inset(50%);
+}
+#physics-study .study-catalog {
+  position:absolute;
+  z-index:2;
+  inset:calc(max(8px,env(safe-area-inset-top)) + 98px) max(16px,env(safe-area-inset-right)) auto auto;
+  width:min(280px,calc(100% - 32px));
+  max-height:calc(100% - 130px);
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:8px 12px;
+  background:#151713;
+  border:1px solid #efebdf;
+  box-shadow:3px 3px #090909;
+}
+#physics-study .study-catalog > button {
+  display:block;
+  width:100%;
+  text-align:start;
+  min-height:44px;
+  color:#efebdf;
+  background:none;
+  border:0;
+  border-bottom:1px dotted #77786c;
+  font:inherit;
+}
+#physics-study .study-catalog-nav { display:flex; justify-content:space-between; align-items:center; gap:4px; padding-top:8px; }
+#physics-study .study-catalog small { display:block; font-size:11px; color:#bbb9ae; }
+#physics-study .study-particles { position:absolute; inset:0; width:100%; height:100%; z-index:4; pointer-events:none; }
+#physics-study .study-status {
+  position:absolute;
+  z-index:5;
+  left:50%;
+  bottom:max(67px,env(safe-area-inset-bottom));
+  transform:translateX(-50%);
+  width:max-content;
+  max-width:calc(100% - 32px);
+  margin:0;
+  color:#efebdf;
+  background:#151713;
+  padding:8px 11px;
+  border:1px solid #8a8b80;
+}
+#physics-study .study-status:empty { display:none; }
+#physics-study .study-paper-layer {
+  --study-ink:#151713;
+  --study-paper:#e4e3d5;
+  --study-shell:#141512;
+  --study-muted:#a5a599;
+  --study-serif:"Noto Serif CJK SC","Songti SC","STSong","SimSun",serif;
+  --study-sans:system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;
+  --study-page-top:max(16px,env(safe-area-inset-top));
+  --study-page-bottom:max(12px,env(safe-area-inset-bottom));
+  --study-copy-top:166px;
+  position:absolute;
+  inset:0;
+  z-index:3;
+  background:var(--study-shell);
+  color:var(--study-ink);
+  font-family:var(--study-sans);
+}
+#physics-study[data-phase="bridge"] .study-paper-layer,
+#physics-study[data-phase="unbridge"] .study-paper-layer { pointer-events:none; }
+#physics-study[data-phase="paper"] .study-room-world { visibility:hidden; }
+
+#physics-study .study-cancel {
+  position:absolute; z-index:5; left:max(16px,env(safe-area-inset-left)); bottom:max(12px,env(safe-area-inset-bottom));
+}
+#physics-study .reading-text, #physics-study .study-folio-content { opacity:var(--study-text-opacity,1); }
+#physics-study .study-reader-error { justify-content:center; gap:10px; text-align:center; }
+#physics-study .study-reader-error button {
+  min-height:44px; color:var(--study-ink); border:1px solid currentColor; background:none;
+}
+
+@media (orientation:landscape) and (max-height:460px) {
+  #physics-study .study-room-tools { top:0; right:105px; }
+  #physics-study .study-catalog { top:calc(max(8px,env(safe-area-inset-top)) + 49px); }
+}
+
+#physics-study .study-room-foot { justify-content: flex-end; }
+#physics-study .study-keyboard-only,
+#physics-study [data-render="live"] .study-catalog:not(:focus-within),
+#physics-study [data-render="live"] .study-catalog:focus-within :is(button:not(:focus-visible), p, span, small),
+#physics-study .study-cancel:not(:focus-visible) {
+  position:absolute;
+  width:1px;
+  height:1px;
+  min-width:0;
+  min-height:0;
+  padding:0;
+  margin:0;
+  border:0;
+  overflow:hidden;
+  clip-path:inset(50%);
+}
+#physics-study [data-render="live"] .study-catalog:focus-within {
+  inset:auto max(75px,env(safe-area-inset-right)) 12px auto;
+  width:max-content;
+  max-width:calc(100% - 94px);
+  overflow:visible;
+  z-index:6;
+}
+#physics-study .study-catalog button:focus-visible { outline:1px solid #eee; }
+#physics-study[data-phase="door"] .study-room-world { pointer-events:none; }
+#physics-study[data-phase="door"] :is(.study-room-bar,.study-room-foot,.study-catalog) { visibility:hidden; }
+#physics-study [data-render="fallback"] .study-catalog { bottom:72px; max-height:none; }
+#physics-study:has([data-render="fallback"]) .study-status { top:60px; bottom:auto; }

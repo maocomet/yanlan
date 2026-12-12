@@ -114,7 +114,7 @@
         if (e.target === mask) close(false);
       };
       mask.onkeydown = (e) => {
-        if (e.key === "Escape") close(false);
+        if (e.key === "Escape") { e.stopPropagation(); close(false); }
         if (e.key === "Tab") {
           const b = [...card.querySelectorAll("button")];
           if (e.shiftKey && document.activeElement === b[0]) {
@@ -453,6 +453,7 @@
           "删除计划",
           async () => {
             try {
+              if (root.closest(".anchored-body") && !confirm("删除这项定时唤醒计划？")) return;
               await host.api(base(agent) + "/" + plan.id, { method: "DELETE" });
               host.ui.go("wakeups", { pid: agent });
             } catch(e) { error(msg,e); }

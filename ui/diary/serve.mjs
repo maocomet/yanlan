@@ -247,10 +247,10 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         )
         .replace(
           '<script src="app.js"></script>',
-          '<script src="/viewport.js"></script><script src="/composer-pet.js"></script><script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/stickers.js"></script><script src="/call.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
+          '<script src="/theme.js"></script><script src="/viewport.js"></script><script src="/composer-pet.js"></script><script src="/status.js"></script><script src="/new-messages.js"></script><script src="/diagnostics.js"></script><script src="/voice.js"></script><script src="/voice-input.js"></script><script src="/stickers.js"></script><script src="/call.js"></script><script src="/html-artifact.js"></script><script src="/live.js"></script><script src="/resources.js"></script><script src="/settings.js"></script><script src="/skills.js"></script><script src="/reading.js"></script><script src="/shared/memory-layout.js"></script><script src="/shared/memory-sky-layout.js"></script><script src="/shared/memory-sky-graph.js"></script><script src="/memory-checks.js"></script><script src="/rotation.js"></script><script src="/wakeup.js"></script><script src="/usage.js"></script><script src="/last-turn.js"></script><script src="/recall-panels.js"></script><script src="/shared/relationship-stars.js"></script><script src="/shared/star-save.js"></script><script src="/memory.js"></script><script src="app.js"></script>',
         );
       html = html
-        .replace('<div id="app"></div>', '<div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
+        .replace('<div id="app"></div>', '<a href="/?style=paper" id="theme-recovery">恢复原版手绘</a><div id="app"><main class="page boot-page" aria-busy="true"><p data-boot-status role="status">正在打开檐岚…</p></main></div>')
         .replace(/<script\s+src="([^"]+)"[^>]*><\/script>/g,
           (_, url) => `<script src="${url}?rev=${assetVersion}" defer></script>`)
         .replace(/(<link rel="stylesheet" href=")([^"]+)(")/g,
@@ -308,6 +308,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
         "/diagnostics-offline.js",
         "/connection-check.js",
         "/connection-pair-v3.js",
+        "/theme.js",
         "/live.css",
         "/resources.js",
         "/memory-checks.js",
@@ -344,6 +345,9 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       file = path.join(repo, "ui", name.slice(8));
     else if (/^\/fonts\/(400\.css|files\/[a-zA-Z0-9-]+\.woff2)$/.test(name))
       file = path.join(repo, "ui/vendor/fonts/lxgw-wenkai", name.slice(7));
+    else if (name.startsWith('/physics/' + assetVersion + '/') &&
+      /^\/physics\/[a-f0-9]+\/[a-zA-Z0-9_-]+\.(js|css|png|txt)$/.test(name))
+      file = path.join(root, "physics-assets", path.basename(name));
     if (!file) {
       res.writeHead(404, headers);
       res.end();
@@ -358,7 +362,7 @@ export function makeConnectedServer({ backendPort = 4503 } = {}) {
       // retain no-store; never cache authenticated avatars, attachments or SSE.
       const worker = name === "/pwa/sw.js";
       if (worker) data = Buffer.from(data.toString("utf8").replaceAll("__DIAGNOSTIC_REV__", assetVersion));
-      const versioned = new URL(req.url, "http://localhost").searchParams.get("rev") === assetVersion;
+      const versioned = name.startsWith("/physics/") || new URL(req.url, "http://localhost").searchParams.get("rev") === assetVersion;
       const etag = '"' + createHash("sha256").update(data).digest("hex") + '"';
       const assetHeaders = { ...headers,
         "cache-control": worker ? "no-store, no-transform"
